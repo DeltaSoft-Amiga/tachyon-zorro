@@ -1058,7 +1058,7 @@ static void _jsc_guardar(JSContext *ctx, JSValue f, const char *url, size_t n, U
    9,8 MB, la ventana no respondía en 8 s (68040 emulado). El proceso tiene su propio motor de QuickJS, y lo que da es el
    bytecode: _jsc_compilar lo coge de aquí como si fuera de la caché en disco, donde también lo deja escrito. Uno a la vez.
    estado: 0 nada; 1 compilando; 2 acabó de compilar y escribe el fichero; 3 el proceso ya no está. bc a NULL: no pudo, y se compila como siempre. */
-static struct { volatile int estado, cancelar; char *texto; size_t n; char *url; uint8_t *bc; size_t largo; ULONG suma; int disco; char error[80]; } _ja;
+static struct { volatile int estado, cancelar; char *texto; size_t n; char *url; uint8_t *bc; size_t largo; ULONG suma; int disco; char error[80]; ULONG desde, vuelta; } _ja;
 #define _JA_MINIMO 1000000UL
 static int _ja_estado_2(void) { return _ja.estado == 2; }
 #define _JA_PILA 512000UL
@@ -1161,6 +1161,7 @@ LONG js_aparte_empezar(STRPTR cuerpo, STRPTR url)
     _ja.n = n;
     _ja.cancelar = 0;
     memset(_ja.error, 0, sizeof _ja.error);
+    _ja.desde = _ja.vuelta = _js_ms();
     _ja.estado = 1;
     casa = DupLock(GetProgramDir());           /* (PROGDIR: es de cada proceso) */
     if (CreateNewProcTags(NP_Entry, (ULONG)_ja_proceso, NP_StackSize, _JA_PILA, NP_Priority, 0,
@@ -1170,7 +1171,22 @@ LONG js_aparte_empezar(STRPTR cuerpo, STRPTR url)
     _ja_soltar();
     return 0;
 }
-LONG js_aparte_listo(void) { return _ja.estado != 1; }
+/* (la ventana lo pregunta en cada vuelta. Con un vídeo que ya no llega a su ritmo, el programa no espera nunca y el
+   proceso casi no avanzaba: YouTube seguía en su esqueleto a los 130 s. Pasados 20 s, el programa le deja tanto tiempo
+   como el que gastó desde la vuelta anterior, hasta 1/4 de segundo) */
+#define _JA_PACIENCIA 20000UL
+LONG js_aparte_listo(void)
+{
+    ULONG t;
+    if (_ja.estado != 1) return 1;
+    t = _js_ms();
+    if (t - _ja.desde > _JA_PACIENCIA) {
+        ULONG e = (t - _ja.vuelta) / 20;
+        Delay(e < 1 ? 1 : e > 12 ? 12 : e);
+    }
+    _ja.vuelta = _js_ms();
+    return _ja.estado != 1;
+}
 LONG js_aparte_largo(void) { return _ja.estado >= 2 && _ja.bc ? (LONG)_ja.largo : 0; }
 STRPTR js_aparte_error(void) { return (STRPTR)(_ja.estado >= 2 ? _ja.error : ""); }
 /* Quien lo pidió ya no lo quiere: el proceso acaba en cuanto pide memoria */
