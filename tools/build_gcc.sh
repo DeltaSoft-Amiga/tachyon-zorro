@@ -6,6 +6,10 @@
 #
 # -fbbb without "p": with it, bebbo's gcc 6.5.0b of 2026-12-16 gets "while (*p) p++; n = p - s" one too long when p lives
 # in a data register. dom_por_id did not find any id, so no page's JavaScript worked. (tools/fallo_bbb.py looks for it)
+#
+# Dash 3.2.1 needs tools/dash_gcc.patch (git apply, in Dash's folder): a return inside "for a in l", with another "a"
+# outside, released the element twice (test_maqueta_correr stopped the Amiga), and gcc took out checks for overflow
+# (-fwrapv; test_http_malo).
 set -e
 R=$(cd "$(dirname "$0")/.." && pwd)
 DASH=${DASH:-$HOME/Projects/dash}
@@ -13,6 +17,7 @@ GCC=${GCC:-/opt/amiga/bin/m68k-amigaos-gcc}
 S=${1:-$R/build/amiga/Tachyon.gcc}
 case $S in /*) ;; *) S=$PWD/$S ;; esac
 mkdir -p "$R/build/amiga"
+grep -q _loop_apart "$DASH/compiler/codegen.py" || { echo "Dash without tools/dash_gcc.patch: the program would write over freed memory"; exit 1; }
 # the C of src_c/tachyon.c takes its structs from the header of each route: leave the one of dashc as it was at the end
 trap 'DASH_LINEA=dashc sh "$R/tools/build_pegamento.sh" > /dev/null' EXIT
 DASH_LINEA=gcc sh "$R/tools/build_pegamento.sh" > /dev/null
