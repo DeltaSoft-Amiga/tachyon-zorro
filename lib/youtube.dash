@@ -30,6 +30,13 @@ const YT_VISION_VERSION = "1.02"
 # El alto más grande que se pide en HD (0: solo el MP4 de 360p, como en el Amiga, que no puede con más). Lo pone el
 # programa
 var youtube_hd: Int = 0
+# Desde 2026-12 muchos vídeos (casi toda la música) ya no tienen el MP4 de 360p con las dos cosas: entonces, también con
+# youtube_hd 0, la imagen y el sonido aparte, hasta este alto (el lado corto, en los verticales)
+const YT_ALTO_NORMAL = 360
+# El visitor data que ha servido, para los vídeos siguientes. YouTube trata cada uno siempre igual: con unos (1 de cada
+# 3) todo vídeo da 403 pasado el primer minuto y con los demás llega entero. Al 403 se pide otro (youtube_renovar; la
+# idea es de MintVID 1.6). Solo en memoria: no se guarda de una sesión a otra
+var youtube_visitante: String = ""
 const YT_HD_MAX = 805306368
 
 struct YouTube
@@ -45,6 +52,8 @@ struct YouTube
     de: Int = 0              # el paso que dio y.media (youtube_seguir sigue por el siguiente)
     otra: Int = 0            # las veces que se ha repetido el paso 1
     visitante: String = ""   # VISITOR_DATA de la página (para el cliente de HD)
+    visitante_pagina: String = ""   # el de la página, por si el guardado ya no vale
+    volver: Int = 0          # el paso por el que seguir si no hay imagen y sonido aparte (0: ninguno)
     hd_pedido: Bool = false
     # HD (youtube_hd): la imagen (H.264) y el sonido (AAC), cada uno en su MP4 por fragmentos, con sus bytes; "" si no
     hd_imagen: String = ""
@@ -89,14 +98,44 @@ func youtube_avanzar(y: YouTube) -> Bool
         end
         r6 = y.carga.respuesta
         if r6.error == "" and r6.estado >= 200 and r6.estado < 300
-            _hd_elegir(y, http_texto(r6))
+            youtube_hd_elegir(y, http_texto(r6))
         end
         traza("YouTube: HD " + r6.estado + " " + r6.error + ": " + y.hd_calidad + " (" + y.hd_imagen_total + " + " + y.hd_sonido_total + " bytes)")
+        if y.hd_imagen == "" and y.visitante_pagina != "" and y.visitante != y.visitante_pagina
+            # (el guardado ya no vale: el de la página)
+            youtube_visitante = ""
+            y.visitante = y.visitante_pagina
+            y.hd_pedido = false
+            return not _hd_pedir(y)
+        end
+        if y.hd_imagen != ""
+            youtube_visitante = y.visitante
+        elif y.media == "" and y.volver > 0
+            y.paso = y.volver
+            y.volver = 0
+            _pedir(y)
+            return false
+        end
         y.paso = 5
         if y.media == "" and y.hd_imagen != ""
             y.error = ""
         end
         return true
+    end
+    if y.paso == 7
+        # (youtube_renovar: la página otra vez, por su visitor data)
+        if not http_avanzar(y.carga)
+            return false
+        end
+        r7 = y.carga.respuesta
+        y.visitante = ""
+        if r7.error == "" and r7.estado >= 200 and r7.estado < 300
+            y.visitante = youtube_config_largo(http_texto(r7), "VISITOR_DATA")
+        end
+        y.visitante_pagina = y.visitante
+        y.hd_pedido = false
+        y.paso = 5
+        return not _hd_pedir(y)
     end
     if y.paso >= 5
         return true
@@ -111,7 +150,11 @@ func youtube_avanzar(y: YouTube) -> Bool
     end
     if y.paso == 0
         y.ip = youtube_config(texto, "remoteHost")
-        y.visitante = youtube_config_largo(texto, "VISITOR_DATA")
+        y.visitante_pagina = youtube_config_largo(texto, "VISITOR_DATA")
+        y.visitante = youtube_visitante
+        if y.visitante == ""
+            y.visitante = y.visitante_pagina
+        end
     end
     if texto != ""
         m = youtube_mp4_de(texto)
@@ -128,6 +171,16 @@ func youtube_avanzar(y: YouTube) -> Bool
     end
     if y.paso == 0
         _config(y, texto)
+    end
+    # (si la página no llegó o no lo traía, el visitor data viene también en las respuestas del reproductor)
+    if y.visitante == "" and texto != ""
+        y.visitante_pagina = youtube_config_largo(texto, "visitorData")
+        y.visitante = y.visitante_pagina
+    end
+    # Sin el MP4 de 360p: la imagen y el sonido aparte, antes de insistir (es lo normal desde 2026-12)
+    if y.paso == 1 and not y.hd_pedido and y.visitante != ""
+        y.volver = 1
+        return not _hd_pedir(y)
     end
     # (ANDROID, a veces, no trae el MP4: 1 de cada 5 o 10, al azar, el 2026-12-08; repetirlo hasta 3 veces antes
     # de pasar a los otros clientes, que ahora piden iniciar sesión)
@@ -155,6 +208,23 @@ func youtube_seguir(y: YouTube) -> Bool
     y.paso = y.de + 1
     _pedir(y)
     return true
+end
+
+# Otras direcciones para la imagen y el sonido aparte, con un visitor data nuevo (las que había dan 403 a medio vídeo):
+# la página otra vez, sin cookies (con ellas daría el mismo). Los ficheros son los mismos byte a byte, y se siguen donde
+# iban. Después, youtube_avanzar hasta true: y.hd_imagen y y.hd_sonido ("" si no pudo ser)
+func youtube_renovar(y: YouTube)
+    youtube_visitante = ""
+    y.hd_imagen = ""
+    y.hd_sonido = ""
+    y.volver = 0
+    y.paso = 7
+    y.carga = _sin_galletas(http_con_agente(http_empezar("https://www.youtube.com/watch?v=" + y.id + "&hl=en", 20000), YT_NAVEGADOR))
+end
+
+# (un origen que no es el de nadie: ni manda ni guarda cookies)
+func _sin_galletas(c: Carga) -> Carga
+    return http_con_galletas_de(c, "null")
 end
 
 # Si la dirección del MP4 puede valer. YouTube mete en la página, a veces, una de señuelo que da 403: con la ip de
@@ -235,9 +305,19 @@ func _pedir(y: YouTube)
     y.carga = http_con_agente(http_empezar_post(api, j, "application/json", 20000), _agente_de(y.paso))
 end
 
-# HD (youtube_hd > 0): pide las direcciones al cliente de visionOS; true si la pidió (y.paso 6 hasta que llegue)
+# El alto hasta el que valen la imagen y el sonido aparte (0: no hacen falta, hay MP4 de 360p y no se pide más)
+func _hd_alto(y: YouTube) -> Int
+    if youtube_hd > 0
+        return youtube_hd
+    elif y.media == ""
+        return YT_ALTO_NORMAL
+    end
+    return 0
+end
+
+# La imagen y el sonido aparte: pide las direcciones al cliente de visionOS; true si la pidió (y.paso 6 hasta que llegue)
 func _hd_pedir(y: YouTube) -> Bool
-    if youtube_hd <= 0 or y.hd_pedido or y.visitante == ""
+    if _hd_alto(y) <= 0 or y.hd_pedido or y.visitante == ""
         if youtube_hd > 0 and not y.hd_pedido
             traza("YouTube: sin HD (la página no trae VISITOR_DATA)")
         end
@@ -247,19 +327,20 @@ func _hd_pedir(y: YouTube) -> Bool
     c = "\"videoId\":\"" + y.id + "\",\"contentCheckOk\":true,\"racyCheckOk\":true"
     j = "{" + c + ",\"context\":{\"client\":{\"clientName\":\"VISIONOS\",\"clientVersion\":\"" + YT_VISION_VERSION + "\",\"deviceMake\":\"Apple\",\"deviceModel\":\"RealityDevice17,1\",\"userAgent\":\"" + YT_VISION + "\",\"osName\":\"visionOS\",\"osVersion\":\"26.5.23O471\",\"visitorData\":\"" + y.visitante + "\"}}}"
     extra = "X-YouTube-Client-Name: 101\r\nX-YouTube-Client-Version: " + YT_VISION_VERSION + "\r\nOrigin: https://www.youtube.com\r\nX-Goog-Visitor-Id: " + y.visitante
-    y.carga = http_con_agente(http_empezar_metodo("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", "POST", j, "application/json", extra, 20000), YT_VISION)
+    y.carga = _sin_galletas(http_con_agente(http_empezar_metodo("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", "POST", j, "application/json", extra, 20000), YT_VISION))
     y.paso = 6
     return true
 end
 
-# De la respuesta del cliente de HD: la mejor imagen H.264 hasta youtube_hd de alto (a igual alto, la de menos imágenes
+# De la respuesta del cliente de HD: la mejor imagen H.264 hasta _hd_alto (el lado corto; a igual alto, la de menos imágenes
 # por segundo: cuesta la mitad decodificarla) y el sonido AAC (el de serie, si hay varios idiomas)
-func _hd_elegir(y: YouTube, texto: String)
+func youtube_hd_elegir(y: YouTube, texto: String)
     p = str_find(texto, "\"adaptiveFormats\"")
     if p < 0
         return
     end
     marca = "{\"itag\":"
+    alto_max = _hd_alto(y)
     alto = 0
     fps = 0
     p = str_find_from(texto, marca, p)
@@ -275,9 +356,13 @@ func _hd_elegir(y: YouTube, texto: String)
         if u != "" and n > 0
             if str_find(f, "video/mp4; codecs=\\\"avc1") >= 0
                 h = _hd_numero(f, "\"height\":")
+                w = _hd_numero(f, "\"width\":")
+                if w > 0 and w < h
+                    h = w
+                end
                 r = _hd_numero(f, "\"fps\":")
                 # (entero en memoria mientras suena: hasta 768 MB; uno más largo, en menos calidad)
-                if h <= youtube_hd and n <= YT_HD_MAX and (h > alto or (h == alto and r < fps))
+                if h <= alto_max and n <= YT_HD_MAX and (h > alto or (h == alto and r < fps))
                     alto = h
                     fps = r
                     y.hd_imagen = u
@@ -297,8 +382,8 @@ func _hd_elegir(y: YouTube, texto: String)
         end
         p = q
     end
-    # (solo vale con las dos; y por debajo de 360p, el MP4 de siempre es mejor)
-    if y.hd_imagen == "" or y.hd_sonido == "" or alto <= 360
+    # (solo vale con las dos; y hasta 360p, el MP4 de siempre es mejor, si lo hay)
+    if y.hd_imagen == "" or y.hd_sonido == "" or (alto <= 360 and y.media != "")
         y.hd_imagen = ""
         y.hd_sonido = ""
     end
