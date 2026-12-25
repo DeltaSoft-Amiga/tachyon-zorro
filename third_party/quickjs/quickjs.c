@@ -1636,10 +1636,32 @@ static void __js_free(JSMallocContext *s, void *ptr)
             list_add(&ar->free_link, &s->free_arena_list[block_size_idx]);
         }
         ar->n_used_blocks--;
-        if (unlikely(ar->n_used_blocks == 0)) {
+        /* Tachyon: the only one with free blocks of its size stays, or taking
+           and freeing one block would build a whole arena each time */
+        if (unlikely(ar->n_used_blocks == 0 &&
+                     (ar->free_link.prev != &s->free_arena_list[block_size_idx] ||
+                      ar->free_link.next != &s->free_arena_list[block_size_idx]))) {
             list_del(&ar->link);
             list_del(&ar->free_link);
             s->mf.js_free(&s->malloc_state, ar);
+        }
+    }
+}
+
+/* the empty arenas __js_free() kept */
+static void js_malloc_free_empty_arenas(JSMallocContext *s)
+{
+    struct list_head *el, *el1;
+    int i;
+
+    for(i = 0; i < JS_MALLOC_BLOCK_SIZE_COUNT; i++) {
+        list_for_each_safe(el, el1, &s->free_arena_list[i]) {
+            JSMallocArena *ar = list_entry(el, JSMallocArena, free_link);
+            if (ar->n_used_blocks == 0) {
+                list_del(&ar->link);
+                list_del(&ar->free_link);
+                s->mf.js_free(&s->malloc_state, ar);
+            }
         }
     }
 }
@@ -1924,6 +1946,8 @@ static no_inline int js_realloc_array(JSContext *ctx, void **parray,
     void *new_array;
     /* XXX: potential arithmetic overflow */
     new_size = max_int(req_size, *psize * 3 / 2);
+    if (new_size < 4)
+        new_size = 4;   /* Tachyon: not 1, 2, 3, 4, 6... with a realloc each */
     new_array = js_realloc2(ctx, *parray, new_size * elem_size, &slack);
     if (!new_array)
         return -1;
@@ -2621,6 +2645,7 @@ void JS_FreeRuntime(JSRuntime *rt)
         if (rt->rt_info)
             printf("\n");
     }
+    js_malloc_free_empty_arenas(&rt->malloc_ctx);
     {
         JSMallocState *s = &rt->malloc_ctx.malloc_state;
         if (s->malloc_count > 1) {
@@ -2633,6 +2658,7 @@ void JS_FreeRuntime(JSRuntime *rt)
     }
 #endif
 
+    js_malloc_free_empty_arenas(&rt->malloc_ctx);
     {
         JSMallocState ms = rt->malloc_ctx.malloc_state;
         rt->malloc_ctx.mf.js_free(&ms, rt);
@@ -3393,14 +3419,13 @@ static JSAtom __JS_NewAtomInit(JSRuntime *rt, const char *str, int len,
     return __JS_NewAtom(rt, p, atom_type);
 }
 
-/* Warning: str must be ASCII only */
-static JSAtom __JS_FindAtom(JSRuntime *rt, const char *str, size_t len,
-                            int atom_type)
+/* Warning: str must be ASCII only. 'h' is its hash_string8() from JS_ATOM_TYPE_STRING */
+static JSAtom __JS_FindAtomHash(JSRuntime *rt, const char *str, size_t len,
+                                uint32_t h)
 {
-    uint32_t h, h1, i;
+    uint32_t h1, i;
     JSAtomStruct *p;
 
-    h = hash_string8((const uint8_t *)str, len, JS_ATOM_TYPE_STRING);
     h &= JS_ATOM_HASH_MASK;
     h1 = h & (rt->atom_hash_size - 1);
     i = rt->atom_hash[h1];
@@ -3418,6 +3443,15 @@ static JSAtom __JS_FindAtom(JSRuntime *rt, const char *str, size_t len,
         i = p->hash_next;
     }
     return JS_ATOM_NULL;
+}
+
+/* Warning: str must be ASCII only */
+static JSAtom __JS_FindAtom(JSRuntime *rt, const char *str, size_t len,
+                            int atom_type)
+{
+    return __JS_FindAtomHash(rt, str, len,
+                             hash_string8((const uint8_t *)str, len,
+                                          JS_ATOM_TYPE_STRING));
 }
 
 static void JS_FreeAtomStruct(JSRuntime *rt, JSAtomStruct *p)
@@ -22351,6 +22385,8 @@ typedef struct JSToken {
 } JSToken;
 
 typedef struct JSParseState {
+    struct JSSkipEntry *skip_cache; /* js_parse_skip_parens_token() */
+    int skip_count;
     JSContext *ctx;
     const char *filename;
     JSToken token;
@@ -22408,6 +22444,8 @@ static __exception int next_token(JSParseState *s);
 
 static void free_token(JSParseState *s, JSToken *token)
 {
+    if (token->val >= 0)
+        return; /* a character: nothing to free */
     switch(token->val) {
     case TOK_NUMBER:
         JS_FreeValue(s->ctx, token->u.num.val);
@@ -22504,6 +22542,17 @@ static int get_line_col(int *pcol_num, const uint8_t *buf, size_t len)
     line_num = 0;
     col_num = 0;
     for(i = 0; i < len; i++) {
+        /* Tachyon: four at a time while all are ASCII and none a line feed
+           (a long minified line is counted once per function) */
+        while (len - i >= 4) {
+            uint32_t v = get_u32(buf + i), n = v ^ 0x0a0a0a0a;
+            if ((v | ((n - 0x01010101) & ~n)) & 0x80808080)
+                break;
+            col_num += 4;
+            i += 4;
+        }
+        if (i >= len)
+            break;
         c = buf[i];
         if (c == '\n') {
             line_num++;
@@ -22696,9 +22745,31 @@ static __exception int js_parse_string(JSParseState *s, int sep,
     const uint8_t *p_escape;
     JSValue str;
 
-    /* string */
-    if (string_buffer_init(s->ctx, b, 32))
-        goto fail;
+    /* Tachyon: the plain ASCII part at once; most strings have nothing else.
+       The source ends with a zero, which stops the loop */
+    {
+        const uint8_t *q = p;
+        while ((c = *q) >= 0x20 && c < 0x80 && c != sep && c != '\\' && c != '$')
+            q++;
+        if (c == sep && q < s->buf_end) {
+            str = js_new_string8_len(s->ctx, (const char *)p, q - p);
+            if (JS_IsException(str))
+                return -1;
+            token->val = TOK_STRING;
+            token->u.str.sep = c;
+            token->u.str.str = str;
+            *pp = q + 1;
+            return 0;
+        }
+        /* string */
+        if (string_buffer_init(s->ctx, b, 32))
+            goto fail;
+        if (q > p) {
+            if (string_buffer_write8(b, p, q - p))
+                goto fail;
+            p = q;
+        }
+    }
     for(;;) {
         if (p >= s->buf_end)
             goto invalid_char;
@@ -23015,6 +23086,25 @@ static JSAtom parse_ident(JSParseState *s, const uint8_t **pp,
     JSAtom atom;
 
     p = *pp;
+    if (likely(c < 128 && !is_private && !*pident_has_escape)) {
+        /* Tachyon: plain ASCII names (nearly all) are looked up where they
+           are in the source, with the hash computed in the same pass */
+        uint32_t h = JS_ATOM_TYPE_STRING * 263 + c;
+        int c1;
+        p1 = p;
+        while (lre_is_id_continue_byte(c1 = *p1)) {
+            h = h * 263 + c1;
+            p1++;
+        }
+        if (likely(c1 < 128 && c1 != '\\')) {
+            const char *name = (const char *)p - 1;
+            *pp = p1;
+            atom = __JS_FindAtomHash(s->ctx->rt, name, (const char *)p1 - name, h);
+            if (likely(atom != JS_ATOM_NULL))
+                return atom;
+            return JS_NewAtomLen(s->ctx, name, (const char *)p1 - name);
+        }
+    }
     buf = ident_buf;
     ident_size = sizeof(ident_buf);
     ident_pos = 0;
@@ -25086,19 +25176,127 @@ static BOOL has_lf_in_range(const uint8_t *p1, const uint8_t *p2)
     return (memchr(p1, '\n', p2 - p1) != NULL);
 }
 
-/* XXX: improve speed with early bailout */
+/* Tachyon: what follows the ')' when the text after a '(' can only be a list
+   of plain names, or 0 when it surely is not the list of an arrow function,
+   without tokens nor atoms. -1: not known, it has to be parsed */
+static int js_skip_arrow_args(const uint8_t *p)
+{
+    int c;
+
+    for(;;) {
+        while (*p == ' ')
+            p++;
+        c = *p;
+        if (c == ')')
+            break;
+        if (c >= '0' && c <= '9')
+            return 0;
+        switch(c) {
+        case '(': case '!': case '-': case '+': case '~':
+        case '\'': case '"': case '`':
+            return 0;
+        }
+        if (c >= 128 || !lre_is_id_start_byte(c))
+            return -1;
+        do {
+            p++;
+        } while (lre_is_id_continue_byte(*p));
+        while (*p == ' ')
+            p++;
+        c = *p;
+        if (c == ',') {
+            p++;
+            continue;
+        }
+        if (c == ')')
+            break;
+        switch(c) {
+        case '.': case '(': case '[': case '?': case '+': case '-':
+        case '*': case '%': case '&': case '|': case '^': case '<':
+        case '>': case '!': case ';': case ':':
+            return 0;
+        case '=':
+            if (p[1] == '=')
+                return 0; /* a comparison, not a default value */
+            return -1;
+        }
+        if (c < 128 && lre_is_id_start_byte(c))
+            return 0; /* two words: function f, new f, a in b */
+        return -1;
+    }
+    p++;
+    while (*p == ' ')
+        p++;
+    c = *p;
+    if (c == '=')
+        return p[1] == '>' ? TOK_ARROW : '=';
+    if (c == 0 || c == '/' || c == '\\' || c <= ' ' || c >= 128)
+        return -1;
+    return c;
+}
+
+/* Tachyon: one pass over a bracket also finds out about the ones inside it,
+   which are asked for next: without keeping it each level of nesting is
+   parsed once more. Sorted by position; when it is full the rest is found
+   by the passes that start later */
+#define SKIP_CACHE_SIZE 2048
+
+typedef struct JSSkipEntry {
+    const uint8_t *ptr;  /* the bracket */
+    int tok;             /* the token after the closing one */
+    uint8_t bits;
+    uint8_t has_lf;      /* line feed before 'tok' */
+    uint8_t done;        /* its end was found */
+} JSSkipEntry;
+
 /* XXX: no longer works if regexps are present. Could use previous
    regexp parsing heuristics to handle most cases */
 static int js_parse_skip_parens_token(JSParseState *s, int *pbits, BOOL no_line_terminator)
 {
     char state[256];
+    int16_t entry[256];  /* of each level in the cache, or -1 */
+    JSSkipEntry *cache, *e;
+    BOOL record = FALSE, context_name = FALSE;
     size_t level = 0;
     JSParsePos pos;
     int last_tok, tok = TOK_EOF;
-    int c, tok_len, bits = 0;
+    int c, tok_len, closed, bits = 0;
     const uint8_t *last_token_ptr;
-    
+
+    if (s->token.val == '(' && no_line_terminator && !pbits) {
+        tok = js_skip_arrow_args(s->token.ptr + 1);
+        if (tok >= 0 || tok == TOK_ARROW)
+            return tok;
+        tok = TOK_EOF;
+    }
+
+    cache = s->skip_cache;
+    if (s->skip_count > 0 && s->token.ptr >= cache[0].ptr &&
+        s->token.ptr <= cache[s->skip_count - 1].ptr) {
+        int a = 0, b = s->skip_count - 1, m;
+        while (a < b) {
+            m = (a + b) >> 1;
+            if (cache[m].ptr < s->token.ptr)
+                a = m + 1;
+            else
+                b = m;
+        }
+        e = &cache[a];
+        if (e->ptr == s->token.ptr && e->done) {
+            if (pbits)
+                *pbits = e->bits;
+            return no_line_terminator && e->has_lf ? '\n' : e->tok;
+        }
+        /* not kept: found again, without losing the ones around it */
+    } else {
+        if (!cache)
+            cache = s->skip_cache = js_malloc_rt(s->ctx->rt, sizeof(*cache) * SKIP_CACHE_SIZE);
+        s->skip_count = 0;
+        record = cache != NULL;
+    }
+
     /* protect from underflow */
+    entry[0] = -1;
     state[level++] = 0;
 
     js_parse_get_pos(s, &pos);
@@ -25110,6 +25308,16 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, BOOL no_line_
         case '{':
             if (level >= sizeof(state))
                 goto done;
+            entry[level] = -1;
+            /* only where an expression can start: a call's are not asked for */
+            if (record && is_regexp_allowed(last_tok) &&
+                s->skip_count < SKIP_CACHE_SIZE) {
+                e = &cache[s->skip_count];
+                e->ptr = s->token.ptr;
+                e->bits = 0;
+                e->done = FALSE;
+                entry[level] = s->skip_count++;
+            }
             state[level++] = s->token.val;
             break;
         case ')':
@@ -25142,6 +25350,7 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, BOOL no_line_
                    parsing the template */
                 if (level >= sizeof(state))
                     goto done;
+                entry[level] = -1;
                 state[level++] = '`';
             }
             break;
@@ -25151,14 +25360,31 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, BOOL no_line_
             if (level == 2) {
                 bits |= SKIP_HAS_SEMI;
             }
+            if (entry[level - 1] >= 0)
+                cache[entry[level - 1]].bits |= SKIP_HAS_SEMI;
             break;
         case TOK_ELLIPSIS:
             if (level == 2) {
                 bits |= SKIP_HAS_ELLIPSIS;
             }
+            if (entry[level - 1] >= 0)
+                cache[entry[level - 1]].bits |= SKIP_HAS_ELLIPSIS;
             break;
         case '=':
             bits |= SKIP_HAS_ASSIGNMENT;
+            {
+                /* inside all the open ones; the outer ones of one that has it
+                   have it already */
+                int k;
+                for(k = level - 1; k > 0; k--) {
+                    if (entry[k] >= 0) {
+                        e = &cache[entry[k]];
+                        if (e->bits & SKIP_HAS_ASSIGNMENT)
+                            break;
+                        e->bits |= SKIP_HAS_ASSIGNMENT;
+                    }
+                }
+            }
             break;
 
         case TOK_DIV_ASSIGN:
@@ -25167,6 +25393,11 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, BOOL no_line_
         case '/':
             tok_len = 1;
         parse_regexp:
+            /* whether a regexp starts here depends on the function (await,
+               yield, strict names), and this pass does not know the inner
+               ones: from here on they are asked for one by one */
+            if (context_name)
+                record = FALSE;
             if (is_regexp_allowed(last_tok)) {
                 s->buf_ptr -= tok_len;
                 if (js_parse_regexp(s)) {
@@ -25176,6 +25407,15 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, BOOL no_line_
             }
             break;
         }
+        closed = -1;
+        if (s->token.val == ')' || s->token.val == ']' ||
+            (s->token.val == '}' && state[level] == '{'))
+            closed = entry[level];
+        context_name = (s->token.val == TOK_IDENT ||
+                        (s->token.val >= TOK_FIRST_KEYWORD &&
+                         s->token.val <= TOK_LAST_KEYWORD)) &&
+            s->token.u.ident.atom > JS_ATOM_LAST_KEYWORD &&
+            s->token.u.ident.atom <= JS_ATOM_await;
         /* last_tok is only used to recognize regexps */
         if (s->token.val == TOK_IDENT &&
             (token_is_pseudo_keyword(s, JS_ATOM_of) ||
@@ -25188,6 +25428,12 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, BOOL no_line_
         if (next_token(s)) {
             /* XXX: should clear the exception generated by next_token() */
             break;
+        }
+        if (closed >= 0 && record) {
+            e = &cache[closed];
+            e->tok = token_is_pseudo_keyword(s, JS_ATOM_of) ? TOK_OF : s->token.val;
+            e->has_lf = has_lf_in_range(last_token_ptr, s->token.ptr);
+            e->done = TRUE;
         }
         if (level <= 1) {
             tok = s->token.val;
@@ -28025,13 +28271,16 @@ static __exception int js_parse_unary(JSParseState *s, int parse_flags)
 static __exception int js_parse_expr_binary(JSParseState *s, int level,
                                             int parse_flags)
 {
-    int op, opcode;
+    int op, opcode, op_level, min_level;
     const uint8_t *op_token_ptr;
-    
+
+    /* Tachyon: the operators of 'level' and below in one loop, instead of a
+       call for each level: nearly all expressions have no operator at all */
+    min_level = 1;
     if (level == 0) {
         return js_parse_unary(s, PF_POW_ALLOWED);
     } else if (s->token.val == TOK_PRIVATE_NAME &&
-               (parse_flags & PF_IN_ACCEPTED) && level == 4 &&
+               (parse_flags & PF_IN_ACCEPTED) && level >= 4 &&
                peek_token(s, FALSE) == TOK_IN) {
         JSAtom atom;
 
@@ -28042,7 +28291,7 @@ static __exception int js_parse_expr_binary(JSParseState *s, int level,
             goto fail_private_in;
         if (next_token(s))
             goto fail_private_in;
-        if (js_parse_expr_binary(s, level - 1, parse_flags)) {
+        if (js_parse_expr_binary(s, 3, parse_flags)) {
         fail_private_in:
             JS_FreeAtom(s->ctx, atom);
             return -1;
@@ -28051,141 +28300,53 @@ static __exception int js_parse_expr_binary(JSParseState *s, int level,
         emit_atom(s, atom);
         emit_u16(s, s->cur_func->scope_level);
         JS_FreeAtom(s->ctx, atom);
-        return 0;
+        min_level = 5;
     } else {
-        if (js_parse_expr_binary(s, level - 1, parse_flags))
+        if (js_parse_unary(s, PF_POW_ALLOWED))
             return -1;
     }
     for(;;) {
         op = s->token.val;
         op_token_ptr = s->token.ptr;
-        switch(level) {
-        case 1:
-            switch(op) {
-            case '*':
-                opcode = OP_mul;
-                break;
-            case '/':
-                opcode = OP_div;
-                break;
-            case '%':
-                opcode = OP_mod;
-                break;
-            default:
+        switch(op) {
+        case '*':            op_level = 1; opcode = OP_mul; break;
+        case '/':            op_level = 1; opcode = OP_div; break;
+        case '%':            op_level = 1; opcode = OP_mod; break;
+        case '+':            op_level = 2; opcode = OP_add; break;
+        case '-':            op_level = 2; opcode = OP_sub; break;
+        case TOK_SHL:        op_level = 3; opcode = OP_shl; break;
+        case TOK_SAR:        op_level = 3; opcode = OP_sar; break;
+        case TOK_SHR:        op_level = 3; opcode = OP_shr; break;
+        case '<':            op_level = 4; opcode = OP_lt; break;
+        case '>':            op_level = 4; opcode = OP_gt; break;
+        case TOK_LTE:        op_level = 4; opcode = OP_lte; break;
+        case TOK_GTE:        op_level = 4; opcode = OP_gte; break;
+        case TOK_INSTANCEOF: op_level = 4; opcode = OP_instanceof; break;
+        case TOK_IN:
+            if (!(parse_flags & PF_IN_ACCEPTED))
                 return 0;
-            }
-            break;
-        case 2:
-            switch(op) {
-            case '+':
-                opcode = OP_add;
-                break;
-            case '-':
-                opcode = OP_sub;
-                break;
-            default:
-                return 0;
-            }
-            break;
-        case 3:
-            switch(op) {
-            case TOK_SHL:
-                opcode = OP_shl;
-                break;
-            case TOK_SAR:
-                opcode = OP_sar;
-                break;
-            case TOK_SHR:
-                opcode = OP_shr;
-                break;
-            default:
-                return 0;
-            }
-            break;
-        case 4:
-            switch(op) {
-            case '<':
-                opcode = OP_lt;
-                break;
-            case '>':
-                opcode = OP_gt;
-                break;
-            case TOK_LTE:
-                opcode = OP_lte;
-                break;
-            case TOK_GTE:
-                opcode = OP_gte;
-                break;
-            case TOK_INSTANCEOF:
-                opcode = OP_instanceof;
-                break;
-            case TOK_IN:
-                if (parse_flags & PF_IN_ACCEPTED) {
-                    opcode = OP_in;
-                } else {
-                    return 0;
-                }
-                break;
-            default:
-                return 0;
-            }
-            break;
-        case 5:
-            switch(op) {
-            case TOK_EQ:
-                opcode = OP_eq;
-                break;
-            case TOK_NEQ:
-                opcode = OP_neq;
-                break;
-            case TOK_STRICT_EQ:
-                opcode = OP_strict_eq;
-                break;
-            case TOK_STRICT_NEQ:
-                opcode = OP_strict_neq;
-                break;
-            default:
-                return 0;
-            }
-            break;
-        case 6:
-            switch(op) {
-            case '&':
-                opcode = OP_and;
-                break;
-            default:
-                return 0;
-            }
-            break;
-        case 7:
-            switch(op) {
-            case '^':
-                opcode = OP_xor;
-                break;
-            default:
-                return 0;
-            }
-            break;
-        case 8:
-            switch(op) {
-            case '|':
-                opcode = OP_or;
-                break;
-            default:
-                return 0;
-            }
-            break;
+            op_level = 4; opcode = OP_in; break;
+        case TOK_EQ:         op_level = 5; opcode = OP_eq; break;
+        case TOK_NEQ:        op_level = 5; opcode = OP_neq; break;
+        case TOK_STRICT_EQ:  op_level = 5; opcode = OP_strict_eq; break;
+        case TOK_STRICT_NEQ: op_level = 5; opcode = OP_strict_neq; break;
+        case '&':            op_level = 6; opcode = OP_and; break;
+        case '^':            op_level = 7; opcode = OP_xor; break;
+        case '|':            op_level = 8; opcode = OP_or; break;
         default:
-            abort();
+            return 0;
         }
+        if (op_level > level || op_level < min_level)
+            return 0;
+        /* what is on the left is now an operand of this level */
+        min_level = op_level;
         if (next_token(s))
             return -1;
-        if (js_parse_expr_binary(s, level - 1, parse_flags))
+        if (js_parse_expr_binary(s, op_level - 1, parse_flags))
             return -1;
         emit_source_pos(s, op_token_ptr);
         emit_op(s, opcode);
     }
-    return 0;
 }
 
 /* allowed parse_flags: PF_IN_ACCEPTED */
@@ -35085,6 +35246,35 @@ static void put_short_code(DynBuf *bc_out, int op, int idx)
     dbuf_put_u16(bc_out, idx);
 }
 
+#if SHORT_OPCODES
+/* bytes taken out of the code after the operand of a jump */
+typedef struct JumpCut {
+    int pos;    /* of the operand */
+    int size;   /* what is left of it */
+    int total;  /* taken out up to here */
+} JumpCut;
+
+/* where 'addr' is once the cuts are made */
+static int jump_cut_addr(const JumpCut *cuts, int count, int addr)
+{
+    int a = 0, b = count, m;
+
+    if (count == 0 || addr <= cuts[0].pos)
+        return addr;
+    if (addr > cuts[count - 1].pos)
+        return addr - cuts[count - 1].total;
+    /* the first cut that is not before 'addr' */
+    while (a < b) {
+        m = (a + b) >> 1;
+        if (cuts[m].pos < addr)
+            a = m + 1;
+        else
+            b = m;
+    }
+    return addr - cuts[a - 1].total;
+}
+#endif
+
 /* peephole optimizations and resolve goto/labels */
 static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
 {
@@ -35891,12 +36081,22 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
     }
 #if SHORT_OPCODES
     if (OPTIMIZE) {
-        /* more jump optimizations */
-        int patch_offsets = 0;
+        /* more jump optimizations.
+           Tachyon: each shortened jump moved all the code after it and went
+           over all the labels, jumps and lines of the function. Now what is
+           taken out is noted (the jumps are in order of position) and
+           everything moves once, with the same result */
+        int cut_count = 0, total = 0;
+        JumpCut *cuts;
+
+        cuts = NULL;
+        if (s->jump_count > 0) {
+            cuts = js_malloc(ctx, sizeof(*cuts) * s->jump_count);
+            if (!cuts)
+                goto fail;
+        }
         for (i = 0, jp = s->jump_slots; i < s->jump_count; i++, jp++) {
-            LabelSlot *ls;
-            JumpSlot *jp1;
-            int j, pos, diff, delta;
+            int pos, diff, delta;
 
             delta = 3;
             switch (op = jp->op) {
@@ -35907,7 +36107,8 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
             case OP_if_true:
             case OP_goto:
                 pos = jp->pos;
-                diff = s->label_slots[jp->label].addr - pos;
+                diff = jump_cut_addr(cuts, cut_count, s->label_slots[jp->label].addr) -
+                    (pos - total);
                 if (diff >= -128 && diff <= 127 + delta) {
                     //put_u8(bc_out.buf + pos, diff);
                     jp->size = 1;
@@ -35916,41 +36117,53 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
                     } else {
                         bc_out.buf[pos - 1] = jp->op = OP_if_false8 + (op - OP_if_false);
                     }
-                    goto shrink;
                 } else
                 if (diff == (int16_t)diff && op == OP_goto) {
                     //put_u16(bc_out.buf + pos, diff);
                     jp->size = 2;
                     delta = 2;
                     bc_out.buf[pos - 1] = jp->op = OP_goto16;
-                shrink:
-                    /* XXX: should reduce complexity, using 2 finger copy scheme */
-                    memmove(bc_out.buf + pos + jp->size, bc_out.buf + pos + jp->size + delta,
-                            bc_out.size - pos - jp->size - delta);
-                    bc_out.size -= delta;
-                    patch_offsets++;
-                    for (j = 0, ls = s->label_slots; j < s->label_count; j++, ls++) {
-                        if (ls->addr > pos)
-                            ls->addr -= delta;
-                    }
-                    for (j = i + 1, jp1 = jp + 1; j < s->jump_count; j++, jp1++) {
-                        if (jp1->pos > pos)
-                            jp1->pos -= delta;
-                    }
-                    for (j = 0; j < s->line_number_count; j++) {
-                        if (s->line_number_slots[j].pc > pos)
-                            s->line_number_slots[j].pc -= delta;
-                    }
-                    continue;
+                } else {
+                    break;
                 }
+                total += delta;
+                cuts[cut_count].pos = pos;
+                cuts[cut_count].size = jp->size;
+                cuts[cut_count].total = total;
+                cut_count++;
                 break;
             }
         }
-        if (patch_offsets) {
+        if (cut_count) {
             JumpSlot *jp1;
-            int j;
-            for (j = 0, jp1 = s->jump_slots; j < s->jump_count; j++, jp1++) {
-                int diff1 = s->label_slots[jp1->label].addr - jp1->pos;
+            int j, k, from, to, end;
+
+            /* the code */
+            to = cuts[0].pos + cuts[0].size;
+            for (j = 0; j < cut_count; j++) {
+                from = cuts[j].pos + cuts[j].size +
+                    cuts[j].total - (j ? cuts[j - 1].total : 0);
+                end = j + 1 < cut_count ? cuts[j + 1].pos + cuts[j + 1].size : bc_out.size;
+                memmove(bc_out.buf + to, bc_out.buf + from, end - from);
+                to += end - from;
+            }
+            bc_out.size = to;
+            /* the lines: both lists are in order */
+            for (j = 0, k = 0; j < s->line_number_count; j++) {
+                while (k < cut_count && s->line_number_slots[j].pc > cuts[k].pos)
+                    k++;
+                if (k > 0)
+                    s->line_number_slots[j].pc -= cuts[k - 1].total;
+            }
+            /* the jumps */
+            for (j = 0, k = 0, jp1 = s->jump_slots; j < s->jump_count; j++, jp1++) {
+                int diff1;
+                while (k < cut_count && jp1->pos > cuts[k].pos)
+                    k++;
+                diff1 = jump_cut_addr(cuts, cut_count, s->label_slots[jp1->label].addr);
+                if (k > 0)
+                    jp1->pos -= cuts[k - 1].total;
+                diff1 -= jp1->pos;
                 switch (jp1->size) {
                 case 1:
                     put_u8(bc_out.buf + jp1->pos, diff1);
@@ -35964,6 +36177,7 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
                 }
             }
         }
+        js_free(ctx, cuts);
     }
     js_free(ctx, s->jump_slots);
     s->jump_slots = NULL;
@@ -37563,6 +37777,9 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
         PERFIL_FASE(1);
         err = js_parse_program(s);
         PERFIL_FIN();
+        js_free_rt(ctx->rt, s->skip_cache);
+        s->skip_cache = NULL;
+        s->skip_count = 0;
     }
     if (err) {
     fail:

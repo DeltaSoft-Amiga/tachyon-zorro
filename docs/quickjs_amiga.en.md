@@ -70,6 +70,18 @@ In `third_party/quickjs/quickjs.c` (second commit of the repo, to see the diff):
    converts in 16-bit pieces. The bug is in the runtime (reported to Dash on 2026-11-18); any other
    `(int64_t)double` in C linked by dashc has it too.
 
+11. Compiling scripts faster (`quickjs.c`, `cutils.c`, 2026-12-26). YouTube's 9.8 MB one: from 7.5 to 4.5 s on the emulated
+    68040; the bytecode is identical, also for 6000 other `.js` files. Test: `test_js_compilar`.
+    - `js_parse_skip_parens_token`: to know whether a parenthesis belongs to an arrow function (or a bracket to a
+      destructuring) all of it was parsed, and again for each one inside. Now `js_skip_arrow_args` nearly always answers
+      from the first letters, and one pass keeps what it finds out about the inner ones (`JSSkipEntry`).
+    - `resolve_labels`: each jump made shorter moved all the code after it and went over all labels, jumps and lines. Now
+      the cuts are noted (`JumpCut`) and everything moves once.
+    - `js_parse_expr_binary`: one loop by precedence instead of eight calls per expression.
+    - `parse_ident` looks ASCII names up in the source itself, and `js_parse_string` copies text without escapes at once.
+    - `get_line_col` counts four bytes at a time; tables and `DynBuf`s do not grow from 1; and the last empty block of each
+      size of `js_malloc` is not given back (it was asked for and freed over and over).
+
 ## Problems found
 
 - The ROM's double-precision maths libraries (`mathieeedoubbas`, the ones libnix's `-lm` uses) give

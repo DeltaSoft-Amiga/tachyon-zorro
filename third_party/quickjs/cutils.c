@@ -116,6 +116,8 @@ int dbuf_claim(DynBuf *s, size_t len)
             return -1; /* overflow case */
         if (size > new_size)
             new_size = size;
+        if (new_size < 64)
+            new_size = 64; /* Tachyon: not 1, 2, 3, 4, 6... with a realloc each */
         new_buf = s->realloc_func(s->opaque, s->buf, new_size);
         if (!new_buf) {
             s->error = TRUE;

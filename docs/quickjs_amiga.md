@@ -89,6 +89,18 @@ En `third_party/quickjs/quickjs.c` (segundo commit del repo, para ver el diff):
     ejemplo). `f64_a_i64` lo convierte en trozos de 16 bits. El fallo es del runtime (avisado a Dash el 2026-11-18);
     cualquier otro `(int64_t)double` del C enlazado con dashc lo tiene.
 
+14. Compilar los scripts más deprisa (`quickjs.c`, `cutils.c`, 2026-12-26). El de YouTube de 9,8 MB: de 7,5 a 4,5 s en el
+    68040 emulado; el bytecode sale idéntico, también con otros 6000 ficheros `.js`. Prueba: `test_js_compilar`.
+    - `js_parse_skip_parens_token`: para saber si un paréntesis es de una función flecha (o un corchete, de una
+      desestructuración) se analizaba entero, y otra vez cada uno de los de dentro. Ahora `js_skip_arrow_args` contesta
+      casi siempre con las primeras letras, y una pasada guarda lo que averigua de los de dentro (`JSSkipEntry`).
+    - `resolve_labels`: cada salto que se acortaba movía todo el código que lo seguía y repasaba todas las etiquetas,
+      saltos y líneas. Ahora se apuntan los recortes (`JumpCut`) y todo se mueve una vez.
+    - `js_parse_expr_binary`: un bucle por precedencia en vez de ocho llamadas por expresión.
+    - `parse_ident` busca los nombres ASCII en la propia fuente y `js_parse_string` copia de una vez el texto sin escapes.
+    - `get_line_col` cuenta de cuatro en cuatro bytes; las tablas y los `DynBuf` no crecen desde 1; y el último bloque
+      vacío de cada tamaño de `js_malloc` no se devuelve (se pedía y se soltaba sin parar).
+
 ## Problemas encontrados
 
 - Las matemáticas de doble precisión de la ROM (`mathieeedoubbas`, las que usa `-lm` de libnix) dan
