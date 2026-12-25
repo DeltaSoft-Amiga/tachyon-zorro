@@ -63,10 +63,25 @@ for f in "$M"/libavc/common/*.c; do
     case $(basename "$f") in ithread.c|ih264_resi_trans_quant.c|ih264_trans_data.c) continue ;; esac
     $GCC $CF -c "$f" -o "$B/o/c_$(basename "$f" .c).o"
 done
-$LD -r -o "$B/video.o" "$B"/o/*.o \
-    --wrap=ih264d_decode_bin --wrap=ih264d_mvpred_nonmbaff --wrap=ih264d_mvpred_nonmbaffB \
-    --wrap=ih264d_parse_residual4x4_cabac --wrap=ih264d_read_coeff4x4_cabac --wrap=ih264d_update_qp
+AR=${AR:-/opt/amiga/bin/m68k-amigaos-ar}
+ENVUELTAS="decode_bin mvpred_nonmbaff mvpred_nonmbaffB parse_residual4x4_cabac read_coeff4x4_cabac update_qp"
+W=; for s in $ENVUELTAS; do W="$W --wrap=ih264d_$s"; done
 rm -f "$B/libvideo.a"
-${AR:-/opt/amiga/bin/m68k-amigaos-ar} rcs "$B/libvideo.a" "$B/video.o"
+if $LD -r -o "$B/video.o" "$B"/o/*.o $W 2>/dev/null; then
+    $AR rcs "$B/libvideo.a" "$B/video.o"
+else
+    # binutils 2.46 (bebbo, 2026): "ld -r" fails on every object ("final link failed: bad value"). Do what --wrap does
+    # with objcopy instead: in the objects that call X without defining it, X becomes __wrap_X.
+    rm -f "$B/video.o"
+    NM=${NM:-${AR%ar}nm}; OBJCOPY=${OBJCOPY:-${AR%ar}objcopy}
+    for f in "$B"/o/*.o; do
+        u=$($NM "$f" | awk '$1 == "U" { print $2 }'); r=
+        for s in $ENVUELTAS; do
+            if echo "$u" | grep -qx "_ih264d_$s"; then r="$r --redefine-sym _ih264d_$s=___wrap_ih264d_$s"; fi
+        done
+        if [ -n "$r" ]; then $OBJCOPY $r "$f"; fi
+    done
+    $AR rcs "$B/libvideo.a" "$B"/o/*.o
+fi
 cp "$M/dashweb_video.h" "$B/"
 ls -l "$B/libvideo.a"
