@@ -1175,6 +1175,11 @@ end
     while i < jsdom_peticiones.length
         p = jsdom_peticiones[i]
         if p.js == js and p.id == id
+            if _jsdom_ap == p
+                js_aparte_dejar()
+                var ninguna: PeticionJS = nil
+                _jsdom_ap = ninguna
+            end
             if p.carga != nil
                 http_cancelar(p.carga)
             end
@@ -1194,6 +1199,36 @@ func _jsdom_galletas_de(p: PeticionJS) -> String
     return p.pagina
 end
 
+# La petición cuyo script se está compilando en otro proceso (lib/js.dash, js_aparte_empezar)
+var _jsdom_ap: PeticionJS = nil
+
+# ¿Tiene que esperar esta respuesta, ya entera? Un script grande que añadió la página, mientras se compila aparte (la
+# ventana sigue respondiendo); y los demás scripts que lleguen entonces a esa página, para que corran en su orden
+func _jsdom_aparte(js: Int, p: PeticionJS) -> Bool
+    r = p.carga.respuesta
+    if _jsdom_ap == p
+        if not js_aparte_listo()
+            return true
+        end
+        traza("compilado aparte: " + js_aparte_largo() + " bytes " + js_aparte_error() + " " + r.url)
+        var ninguna: PeticionJS = nil
+        _jsdom_ap = ninguna
+        return false
+    end
+    if r.error != "" or r.estado != 200 or not r.cabeceras.has("content-type") or str_find(r.cabeceras["content-type"], "javascript") < 0
+        return false
+    end
+    if _jsdom_ap != nil
+        return _jsdom_ap.js == js
+    end
+    if r.cuerpo.length >= 1000000 and jsdom_es_script(js, p.id) and js_aparte_empezar(r.cuerpo, r.url)
+        traza("se compila aparte: " + r.cuerpo.length + " bytes " + r.url)
+        _jsdom_ap = p
+        return true
+    end
+    return false
+end
+
 # Avanza las peticiones de ese motor; cuántas acabaron (ya entregadas al JavaScript)
 func jsdom_peticiones_avanzar(js: Int) -> Int
     hechas = 0
@@ -1211,6 +1246,10 @@ func jsdom_peticiones_avanzar(js: Int) -> Int
             continue
         end
         if p.js == js and http_avanzar(p.carga)
+            if _jsdom_aparte(js, p)
+                i = i + 1
+                continue
+            end
             jsdom_peticiones.remove(i)
             _jsdom_entregar(js, p)
             hechas = hechas + 1
@@ -1236,6 +1275,11 @@ end
 
 # Las de un motor que se va (antes de js_liberar: su respuesta ya no tiene a quién ir)
 func jsdom_peticiones_cancelar(js: Int)
+    if _jsdom_ap != nil and _jsdom_ap.js == js
+        js_aparte_dejar()
+        var ninguna: PeticionJS = nil
+        _jsdom_ap = ninguna
+    end
     i = 0
     while i < jsdom_peticiones.length
         if jsdom_peticiones[i].js == js
@@ -1900,6 +1944,9 @@ end
 # __dashweb_respuesta(id, estado, razón, cabeceras, url, texto, bytes, error): el cuerpo como texto (sus bytes
 # tal cual, que QuickJS lee como UTF-8) y como ArrayBuffer
 @extern("jsdom") func _jsdom_responder(js: Int, id: Int, estado: Int, razon: String, cabeceras: String, url: String, cuerpo: String, error: String)
+
+# ¿Es la petición id la de un <script src> que añadió la página (ejecutarScript del preludio)?
+@extern("jsdom") func jsdom_es_script(js: Int, id: Int) -> Bool
 
 # Cuántas veces cambió el JS el documento desde jsdom_preparar
 @extern("jsdom") func jsdom_cambios(js: Int) -> Int

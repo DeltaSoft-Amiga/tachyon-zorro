@@ -890,6 +890,8 @@ STRPTR js_evaluar_modulo(LONG js, STRPTR codigo, STRPTR nombre)
 static ULONG _js_bc_compilacion(void);
 static int _jsc_estado = -1;   /* -1: sin mirar; 0: apagada o sin carpeta; 1: lista */
 static LONG _js_cache_js_leidos = 0;   /* scripts leÌdos de la cachÈ (para las pruebas) */
+static LONG _js_aparte_leidos = 0;     /* y los compilados aparte (js_aparte_empezar) */
+LONG js_aparte_leidos(void) { return _js_aparte_leidos; }
 LONG js_cache_leidos(void) { return _js_cache_js_leidos; }
 /* (por palabras de 32 bits, no por bytes: el texto de YouTube son 1,8 MB y en un 68020 cada vuelta cuenta) */
 static ULONG _jsc_suma(const char *t, size_t n)
@@ -920,7 +922,12 @@ static void _jsc_fichero(char *f, const char *url, ULONG suma)
     ULONG h = suma;
     const char *p;
     for (p = url; *p; p++) h = h * 33 + (unsigned char)*p;
-    sprintf(f, "PROGDIR:Tachyon.js/%03lu.bc", (unsigned long)(h % _JSC_HUECOS));
+    /* (a mano: tambi√©n lo llama el proceso que compila aparte, que no puede usar la libc) */
+    strcpy(f, "PROGDIR:Tachyon.js/000.bc");
+    h %= _JSC_HUECOS;
+    f[19] = (char)('0' + h / 100);
+    f[20] = (char)('0' + h / 10 % 10);
+    f[21] = (char)('0' + h % 10);
 }
 /* El script de esa direcciÛn, ya compilado (una funciÛn para JS_EvalFunction), o JS_UNDEFINED */
 static JSValue _jsc_leer(JSContext *ctx, const char *url, size_t n, ULONG suma)
@@ -1008,20 +1015,14 @@ static void _jsc_recortar(void)
     free(e);
 }
 /* Lo compilado (sin ejecutar a˙n) a su hueco, por un nombre aparte y luego al de verdad (dos Tachyon a la vez) */
-static void _jsc_guardar(JSContext *ctx, JSValue f, const char *url, size_t n, ULONG suma)
+static int _ja_estado_2(void);
+static void _jsc_escribir(const uint8_t *b, size_t largo, const char *url, size_t n, ULONG suma)
 {
     char nom[64], nuevo[72];
-    size_t largo = 0, lu = strlen(url);
-    uint8_t *b;
+    size_t lu = strlen(url);
     BPTR fh;
     ULONG cab[6];
     LONG bien;
-    b = JS_WriteObject(ctx, &largo, f, JS_WRITE_OBJ_BYTECODE);
-    if (!b) {
-        JSValue x = JS_GetException(ctx);
-        JS_FreeValue(ctx, x);
-        return;
-    }
     _jsc_fichero(nom, url, suma);
     strcpy(nuevo, nom);
     strcat(nuevo, ".nuevo");
@@ -1030,17 +1031,167 @@ static void _jsc_guardar(JSContext *ctx, JSValue f, const char *url, size_t n, U
         cab[0] = 0x544a5331UL; cab[1] = (ULONG)n; cab[2] = suma; cab[3] = _js_bc_compilacion(); cab[4] = (ULONG)lu;
         cab[5] = (ULONG)largo;
         bien = Write(fh, cab, sizeof(cab)) == sizeof(cab) && Write(fh, (APTR)url, (LONG)lu) == (LONG)lu
-            && Write(fh, b, (LONG)largo) == (LONG)largo;
+            && Write(fh, (APTR)b, (LONG)largo) == (LONG)largo;
         Close(fh);
         if (bien) {
             DeleteFile((STRPTR)nom);
             bien = Rename((STRPTR)nuevo, (STRPTR)nom);
         }
         if (!bien) DeleteFile((STRPTR)nuevo);
+        else if (_ja_estado_2()) ;     /* (desde el otro proceso no: _ja_soltar, en el del programa) */
         else _jsc_recortar();
     }
+}
+static void _jsc_guardar(JSContext *ctx, JSValue f, const char *url, size_t n, ULONG suma)
+{
+    size_t largo = 0;
+    uint8_t *b = JS_WriteObject(ctx, &largo, f, JS_WRITE_OBJ_BYTECODE);
+    if (!b) {
+        JSValue x = JS_GetException(ctx);
+        JS_FreeValue(ctx, x);
+        return;
+    }
+    _jsc_escribir(b, largo, url, n, suma);
     js_free(ctx, b);
 }
+/* Un script grande que a√±ade la p√°gina, compilado en otro proceso (lib/jsdom.dash, _jsdom_aparte): con el de YouTube, de
+   9,8 MB, la ventana no respond√≠a en 8 s (68040 emulado). El proceso tiene su propio motor de QuickJS, y lo que da es el
+   bytecode: _jsc_compilar lo coge de aqu√≠ como si fuera de la cach√© en disco, donde tambi√©n lo deja escrito. Uno a la vez.
+   estado: 0 nada; 1 compilando; 2 acab√≥ de compilar y escribe el fichero; 3 el proceso ya no est√°. bc a NULL: no pudo, y se compila como siempre. */
+static struct { volatile int estado, cancelar; char *texto; size_t n; char *url; uint8_t *bc; size_t largo; ULONG suma; int disco; char error[80]; } _ja;
+#define _JA_MINIMO 1000000UL
+static int _ja_estado_2(void) { return _ja.estado == 2; }
+#define _JA_PILA 512000UL
+#ifdef __amigaos__
+#include <dos/dostags.h>
+/* (cancelar: sin memoria desde ese momento, y el analizador lo deja) */
+static void *_ja_malloc(JSMallocState *s, size_t n) { return _ja.cancelar ? NULL : _jm_malloc(s, n); }
+static void *_ja_realloc(JSMallocState *s, void *q, size_t n) { return _ja.cancelar && n ? NULL : _jm_realloc(s, q, n); }
+static const JSMallocFunctions _ja_funciones = { _ja_malloc, _jm_free, _ja_realloc, _jm_tamano };
+static void _ja_proceso(void)
+{
+    APTR pool = _jm_pool_crear();
+    JSRuntime *rt = pool ? JS_NewRuntime2(&_ja_funciones, pool) : NULL;
+    JSContext *ctx = NULL;
+    if (rt) {
+        JS_SetMaxStackSize(rt, _JA_PILA - 48 * 1024);
+        JS_SetMemoryLimit(rt, _js_memoria_tope());
+        ctx = JS_NewContext(rt);
+    }
+    if (ctx) {
+        JSValue f;
+        uint8_t *b = NULL;
+        size_t largo = 0;
+        JS_SetStripInfo(rt, JS_GetStripInfo(rt) | JS_STRIP_SOURCE);
+        f = JS_Eval(ctx, _ja.texto, _ja.n, _ja.url, JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+        FreeVec(_ja.texto);
+        _ja.texto = NULL;
+        if (!JS_IsException(f)) b = JS_WriteObject(ctx, &largo, f, JS_WRITE_OBJ_BYTECODE);
+        JS_FreeValue(ctx, f);
+        if (b && !_ja.cancelar) {
+            uint8_t *c = (uint8_t *)AllocVec(largo, MEMF_ANY);
+            if (c) { CopyMem(b, c, largo); _ja.largo = largo; _ja.bc = c; }
+        }
+        if (b) js_free(ctx, b);
+        {
+            JSValue x = JS_GetException(ctx);
+            const char *e = _ja.bc || _ja.cancelar ? NULL : JS_ToCString(ctx, x);
+            if (e) { strncpy(_ja.error, e, sizeof _ja.error - 1); JS_FreeCString(ctx, e); }
+            JS_FreeValue(ctx, x);
+        }
+        JS_FreeContext(ctx);
+    }
+    if (rt) JS_FreeRuntime(rt);
+    if (pool) _jm_pool_borrar(pool);
+    if (_ja.texto) { FreeVec(_ja.texto); _ja.texto = NULL; }
+    _ja.estado = 2;
+    if (_ja.bc && _ja.disco && !_ja.cancelar) _jsc_escribir(_ja.bc, _ja.largo, _ja.url, _ja.n, _ja.suma);
+    /* (sin soltar el Forbid: lo suelta el sistema al acabar el proceso, cuando ya no corre nada de este programa) */
+    Forbid();
+    _ja.estado = 3;
+}
+/* Lo del √∫ltimo, fuera (cuando su proceso ya no est√°) */
+static int _ja_soltar(void)
+{
+    if (_ja.estado == 1 || _ja.estado == 2) return 0;
+    if (_ja.estado == 3 && _ja.bc && _ja.disco) _jsc_recortar();
+    if (_ja.bc) FreeVec(_ja.bc);
+    if (_ja.url) FreeVec(_ja.url);
+    if (_ja.texto) FreeVec(_ja.texto);
+    _ja.texto = NULL;
+    _ja.bc = NULL;
+    _ja.url = NULL;
+    _ja.estado = 0;
+    return 1;
+}
+static int _jsc_esta(const char *url, size_t n, ULONG suma)
+{
+    char f[64];
+    ULONG cab[6];
+    BPTR fh;
+    int si = 0;
+    _jsc_fichero(f, url, suma);
+    if ((fh = Open((STRPTR)f, MODE_OLDFILE)) != 0) {
+        si = Read(fh, cab, sizeof(cab)) == sizeof(cab) && cab[0] == 0x544a5331UL && cab[1] == (ULONG)n && cab[2] == suma
+            && cab[3] == _js_bc_compilacion();
+        Close(fh);
+    }
+    return si;
+}
+/* true: se est√° compilando aparte, con una copia del texto (el que da Dash puede ser una suya que suelta al volver:
+   el proceso le√≠a memoria de otro, y daba un SyntaxError que no era) */
+LONG js_aparte_empezar(STRPTR cuerpo, STRPTR url)
+{
+    size_t n = cuerpo ? strlen((const char *)cuerpo) : 0;
+    BPTR casa;
+    if (n < _JA_MINIMO || !url || !_ja_soltar()) return 0;
+    if (strncmp((const char *)url, "http:", 5) != 0 && strncmp((const char *)url, "https:", 6) != 0) return 0;
+    if (memchr(cuerpo, 1, n)) return 0;        /* (escapado: _jsdom_responder lo deshace en otra copia) */
+    /* (la copia, el motor aparte y lo que da: con el de YouTube, unos 70 MB) */
+    if (AvailMem(MEMF_ANY) < 8 * n + 16UL * 1024 * 1024) return 0;
+    _ja.suma = _jsc_suma((const char *)cuerpo, n);
+    _ja.disco = _jsc_lista();
+    if (_ja.disco && _jsc_esta((const char *)url, n, _ja.suma)) return 0;
+    _ja.url = (char *)AllocVec(strlen((const char *)url) + 1, MEMF_ANY);
+    if (!_ja.url) return 0;
+    strcpy(_ja.url, (const char *)url);
+    _ja.texto = (char *)AllocVec(n + 1, MEMF_ANY);
+    if (!_ja.texto) { _ja_soltar(); return 0; }
+    CopyMem((APTR)cuerpo, _ja.texto, n + 1);
+    _ja.n = n;
+    _ja.cancelar = 0;
+    memset(_ja.error, 0, sizeof _ja.error);
+    _ja.estado = 1;
+    casa = DupLock(GetProgramDir());           /* (PROGDIR: es de cada proceso) */
+    if (CreateNewProcTags(NP_Entry, (ULONG)_ja_proceso, NP_StackSize, _JA_PILA, NP_Priority, 0,
+                          NP_Name, (ULONG)"Tachyon JavaScript", NP_HomeDir, casa, TAG_DONE)) return 1;
+    if (casa) UnLock(casa);
+    _ja.estado = 3;
+    _ja_soltar();
+    return 0;
+}
+LONG js_aparte_listo(void) { return _ja.estado != 1; }
+LONG js_aparte_largo(void) { return _ja.estado >= 2 && _ja.bc ? (LONG)_ja.largo : 0; }
+STRPTR js_aparte_error(void) { return (STRPTR)(_ja.estado >= 2 ? _ja.error : ""); }
+/* Quien lo pidi√≥ ya no lo quiere: el proceso acaba en cuanto pide memoria */
+void js_aparte_dejar(void)
+{
+    if (_ja.estado == 1) _ja.cancelar = 1;
+}
+/* Al acabar el programa: su proceso no puede quedarse sin el c√≥digo que ejecuta */
+void js_aparte_fin(void)
+{
+    js_aparte_dejar();
+    while (!_ja_soltar()) Delay(2);
+}
+#else
+LONG js_aparte_empezar(STRPTR cuerpo, STRPTR url) { (void)cuerpo; (void)url; return 0; }
+LONG js_aparte_listo(void) { return 1; }
+LONG js_aparte_largo(void) { return 0; }
+STRPTR js_aparte_error(void) { return (STRPTR)""; }
+void js_aparte_dejar(void) {}
+void js_aparte_fin(void) {}
+#endif
 /* Compilar (sin ejecutar) un script o un mÛdulo (tipo: JS_EVAL_TYPE_GLOBAL o _MODULE) pasando por la cachÈ: lo de la
    cachÈ si est·; si no, lo compila y lo guarda (con memoria para el bytecode) */
 static JSValue _jsc_compilar(JSContext *ctx, const char *fuente, size_t n, const char *nombre, int tipo)
@@ -1051,7 +1202,16 @@ static JSValue _jsc_compilar(JSContext *ctx, const char *fuente, size_t n, const
     if (cache) {
         /* (un mÛdulo y un script del mismo texto se compilan distinto: otra suma) */
         suma = _jsc_suma(fuente, n) ^ (tipo == JS_EVAL_TYPE_MODULE ? 0x4d4f4455UL : 0);
-        v = _jsc_leer(ctx, nombre, n, suma);
+        v = JS_UNDEFINED;
+        if (_ja.estado >= 2 && _ja.bc && _ja.n == n && _ja.suma == suma && strcmp(_ja.url, nombre) == 0) {
+            v = JS_ReadObject(ctx, _ja.bc, _ja.largo, JS_READ_OBJ_BYTECODE);
+            if (JS_IsException(v)) {
+                JS_FreeValue(ctx, JS_GetException(ctx));
+                v = JS_UNDEFINED;
+            }
+            else _js_aparte_leidos++;
+        }
+        if (JS_IsUndefined(v)) v = _jsc_leer(ctx, nombre, n, suma);
         if (!JS_IsUndefined(v)) {
             if (tipo == JS_EVAL_TYPE_MODULE && JS_ResolveModule(ctx, v) < 0) {
                 JS_FreeValue(ctx, v);
@@ -4077,6 +4237,18 @@ void jsdom_intersecciones(LONG js, LONG todo)
     if (!m || !m->extra) return;
     a = JS_NewBool(m->ctx, todo);
     JS_FreeValue(m->ctx, _jsdom_llamar(m->ctx, "__dashweb_intersecciones", 1, &a));
+}
+LONG jsdom_es_script(LONG js, LONG id)
+{
+    _JsMotor *m = (_JsMotor *)js;
+    JSValue a, v;
+    LONG si;
+    if (!m || !m->extra) return 0;
+    a = JS_NewInt32(m->ctx, id);
+    v = _jsdom_llamar(m->ctx, "__dashweb_script_es", 1, &a);
+    si = JS_ToBool(m->ctx, v) == 1;
+    JS_FreeValue(m->ctx, v);
+    return si;
 }
 void _jsdom_responder(LONG js, LONG id, LONG estado, STRPTR razon, STRPTR cabeceras, STRPTR url, STRPTR cuerpo, STRPTR error)
 {
