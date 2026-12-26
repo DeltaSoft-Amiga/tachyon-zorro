@@ -4426,6 +4426,8 @@ void jsdom_raton(LONG js, struct _Dash_Nodo * nuevo, struct _Dash_Nodo * viejo, 
     JS_FreeValue(m->ctx, args[0]);
     JS_FreeValue(m->ctx, args[1]);
 }
+/* The garbage of a page's JavaScript, now (a video needs the memory: src/dashweb.dash memoria_para_video) */
+void js_recoger(LONG js) { _JsMotor *m = (_JsMotor *)js; if (m && m->rt) JS_RunGC(m->rt); }
 #ifndef JS_LOTE_MS
 #define JS_LOTE_MS 1000UL
 #endif
