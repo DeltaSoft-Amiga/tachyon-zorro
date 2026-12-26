@@ -89,6 +89,10 @@ En `third_party/quickjs/quickjs.c` (segundo commit del repo, para ver el diff):
     febrero, y cerca de la mitad de los días salían con 49 días de más (al convertir `Date.now()` a texto, por
     ejemplo). `f64_a_i64` lo convierte en trozos de 16 bits. El fallo es del runtime (avisado a Dash el 2026-11-18);
     cualquier otro `(int64_t)double` del C enlazado con dashc lo tiene.
+14. `JS_SetModuleAskFunc` (`quickjs.h`, `quickjs.c`; 2026-12-26): antes de cargar el primer módulo de los que importa otro,
+    QuickJS dice el nombre de todos los que faltan (`js_module_ask`), y también al llamar a `import()`. Así se piden a la vez
+    (`jsdom_modulo_pedir`, lib/jsdom.dash); el cargador sigue siendo el de siempre, de uno en uno, y espera al suyo. Sin la
+    función puesta, nada cambia.
 
 ## Problemas encontrados
 
@@ -132,6 +136,12 @@ objetivo (68040 + JIT); `fib(20)`: 5,95 s y 59 ms.
 
 Al terminar un programa Dash que usaba QuickJS se colgaba: Dash dejaba `DOSBase` (la variable de libnix) a
 NULL y la limpieza de stdio de libnix la usaba después (arreglado en Dash, D25).
+
+## Expresiones regulares con `v`
+
+`get_class_atom` (libregexp.c) también lee los caracteres sueltos de fuera de los corchetes, y allí aplicaba lo que `v`
+solo prohíbe dentro: `/` y `|` o dos signos seguidos. `new RegExp("http://a.es", "v")` daba SyntaxError. Ahora mira
+`inclass`.
 
 ## Siguiente
 

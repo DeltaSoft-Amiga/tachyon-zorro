@@ -192,10 +192,10 @@ def main():
             # (--memcheck se lleva 2,7 MB del A1200 de 8 MB para su cuenta de cada bloque: se le dan 4 MB más, para que
             # el programa tenga lo de un A1200 de verdad y no la mitad; con el preludio compilándose, los de JavaScript
             # se quedaban sin memoria según la suerte; tarea 61)
-            # (y a los que llevan el navegador casi entero, más de 5 MB de programa: en los 8 del A1200 cabían o no según lo
+            # (y a los que llevan el navegador casi entero, más de 4 MB de programa: en los 8 del A1200 cabían o no según lo
             # que dejara partido el test de antes, y acababan con RC=10 sin escribir nada. Su código es un solo trozo de más
             # de 5 MB: en 4 no entra, y en 8 dos seguidos, o uno con memcheck, tampoco siempre)
-            if "zorro_iii_memory" not in cfg and exe.stat().st_size > 5000000:
+            if "zorro_iii_memory" not in cfg and exe.stat().st_size > 4000000:
                 cfg += "zorro_iii_memory = 16384\n"
             elif (args.memcheck or any(l.strip() == "# memcheck" for l in src.read_text().splitlines())) and "zorro_iii_memory" not in cfg:
                 cfg += "zorro_iii_memory = 4096\n"

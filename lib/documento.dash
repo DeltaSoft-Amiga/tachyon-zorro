@@ -87,8 +87,10 @@ struct Documento
     # el evento resize (tarea 64a): la vista con que se avisó al JavaScript por última vez; medida_vieja, el
     # JavaScript midió algo sin caja aún y se le dio la de antes (la maqueta se aplazaba); resize_pendiente, toca
     # lanzarlo (lo hace el navegador, entre temporizadores)
+    img_avisada: Bool = false  # (un <img> avisó al JavaScript de su load o su error: lo que cambiara está sin recoger)
     vista_w: Int = 0
     vista_h: Int = 0
+    vista_desde: Int = 0
     medida_vieja: Bool = false
     resize_pendiente: Bool = false
     # los tiempos de la carga, para Inspeccionar (tarea 65b; ms): bajar el HTML (lo pone el navegador), analizarlo,
@@ -401,6 +403,18 @@ func documento_vista(d: Documento, ancho: Int, alto: Int, desde: Int)
     end
     d.vista_w = ancho
     d.vista_h = alto
+    d.vista_desde = desde
+end
+
+# El alto nuevo de la página, tras una maqueta que pidió el JavaScript (scrollHeight y el tope de scrollTo daban el de antes)
+func _documento_vista_alto(d: Documento)
+    if d.js == 0 or d.pagina == nil
+        return
+    elif d.vista_w > 0
+        jsdom_vista(d.js, d.vista_w, d.vista_h, d.vista_desde, d.pagina.alto)
+    elif css_vista_puesta and css_vista_ancho() > DOC_BARRA
+        jsdom_vista(d.js, css_vista_ancho() - DOC_BARRA, css_alto_vista(), 0, d.pagina.alto)
+    end
 end
 
 # El resize pendiente, si lo hay (en window, sin subir)
@@ -525,8 +539,12 @@ end
     for d in _documentos_js
         if d.doc == doc
             if exacto
-                return _documento_al_dia_exacto(d)
+                hecho = _documento_al_dia_exacto(d)
+                _documento_vista_alto(d)
+                return hecho
             end
+            # (la primera maqueta pudo hacerse sin que nadie le dijera su alto al JavaScript)
+            _documento_vista_alto(d)
             if d.pagina == nil or d.ancho <= 0
                 # (sin maqueta aún, mide lo nominal, 100x16: tras la primera, resize, y quien midió mide otra vez; la
                 # rejilla de itch.io se hacía de una columna de 100 px con lo que medía mientras se cargaba)
@@ -575,6 +593,7 @@ end
             end
             if hecho
                 d.pintar_luego = true
+                _documento_vista_alto(d)
                 traza("maquetada ya: el JavaScript pidió una medida")
             end
             return hecho
@@ -1279,9 +1298,11 @@ func _documento_vistas(d: Documento)
             end
             imagenes_posicion(d.im, dib.texto, dib.y, false)
         elif dib.tipo == D_GIRADO and dib.texto != ""
-            # (la máscara de una foto)
-            imagenes_vista(d.im, dib.texto, 16000, 16000)
-            imagenes_posicion(d.im, dib.texto, dib.y, false)
+            # (las imágenes de sus máscaras, una por línea)
+            for una in str_split(dib.texto, "\n")
+                imagenes_vista(d.im, una, 16000, 16000)
+                imagenes_posicion(d.im, una, dib.y, false)
+            end
         end
     end
 end
@@ -1299,7 +1320,7 @@ func _documento_fondo_ajustado(dib: Dibujo) -> Bool
     end
     var ks: [String] = ["background-size"]
     if dib.estilo == 1
-        ks = ["mask-size", "-webkit-mask-size"]
+        ks = ["mask-size"]
     end
     for k in ks
         if e.has(k)
@@ -1945,7 +1966,7 @@ var _lig_vuelta: Int = 0
 # ¿Un atributo que cambia lo que se maqueta o se pinta? (los demás, como name o lang, sin maqueta si el CSS no los
 # nombra; tarea 37h2)
 func _documento_atributo_mueve(k: String) -> Bool
-    return k == "src" or k == "srcset" or k == "width" or k == "height" or k == "value" or k == "type" or k == "colspan" or k == "rowspan" or k == "size" or k == "rows" or k == "cols" or k == "hidden" or k == "open" or k == "checked" or k == "selected" or k == "alt" or k == "dir" or k == "align" or k == "valign" or k == "bgcolor" or k == "color" or k == "face" or k == "border" or k == "cellpadding" or k == "cellspacing" or k == "nowrap" or k == "poster" or k == "data" or k == "placeholder" or k == "start" or k == "reversed" or k == "multiple" or k == "disabled" or k == "viewbox" or k == "d" or k == "points" or k == "href"
+    return k == "src" or k == "srcset" or k == "width" or k == "height" or k == "value" or k == "type" or k == "colspan" or k == "rowspan" or k == "size" or k == "rows" or k == "cols" or k == "hidden" or k == "open" or k == "checked" or k == "selected" or k == "alt" or k == "dir" or k == "align" or k == "valign" or k == "bgcolor" or k == "color" or k == "face" or k == "border" or k == "cellpadding" or k == "cellspacing" or k == "nowrap" or k == "poster" or k == "data" or k == "placeholder" or k == "start" or k == "reversed" or k == "multiple" or k == "disabled" or k == "viewbox" or k == "d" or k == "points" or k == "href" or k == "max" or k == "min" or k == "low" or k == "high" or k == "optimum"
 end
 
 # ¿Está dentro de un <svg> (no el <svg> mismo)? Lo de dentro no se maqueta: es parte de su imagen
@@ -2248,7 +2269,7 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
     for dib in d.pagina.dibujos
         # (un color nuevo: el de sus letras, sus iconos y su subrayado)
         if dib.nodo != nil and dib.nodo.lig_color == marca and (dib.tipo == D_TEXTO or dib.tipo == D_ICONO or (dib.tipo == D_LINEA and dib.estilo == 7))
-            col = maqueta_color_letras(dib.nodo.estilo)
+            col = maqueta_color_con_filtros(dib.nodo, maqueta_color_letras(dib.nodo.estilo))
             if dib.color != col and col >= 0
                 dib.color = col
                 dib.color0 = -1
@@ -2794,6 +2815,16 @@ func _documento_imagenes_solas(d: Documento) -> Bool
     return false
 end
 
+# ¿Toca recoger lo que cambió el JavaScript en el load o el error de una imagen? Con otras por llegar, no más de una
+# vez en el triple de lo que costó la última maqueta (como documento_imagenes)
+func documento_img_recoger(d: Documento) -> Bool
+    if not d.img_avisada or (imagenes_pendientes(d.im) > 0 and time_ms() - d.maqueta_fin < d.maqueta_ms * 3)
+        return false
+    end
+    d.img_avisada = false
+    return true
+end
+
 # Las imágenes que siguen llegando (sin esperar); true si llegó alguna y se volvió a maquetar
 func documento_imagenes(d: Documento) -> Bool
     # las <img> que el JavaScript creó sin meterlas en la página (new Image()): se piden y esperan su aviso
@@ -2821,6 +2852,7 @@ func documento_imagenes(d: Documento) -> Bool
     end
     avisos = imagenes_avisos(d.im)
     if avisos != nil and d.js != 0 and d.doc != nil
+        d.img_avisada = true
         _documento_avisar_imagenes(d, d.doc, avisos)
         for m in dom_marcos
             if dom_raiz_pagina(m.el) == d.doc
@@ -2914,7 +2946,7 @@ func documento_imagenes_visibles(d: Documento, desde: Int, alto: Int) -> Bool
     if not r
         hasta = desde + alto
         for dib in d.pagina.dibujos
-            if (dib.tipo == D_IMAGEN or dib.tipo == D_FONDO or dib.tipo == D_GIRADO) and ((dib.y < hasta and dib.y + dib.alto > desde) or dib.sobra != nil or dib.fijo) and d.im.recien.has(dib.texto)
+            if (dib.tipo == D_IMAGEN or dib.tipo == D_FONDO or dib.tipo == D_GIRADO) and ((dib.y < hasta and dib.y + dib.alto > desde) or dib.sobra != nil or dib.fijo) and _documento_recien(d, dib)
                 r = true
                 break
             end
@@ -2924,6 +2956,18 @@ func documento_imagenes_visibles(d: Documento, desde: Int, alto: Int) -> Bool
     var nada: {String: Int} = nil
     d.im.recien = nada
     return r
+end
+
+func _documento_recien(d: Documento, dib: Dibujo) -> Bool
+    if dib.tipo != D_GIRADO
+        return d.im.recien.has(dib.texto)
+    end
+    for una in str_split(dib.texto, "\n")
+        if d.im.recien.has(una)
+            return true
+        end
+    end
+    return false
 end
 
 func documento_liberar(d: Documento)

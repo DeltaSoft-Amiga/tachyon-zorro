@@ -145,3 +145,14 @@ empieza por lo que pese (estilo, maqueta, pintado) con las ideas de Velox.
     lib/jsdom_preludio.js): en GitHub son 72 definiciones y ~134.000 vueltas, entre 13 y 35 s según la pasada. Con buscar solo
     los de su nombre (también dentro de las sombras y los `is=`) sobraría casi todo.
   - Decisión: el JIT sigue el último. Antes, define(), y rehacer menos estilo y maqueta cuando el JavaScript pide medidas.
+- 2026-12-26, customElements.define() hecho: busca solo los elementos de su etiqueta, en el documento y en cada sombra que cuelga
+  de él (`ce_deDefinir`, lib/jsdom_preludio.js; los anfitriones, apuntados con WeakRef en attachShadow). Mejora los mismos y
+  en el mismo orden (`tests/test_jsdom_define_busca.dash`, escrito con la salida del código de antes).
+  - 72 definiciones con 1.872 elementos: en Linux, de 47 a 7 ms (con 40 sombras, de 51 a 9); en el Amiga (68040 con JIT de
+    FS-UAE), de 9-14 s a 0,6 (con sombras, de 11 a 1,2).
+  - github.com/FreeMEM/tachyon en el Amiga, primera visita, antes y después a la vez (una pasada): los scripts, de 73,0 a 63,7 s;
+    la primera vez que la página está entera, de 138 a 129 s.
+  - Linux, 322 de 342 (los 20 de siempre); Amiga con JIT, los 89 test_jsdom_*; WPT custom-elements 955/1070 y shadow-dom
+    706/760, iguales fichero a fichero. Sin pasar la batería entera del Amiga.
+  - Visto de paso, también con el código de antes: a los 215 s las filas de los ficheros de ese repositorio siguen en gris, sin
+    su último commit ni su fecha. Sin mirar.

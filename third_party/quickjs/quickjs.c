@@ -374,6 +374,8 @@ struct JSRuntime {
     } u;
     JSModuleCheckSupportedImportAttributes *module_check_attrs;
     void *module_loader_opaque;
+    /* Tachyon: a module that is about to be loaded, so that several are fetched at once (JS_SetModuleAskFunc) */
+    void (*module_ask_func)(JSContext *ctx, const char *module_name);
     /* timestamp for internal use in module evaluation */
     int64_t module_async_evaluation_next_timestamp;
 
@@ -30323,6 +30325,13 @@ void JS_SetModuleLoaderFunc2(JSRuntime *rt,
     rt->module_loader_opaque = opaque;
 }
 
+/* Tachyon: func gets the normalized name of each module that is not loaded yet and is about to be: all the ones a
+   module requests before the first is loaded, and the one of an import() when it is called */
+void JS_SetModuleAskFunc(JSRuntime *rt, void (*func)(JSContext *ctx, const char *module_name))
+{
+    rt->module_ask_func = func;
+}
+
 /* default module filename normalizer */
 static char *js_default_module_normalize_name(JSContext *ctx,
                                               const char *base_name,
@@ -30397,25 +30406,20 @@ static JSModuleDef *js_find_loaded_module(JSContext *ctx, JSAtom name)
     return NULL;
 }
 
-/* return NULL in case of exception (e.g. module could not be loaded) */
-static JSModuleDef *js_host_resolve_imported_module(JSContext *ctx,
-                                                    const char *base_cname,
-                                                    const char *cname1,
-                                                    JSValueConst attributes)
+static char *js_module_normalize(JSContext *ctx, const char *base_cname, const char *cname1)
+{
+    JSRuntime *rt = ctx->rt;
+    if (!rt->module_normalize_func)
+        return js_default_module_normalize_name(ctx, base_cname, cname1);
+    return rt->module_normalize_func(ctx, base_cname, cname1, rt->module_loader_opaque);
+}
+
+/* the module of that normalized name (freed here), loaded if it is not yet. Return NULL in case of exception */
+static JSModuleDef *js_host_load_module(JSContext *ctx, char *cname, JSValueConst attributes)
 {
     JSRuntime *rt = ctx->rt;
     JSModuleDef *m;
-    char *cname;
     JSAtom module_name;
-
-    if (!rt->module_normalize_func) {
-        cname = js_default_module_normalize_name(ctx, base_cname, cname1);
-    } else {
-        cname = rt->module_normalize_func(ctx, base_cname, cname1,
-                                          rt->module_loader_opaque);
-    }
-    if (!cname)
-        return NULL;
 
     module_name = JS_NewAtom(ctx, cname);
     if (module_name == JS_ATOM_NULL) {
@@ -30448,6 +30452,47 @@ static JSModuleDef *js_host_resolve_imported_module(JSContext *ctx,
     }
     js_free(ctx, cname);
     return m;
+}
+
+/* return NULL in case of exception (e.g. module could not be loaded) */
+static JSModuleDef *js_host_resolve_imported_module(JSContext *ctx,
+                                                    const char *base_cname,
+                                                    const char *cname1,
+                                                    JSValueConst attributes)
+{
+    char *cname = js_module_normalize(ctx, base_cname, cname1);
+    if (!cname)
+        return NULL;
+    return js_host_load_module(ctx, cname, attributes);
+}
+
+/* Tachyon (JS_SetModuleAskFunc): the normalized name of module_name1 from base_module_name, to be freed, after asking
+   for it if it is not loaded. NULL if it cannot be resolved (no exception is left: whoever loads it gives it) */
+static char *js_module_ask(JSContext *ctx, JSAtom base_module_name, JSAtom module_name1)
+{
+    const char *base_cname, *cname1;
+    char *cname = NULL;
+    JSAtom name;
+
+    base_cname = JS_AtomToCString(ctx, base_module_name);
+    cname1 = JS_AtomToCString(ctx, module_name1);
+    if (base_cname && cname1)
+        cname = js_module_normalize(ctx, base_cname, cname1);
+    JS_FreeCString(ctx, base_cname);
+    JS_FreeCString(ctx, cname1);
+    if (!cname) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return NULL;
+    }
+    name = JS_NewAtom(ctx, cname);
+    if (name == JS_ATOM_NULL) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return cname;
+    }
+    if (!js_find_loaded_module(ctx, name))
+        ctx->rt->module_ask_func(ctx, cname);
+    JS_FreeAtom(ctx, name);
+    return cname;
 }
 
 static JSModuleDef *js_host_resolve_imported_module_atom(JSContext *ctx,
@@ -30915,6 +30960,7 @@ static int js_resolve_module(JSContext *ctx, JSModuleDef *m)
 {
     int i;
     JSModuleDef *m1;
+    char **cnames = NULL;
 
     if (m->resolved)
         return 0;
@@ -30925,21 +30971,42 @@ static int js_resolve_module(JSContext *ctx, JSModuleDef *m)
     }
 #endif
     m->resolved = TRUE;
+    /* Tachyon: ask for all of them before loading the first one */
+    if (ctx->rt->module_ask_func && m->req_module_entries_count > 1) {
+        cnames = js_mallocz(ctx, sizeof(cnames[0]) * m->req_module_entries_count);
+        if (!cnames)
+            return -1;
+        for(i = 0; i < m->req_module_entries_count; i++)
+            cnames[i] = js_module_ask(ctx, m->module_name, m->req_module_entries[i].module_name);
+    }
     /* resolve each requested module */
     for(i = 0; i < m->req_module_entries_count; i++) {
         JSReqModuleEntry *rme = &m->req_module_entries[i];
-        m1 = js_host_resolve_imported_module_atom(ctx, m->module_name,
-                                                  rme->module_name,
-                                                  rme->attributes);
+        if (cnames && cnames[i]) {
+            m1 = js_host_load_module(ctx, cnames[i], rme->attributes);
+            cnames[i] = NULL;
+        } else {
+            m1 = js_host_resolve_imported_module_atom(ctx, m->module_name,
+                                                      rme->module_name,
+                                                      rme->attributes);
+        }
         if (!m1)
-            return -1;
+            goto fail;
         rme->module = m1;
         /* already done in js_host_resolve_imported_module() except if
            the module was loaded with JS_EvalBinary() */
         if (js_resolve_module(ctx, m1) < 0)
-            return -1;
+            goto fail;
     }
+    js_free(ctx, cnames);
     return 0;
+ fail:
+    if (cnames) {
+        for(i = 0; i < m->req_module_entries_count; i++)
+            js_free(ctx, cnames[i]);
+        js_free(ctx, cnames);
+    }
+    return -1;
 }
 
 /* Create the <eval> function associated with the module */
@@ -31538,7 +31605,18 @@ static JSValue js_dynamic_import(JSContext *ctx, JSValueConst specifier, JSValue
     args[2] = basename_val;
     args[3] = specifier_str;
     args[4] = attributes;
-    
+
+    /* Tachyon: ask for it now, so that several import() in a row are fetched at once */
+    if (ctx->rt->module_ask_func && JS_IsString(basename_val)) {
+        JSAtom base1, name1;
+        base1 = JS_ValueToAtom(ctx, basename_val);
+        name1 = JS_ValueToAtom(ctx, specifier_str);
+        if (base1 != JS_ATOM_NULL && name1 != JS_ATOM_NULL)
+            js_free(ctx, js_module_ask(ctx, base1, name1));
+        JS_FreeAtom(ctx, base1);
+        JS_FreeAtom(ctx, name1);
+    }
+
     /* cannot run JS_LoadModuleInternal synchronously because it would
        cause an unexpected recursion in js_evaluate_module() */
     JS_EnqueueJob(ctx, js_dynamic_import_job, 5, args);

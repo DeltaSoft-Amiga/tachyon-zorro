@@ -40,6 +40,113 @@ LONG capa_trozo(LONG dst, LONG tw, LONG th, LONG src, LONG w, LONG h, LONG k, LO
     return 0;
 }
 
+/* filter (lib/pintor.dash, _filtrar): una matriz de color de 3 x 4 en 1/65536, la opacidad, lo borroso y la sombra */
+static LONG _cap_mat[12];
+LONG capa_matriz_poner(LONG i, LONG v) { if (i >= 0 && i < 12) _cap_mat[i] = v; return 0; }
+
+LONG capa_matriz(LONG b, LONG n)
+{
+    UBYTE *p = (UBYTE *)b; LONG k, v, *m;
+    for (; n > 0; n--, p += 4) {
+        LONG r = p[0], g = p[1], a = p[2];
+        if (p[3] == 0) continue;
+        for (k = 0, m = _cap_mat; k < 3; k++, m += 4) {
+            v = m[0] * r + m[1] * g + m[2] * a + m[3] + 32768;
+            p[k] = (UBYTE)(v <= 0 ? 0 : v >= 0xff0000 ? 255 : v >> 16);
+        }
+    }
+    return 0;
+}
+
+/* mask: la opacidad, por lo claro de su color (mask-mode: luminance), y la de una capa mezclada con las de debajo
+   (mask-composite: 0 add, 1 subtract, 2 intersect, 3 exclude) */
+LONG capa_luz(LONG b, LONG n)
+{
+    UBYTE *p = (UBYTE *)b;
+    for (; n > 0; n--, p += 4)
+        p[3] = (UBYTE)((((p[0] * 54UL + p[1] * 183UL + p[2] * 19UL + 128) >> 8) * p[3] + 127) / 255);
+    return 0;
+}
+
+LONG capa_mezclar(LONG dst, LONG src, LONG n, LONG modo)
+{
+    UBYTE *p = (UBYTE *)dst, *q = (UBYTE *)src; LONG v;
+    for (; n > 0; n--, p += 4, q += 4) {
+        LONG d = p[3], s = q[3], sd = (s * d + 127) / 255;
+        v = modo == 1 ? s - sd : modo == 2 ? sd : modo == 3 ? s + d - 2 * sd : s + d - sd;
+        p[3] = (UBYTE)(v < 0 ? 0 : v > 255 ? 255 : v);
+    }
+    return 0;
+}
+
+LONG capa_opaca(LONG b, LONG n, LONG v)
+{
+    UBYTE *p = (UBYTE *)b;
+    for (; n > 0; n--, p += 4) p[3] = (UBYTE)((p[3] * v + 127) / 255);
+    return 0;
+}
+
+/* La media de cada punto con sus vecinos, de antes a despues, en una fila de n puntos separados salto octetos */
+static void _cap_media(UBYTE *p, LONG n, LONG salto, LONG antes, LONG despues, UBYTE *lin)
+{
+    ULONG s[4], d = (ULONG)(antes + despues + 1), m = (65536UL + d / 2) / d; LONG i, k; UBYTE *q = p, *l = lin;
+    s[0] = s[1] = s[2] = s[3] = 0;
+    for (i = 0; i < n; i++, q += salto, l += 4) { l[0] = q[0]; l[1] = q[1]; l[2] = q[2]; l[3] = q[3]; }
+    for (i = 0; i < despues && i < n; i++) for (k = 0; k < 4; k++) s[k] += lin[i * 4 + k];
+    for (i = 0; i < n; i++, p += salto) {
+        if (i + despues < n) for (l = lin + (i + despues) * 4, k = 0; k < 4; k++) s[k] += l[k];
+        if (i - antes > 0) for (l = lin + (i - antes - 1) * 4, k = 0; k < 4; k++) s[k] -= l[k];
+        for (k = 0; k < 4; k++) { ULONG v = (s[k] * m + 32768) >> 16; p[k] = (UBYTE)(v > 255 ? 255 : v); }
+    }
+}
+
+/* feGaussianBlur: tres medias seguidas (Filter Effects 1). sigma, en centesimas de punto; lin, para una fila o una columna */
+static void _cap_difumina(UBYTE *b, LONG w, LONG h, UBYTE *lin, LONG sigma)
+{
+    LONG d = (sigma * 188 + 5000) / 10000, r = d / 2, i, v;
+    if (d < 2) return;
+    for (v = 0; v < 2; v++) {
+        LONG n = v ? h : w, salto = v ? w * 4 : 4, otras = v ? w : h, paso = v ? 4 : w * 4;
+        for (i = 0; i < otras; i++) {
+            UBYTE *p = b + i * paso;
+            if (d & 1) {
+                _cap_media(p, n, salto, r, r, lin); _cap_media(p, n, salto, r, r, lin); _cap_media(p, n, salto, r, r, lin);
+            } else {
+                _cap_media(p, n, salto, r, r - 1, lin); _cap_media(p, n, salto, r - 1, r, lin); _cap_media(p, n, salto, r, r, lin);
+            }
+        }
+    }
+}
+
+LONG capa_borrosa(LONG b, LONG w, LONG h, LONG tmp, LONG sigma)
+{
+    UBYTE *p = (UBYTE *)b; LONG n, k;
+    for (n = w * h; n > 0; n--, p += 4) for (k = 0; k < 3; k++) p[k] = (UBYTE)((p[k] * p[3] + 127) / 255);
+    _cap_difumina((UBYTE *)b, w, h, (UBYTE *)tmp, sigma);
+    for (p = (UBYTE *)b, n = w * h; n > 0; n--, p += 4)
+        if (p[3] != 0 && p[3] != 255) for (k = 0; k < 3; k++) { LONG v = (p[k] * 255 + p[3] / 2) / p[3]; p[k] = (UBYTE)(v > 255 ? 255 : v); }
+    return 0;
+}
+
+/* drop-shadow(): la forma de b, movida, borrosa y de un color, debajo de b. tmp, w x h puntos y ademas una fila y una columna */
+LONG capa_proyectar(LONG b, LONG w, LONG h, LONG tmp, LONG dx, LONG dy, LONG sigma, LONG rgb, LONG alfa)
+{
+    UBYTE *p = (UBYTE *)b, *t = (UBYTE *)tmp, *q; LONG i, j;
+    for (q = t, j = 0; j < h; j++) for (i = 0; i < w; i++, q += 4) {
+        LONG x = i - dx, y = j - dy;
+        q[0] = q[1] = q[2] = 0;
+        q[3] = x < 0 || y < 0 || x >= w || y >= h ? 0 : p[(y * w + x) * 4 + 3];
+    }
+    _cap_difumina(t, w, h, t + w * h * 4, sigma);
+    for (q = t, i = w * h; i > 0; i--, p += 4, q += 4) {
+        ULONG a = (q[3] * (ULONG)alfa + 127) / 255; UBYTE r = p[0], g = p[1], z = p[2], c = p[3];
+        if (c == 255) continue;
+        p[0] = (UBYTE)(rgb >> 16); p[1] = (UBYTE)(rgb >> 8); p[2] = (UBYTE)rgb; p[3] = (UBYTE)a;
+        if (c) _cap_sobre(p, r, g, z, c);
+    }
+    return 0;
+}
+
 /* La capa encima de la base */
 LONG capa_juntar(LONG base, LONG capa, LONG n)
 {
@@ -48,13 +155,99 @@ LONG capa_juntar(LONG base, LONG capa, LONG n)
     return 0;
 }
 
+/* Las curvas suaves de lib/pintor.dash: cuánto entra cada lado de la fila f de una caja con esquinas de elipse, en 8
+   subfilas, y lo que cubre de cada píxel. Los radios, en medios píxeles: 0-3 los de fuera, 4-7 los de dentro del borde,
+   8-11 los de curva_entra */
+#define CUR_SUB 8
+static float _cur_rx[12], _cur_ry[12], _cur_l[CUR_SUB], _cur_r[CUR_SUB], _cur_il[CUR_SUB], _cur_ir[CUR_SUB];
+static LONG _cur_w, _cur_anillo, _cur_lim[4];
+LONG curva_radio(LONG k, LONG rx2, LONG ry2)
+{
+    if (rx2 <= 0 || ry2 <= 0) rx2 = ry2 = 0;
+    _cur_rx[k] = (float)rx2 / 2.0f; _cur_ry[k] = (float)ry2 / 2.0f;
+    return 0;
+}
+static float _cur_en(LONG base, LONG lado, float y, float h)
+{
+    LONG k = base + lado; float d = y, t;
+    if (y >= _cur_ry[k]) { k = base + 3 - lado; d = h - y; }
+    if (_cur_ry[k] <= 0 || d >= _cur_ry[k]) return 0;
+    t = 1.0f - d / _cur_ry[k];
+    return _cur_rx[k] * (1.0f - (float)sqrt(1.0f - t * t));
+}
+/* devuelve si la fila lleva también la curva de dentro (un borde de g px) */
+LONG curva_fila(LONG w, LONG h, LONG g, LONG f)
+{
+    LONG k; float a = (float)w, m = 0, b = (float)w, n = 0, y, l, r;
+    _cur_w = w;
+    _cur_anillo = g > 0 && f >= g && f < h - g && w > 2 * g;
+    for (k = 0; k < CUR_SUB; k++) {
+        y = (float)f + ((float)k + 0.5f) / CUR_SUB;
+        l = _cur_l[k] = _cur_en(0, 0, y, (float)h);
+        r = _cur_r[k] = _cur_en(0, 1, y, (float)h);
+        if (l < a) a = l;
+        if (r < b) b = r;
+        if (_cur_anillo) {
+            l = _cur_il[k] = (float)g + _cur_en(4, 0, y - g, (float)(h - 2 * g));
+            r = _cur_ir[k] = (float)g + _cur_en(4, 1, y - g, (float)(h - 2 * g));
+        }
+        if (l > m) m = l;
+        if (r > n) n = r;
+    }
+    _cur_lim[0] = (LONG)a; _cur_lim[1] = (LONG)(m + 0.999f); _cur_lim[2] = (LONG)b; _cur_lim[3] = (LONG)(n + 0.999f);
+    return _cur_anillo;
+}
+LONG curva_limite(LONG i) { return _cur_lim[i & 3]; }
+static float _cur_parte(float v) { return v <= 0 ? 0 : v >= 1 ? 1 : v; }
+LONG curva_cubre(LONG p)
+{
+    LONG k; float s = 0, v, a = (float)(p + 1), b = (float)(_cur_w - p);
+    for (k = 0; k < CUR_SUB; k++) {
+        v = _cur_parte(a - _cur_l[k]) + _cur_parte(b - _cur_r[k]) - 1.0f;
+        if (v <= 0) continue;
+        s += v;
+        if (!_cur_anillo) continue;
+        v = _cur_parte(a - _cur_il[k]) + _cur_parte(b - _cur_ir[k]) - 1.0f;
+        if (v > 0) s -= v;
+    }
+    return (LONG)(s * 255.0f / CUR_SUB + 0.5f);
+}
+/* lo que entra el lado en la fila f: hasta donde la caja ya cubre del todo (dentro) o desde donde empieza a cubrir */
+LONG curva_entra(LONG lado, LONG h, LONG f, LONG dentro)
+{
+    float a = _cur_en(8, lado, (float)f + 0.0625f, (float)h), b = _cur_en(8, lado, (float)f + 0.9375f, (float)h);
+    if ((a < b) == (dentro != 0)) a = b;
+    return (LONG)(dentro ? a + 0.999f : a);
+}
+
 /* Cuánto cubre (0-255) un rectángulo de esquinas redondas del píxel px, py; radios: tl, tr, br, bl, un byte cada uno */
+/* (o, en negativo, los de elipse que puso capa_radio_poner: el hueco 0 o el 1) */
+static LONG _cap_radio[16][2];
+LONG capa_radio_poner(LONG i, LONG rx, LONG ry) { _cap_radio[i & 15][0] = rx; _cap_radio[i & 15][1] = ry; return 0; }
 static ULONG _cap_cubre(LONG px, LONG py, LONG x, LONG y, LONG w, LONG h, ULONG radios, LONG menos)
 {
     LONG r, izq, arr; float dx, dy, d;
     if (px < x || py < y || px >= x + w || py >= y + h) return 0;
     if (!radios) return 255;
     izq = px - x < w / 2; arr = py - y < h / 2;
+    if ((LONG)radios < 0) {
+        LONG k = (-1 - (LONG)radios) * 8, rx, ry; float nx, ny;
+        /* (la esquina en la que cae: con radios distintos no basta con el cuarto de la caja) */
+        for (r = 0; r < 4; r++) {
+            izq = r == 0 || r == 3; arr = r < 2;
+            rx = _cap_radio[k + r][0] - menos; ry = _cap_radio[k + r][1] - menos;
+            if (rx <= 0 || ry <= 0) continue;
+            dx = izq ? (float)(x + rx - px) - 0.5f : (float)(px - (x + w - rx)) + 0.5f;
+            dy = arr ? (float)(y + ry - py) - 0.5f : (float)(py - (y + h - ry)) + 0.5f;
+            if (dx <= 0 || dy <= 0) continue;
+            nx = dx / rx; ny = dy / ry;
+            d = (float)sqrt(nx * nx + ny * ny);
+            d = (1.0f - d) * d / (float)sqrt(nx * nx / ((float)rx * rx) + ny * ny / ((float)ry * ry)) + 0.5f;
+            if (d <= 0) return 0;
+            return d >= 1 ? 255 : (ULONG)(d * 255.0f);
+        }
+        return 255;
+    }
     r = (LONG)((radios >> (arr ? (izq ? 24 : 16) : (izq ? 0 : 8))) & 255) - menos;
     if (r <= 0) return 255;
     dx = izq ? (float)(x + r - px) - 0.5f : (float)(px - (x + w - r)) + 0.5f;
@@ -150,6 +343,10 @@ LONG capa_sombra(LONG b, LONG w, LONG h, LONG x, LONG y, LONG cw, LONG ch, LONG 
             ULONG tapa = _cap_hay ? _cap_cubre(i, j, _cap_rx, _cap_ry, _cap_rw, _cap_rh, _cap_rr, 0) : 0, a;
             if (tapa >= 255) continue;
             dx = (float)i + 0.5f - mx; dy = (float)j + 0.5f - my;
+            if (radios < 0) {
+                r = (-1 - radios) * 8 + (dy < 0 ? (dx < 0 ? 0 : 1) : (dx < 0 ? 3 : 2));
+                r = _cap_radio[r][0] < _cap_radio[r][1] ? _cap_radio[r][0] : _cap_radio[r][1];
+            } else
             r = (LONG)(((ULONG)radios >> (dy < 0 ? (dx < 0 ? 24 : 16) : (dx < 0 ? 0 : 8))) & 255);
             if (r < difuso) r = difuso;
             if (r > cw / 2) r = cw / 2;
@@ -250,7 +447,7 @@ LONG capa_girar(LONG dst, LONG dw, LONG dh, LONG src, LONG w, LONG h, LONG mg, L
 }
 
 /* clip-path: los puntos de un pol�gono, en 1/16 de p�xel */
-#define CAP_PUNTOS 512
+#define CAP_PUNTOS 1024
 static LONG _cap_px[CAP_PUNTOS], _cap_py[CAP_PUNTOS]; static LONG _cap_n = 0;
 LONG capa_punto(LONG x, LONG y)
 {

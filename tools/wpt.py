@@ -37,6 +37,28 @@ from medir_visor import MAQUINAS          # noqa: E402
 
 MATCH = re.compile(r'<link[^>]+rel=["\']?match["\']?[^>]*>', re.I)
 HREF = re.compile(r'href=["\']([^"\']+)["\']', re.I)
+FUZZY = re.compile(r'<meta\s[^>]*name=["\']?fuzzy["\']?[^>]*>', re.I)
+CONTENT = re.compile(r'content=["\']([^"\']+)["\']', re.I)
+
+
+def margen(prueba, ref):
+    """Lo que la prueba deja que se aparte de esa referencia: (diferencia por canal, píxeles), de su <meta name=fuzzy>"""
+    r = (0, 0)
+    for m in FUZZY.finditer((WPT / prueba).read_text(errors="replace")):
+        h = CONTENT.search(m.group(0))
+        if not h:
+            continue
+        v = h.group(1).strip()
+        if ":" in v:
+            de, v = v.rsplit(":", 1)
+            if Path(de.strip()).name != Path(ref).name:
+                continue
+        campos = {}
+        for i, uno in enumerate(v.split(";")):
+            k, _, n = uno.rpartition("=")
+            campos[k.strip() or ("maxDifference", "totalPixels")[min(i, 1)]] = int(n.split("-")[-1].strip() or 0)
+        r = (campos.get("maxDifference", 0), campos.get("totalPixels", 0))
+    return r
 
 
 def pares(carpeta):
@@ -85,7 +107,7 @@ def main():
     # cada prueba con cada una de sus referencias (el corredor ve pares; luego se juntan por prueba)
     lote = [(p, r) for p, refs in pruebas for r in refs]
     lista = f"dashweb-lista-{os.getpid()}.txt" if a.nativo else "dashweb-lista.txt"
-    (WPT / lista).write_text("".join(f"{p} {r}\n" for p, r in lote))
+    (WPT / lista).write_text("".join(f"{p} {r} {m[0]} {m[1]}\n" for p, r in lote for m in [margen(p, r)]))
 
     class Silencio(http.server.SimpleHTTPRequestHandler):
         def __init__(self, *x, **k):
