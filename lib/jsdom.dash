@@ -31,17 +31,8 @@ end
 # si no son todos. Un selector que no se entiende no da ninguno.
 @export func jsdom_selector(raiz: Nodo, texto: String, todos: Bool) -> [Nodo]
     var r: [Nodo] = []
-    var sels: [Selector] = []
-    for t in css_partir(texto, 44)
-        if str_trim(t) != ""
-            # (uno que no se entiende no casa con nada: getElementsByClassName("\u212a") llega como ".?" y era un
-            # selector nil que tiraba el programa; WPT dom/nodes/getElementsByClassName-14)
-            sel = css_selector(t)
-            if sel != nil and not _jsdom_con_pseudo_elemento(sel)
-                sels.push(sel)
-            end
-        end
-    end
+    leido = _jsdom_leer(texto)
+    sels = leido.sels
     # (:scope es raiz, si es un elemento; en un documento, su raíz: WPT dom/nodes ParentNode-querySelector-scope)
     var nadie: Nodo = nil
     antes = estilo_ambito(nadie)
@@ -885,43 +876,107 @@ func _jsdom_raiz_de(n: Nodo) -> Nodo
     return p
 end
 
+# Un texto de matches(), closest() o querySelector() ya leído
+struct SelLeido
+    vale: Bool            # se entiende entero (si no, un SyntaxError)
+    sels: [Selector]      # los que pueden casar con un elemento: ni los que no se entienden ni los de pseudo-elemento
+end
+
+# Los ya leídos, por su texto: las webs preguntan lo mismo muchísimas veces (la página de un repositorio de GitHub, cinco
+# millones de matches() con 117 textos distintos) y leerlo era casi todo el gasto. Con tope (1 KB cada uno en el Amiga): al
+# llenarse se empieza de cero. Se sueltan al irse la página (jsdom_selectores_soltar)
+const SEL_LEIDOS_MAX = 256
+const SEL_LEIDO_LARGO = 1000
+var _jsdom_leidos: {String: SelLeido} = nil
+var _jsdom_leidos_n: Int = 0
+
+func _jsdom_leer(texto: String) -> SelLeido
+    if _jsdom_leidos != nil and _jsdom_leidos.has(texto)
+        return _jsdom_leidos[texto]
+    end
+    r = _jsdom_leer_ya(texto)
+    # (los de "svg|a" dependen de los espacios de nombres de la hoja que se esté leyendo: esos no se guardan)
+    if texto.length > SEL_LEIDO_LARGO or str_find(texto, "|") >= 0
+        return r
+    end
+    if _jsdom_leidos == nil or _jsdom_leidos_n >= SEL_LEIDOS_MAX
+        var d: {String: SelLeido} = {}
+        _jsdom_leidos = d
+        _jsdom_leidos_n = 0
+    end
+    _jsdom_leidos[texto] = r
+    _jsdom_leidos_n = _jsdom_leidos_n + 1
+    return r
+end
+
+# Suelta los selectores leídos (al cambiar de página)
+func jsdom_selectores_soltar()
+    var nada: {String: SelLeido} = nil
+    _jsdom_leidos = nada
+    _jsdom_leidos_n = 0
+end
+
+# Cuántos hay guardados (para las pruebas)
+func jsdom_selectores_guardados() -> Int
+    return _jsdom_leidos_n
+end
+
+func _jsdom_leer_ya(texto: String) -> SelLeido
+    var sels: [Selector] = []
+    vale = true
+    for t in css_partir(texto, 44)
+        # (uno que no se entiende no casa con nada: getElementsByClassName("\u212a") llega como ".?" y era un
+        # selector nil que tiraba el programa; WPT dom/nodes/getElementsByClassName-14)
+        var sel: Selector = nil
+        if str_trim(t) != ""
+            sel = css_selector(t)
+        end
+        if sel == nil
+            vale = false
+            continue
+        end
+        if vale
+            vale = _jsdom_selector_conocido(sel)
+        end
+        if not _jsdom_con_pseudo_elemento(sel)
+            sels.push(sel)
+        end
+    end
+    return SelLeido(vale, sels)
+end
+
 # ¿Se entiende el selector? (si no, querySelector y matches dan un SyntaxError, como en los
 # navegadores, y jQuery usa su propio buscador). Con un pseudo-elemento que se conoce (::before, :after...) en el
 # último compuesto vale y no casa con nada (Selectors; WPT dom/nodes)
 @export func jsdom_selector_valido(texto: String) -> Bool
-    hay = false
-    for t in css_partir(texto, 44)
-        if str_trim(t) == ""
+    r = _jsdom_leer(texto)
+    return r.vale
+end
+
+# (sus pseudo-clases y pseudo-elementos, los que se conocen)
+func _jsdom_selector_conocido(sel: Selector) -> Bool
+    ultima = sel.partes.length - 1
+    i = 0
+    for parte in sel.partes
+        pe = parte.simple.pseudo_elemento
+        if pe != "" and (i != ultima or not _jsdom_pseudo_elemento(pe))
             return false
         end
-        sel = css_selector(t)
-        if sel == nil
-            return false
-        end
-        ultima = sel.partes.length - 1
-        i = 0
-        for parte in sel.partes
-            pe = parte.simple.pseudo_elemento
-            if pe != "" and (i != ultima or not _jsdom_pseudo_elemento(pe))
+        for p in parte.simple.pseudo
+            if not css_pseudo_conocida(p)
                 return false
             end
-            for p in parte.simple.pseudo
+        end
+        if parte.simple.tras != nil
+            for p in parte.simple.tras
                 if not css_pseudo_conocida(p)
                     return false
                 end
             end
-            if parte.simple.tras != nil
-                for p in parte.simple.tras
-                    if not css_pseudo_conocida(p)
-                        return false
-                    end
-                end
-            end
-            i = i + 1
         end
-        hay = true
+        i = i + 1
     end
-    return hay
+    return true
 end
 
 func _jsdom_pseudo_elemento(pe: String) -> Bool
@@ -939,10 +994,26 @@ func _jsdom_con_pseudo_elemento(sel: Selector) -> Bool
 end
 
 # matches(): ¿n cumple alguno de los selectores?
-@export func jsdom_cumple(n: Nodo, texto: String) -> Bool
-    for t in css_partir(texto, 44)
-        sel = css_selector(t)
-        if sel != nil and not _jsdom_con_pseudo_elemento(sel) and estilo_cumple_dentro(n, sel)
+func jsdom_cumple(n: Nodo, texto: String) -> Bool
+    leido = _jsdom_leer(texto)
+    return _jsdom_casa_alguno(n, leido.sels)
+end
+
+# Lo mismo, diciendo también si el selector no se entiende: 1 sí, 0 no, -1 no vale
+@export func jsdom_casa(n: Nodo, texto: String) -> Int
+    leido = _jsdom_leer(texto)
+    if not leido.vale
+        return -1
+    end
+    if n.tipo == DOM_ELEMENTO and _jsdom_casa_alguno(n, leido.sels)
+        return 1
+    end
+    return 0
+end
+
+func _jsdom_casa_alguno(n: Nodo, sels: [Selector]) -> Bool
+    for sel in sels
+        if estilo_cumple_dentro(n, sel)
             return true
         end
     end

@@ -2602,18 +2602,18 @@ static JSValue _jsdom_compareDocumentPosition(JSContext *ctx, JSValueConst this_
 
 static JSValue _jsdom_matches(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     char *s;
-    BOOL r;
+    LONG r;
     _JSDOM_ESTE;
     s = _jsdom_arg(ctx, argc, argv, 0);
     if (!s) return JS_EXCEPTION;
-    if (!jsdom_selector_valido((STRPTR)s)) {
+    r = jsdom_casa(n, (STRPTR)s);
+    if (r < 0) {
         JSValue e = JS_ThrowSyntaxError(ctx, "'%s' is not a valid selector", s);
         _jsdom_soltar(s);
         return e;
     }
-    r = n->tipo == DOM_ELEMENTO && jsdom_cumple(n, (STRPTR)s);
     _jsdom_soltar(s);
-    return JS_NewBool(ctx, r);
+    return JS_NewBool(ctx, r > 0);
 }
 
 /* the selector of getElementsByClassName(s) (malloc; free it), NULL without memory */
