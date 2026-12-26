@@ -100,7 +100,12 @@ The trace (`TRAZA`) says how many times the window was looked at and the longest
 
 Opening a page has the same: reading its style sheets (`css_leer`), indexing them (`_estilo_indexar`) and the steps
 between the scripts and the first layout (`ceder_ventana_ya`). YouTube's sheet is 3.8 MB; the window was not looked at
-for 1.7-1.85 s there, and now for 0.34-0.42 s.
+for 1.7-1.85 s there, and now for 0.34-0.42 s. The same between the steps of each restyle and layout that a script asks
+for (`_documento_al_dia`): 0.5-0.7 s while YouTube's player was being set up, now less than 0.15 s.
+
+A text that JavaScript gives to an exported Dash function carries no length: `t.length` and `str_code(t, i)` count it
+all again each time. Do not walk one letter by letter in Dash. Checking that what goes to localStorage has no line
+breaks did, and froze YouTube once for 2.7 s and three times for 0.4 s; it is now `js_sin_control`, in C.
 
 ## Problems found
 

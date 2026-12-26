@@ -228,6 +228,13 @@ static void _js_bombear(ULONG desde) {
 }
 /* The same for what takes long in Dash (the style of a big page: lib/ceder.dash), which began at desde (time_ms) */
 void _js_bombear_compilando(void) { _js_bombear(_js_desde); }
+/* Is a text free of control characters? (lib/jsdom.dash: a text that comes from JavaScript carries no length, and asking
+   Dash for it at each letter counted it all again: 2.7 s for what YouTube's player writes in localStorage) */
+LONG js_sin_control(const char *t) {
+    const unsigned char *p = (const unsigned char *)t;
+    if (p) for (; *p; p++) if (*p < 32 || *p == 127) return 0;
+    return 1;
+}
 void js_pausa(LONG llevo) { _js_bombear(_js_ms() - (ULONG)llevo); }
 static int _js_interrumpir(JSRuntime *rt, void *o) {
     ULONG t;

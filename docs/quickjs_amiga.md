@@ -119,7 +119,12 @@ la CPU. La traza (`TRAZA`) dice cuántas veces se miró la ventana y el hueco m�
 
 Al abrir una página pasa lo mismo al leer sus hojas de estilo (`css_leer`), al hacer su índice (`_estilo_indexar`) y
 entre los pasos que van de los scripts a la primera maqueta (`ceder_ventana_ya`). La hoja de YouTube son 3,8 MB; la
-ventana estaba ahí 1,7-1,85 s sin mirarse, y ahora 0,34-0,42 s.
+ventana estaba ahí 1,7-1,85 s sin mirarse, y ahora 0,34-0,42 s. Lo mismo entre los pasos de cada estilo y maqueta que
+pide un script (`_documento_al_dia`): 0,5-0,7 s mientras se montaba el reproductor de YouTube, ahora menos de 0,15 s.
+
+Un texto que el JavaScript da a una función exportada de Dash no lleva su longitud: `t.length` y `str_code(t, i)` lo
+cuentan entero cada vez. No hay que recorrerlo letra a letra en Dash. Mirar que lo que va a localStorage no lleva saltos
+de línea lo hacía, y paraba YouTube una vez 2,7 s y tres veces 0,4 s; ahora es `js_sin_control`, en C.
 
 ## Problemas encontrados
 
