@@ -126,6 +126,11 @@ Un texto que el JavaScript da a una función exportada de Dash no lleva su longi
 cuentan entero cada vez. No hay que recorrerlo letra a letra en Dash. Mirar que lo que va a localStorage no lleva saltos
 de línea lo hacía, y paraba YouTube una vez 2,7 s y tres veces 0,4 s; ahora es `js_sin_control`, en C.
 
+Una conexión se abre en la tarea de la red, pero su petición solo sale al llamar a `http_avanzar`. Durante un script largo
+no la llamaba nadie: `dw_mientras_js` llama ahora a `http_enviar_abiertas`, que manda las de las que ya están abiertas (lo
+que llega se entrega después, como antes). Y una vuelta de temporizadores de más de 1 s (`JS_LOTE_MS`) sigue en la
+siguiente vuelta del bucle, entre dos temporizadores. Uno solo no se parte: YouTube tiene uno de 15-20 s.
+
 ## Problemas encontrados
 
 - Las matemáticas de doble precisión de la ROM (`mathieeedoubbas`, las que usa `-lm` de libnix) dan

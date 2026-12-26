@@ -107,6 +107,11 @@ A text that JavaScript gives to an exported Dash function carries no length: `t.
 all again each time. Do not walk one letter by letter in Dash. Checking that what goes to localStorage has no line
 breaks did, and froze YouTube once for 2.7 s and three times for 0.4 s; it is now `js_sin_control`, in C.
 
+A connection opens in the network task, but its request leaves only when `http_avanzar` is called. During a long script
+nobody called it: `dw_mientras_js` now calls `http_enviar_abiertas`, which sends the requests of those already open (what
+arrives is still delivered later). And a round of page timers longer than 1 s (`JS_LOTE_MS`) goes on in the next turn of
+the main loop, between two timers. A single timer is never split: YouTube has one of 15-20 s.
+
 ## Problems found
 
 - The ROM's double-precision maths libraries (`mathieeedoubbas`, the ones libnix's `-lm` uses) give

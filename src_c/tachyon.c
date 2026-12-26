@@ -4426,6 +4426,9 @@ void jsdom_raton(LONG js, struct _Dash_Nodo * nuevo, struct _Dash_Nodo * viejo, 
     JS_FreeValue(m->ctx, args[0]);
     JS_FreeValue(m->ctx, args[1]);
 }
+#ifndef JS_LOTE_MS
+#define JS_LOTE_MS 1000UL
+#endif
 LONG jsdom_temporizadores(LONG js)
 {
     _JsMotor *m = (_JsMotor *)js;
@@ -4433,6 +4436,7 @@ LONG jsdom_temporizadores(LONG js)
     int32_t ms = -1;
     JSValue uno = JS_TRUE;
     int vueltas;
+    ULONG t0 = _js_ms();
     if (!m || !m->extra) return -1;
     /* one timer per call, and the promises (run by _jsdom_llamar) between them, as between two HTML tasks; -2: more
        timers of this round are due */
@@ -4442,6 +4446,8 @@ LONG jsdom_temporizadores(LONG js)
         if (JS_IsNumber(r)) JS_ToInt32(m->ctx, &ms, r);
         JS_FreeValue(m->ctx, r);
         if (ms != -2) break;
+        /* (a long round goes on in the next call: what the network brought is delivered in between, and the page drawn) */
+        if (_js_ms() - t0 >= JS_LOTE_MS) break;
     }
     return ms == -2 ? 0 : ms;
 }
