@@ -1175,6 +1175,22 @@ func maqueta_borde(e: {String: String}, lado: String) -> Int
     return _borde(e, lado)
 end
 
+# ¿Una medida como .5px o 0.25px, que no es 0 y no llega a 1? (sin cuentas ni signo)
+func _casi_nada(v: String) -> Bool
+    i = 0
+    while i < v.length
+        c = str_code(v, i)
+        if c > 48 and c <= 57
+            return true
+        end
+        if c != 48 and c != 46 and c != 32
+            return false
+        end
+        i = i + 1
+    end
+    return false
+end
+
 func _borde(e: {String: String}, lado: String) -> Int
     # sin montar los nombres "border-" + lado + ... en cada llamada (se llama decenas de miles de veces por
     # maqueta: tarea 37a5)
@@ -1212,10 +1228,17 @@ func _borde(e: {String: String}, lado: String) -> Int
         return 5
     end
     # la letra solo hace falta con em
+    r = 0
     if str_find(a, "em") < 0
-        return estilo_px(a, 16, 0)
+        r = estilo_px(a, 16, 0)
+    else
+        r = estilo_px(a, estilo_px(e["font-size"], 0, 0), 0)
     end
-    return estilo_px(a, estilo_px(e["font-size"], 0, 0), 0)
+    # (uno que no llega a 1 px se ve de 1: CSS Values 4, "snap a length as a border width")
+    if r == 0 and _casi_nada(a)
+        return 1
+    end
+    return r
 end
 
 func _es_bloque(n: Nodo) -> Bool
@@ -4330,6 +4353,10 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
             end
         else
             alto = _px(e, "height", 0)
+            if alto == 0 and _casi_nada(e["height"]) and (e.has("background-color") or e.has("background-image"))
+                # (una raya de medio píxel hecha con el fondo se ve: WPT css-sizing thin-element-render)
+                alto = 1
+            end
             if e.has("box-sizing") and e["box-sizing"] == "border-box"
                 alto = alto - bt - bb - pt - pb
             end
@@ -4619,6 +4646,10 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     end
     if ley_w > 0 and bt > 0
         _borde_abierto(m, i_borde, ley_x, ley_x + ley_w, y + mt + _mayor_de(ley_h, bt))
+    end
+    # (con overflow, lo de dentro se recorta por fuera del borde y es el borde, encima, el que tapa lo que lo pisa)
+    if _midiendo == 0 and i_borde < m.pagina.dibujos.length and i_borde > ini_contenido and i_borde > inicio and not _recorta(e)
+        _borde_debajo(m, n, _mayor_de(ini_contenido, inicio), i_borde, x + ml, caja_y, interior + bl + br + pl + pr, alto_caja, bt, br, bb, bl)
     end
     _cat_fondo = false
     if _midiendo == 0 and (e.has("clip-path") or e.has("mask-image") or e.has("-webkit-mask-image") or e.has("mask") or e.has("-webkit-mask"))
@@ -7123,6 +7154,9 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
     ch = ch0
     # position: fixed va respecto a la ventana (la de arriba del todo: la página no se mueve al pintarla)
     if _val(e, "position", "absolute") == "fixed" and _caja_de_fijos(n) == nil
+        # (sin left o top, donde estaría: pl y pt venían contados desde la caja del bloque)
+        pl = pl + cx0
+        pt = pt + cy0
         cx = 0
         cy = 0
         cw = estilo_vw
@@ -8669,6 +8703,10 @@ func _ancho_flex(m: Maquetador, h: Nodo, ancho: Int) -> Int
     return mayor
 end
 
+# El grid con el alto puesto y una sola fila auto del que se miden ahora las columnas (el alto de la fila ya se sabe:
+# una imagen con height: 100% dentro da el ancho de su columna)
+var _grid_una_fila: Nodo = nil
+
 # ¿Un elemento de una caja flex en fila y de una sola línea que se estira a su alto? (CSS Flexbox 9.8)
 func _estirado_en_fila(h: Nodo) -> Bool
     p = h.padre
@@ -8676,6 +8714,14 @@ func _estirado_en_fila(h: Nodo) -> Bool
         return false
     end
     d = _val(p.estilo, "display", "")
+    if p == _grid_una_fila
+        # (el de un grid de una sola fila auto con su alto puesto, igual)
+        al = _val(h.estilo, "align-self", "auto")
+        if al == "auto"
+            al = _val(p.estilo, "align-items", "normal")
+        end
+        return (al == "normal" or al == "stretch") and _val(h.estilo, "margin-top", "0") != "auto" and _val(h.estilo, "margin-bottom", "0") != "auto"
+    end
     if (d != "flex" and d != "inline-flex") or not str_starts(_val(p.estilo, "flex-direction", "row"), "row") or _val(p.estilo, "flex-wrap", "nowrap") != "nowrap" or p.estilo.has("writing-mode")
         return false
     end
@@ -10799,7 +10845,7 @@ func _vacio_mirar(n: Nodo) -> Bool
     end
     # (un % se mira contra 10000: aquí no se sabe el contenedor y solo importa si es 0)
     hh = _val(e, "height", "auto")
-    if hh != "auto" and not str_ends(hh, "%") and _px(e, "height", 10000) != 0
+    if hh != "auto" and not str_ends(hh, "%") and not str_ends(hh, "-content") and _px(e, "height", 10000) != 0
         return false
     end
     mh = _val(e, "min-height", "0")
@@ -10892,7 +10938,8 @@ func _colapsa_abajo_salvo_min(n: Nodo) -> Bool
         return false
     end
     hh = _val(e, "height", "auto")
-    if hh != "auto" and not str_ends(hh, "%")
+    # (min-content y compañía, a lo alto, son auto: CSS Sizing 3, 5.1)
+    if hh != "auto" and not str_ends(hh, "%") and not str_ends(hh, "-content")
         return false
     end
     if _val(e, "aspect-ratio", "auto") != "auto"
@@ -10913,12 +10960,53 @@ func _colapsa_abajo_salvo_min(n: Nodo) -> Bool
     return false
 end
 
+# El ancho del contenido de un bloque, que es de lo que va el margen en % de sus hijos (el que se junta con el suyo): con
+# el de fuera, el margin: 15% de algo dentro de una caja de 400 px salía del ancho de la página
+func _contenedor_de_hijos(n: Nodo, contenedor: Int) -> Int
+    if not css_hay_margen_pc
+        return contenedor
+    end
+    e = n.estilo
+    marco = _borde(e, "left") + _borde(e, "right") + _px(e, "padding-left", contenedor) + _px(e, "padding-right", contenedor)
+    en_borde = _val(e, "box-sizing", "content-box") == "border-box"
+    w = contenedor - marco - _px(e, "margin-left", contenedor) - _px(e, "margin-right", contenedor)
+    if e.has("width") and e["width"] != "auto" and not _por_contenido(e, "width")
+        v = _px(e, "width", contenedor)
+        if en_borde
+            v = v - marco
+        end
+        if v > 0
+            w = v
+        end
+    end
+    if e.has("max-width") and e["max-width"] != "none" and not _por_contenido(e, "max-width")
+        v = _px(e, "max-width", contenedor)
+        if en_borde
+            v = v - marco
+        end
+        if v > 0 and w > v
+            w = v
+        end
+    end
+    if e.has("min-width") and e["min-width"] != "auto" and not _por_contenido(e, "min-width")
+        v = _px(e, "min-width", contenedor)
+        if en_borde
+            v = v - marco
+        end
+        if w < v
+            w = v
+        end
+    end
+    return _mayor_de(w, 0)
+end
+
 # Junta en _acum_pos/_acum_neg el margen de arriba de n y los que se le juntan
 func _juntar_arriba(n: Nodo, contenedor: Int)
     _acumular(_mt(n, contenedor))
     if not _colapsa_arriba(n)
         return
     end
+    dentro = _contenedor_de_hijos(n, contenedor)
     for h in _hijos(n)
         t = _hijo_margen(n, h)
         if t == 2
@@ -10926,10 +11014,10 @@ func _juntar_arriba(n: Nodo, contenedor: Int)
         end
         if t == 1
             if not _vacio(h)
-                _juntar_arriba(h, contenedor)
+                _juntar_arriba(h, dentro)
                 return
             end
-            _juntar_vacio(h, contenedor)
+            _juntar_vacio(h, dentro)
         end
     end
 end
@@ -10942,9 +11030,10 @@ func _juntar_vacio(n: Nodo, contenedor: Int)
     if not _colapsa_arriba(n) and not _colapsa_abajo(n)
         return
     end
+    dentro = _contenedor_de_hijos(n, contenedor)
     for h in _hijos(n)
         if _hijo_margen(n, h) == 1
-            _juntar_vacio(h, contenedor)
+            _juntar_vacio(h, dentro)
         end
     end
 end
@@ -10955,6 +11044,7 @@ func _juntar_abajo(n: Nodo, contenedor: Int)
     if not _colapsa_abajo(n)
         return
     end
+    dentro = _contenedor_de_hijos(n, contenedor)
     hs = _hijos(n)
     i = hs.length - 1
     while i >= 0
@@ -10965,10 +11055,10 @@ func _juntar_abajo(n: Nodo, contenedor: Int)
         end
         if t == 1
             if not _vacio(h)
-                _juntar_abajo(h, contenedor)
+                _juntar_abajo(h, dentro)
                 return
             end
-            _juntar_vacio(h, contenedor)
+            _juntar_vacio(h, dentro)
         end
         i = i - 1
     end
@@ -11414,6 +11504,11 @@ func _piezas(m: Maquetador, n: Nodo, e_padre: {String: String}, piezas: [Pieza],
         return
     end
     if n.tipo == DOM_TEXTO
+        # (suelto en un display: contents, sin caja, con su letra y su color: los hereda igual; CSS Display 3, 2.5)
+        if n.padre != nil and n.padre.estilo != nil and n.padre.estilo != e_padre and n.padre.tipo == DOM_ELEMENTO and n.padre.estilo.get("display", "") == "contents"
+            _palabras_texto(m, n.texto, n.padre.estilo, piezas, enlace, n.padre, n)
+            return
+        end
         _palabras_texto(m, n.texto, e_padre, piezas, enlace, n.padre, n)
         return
     end
@@ -15782,6 +15877,45 @@ func _marca_corrida(n: Nodo, tipo: String, tam: Int) -> Int
 end
 
 # Bordes como rectángulos llenos
+# El borde de n (de i_borde al final) va bajo los fondos y bordes de lo de dentro que lo pisa, con márgenes negativos o por
+# no caber en su alto (CSS 2.1 apéndice E: los de un bloque, en el orden del árbol). Se pone al acabar la caja, cuando ya
+# se sabe su alto: aquí baja hasta delante del primero que lo pisa
+func _borde_debajo(m: Maquetador, n: Nodo, desde: Int, i_borde: Int, x: Int, y: Int, w: Int, h: Int, bt: Int, br: Int, bb: Int, bl: Int)
+    ds = m.pagina.dibujos
+    paso = ds[i_borde].cat
+    x0 = x + bl
+    y0 = y + bt
+    x1 = x + w - br
+    y1 = y + h - bb
+    j = desde
+    while j < i_borde
+        d = ds[j]
+        if d.cat == paso and d.capa == 0 and d.pos == 0 and (d.x < x0 or d.y < y0 or d.x + d.ancho > x1 or d.y + d.alto > y1) and d.ancho > 0 and d.alto > 0 and d.x < x + w and d.y < y + h and d.x + d.ancho > x and d.y + d.alto > y and d.nodo != n
+            break
+        end
+        j = j + 1
+    end
+    if j >= i_borde
+        return
+    end
+    var suyos: [Dibujo] = []
+    k = i_borde
+    while k < ds.length
+        suyos.push(ds[k])
+        k = k + 1
+    end
+    k = ds.length - 1
+    while k >= j + suyos.length
+        ds[k] = ds[k - suyos.length]
+        k = k - 1
+    end
+    k = 0
+    while k < suyos.length
+        ds[j + k] = suyos[k]
+        k = k + 1
+    end
+end
+
 func _bordes(m: Maquetador, e: {String: String}, x: Int, y: Int, ancho: Int, alto: Int, bt: Int, br: Int, bb: Int, bl: Int)
     if bt >= 2 and bt == br and bt == bb and bt == bl
         s = _val(e, "border-top-style", "solid")
@@ -21038,7 +21172,26 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int) -
     end
     # columnas
     jc = _val(e, "justify-content", "normal")
+    una_antes = _grid_una_fila
+    ac0 = _val(e, "align-content", "normal")
+    una = alto_fijo >= 0 and filas.length == 1 and filas[0].tmin != PISTA_FIJA and filas[0].tmax != PISTA_FIJA and (filas[0].tmax == PISTA_FR or ac0 == "normal" or ac0 == "stretch")
+    if una
+        _grid_una_fila = n
+        for it in items
+            if _flex_pide_alto(it.nodo)
+                it.nodo.af_pase = 0
+            end
+        end
+    end
     _grid_medir(cols, items, true, ancho, gap_c, jc == "normal" or jc == "stretch", m)
+    if una
+        for it in items
+            if _flex_pide_alto(it.nodo)
+                it.nodo.af_pase = 0
+            end
+        end
+    end
+    _grid_una_fila = una_antes
     _grid_colocar(cols, ancho, gap_c, jc)
     # cada elemento maquetado al ancho de su área (o al suyo si no se estira): su alto
     ji = _val(e, "justify-items", "normal")

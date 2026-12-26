@@ -10770,3 +10770,21 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - WPT (dibujos) css-position 38 -> 54 de 92. Falta: de derecha a izquierda, `justify-self: anchor-center`, imprimir y los
   márgenes auto en flex. Los botones y campos absolutos con los dos lados puestos se estiran, como en Chrome.
   Test: test_maqueta_abs_linea.
+
+### 2026-12-26 — Márgenes en %, bordes que se pisan y tamaños de menos de 1 px
+
+- El margen en % de algo que se junta con el de su contenedor se calculaba con el ancho de fuera: `margin: 15%` dentro de una
+  caja de 400 px salía de 176 y no de 60. Ahora, con el ancho del contenido de cada nivel (`_contenedor_de_hijos`,
+  lib/maqueta.dash), y solo si alguna hoja trae un margen en % (`css_hay_margen_pc`).
+- El borde de un bloque se ponía al acabar la caja y tapaba los fondos y bordes de lo de dentro que lo pisan (márgenes
+  negativos, o más alto que su `height`). Baja hasta delante del primero que lo pisa (`_borde_debajo`); con `overflow` se
+  queda arriba, que es lo que tapa lo que se sale por debajo de él.
+- `inherit` copia los `em` del padre ya en px (`_del_padre`, lib/estilo.dash). Lo fijo sin `left` ni `top`, hijo directo de
+  <body>, se comía el margen de este: ahora va donde estaría.
+- El texto suelto en un `display: contents` sale con el color y la letra de ese elemento, no con los del de fuera.
+- Los bordes y las rayas hechas con el fondo de menos de 1 px se ven, de 1 px. `height: min-content` junta los márgenes como
+  `auto`. Una imagen con `width: min-content` toma su tamaño al llegar. En un grid de una fila con su alto puesto, la columna
+  `auto` cuenta el ancho de una imagen con `height: 100%`.
+- WPT (dibujos): CSS2/margin-padding-clear 299 -> 358 de 400, css-display 35 -> 50 de 78, css-sizing 119 -> 124 de 214,
+  css-position 54 -> 57 de 92, css-flexbox 253 -> 255 de 330. Test: test_maqueta_margen_pc.
+- tests/run.py: los programas de más de 4 MB (antes 5) llevan memoria de más: tres de estilo, de 4,87, fallaban en grupo.
