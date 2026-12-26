@@ -11061,3 +11061,9 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - XHTML: `<div/>` se cierra, y los `<!-- -->` de un `<style>` se quitan (`_xhtml_cerrados` en lib/html5.dash).
 - css-flexbox (dibujos): de 720 a 733 de 886. Test: `test_maqueta_flex_huecos`.
 - Falta: tablas con `caption` como elementos flex, `align-self` que vuelve a encoger al ancho de su línea, elementos en línea en RTL sin invertir, y las de escritura vertical (44).
+
+### 2026-12-27 — Tipos cruzados en estilo.dash, y flex y display que no valen
+
+- `_estilo_vars_de` prometía un diccionario y devolvía una `Vars` (o un diccionario vacío, si el elemento no tenía `--x`): un cambio de la tanda de estilos que dashc no avisa y la vía por C sí. Corregido, con otros 12 avisos de esa vía. **Antes de cada commit con structs nuevos: `dash --check src/dashweb.dash --gcc`** (lo vio la sesión de WPT). Con `--memcheck`, 12 pruebas de estilo sin errores ni memoria sin soltar.
+- `flex: 0 0 4` (una base sin unidad que no es 0) y `display: flex inline-flex` no valen y se descartan (`_css_flex_vale`, `_css_display_vale` en lib/css.dash). `flex-basis`, igual. WPT, css-flexbox/flexbox_*: 188 → 193 de 206. Test nuevo: `test_css_flex_display`.
+- `test_documento_hojas_juntas` falló una vez con el equipo cargado y pasa sola 4 de 4: mide con esperas fijas y hay que darle margen.
