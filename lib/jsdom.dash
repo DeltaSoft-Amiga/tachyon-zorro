@@ -16,6 +16,7 @@
 import "almacen.dash"
 import "js.dash"
 import "estilo.dash"
+import "recursos.dash"
 import "formularios.dash"
 import "html5.dash"
 import "lienzo.dash"
@@ -1790,6 +1791,9 @@ end
 
 # Las de un motor que se va (antes de js_liberar: su respuesta ya no tiene a quién ir)
 func jsdom_peticiones_cancelar(js: Int)
+    if js == _jsdom_mod_js
+        _jsdom_mod_olvidar()
+    end
     i = 0
     while i < jsdom_peticiones.length
         if jsdom_peticiones[i].js == js
@@ -2208,6 +2212,8 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
     var todos: [Nodo] = []
     _jsdom_scripts(doc, todos)
     # (lo traído, también para los import de los módulos: jsdom_modulo_traer)
+    _jsdom_mod_olvidar()
+    _jsdom_mod_js = js
     _jsdom_mod_traidos = traidos
     _jsdom_mod_cuerpos = cuerpos
     # los de src con defer (y sin async), al acabar la página, en su orden (HTML: "list of scripts that will execute
@@ -2323,11 +2329,8 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
             hechos = hechos + 1
         end
     end
-    # (lo traído que nadie importó, fuera)
-    var sin_traidos: {String: String} = {}
-    var sin_cuerpos: {String: Respuesta} = {}
-    _jsdom_mod_traidos = sin_traidos
-    _jsdom_mod_cuerpos = sin_cuerpos
+    # (lo traído que nadie importó, fuera, menos lo que la página dijo que iba a importar)
+    _jsdom_mod_guardar(doc, u)
     # DOMContentLoaded y load, como un navegador al acabar la página
     js_evaluar(js, "__dashweb_cargado()", "dashweb")
     # con QuickJS y dashweb compilados con -DJS_PERFIL, el perfil del JavaScript de la página (si no, nada)
@@ -2344,6 +2347,10 @@ end
 var _jsdom_mod_traidos: {String: String} = {}
 var _jsdom_mod_cuerpos: {String: Respuesta} = {}
 var _jsdom_mod_remota: Bool = true
+# Los que se piden por adelantado, a la vez, antes de que QuickJS los cargue uno a uno (jsdom_modulo_pedir)
+var _jsdom_mod_rec: Recursos = nil
+# El motor de la página de todo lo de arriba
+var _jsdom_mod_js: Int = 0
 
 # La dirección de un import desde el módulo base: ./, ../ y / contra él; una dirección entera, tal cual. Un nombre
 # suelto ("react", de un import map) no se resuelve: ""
@@ -2363,6 +2370,109 @@ end
     return ""
 end
 
+# Un módulo que se va a cargar en seguida (los que importa otro, antes de cargar el primero, y el de un import() al
+# llamarlo; third_party/quickjs, JS_SetModuleAskFunc): se pide ya, y llegan todos a la vez. Antes cada uno esperaba al
+# anterior, con una conexión nueva (github.com: 24 seguidos)
+@export func jsdom_modulo_pedir(direccion: String)
+    if not str_starts(direccion, "http:") and not str_starts(direccion, "https:")
+        return
+    end
+    if _jsdom_mod_cuerpos.has(direccion) or _jsdom_mod_traidos.has(direccion)
+        return
+    end
+    if _jsdom_mod_rec == nil
+        _jsdom_mod_rec = recursos_nuevos()
+        _jsdom_mod_rec.remota = true
+        _jsdom_mod_rec.de_prisa = true
+    end
+    recursos_pedir(_jsdom_mod_rec, direccion, false, 0)
+    recursos_avanzar(_jsdom_mod_rec)
+end
+
+# El que se pidió por adelantado, esperándolo si aún no ha llegado; nil si no se pidió
+func _jsdom_modulo_pedido(direccion: String) -> String
+    var nada: String = nil
+    r = _jsdom_mod_rec
+    if r == nil
+        return nada
+    end
+    while not r.traidos.has(direccion)
+        pedido = false
+        for p in r.cola
+            if p.direccion == direccion
+                pedido = true
+            end
+        end
+        if not pedido
+            return nada
+        end
+        recursos_esperar(r)
+    end
+    t = r.traidos[direccion]
+    r.traidos.remove(direccion)
+    if r.scripts.has(direccion)
+        rc = r.scripts[direccion]
+        r.scripts.remove(direccion)
+        t = utf8_a_js_ascii(rc.cuerpo)
+    end
+    return t
+end
+
+# Lo pedido y lo guardado que al final nadie importó, fuera (un import que falla deja sin cargar los que van detrás)
+func _jsdom_mod_olvidar()
+    if _jsdom_mod_rec != nil
+        recursos_cancelar(_jsdom_mod_rec)
+        var nada: Recursos = nil
+        _jsdom_mod_rec = nada
+    end
+    var sin_traidos: {String: String} = {}
+    var sin_cuerpos: {String: Respuesta} = {}
+    _jsdom_mod_traidos = sin_traidos
+    _jsdom_mod_cuerpos = sin_cuerpos
+end
+
+# Lo más que se guarda de los <link rel=modulepreload> que la página aún no ha importado
+const JSDOM_PRECARGA_MAX = 4194304
+
+# De lo traído, solo los <link rel=modulepreload> sin importar: los importa después, con import() (github.com pedía
+# otra vez 14 de los que ya habían llegado)
+func _jsdom_mod_guardar(doc: Nodo, base: Url)
+    var precargas: [String] = []
+    _jsdom_precargas(doc, base, precargas)
+    var traidos: {String: String} = {}
+    var cuerpos: {String: Respuesta} = {}
+    bytes = 0
+    for d in precargas
+        if _jsdom_mod_cuerpos.has(d)
+            n = _jsdom_mod_cuerpos[d].cuerpo.length
+            if bytes + n <= JSDOM_PRECARGA_MAX
+                bytes = bytes + n
+                cuerpos[d] = _jsdom_mod_cuerpos[d]
+            end
+        elif _jsdom_mod_traidos.has(d) and _jsdom_mod_traidos[d] != ""
+            n = _jsdom_mod_traidos[d].length
+            if bytes + n <= JSDOM_PRECARGA_MAX
+                bytes = bytes + n
+                traidos[d] = _jsdom_mod_traidos[d]
+            end
+        end
+    end
+    _jsdom_mod_traidos = traidos
+    _jsdom_mod_cuerpos = cuerpos
+    if traza_activa and bytes > 0
+        traza("" + (cuerpos.length + traidos.length) + " módulos de los que precarga la página, sin importar aún: " + bytes + " bytes guardados")
+    end
+end
+
+func _jsdom_precargas(n: Nodo, base: Url, r: [String])
+    if n.tipo == DOM_ELEMENTO and n.nombre == "link" and str_lower(str_trim(dom_atributo(n, "rel"))) == "modulepreload" and dom_atributo(n, "href") != ""
+        r.push(url_text(url_resolve(base, dom_atributo(n, "href"))))
+    end
+    for h in n.hijos
+        _jsdom_precargas(h, base, r)
+    end
+end
+
 # El código de un módulo: de lo ya traído, o se pide
 @export func jsdom_modulo_traer(direccion: String) -> String
     if _jsdom_mod_cuerpos.has(direccion)
@@ -2373,6 +2483,10 @@ end
     if _jsdom_mod_traidos.has(direccion)
         t = _jsdom_mod_traidos[direccion]
         _jsdom_mod_traidos.remove(direccion)
+        return t
+    end
+    t = _jsdom_modulo_pedido(direccion)
+    if t != nil
         return t
     end
     return _jsdom_traer(direccion, _jsdom_mod_remota)

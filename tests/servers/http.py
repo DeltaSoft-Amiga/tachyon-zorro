@@ -6,6 +6,7 @@ $TLS_LENTO_S) before the handshake; autofirmado: HTTPS with the self-signed cert
 tests/certs/autofirmado_a.pem, which nobody can verify: the accept-after-warning pages)"""
 import socketserver
 import sys
+import threading
 
 PORT = int(sys.argv[1])
 CAFE = "café".encode("utf-8")
@@ -41,6 +42,8 @@ ROUTES = {
 
 
 CONEXIONES = [0]     # connections served so far (for /conexion)
+TARDA = [0, 0, 0]    # /tarda/: being served now, asked, and the most at the same time
+CERROJO = threading.Lock()
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -111,6 +114,32 @@ class Handler(socketserver.StreamRequestHandler):
             self.wfile.flush()
             time.sleep(1.5)
             self.wfile.write(b"b" * 1000)
+            return
+        if path.startswith("/tarda/"):     # N.css and N.js after 0.3 s; varios.js imports four of them; cuenta: how many
+            import time                    # were asked and how many at the same time, and starts again
+            nombre = path[7:]
+            if nombre == "cuenta":
+                data = f"{TARDA[1]} pedidas, {TARDA[2]} a la vez".encode()
+                TARDA[:] = [0, 0, 0]
+                self.wfile.write(reply("200 OK", [("Content-Type", "text/plain"), ("Content-Length", str(len(data)))], data))
+                return
+            with CERROJO:
+                TARDA[0] += 1
+                TARDA[1] += 1
+                TARDA[2] = max(TARDA[2], TARDA[0])
+            time.sleep(0.3)
+            with CERROJO:
+                TARDA[0] -= 1
+            n, _, tipo = nombre.partition(".")
+            if nombre == "varios.js":
+                data = "".join(f"import {{ n as n{i} }} from './{i}.js'; " for i in range(1, 5)) + "export default n1 + n2 + n3 + n4;"
+            elif tipo == "css":
+                data = f"#c{n} {{ z-index: {n} }}"
+            else:
+                data = f"export const n = {n};"
+            data = data.encode()
+            self.wfile.write(reply("200 OK", [("Content-Type", "text/css" if tipo == "css" else "text/javascript"),
+                                              ("Content-Length", str(len(data)))], data))
             return
         if path.startswith("/mudo"):       # accepts the request and never answers (a stuck one; tarea 68)
             import time

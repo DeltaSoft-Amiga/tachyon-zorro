@@ -11,6 +11,7 @@
 import "dom.dash"
 import "css.dash"
 import "http.dash"
+import "recursos.dash"
 import "ceder.dash"
 import "mezcla.dash"
 import "temporal.dash"
@@ -380,12 +381,78 @@ func _estilo_hojas(doc: Nodo, base: String, traidas: {String: String}, antes: Ho
     var usadas: {String: String} = {}
     h.traidas_usadas = usadas
     h.base = base
+    _estilo_traer(traidas, doc, url_parse(base))
     _estilo_recoger(h, doc, url_parse(base))
     h.previas = nil
     h.traidas = h.traidas_usadas
     var nada: {String: String} = nil
     h.traidas_usadas = nada
     return h
+end
+
+# Las hojas de fuera que faltan en traidas, todas a la vez y por las conexiones ya abiertas (lib/recursos.dash), antes de
+# leerlas: _estilo_cargar pedía cada una al llegar a ella, con una conexión nueva, y las 14 que mete el JavaScript de
+# github.com iban en fila
+func _estilo_traer(traidas: {String: String}, doc: Nodo, base: Url)
+    var faltan: [String] = []
+    _estilo_faltan(traidas, doc, base, faltan)
+    if faltan.length == 0
+        return
+    end
+    t0 = time_ms()
+    r = recursos_nuevos()
+    r.remota = true
+    r.de_prisa = true
+    for d in faltan
+        recursos_pedir(r, d, true, 0)
+    end
+    while recursos_pendientes(r) > 0
+        recursos_esperar(r)
+    end
+    for d in r.traidos.keys()
+        traidas[d] = r.traidos[d]
+    end
+    if traza_activa
+        traza("" + faltan.length + " hojas que faltaban, en " + (time_ms() - t0) + " ms")
+    end
+end
+
+# (los mismos <link> y <style> que mira _estilo_recoger)
+func _estilo_faltan(traidas: {String: String}, n: Nodo, base: Url, r: [String])
+    if n.tipo == DOM_ELEMENTO
+        if n.nombre == "template" or ((n.nombre == "style" or n.nombre == "link") and dom_tiene_atributo(n, "disabled"))
+            return
+        end
+        if n.nombre == "style"
+            texto = _estilo_su_texto(n)
+            if str_find(texto, "@import") >= 0
+                for imp in css_importes(texto)
+                    _estilo_falta(traidas, url_resolve(base, imp), r)
+                end
+            end
+            return
+        end
+        if estilo_link_de_hoja(n)
+            href = dom_atributo(n, "href")
+            if not url_es_data(href)
+                _estilo_falta(traidas, url_resolve(base, href), r)
+            end
+            return
+        end
+    end
+    for hijo in n.hijos
+        _estilo_faltan(traidas, hijo, base, r)
+    end
+end
+
+func _estilo_falta(traidas: {String: String}, u: Url, r: [String])
+    if u.esquema != "http" and u.esquema != "https"
+        return
+    end
+    d = url_text(u)
+    if not traidas.has(d)
+        r.push(d)
+    end
 end
 
 # La hoja de clave k ya leída en las hojas de antes (sin @layer), con el orden de sus reglas puesto para ir aquí; o nil
