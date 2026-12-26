@@ -546,6 +546,9 @@ func css_valor_valido(propiedad: String, valor: String) -> Bool
     if str_starts(propiedad, "column")
         return _css_columna_vale(propiedad, str_lower(str_trim(valor)))
     end
+    if propiedad == "flex" or propiedad == "flex-basis"
+        return _css_flex_vale(propiedad, str_lower(str_trim(valor)))
+    end
     if not _css_claves.has(propiedad)
         return true
     end
@@ -563,7 +566,10 @@ func css_valor_valido(propiedad: String, valor: String) -> Bool
         end
         return vs.has(v)
     end
-    if propiedad == "text-transform" or propiedad == "display"
+    if propiedad == "display"
+        return vs.has(v) or _css_display_vale(v)
+    end
+    if propiedad == "text-transform"
         for t in str_split(v, " ")
             if t != "" and not vs.has(t)
                 return false
@@ -572,6 +578,105 @@ func css_valor_valido(propiedad: String, valor: String) -> Bool
         return true
     end
     return vs.has(v)
+end
+
+# display con varias palabras (CSS Display 3, 2): una de fuera, una de dentro y list-item, cada una una vez como mucho
+# ("block flow-root list-item"); lo demás ("inline-flex", "none"...) va solo, y "flex inline-flex" no vale
+func _css_display_vale(v: String) -> Bool
+    fuera = 0
+    dentro = 0
+    lista = 0
+    caja = false
+    for t in css_partir(v, 32)
+        if t == "block" or t == "inline" or t == "run-in"
+            fuera = fuera + 1
+        elif t == "flow" or t == "flow-root"
+            dentro = dentro + 1
+        elif t == "flex" or t == "grid" or t == "table" or t == "ruby" or t == "math"
+            dentro = dentro + 1
+            caja = true
+        elif t == "list-item"
+            lista = lista + 1
+        elif t != ""
+            return false
+        end
+    end
+    return fuera < 2 and dentro < 2 and lista < 2 and fuera + dentro + lista > 0 and not (lista == 1 and caja)
+end
+
+# flex: none | [ grow shrink? || base ] (CSS Flexbox 1, 7.1): los números van juntos y son dos como mucho; una base sin
+# unidad solo puede ser un 0 detrás de los dos ("0 0 4" no vale). Y flex-basis solo.
+func _css_flex_vale(p: String, v: String) -> Bool
+    if v == "inherit" or v == "initial" or v == "unset" or v == "revert" or v == "revert-layer" or str_find(v, "var(") >= 0
+        return true
+    end
+    solo_base = p == "flex-basis"
+    numeros = 0
+    cortado = false
+    base = false
+    palabras = 0
+    ninguno = false
+    for t in css_partir(v, 32)
+        if t == ""
+            continue
+        end
+        palabras = palabras + 1
+        if t == "none"
+            ninguno = true
+        elif _css_es_numero(t)
+            if str_code(t, 0) == 45 and str_to_double(t) < 0.0
+                return false
+            end
+            if solo_base or numeros == 2
+                if base or str_to_double(t) != 0.0
+                    return false
+                end
+                base = true
+            else
+                if cortado
+                    return false
+                end
+                numeros = numeros + 1
+            end
+        elif str_find(t, "(") < 0 and str_starts(t, "-") and t.length > 1 and str_code(t, 1) >= 46 and str_code(t, 1) <= 57 and str_to_double(t) < 0.0
+            return false
+        elif base
+            # (con una función no se sabe si da un número o un largo: "calc(1) 0 calc(2px)")
+            if str_find(v, "(") < 0
+                return false
+            end
+        else
+            base = true
+            cortado = numeros > 0
+        end
+    end
+    if ninguno
+        return palabras == 1 and not solo_base
+    end
+    return palabras > 0 and palabras < 4 and not (solo_base and palabras > 1)
+end
+
+# "1", "-0.5", ".5", "1e2": un número sin unidad
+func _css_es_numero(t: String) -> Bool
+    cifras = 0
+    i = 0
+    n = t.length
+    while i < n
+        c = str_code(t, i)
+        if c >= 48 and c <= 57
+            cifras = cifras + 1
+        elif c == 101 and cifras > 0 and i + 1 < n
+            # (la e de "1e2"; la de "1em" no, que sigue una letra)
+            d = str_code(t, i + 1)
+            if not ((d >= 48 and d <= 57) or d == 43 or d == 45)
+                return false
+            end
+        elif c != 46 and not ((c == 43 or c == 45) and (i == 0 or str_code(t, i - 1) == 101))
+            return false
+        end
+        i = i + 1
+    end
+    return cifras > 0
 end
 
 # column-count, column-width, column-gap y columns (CSS Multicol 1): un entero mayor que 0, y largos sin signo
