@@ -10912,3 +10912,9 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - El JavaScript recibía el alto de la página solo cuando la ventana se pintaba: en `DOMContentLoaded` y `load`, `document.documentElement.scrollHeight` daba el de la ventana, y `scrollTo()` y `scrollIntoView()` no se movían. Ahora se pone al día con cada medida (`_documento_vista_alto`, `vistaAlDia`).
 - Sin maqueta aún (el Amiga, que no la hace a petición), `scrollTo()` guarda lo pedido sin tope y `scrollIntoView()` espera a que la haya.
 - WPT: css/cssom-view 1331 → 1335. Test nuevo: `test_desplazar_al_cargar`.
+
+### 2026-12-26 — Zona desplazable y propiedades de overflow para el JavaScript
+
+- `scrollWidth` y `scrollHeight` (`_desborde_en`): una caja sin área cuenta solo por su sitio en el flujo, no por donde la lleve `position: relative`; una que queda entera antes del principio en un eje no cuenta en el otro; `overflow: clip` en un eje no corta la cuenta del otro. Reglas comparadas con Chrome.
+- `overflow-clip-margin`, `overflow-inline` y `overflow-block` se conocen y se calculan; `text-overflow` y `-webkit-line-clamp` rechazan lo que no vale.
+- WPT: css/css-overflow 396 → 463 de 645, y css/css-overflow/parsing 198 → 267 de 377. Test nuevo: `test_desborde_reglas`.
