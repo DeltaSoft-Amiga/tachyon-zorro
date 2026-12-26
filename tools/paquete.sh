@@ -19,6 +19,8 @@ mkdir -p "$B/Tachyon/Licencias"
 [ -f "$R/build/qjs-lib/libqjs.a" ] || DASH=$DASH "$R/tools/build_qjs.sh" lib
 [ -f "$R/build/img-lib/libimg.a" ] || "$R/tools/build_img.sh"
 [ -f "$R/build/video-lib/libvideo.a" ] || DASH=$DASH "$R/tools/build_video.sh"
+# (el C de Tachyon, siempre: con el de otra rama o el de antes de un cambio, enlazaba con lo viejo sin decirlo)
+DASH=$DASH "$R/tools/build_pegamento.sh" > /dev/null
 cd "$DASH"
 # con --fpu, como libqjs, libimg y libvideo (-m68881): mezclar las dos formas rompe los números con decimales que
 # cruzan entre ellas (sin él, las fuentes web no salían: la escala de stb_truetype llegaba en fp0; tarea 40a)
@@ -31,6 +33,11 @@ cp -r "$R/iconos" "$B/Tachyon/iconos"   # la barra de herramientas (PROGDIR:icon
 iconv -f UTF-8 -t LATIN1 "$R/paquete/LEEME" > "$B/Tachyon/LEEME"
 iconv -f UTF-8 -t LATIN1 "$R/paquete/README" > "$B/Tachyon/README"
 iconv -f UTF-8 -t LATIN1 "$R/paquete/Instalar" > "$B/Tachyon/Instalar"
+# el manifiesto del paquete (para quien instala por él: qué procesador y qué librerías hacen falta), con la versión de
+# src/dashweb.dash
+V=$(sed -n 's/^const DASHWEB_VERSION = "\(.*\)"$/\1/p' "$R/src/dashweb.dash")
+[ -n "$V" ] || { echo "sin DASHWEB_VERSION en src/dashweb.dash" >&2; exit 1; }
+sed "s/@VERSION@/$V/" "$R/paquete/Tachyon.readme" > "$B/Tachyon/Tachyon.readme"
 # los iconos de Workbench: el del cajón (junto a él) y los de dentro
 python3 "$R/tools/iconos_wb.py" "$B"
 cp "$R/LICENSE" "$B/Tachyon/Licencias/Tachyon"

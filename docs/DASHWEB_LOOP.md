@@ -10633,3 +10633,10 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - Dibujos de css/selectors 49 → 78/86; css/css-syntax 253 → 357/423. Test: `tests/test_estilo_nth_de.dash`.
 - Lo que queda en esos dibujos: `:first-child` en la raíz (manda Acid3), `:visited`, espacios de nombres propios en
   `:nth-of-type`, y rehacer `:required` y `:dir()` cuando cambian `type` o un texto.
+
+### 2026-12-26 — El paquete del Amiga lleva su manifiesto
+
+- `paquete/Tachyon.readme`, dentro del cajón en `tachyon.lha`: formato de paquetes 2, con lo que hace falta (68020, FPU, MUI 3.8...) y
+  la versión de `src/dashweb.dash`, que pone `tools/paquete.sh`. Pasa el validador de referencia del formato.
+- `tools/paquete.sh` rehace siempre `libpegamento.a`: enlazaba con la que hubiera, también la de otra rama. En la 0.14.2-beta no afectó
+  (no cambió nada de C desde la 0.14.1-beta).
