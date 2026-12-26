@@ -10953,3 +10953,4 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 
 - `scrollWidth`/`scrollHeight`: lo que queda fuera de alcance por el otro eje solo se descarta si la caja se desplaza (`overflow` distinto de `visible`); con `visible` cuenta, como en Chrome. css-position (JS) vuelve a 247/261 y css-overflow sigue en 463/645.
 - En dashc, la variable de un `for` con el nombre de una función del fichero que importa el módulo toma el tipo de la función ("`.texto` aún no está"). En lib/, nombres poco comunes.
+- Un bloque que cambia de alto dentro de un `overflow` con borde (`_correr_puede`): los recortes de fuera son dos, el de dentro del borde y el de la caja entera; solo se alargaba el segundo y lo de abajo quedaba cortado. `test_maqueta_correr` lleva un caso más.
