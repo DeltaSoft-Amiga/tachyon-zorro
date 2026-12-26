@@ -1603,7 +1603,11 @@ func maquetar(doc: Nodo, ancho: Int) -> Pagina
         _abs_pend.pop()
         _abs_px.pop()
         _abs_py.pop()
+        _abs_pw.pop()
+        _abs_ph.pop()
     end
+    _est_hasta(0)
+    _rel_hasta(0)
     _maqueta_pases = _maqueta_pases + 1
     _maqueta_pase = _maqueta_pases
     _ma_epoca = _ma_epoca + 1
@@ -3438,6 +3442,20 @@ func _bloque_de_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedo
     if _midiendo == 0 and n.k_pos == KP_RELATIVE
         _relativo(m, n, antes, contenedor, _alto_definido, cajas0)
     end
+    # (y la de los elementos en línea que lo llevan dentro: un <span> relativo con un bloque)
+    if _midiendo == 0 and n.k_pos != KP_ABSOLUTE and n.k_pos != KP_FIXED
+        q = n.padre
+        while q != nil and q.tipo == DOM_ELEMENTO and q.estilo != nil
+            _k(q)
+            if q.k_disp != KD_INLINE or _hijo_de_caja(q)
+                break
+            end
+            if q.k_pos == KP_RELATIVE and (_flota(n) != "" or _es_bloque(n))
+                _relativo(m, q, antes, contenedor, _alto_definido, cajas0)
+            end
+            q = q.padre
+        end
+    end
     # sticky con top: lo suyo se mueve con el desplazamiento (_cajas_finales pone dónde está y hasta dónde llega)
     if _midiendo == 0 and n.k_pos == KP_STICKY and _val(n.estilo, "top", "auto") != "auto"
         var pg: Pegajoso = Pegajoso(n, _px(n.estilo, "top", ancho))
@@ -3805,6 +3823,8 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
         cajas_ini = m.cajas.length
     end
     pend_inicio = _abs_pend.length
+    est_inicio = _est_nodos.length
+    rel_inicio = _rel_cajas.length
     c = _caja_leida(n, contenedor)
     mt = c[0]
     mb = c[1]
@@ -4398,15 +4418,31 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     # de su maqueta; tarea 80e)
     if _midiendo == 0
         for h in _absolutos_de(n)
+            en_linea = _rel_de(h, n)
+            if en_linea != nil and _absoluto_en_linea(m, h, en_linea, ox + opl, oy + opt)
+                continue
+            end
+            pw = -1
+            ph = -1
+            if _abs_de_caja(h, n)
+                pw = interior
+                ph = alto
+            end
             if (es_caja or _val(h.estilo, "position", "absolute") == "fixed") and not _fijo_espera(h, n)
+                _abs_cw = pw
+                _abs_ch = ph
                 _absoluto(m, h, ox, oy, ow, oh, opl, opt)
             else
+                _abs_pw.push(pw)
+                _abs_ph.push(ph)
                 _abs_pend.push(h)
                 _abs_px.push(x + ml + bl + pl)
                 _abs_py.push(y + mt + bt + pt)
             end
         end
     end
+    _est_hasta(est_inicio)
+    _rel_hasta(rel_inicio)
     if es_caja and _abs_pend.length > pend_inicio
         k = pend_inicio
         siguen = pend_inicio
@@ -4415,8 +4451,12 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
                 _abs_pend[siguen] = _abs_pend[k]
                 _abs_px[siguen] = _abs_px[k]
                 _abs_py[siguen] = _abs_py[k]
+                _abs_pw[siguen] = _abs_pw[k]
+                _abs_ph[siguen] = _abs_ph[k]
                 siguen = siguen + 1
             else
+                _abs_cw = _abs_pw[k]
+                _abs_ch = _abs_ph[k]
                 _absoluto(m, _abs_pend[k], ox, oy, ow, oh, _abs_px[k] - ox, _abs_py[k] - oy)
             end
             k = k + 1
@@ -4425,6 +4465,8 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
             _abs_pend.pop()
             _abs_px.pop()
             _abs_py.pop()
+            _abs_pw.pop()
+            _abs_ph.pop()
         end
     end
     if n.nombre == "html" and _midiendo == 0 and _abs_temporal == 0 and n.padre != nil and n.padre.altas != nil and n.padre.altas.length > 0
@@ -7057,10 +7099,23 @@ end
 # width, o lo que mide su contenido.
 func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, pl: Int, pt: Int)
     e = n.estilo
+    pw = _abs_cw
+    ph = _abs_ch
+    _abs_cw = -1
+    _abs_ch = -1
     # (con width y height en px: se apunta para maquetarla sola si solo cambia lo de dentro; tarea 48h)
     var lim: Limite = nil
     if _midiendo == 0 and not _en_capa_alta(n) and _val(e, "position", "absolute") == "absolute" and _px_fijo(e, "width") and _px_fijo(e, "height")
-        lim = Limite(n, cx0, cy0, cw0, ch0, pl, pt, _cat_atomica, _cat_fondo, _alto_definido, m.ancho_linea, m.blanco, _abs_temporal)
+        # (con su sitio estático ya sabido, para rehacerla sola)
+        lpl = pl
+        lpt = pt
+        if n.est_pase == _maqueta_epoca
+            lpt = n.est_y - cy0
+            if n.est_l
+                lpl = n.est_x - cx0
+            end
+        end
+        lim = Limite(n, cx0, cy0, cw0, ch0, lpl, lpt, _cat_atomica, _cat_fondo, _alto_definido, m.ancho_linea, m.blanco, _abs_temporal)
     end
     cx = cx0
     cy = cy0
@@ -7124,6 +7179,9 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
         # contenedor menos left o right): el diálogo de cookies de YouTube (iron-fit) se mide con el left de la vez
         # anterior puesto y, con el ancho entero, salía más ancho que la ventana y se ponía en un left negativo
         disp = cw - l - r
+        if not tiene_l and not tiene_r and n.est_l and n.est_pase == _maqueta_epoca
+            disp = cx + cw - n.est_x
+        end
         if disp < 1
             disp = 1
         end
@@ -7173,13 +7231,25 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
             if n.est_pase == _maqueta_epoca
                 ax = n.est_x - w
             end
+        elif n.est_l and n.est_pase == _maqueta_epoca
+            ax = n.est_x
+        elif pw >= 0 and not (dom_es_imagen(n) or n.nombre == "svg" or n.nombre == "canvas" or n.nombre == "video")
+            ax = ax + _abs_alinea(n, 0, pw - w)
         end
     end
+    _abs_cw = pw
+    _abs_ch = ph
     # una imagen o un <svg> (la curva de trainalong): a su tamaño (el del CSS o el suyo), en su sitio
     if dom_es_imagen(n) or n.nombre == "svg" or n.nombre == "canvas" or n.nombre == "video"
-        _absoluto_imagen(m, n, cx, cy, cw, ch, ax, pt)
+        if n.est_pase == _maqueta_epoca
+            _absoluto_imagen(m, n, cx, cy, cw, ch, ax, n.est_y - cy)
+        else
+            _absoluto_imagen(m, n, cx, cy, cw, ch, ax, pt)
+        end
         return
     end
+    _abs_cw = -1
+    _abs_ch = -1
     # un vídeo con position absolute (WordPress: el iframe de YouTube llena una caja con la proporción hecha en
     # CSS): su recuadro sale de left/right/top/bottom y del width/height en % del contenedor
     if dom_es_video(n)
@@ -7290,6 +7360,9 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
         dy = n.est_y - cy
     else
         dy = pt
+        if ph >= 0
+            dy = dy + _abs_alinea(n, 1, ph - alto)
+        end
     end
     if dy != 0
         i = antes
@@ -7451,6 +7524,10 @@ func _absoluto_imagen(m: Maquetador, n: Nodo, cx: Int, cy: Int, cw: Int, ch: Int
     # (height en % del alto de la caja de referencia, su relleno: las tarjetas de xataka.com son un <a> de alto 0 con
     # padding-top y su <img> absoluto al 100 %, object-fit: cover. Con top y bottom y sin height no se estira: CSS 2.1
     # 10.6.5)
+    pw = _abs_cw
+    ph = _abs_ch
+    _abs_cw = -1
+    _abs_ch = -1
     alto_antes = _alto_definido
     _alto_definido = ch
     if ch <= 0
@@ -7501,6 +7578,8 @@ func _absoluto_imagen(m: Maquetador, n: Nodo, cx: Int, cy: Int, cw: Int, ch: Int
         if n.est_pase == _maqueta_epoca
             x = n.est_x - _px(e, "margin-right", cw) - tw
         end
+    elif pw >= 0
+        x = x + _abs_alinea(n, 0, pw - tw - _px(e, "margin-left", cw) - _px(e, "margin-right", cw))
     end
     y = cy + pt + _px(e, "margin-top", cw)
     if con_t and con_b
@@ -7509,6 +7588,8 @@ func _absoluto_imagen(m: Maquetador, n: Nodo, cx: Int, cy: Int, cw: Int, ch: Int
         y = cy + _px(e, "top", ch) + _px(e, "margin-top", cw)
     elif con_b
         y = cy + ch - _px(e, "bottom", ch) - _px(e, "margin-bottom", cw) - th
+    elif ph >= 0
+        y = y + _abs_alinea(n, 1, ph - th - _px(e, "margin-top", cw) - _px(e, "margin-bottom", cw))
     end
     if sin_src
         if _midiendo == 0 and m.cajas != nil
@@ -9751,6 +9832,7 @@ func _contenido_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int) -> Int
             return alto_ya
         end
     end
+    est_mios = _est_nodos.length
     cy = y
     var piezas: [Pieza] = []
     m.blanco = 0
@@ -9873,6 +9955,20 @@ func _contenido_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int) -> Int
                 h.est_pase = _maqueta_epoca
                 h.est_y = cy
                 h.est_x = x + ancho
+                h.est_l = false
+                if str_starts(_val(h.estilo, "display", "inline"), "inline") and not _contenedor_rtl(h)
+                    # (en una línea vacía, donde la alinee su bloque)
+                    al = estilo_alineacion(_val(n.estilo, "text-align", "start"))
+                    if al == "center"
+                        h.est_x = x + ancho / 2
+                        h.est_l = true
+                    elif al == "right" or al == "end"
+                        h.est_l = true
+                    end
+                    _est_apuntar(m, h, piezas)
+                end
+            elif h.tipo == DOM_ELEMENTO and not _oculto(h)
+                _est_apuntar(m, h, piezas)
             end
             # (el hueco de delante pasa al siguiente: el primer hijo de un <span> partido puede ser un <script>; y el
             # de detrás también, si es el último: WPT block-in-inline-insert-014)
@@ -10192,7 +10288,13 @@ func _contenido_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int) -> Int
                     end
                 end
             end
+            if _midiendo == 0 and h.padre != n
+                _rel_bloque(h, n, x, cy)
+            end
             ocupa = _bloque(m, h, bx, yb, bancho)
+            if _midiendo == 0 and h.padre != n
+                _rel_bloque(h, n, x, yb + ocupa)
+            end
             if en_pc != nil
                 for k in en_pc.keys()
                     h.estilo[k] = en_pc[k]
@@ -10306,6 +10408,23 @@ func _contenido_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int) -> Int
         cy = cy + dy
         if dy > 0
             margen_previo = 0
+        end
+    end
+    if est_mios < _est_nodos.length and _midiendo == 0 and not _lineas_ensayo
+        # (lo absoluto dentro de algo en línea que no deja nada: en la línea que no hay)
+        k = est_mios
+        while k < _est_nodos.length
+            if _est_tras[k] == nil and _est_nodos[k].est_pase != _maqueta_epoca and _bloque_de_linea(_est_nodos[k].padre) == n
+                ex = x
+                al = estilo_alineacion(_val(n.estilo, "text-align", "start"))
+                if al == "center"
+                    ex = x + ancho / 2
+                elif al == "right" or al == "end"
+                    ex = x + ancho
+                end
+                _est_poner(_est_nodos[k], ex, cy)
+            end
+            k = k + 1
         end
     end
     # el margen que queda abajo se junta con el de n (8.3.1) y va fuera de él
@@ -10996,6 +11115,277 @@ func _fijo_espera(h: Nodo, n: Nodo) -> Bool
     return c != nil and c != n
 end
 
+# Lo absoluto que va entre las palabras de una línea y no dice left o top: dónde iría (CSS 2.1 10.3.7 y 10.6.4). Se apunta al
+# hacer las piezas, con la de antes (nil: es lo primero; un salto: empieza línea) y el blanco que las separa, y _est_linea
+# lo pone al colocar esa línea. Antes iba al principio de su bloque: el menú que se abre debajo de su enlace lo tapaba
+var _est_nodos: [Nodo] = []
+var _est_tras: [Pieza] = []
+var _est_blanco: [Int] = []
+
+func _est_hasta(k: Int)
+    while _est_nodos.length > k
+        _est_nodos.pop()
+        _est_tras.pop()
+        _est_blanco.pop()
+    end
+end
+
+func _est_apuntar(m: Maquetador, h: Nodo, piezas: [Pieza])
+    if _midiendo > 0 or _lineas_ensayo
+        return
+    end
+    e = h.estilo
+    if (_val(e, "left", "auto") != "auto" or _val(e, "right", "auto") != "auto") and (_val(e, "top", "auto") != "auto" or _val(e, "bottom", "auto") != "auto") and _fuera_del_flujo(h)
+        return
+    end
+    if _contenedor_rtl(h)
+        return
+    end
+    var tras: Pieza = nil
+    if piezas.length > 0
+        tras = piezas[piezas.length - 1]
+    end
+    _est_nodos.push(h)
+    _est_tras.push(tras)
+    _est_blanco.push(m.blanco)
+end
+
+# El bloque en que va la línea de n
+func _bloque_de_linea(n: Nodo) -> Nodo
+    p = n
+    while p != nil and p.tipo == DOM_ELEMENTO
+        _k(p)
+        if p.k_disp != KD_INLINE or _hijo_de_caja(p)
+            return p
+        end
+        p = p.padre
+    end
+    return p
+end
+
+func _est_poner(h: Nodo, x: Int, y: Int)
+    h.est_pase = _maqueta_epoca
+    h.est_x = x
+    h.est_y = y
+    h.est_l = true
+end
+
+# Los apuntados que van en esta línea (x, el principio de la línea; x0, el de lo suyo ya alineado): uno de los que serían un
+# bloque, debajo de lo que tenga delante
+func _est_linea(linea: [Pieza], x: Int, x0: Int, y: Int, alto: Int)
+    bloque = _bloque_de_linea(_pieza_en_linea(linea[0]))
+    k = 0
+    while k < _est_nodos.length
+        h = _est_nodos[k]
+        tras = _est_tras[k]
+        puesto = false
+        if _bloque_de_linea(h.padre) == bloque
+            if tras == nil
+                if h.est_pase != _maqueta_epoca or h.est_y == y
+                    _est_poner(h, x0 + linea[0].espacio, y)
+                end
+                puesto = true
+            else
+                cx = x0
+                for i in (0..linea.length - 1)
+                    p = linea[i]
+                    cx = cx + p.espacio + p.ancho
+                    if p != tras
+                        continue
+                    end
+                    if i < linea.length - 1
+                        cx = cx + _est_blanco[k]
+                    else
+                        cx = cx - _cuelga(p)
+                    end
+                    if _fuera_del_flujo(h) and not str_starts(_val(h.estilo, "display", "inline"), "inline")
+                        _est_poner(h, x, y + alto)
+                    else
+                        _est_poner(h, cx, y)
+                    end
+                    puesto = true
+                    break
+                end
+            end
+        end
+        if puesto
+            _est_nodos.remove(k)
+            _est_tras.remove(k)
+            _est_blanco.remove(k)
+        else
+            k = k + 1
+        end
+    end
+end
+
+# (los que van detrás de un salto empiezan la línea que sigue)
+func _est_salto(p: Pieza, x: Int, y: Int)
+    var nada: Pieza = nil
+    for k in (0.._est_nodos.length - 1)
+        if _est_tras[k] == p
+            _est_tras[k] = nada
+            _est_poner(_est_nodos[k], x, y)
+        end
+    end
+end
+
+# Las cajas de los elementos en línea con position: relative (o sticky): el bloque contenedor de lo absoluto que llevan
+# dentro va del principio de su primer trozo al final del último, sin sus bordes (CSS 2.1 10.1). Van con el primer dibujo
+# de su línea, por si se mueve antes de usarlas
+struct CajaRel
+    nodo: Nodo
+    ref0: Dibujo
+    x0: Int
+    y0: Int
+    ref1: Dibujo
+    x1: Int
+    y1: Int
+end
+var _rel_cajas: [CajaRel] = []
+
+func _rel_hasta(k: Int)
+    while _rel_cajas.length > k
+        _rel_cajas.pop()
+    end
+end
+
+func _rel_apuntar(n: Nodo, ref: Dibujo, x0: Int, y0: Int, x1: Int, y1: Int)
+    dx = 0
+    dy = 0
+    if ref != nil
+        dx = ref.x
+        dy = ref.y
+    end
+    for c in _rel_cajas
+        if c.nodo == n
+            c.ref1 = ref
+            c.x1 = x1 - dx
+            c.y1 = y1 - dy
+            return
+        end
+    end
+    _rel_cajas.push(CajaRel(n, ref, x0 - dx, y0 - dy, ref, x1 - dx, y1 - dy))
+end
+
+# Un bloque h dentro de elementos en línea: los posicionados tienen delante y detrás un trozo sin ancho (CSS 2.1 9.2.1.1)
+func _rel_bloque(h: Nodo, n: Nodo, x: Int, y: Int)
+    var suelto: Dibujo = nil
+    p = h.padre
+    while p != nil and p != n and p.tipo == DOM_ELEMENTO
+        _k(p)
+        if p.k_pos != KP_STATIC and p.k_disp == KD_INLINE
+            _rel_apuntar(p, suelto, x, y, x, y)
+        end
+        p = p.padre
+    end
+end
+
+# Lo absoluto que es hijo de un flex o de un grid y no dice left o top va donde lo alinearía él solo (CSS Flexbox 4.1; CSS
+# Grid 9.2): el ancho y el alto de lo de dentro de su padre (-1: no va en uno), y lo que le toca de lo que sobra
+var _abs_cw: Int = -1
+var _abs_ch: Int = -1
+var _abs_pw: [Int] = []
+var _abs_ph: [Int] = []
+
+func _abs_de_caja(h: Nodo, n: Nodo) -> Bool
+    return h.padre == n and _hijo_de_caja(h) and not _contenedor_rtl(h)
+end
+
+func _abs_alinea(h: Nodo, lado: Int, sobra: Int) -> Int
+    if h.padre == nil or h.padre.estilo == nil
+        return 0
+    end
+    e = h.padre.estilo
+    d = _val(e, "display", "")
+    v = ""
+    if d == "grid" or d == "inline-grid"
+        if lado == 0
+            v = _val(h.estilo, "justify-self", "auto")
+            if v == "auto"
+                v = _val(e, "justify-items", "")
+            end
+        else
+            v = _val(h.estilo, "align-self", "auto")
+            if v == "auto"
+                v = _val(e, "align-items", "")
+            end
+        end
+    else
+        dir = _val(e, "flex-direction", "row")
+        if (lado == 0) == str_starts(dir, "row")
+            v = _val(e, "justify-content", "")
+            if v == "space-around" or v == "space-evenly"
+                v = "center"
+            elif str_ends(dir, "-reverse") and v != "center"
+                if v == "flex-end" or v == "end"
+                    v = ""
+                else
+                    v = "end"
+                end
+            end
+        else
+            v = _val(h.estilo, "align-self", "auto")
+            if v == "auto"
+                v = _val(e, "align-items", "")
+            end
+        end
+    end
+    if str_ends(v, "center")
+        return sobra / 2
+    elif str_ends(v, "end") or v == "right"
+        return sobra
+    end
+    return 0
+end
+
+# El elemento en línea que hace de caja de h, entre él y el bloque n; nil si ninguno
+func _rel_de(h: Nodo, n: Nodo) -> Nodo
+    var nada: Nodo = nil
+    if h.k_pos == KP_FIXED
+        return nada
+    end
+    p = h.padre
+    while p != nil and p != n and p.tipo == DOM_ELEMENTO
+        _k(p)
+        if p.k_pos != KP_STATIC
+            if p.k_disp != KD_INLINE or _hijo_de_caja(p)
+                return nada
+            end
+            return p
+        end
+        p = p.padre
+    end
+    return nada
+end
+
+# Coloca h respecto a c, un elemento en línea (sx, sy: su sitio estático); false si no se sabe dónde está c
+func _absoluto_en_linea(m: Maquetador, h: Nodo, c: Nodo, sx: Int, sy: Int) -> Bool
+    for r in _rel_cajas
+        if r.nodo == c
+            x0 = r.x0
+            y0 = r.y0
+            x1 = r.x1
+            y1 = r.y1
+            if r.ref0 != nil
+                x0 = x0 + r.ref0.x
+                y0 = y0 + r.ref0.y
+            end
+            if r.ref1 != nil
+                x1 = x1 + r.ref1.x
+                y1 = y1 + r.ref1.y
+            end
+            _absoluto(m, h, x0, y0, _mayor_de(x1 - x0, 0), _mayor_de(y1 - y0, 0), sx - x0, sy - y0)
+            return true
+        end
+    end
+    if c.est_pase == _maqueta_epoca and c.est_l
+        # (uno vacío)
+        _absoluto(m, h, c.est_x, c.est_y, 0, 0, 0, 0)
+        return true
+    end
+    return false
+end
+
 func _absolutos_de(n: Nodo) -> [Nodo]
     var r: [Nodo] = []
     _absolutos_en(n, r)
@@ -11029,6 +11419,9 @@ func _piezas(m: Maquetador, n: Nodo, e_padre: {String: String}, piezas: [Pieza],
     end
     # (lo absoluto o fijo no va en la línea: lo pone el bloque, _absolutos_de)
     if n.tipo != DOM_ELEMENTO or _oculto(n) or _fuera_del_flujo(n)
+        if n.tipo == DOM_ELEMENTO and not _oculto(n)
+            _est_apuntar(m, n, piezas)
+        end
         return
     end
     e = n.estilo
@@ -11185,6 +11578,10 @@ func _piezas(m: Maquetador, n: Nodo, e_padre: {String: String}, piezas: [Pieza],
         hi.nodo = n
         hi.lado = 1
         piezas.push(hi)
+    end
+    if n.k_pos != KP_STATIC
+        # (por si no deja nada en la línea: la caja de lo absoluto que lleve)
+        _est_apuntar(m, n, piezas)
     end
     for h in _hijos(n)
         _piezas(m, h, e, piezas, destino)
@@ -13771,6 +14168,9 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
             _linea_ultima = true
             cy = cy + _poner_linea(m, linea, x + lx + sangria, cy, lw - sangria, e, p.alto)
             _linea_ultima = false
+            if _est_nodos.length > 0 and _midiendo == 0 and not _lineas_ensayo
+                _est_salto(p, x + lx, cy)
+            end
             if p.lado != 0 and _flot_linea != nil
                 for f in _flot_linea
                     if f.y + f.alto > cy and (p.lado == 3 or f.izquierda == (p.lado == 1))
@@ -14353,10 +14753,13 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
     inicio = m.pagina.dibujos.length
     # (la x de cada pieza, si algún elemento en línea tiene fondo o borde: _fondos_linea)
     var xs: [Int] = nil
+    var ds: [Int] = nil         # (y el dibujo en que empieza cada una)
     for p in linea
         if _pieza_pintada(p)
             var xs0: [Int] = []
+            var ds0: [Int] = []
             xs = xs0
+            ds = ds0
             break
         end
     end
@@ -14364,6 +14767,7 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
         cx = cx + p.espacio
         if xs != nil
             xs.push(cx)
+            ds.push(m.pagina.dibujos.length)
         end
         pbase = p.base + p.sube
         if p.va == 1
@@ -14530,7 +14934,10 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
         _puntos(m, inicio, x + ancho)
     end
     if xs != nil
-        _fondos_linea(m, linea, xs, inicio, y + base + uno)
+        _fondos_linea(m, linea, xs, ds, inicio, y + base + uno)
+    end
+    if _est_nodos.length > 0 and _midiendo == 0 and not _lineas_ensayo
+        _est_linea(linea, x, x + desplaza, y, alto)
     end
     if _col_lineas != nil and alto > 0 and not _lineas_ensayo and _midiendo == _col_mide
         _col_lineas.push(y)
@@ -14609,7 +15016,7 @@ func _pieza_pintada(p: Pieza) -> Bool
         if n.k_disp != KD_INLINE or _hijo_de_caja(n)
             return false
         end
-        if _pinta_en_linea(n)
+        if _linea_interesa(n)
             return true
         end
         n = n.padre
@@ -14617,7 +15024,83 @@ func _pieza_pintada(p: Pieza) -> Bool
     return false
 end
 
-func _fondos_linea(m: Maquetador, linea: [Pieza], xs: [Int], inicio: Int, yb: Int)
+# ¿Hay que saber el trozo de n en la línea? Si se pinta o, posicionado, para moverlo y para lo absoluto que lleve
+func _linea_interesa(n: Nodo) -> Bool
+    return _pinta_en_linea(n) or (n.k_pos != KP_STATIC and _midiendo == 0 and not _lineas_ensayo and not _reemplazado(n))
+end
+
+# (n, o uno de fuera, es de)
+func _lleva_a(n: Nodo, de: Nodo) -> Bool
+    p = n
+    while p != nil
+        if p == de
+            return true
+        end
+        p = p.padre
+    end
+    return false
+end
+
+# Los elementos posicionados de una línea (els, con sus cajas de relleno en cs, cuatro por elemento): los que mueve su
+# position: relative, con todo lo suyo, y todos apuntados para lo absoluto de dentro. puestos: los fondos que se han metido
+# delante de la línea
+func _relativos_linea(m: Maquetador, linea: [Pieza], ds: [Int], inicio: Int, puestos: Int, fin: Int, els: [Nodo], cs: [Int])
+    for k in (0..els.length - 1)
+        n = els[k]
+        rx = maqueta_movida(n.estilo, 0, m.ancho_linea, 0)
+        ry = maqueta_movida(n.estilo, 1, 0, _mayor_de(_alto_definido, 0))
+        if rx == 0 and ry == 0
+            continue
+        end
+        i0 = -1
+        i1 = -1
+        for i in (0..linea.length - 1)
+            if _lleva_a(_pieza_en_linea(linea[i]), n)
+                if i0 < 0
+                    i0 = i
+                end
+                i1 = i
+                if linea[i].caja != nil
+                    _mover_cajas(m, linea[i].caj0, linea[i].caj1, rx, ry)
+                end
+            end
+        end
+        i = inicio
+        while i < m.pagina.dibujos.length
+            d = m.pagina.dibujos[i]
+            suyo = false
+            if i < inicio + puestos or i >= fin
+                suyo = d.nodo != nil and _lleva_a(d.nodo, n)
+            elif i0 >= 0
+                suyo = i >= ds[i0] + puestos and (i1 + 1 >= ds.length or i < ds[i1 + 1] + puestos)
+            end
+            if suyo
+                _mover(d, rx, ry)
+            end
+            i = i + 1
+        end
+        for j in (0..els.length - 1)
+            if _lleva_a(els[j], n)
+                cs[j * 4] = cs[j * 4] + rx
+                cs[j * 4 + 1] = cs[j * 4 + 1] + ry
+                cs[j * 4 + 2] = cs[j * 4 + 2] + rx
+                cs[j * 4 + 3] = cs[j * 4 + 3] + ry
+            end
+        end
+    end
+    var ref: Dibujo = nil
+    if inicio < m.pagina.dibujos.length
+        ref = m.pagina.dibujos[inicio]
+    end
+    for k in (0..els.length - 1)
+        _rel_apuntar(els[k], ref, cs[k * 4], cs[k * 4 + 1], cs[k * 4 + 2], cs[k * 4 + 3])
+    end
+end
+
+func _fondos_linea(m: Maquetador, linea: [Pieza], xs: [Int], ds: [Int], inicio: Int, yb: Int)
+    fin = m.pagina.dibujos.length
+    var rels: [Nodo] = nil      # los posicionados, y sus cajas (_relativos_linea)
+    var rel_cs: [Int] = nil
     var els: [Nodo] = []
     var x0s: [Int] = []
     var x1s: [Int] = []
@@ -14668,7 +15151,7 @@ func _fondos_linea(m: Maquetador, linea: [Pieza], xs: [Int], inicio: Int, yb: In
                     bi_c = bd_c
                     bd_c = t
                 end
-                if ce.tipo == DOM_ELEMENTO and _pinta_en_linea(ce)
+                if ce.tipo == DOM_ELEMENTO and _linea_interesa(ce)
                     k = _fl_indice(els, ce, x0s, x1s, empieza, acaba)
                     # (su parte del hueco: margen fuera, borde y relleno dentro)
                     bx0 = off
@@ -14701,7 +15184,7 @@ func _fondos_linea(m: Maquetador, linea: [Pieza], xs: [Int], inicio: Int, yb: In
             if n.k_disp != KD_INLINE or _hijo_de_caja(n)
                 break
             end
-            if _pinta_en_linea(n)
+            if _linea_interesa(n)
                 k = 0
                 while k < els.length and els[k] != n
                     k = k + 1
@@ -14774,7 +15257,8 @@ func _fondos_linea(m: Maquetador, linea: [Pieza], xs: [Int], inicio: Int, yb: In
         pasados = pasados + 1
         n = els[k]
         e = n.estilo
-        if x1s[k] <= x0s[k]
+        con_sitio = n.k_pos != KP_STATIC and _midiendo == 0 and not _lineas_ensayo
+        if x1s[k] <= x0s[k] and not (con_sitio and x1s[k] == x0s[k])
             continue
         end
         tam = estilo_px(_val(e, "font-size", "16px"), 0, 0)
@@ -14808,6 +15292,22 @@ func _fondos_linea(m: Maquetador, linea: [Pieza], xs: [Int], inicio: Int, yb: In
         end
         rx = x0s[k]
         rw = x1s[k] - x0s[k]
+        if con_sitio
+            if rels == nil
+                var rels0: [Nodo] = []
+                var cs0: [Int] = []
+                rels = rels0
+                rel_cs = cs0
+            end
+            rels.push(n)
+            rel_cs.push(rx + bl)
+            rel_cs.push(ry + bt)
+            rel_cs.push(rx + rw - br)
+            rel_cs.push(ry + rh - bb)
+            if rw <= 0 or not _pinta_en_linea(n)
+                continue
+            end
+        end
         # (con border-radius: las esquinas de los lados donde empieza y acaba; los <code> de las webs de programas)
         rds = 0
         entero = empieza[k] and acaba[k]
@@ -14879,6 +15379,9 @@ func _fondos_linea(m: Maquetador, linea: [Pieza], xs: [Int], inicio: Int, yb: In
         if e.has("border-image-source") and e["border-image-source"] != "none" and _midiendo == 0
             _borde_imagen(m, n, i_borde, rx, ry, rw, rh, bt, br, bb, bl)
         end
+    end
+    if rels != nil
+        _relativos_linea(m, linea, ds, inicio, puestos, fin + puestos, rels, rel_cs)
     end
 end
 
@@ -16783,6 +17286,11 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
         _celdas_tabla = celdas
         _fondos_columnas(m, cols, grupos, ncols, xs, anchos, y0, altos, espv, bajo, ys)
     end
+    i_filas = m.pagina.dibujos.length
+    c_filas = 0
+    if m.cajas != nil
+        c_filas = m.cajas.length
+    end
     # el fondo de cada grupo de filas (thead, tbody, tfoot), debajo del de sus filas (CSS 2.1 17.5.1; WPT
     # table-header-group-001)
     r = 0
@@ -16831,6 +17339,43 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
             m.cajas.push(CajaNodo(filas[r], sin_ref, 0, 0, x + esp, ys[r], px - x - esp * 2, altos[r]))
         end
     end
+    # (las filas y los grupos con position: relative se mueven con sus celdas)
+    var filas_x: [Int] = nil
+    var filas_y: [Int] = nil
+    if _midiendo == 0
+        for f in filas
+            if _movida_fila(f, t, 0, ancho) != 0 or _movida_fila(f, t, 1, ancho) != 0
+                var fx0: [Int] = []
+                var fy0: [Int] = []
+                filas_x = fx0
+                filas_y = fy0
+                break
+            end
+        end
+    end
+    if filas_x != nil
+        for f in filas
+            filas_x.push(_movida_fila(f, t, 0, ancho))
+            filas_y.push(_movida_fila(f, t, 1, ancho))
+        end
+        i = i_filas - 1
+        while i + 1 < m.pagina.dibujos.length
+            i = i + 1
+            d = m.pagina.dibujos[i]
+            if d.nodo != nil and d.nodo != t
+                _mover(d, _movida_fila(d.nodo, t, 0, ancho), _movida_fila(d.nodo, t, 1, ancho))
+            end
+        end
+        if m.cajas != nil
+            i = c_filas
+            while i < m.cajas.length
+                if m.cajas[i].nodo != t
+                    _mover_cajas(m, i, i + 1, _movida_fila(m.cajas[i].nodo, t, 0, ancho), _movida_fila(m.cajas[i].nodo, t, 1, ancho))
+                end
+                i = i + 1
+            end
+        end
+    end
     # a su sitio, con vertical-align
     for cel in celdas
         area = espv * (cel.filas - 1)
@@ -16865,6 +17410,10 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
         end
         dx = xs[cel.col]
         dy = ys[cel.fila]
+        if filas_x != nil
+            dx = dx + filas_x[cel.fila]
+            dy = dy + filas_y[cel.fila]
+        end
         if desplazar != 0 and m.cajas != nil
             # (primero las cajas de dentro sin un dibujo que las lleve, que también bajan)
             for i in (cel.caj0..cel.caj1 - 1)
@@ -16894,6 +17443,19 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
     _tabla_ancho = px - x
     _tabla_encoge = col_tapada != nil
     _tabla_encoge_v = tapadas
+    return r
+end
+
+# Lo que mueven a una fila (o a un grupo) su position: relative y la de su grupo
+func _movida_fila(f: Nodo, t: Nodo, lado: Int, ancho: Int) -> Int
+    if f == nil or f.tipo != DOM_ELEMENTO or f.estilo == nil
+        return 0
+    end
+    r = maqueta_movida(f.estilo, lado, ancho, 0)
+    g = f.padre
+    if g != nil and g != t and g.tipo == DOM_ELEMENTO and g.estilo != nil and _es_grupo_filas(g)
+        r = r + maqueta_movida(g.estilo, lado, ancho, 0)
+    end
     return r
 end
 
@@ -21096,6 +21658,8 @@ func maqueta_aparte(p: Pagina, doc: Nodo, b: Nodo) -> Bool
         _abs_pend.pop()
         _abs_px.pop()
         _abs_py.pop()
+        _abs_pw.pop()
+        _abs_ph.pop()
     end
     _cajas_finales(m2, doc)
     _anon_pagina = nil
@@ -21244,6 +21808,8 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
         _abs_pend.pop()
         _abs_px.pop()
         _abs_py.pop()
+        _abs_pw.pop()
+        _abs_ph.pop()
     end
     l2 = _limite_en(p2, b)
     if p2.rodillos != nil

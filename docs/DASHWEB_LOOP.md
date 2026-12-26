@@ -10756,3 +10756,17 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - WPT (dibujos) css-text/white-space 93 -> 154 de 355, overflow-wrap 21 -> 29 de 49. Falta: los blancos del final que sí
   cuentan al alinear (los de delante de un salto), el espacio ideográfico, balance junto a un flotante. Test:
   test_maqueta_blancos.
+
+### 2026-12-26 — Lo absoluto y lo relativo dentro de una línea
+
+- Un elemento en línea con `position: relative` no era la caja de lo absoluto que lleva dentro: se colocaba (o se estiraba)
+  respecto a la página. Ahora va del principio de su primer trozo al final del último, sin sus bordes (`_rel_cajas`,
+  `_absoluto_en_linea`, lib/maqueta.dash; CSS 2.1 10.1), también si es vacío o lleva bloques dentro (`_rel_bloque`).
+- `top` y `left` no movían a un elemento en línea relativo, ni a los bloques que lleva dentro (`_relativos_linea`,
+  `_relativo` en `_bloque`), ni a las filas y grupos de filas de una tabla (`_movida_fila`).
+- Lo absoluto sin `left` o `top` iba al principio de su bloque: el menú de debajo de un enlace lo tapaba. Va donde iría en su
+  línea o, si es un bloque, debajo de ella (`_est_apuntar` al hacer las piezas y `_est_linea` al colocarlas); en un flex o un
+  grid, donde lo alinearía él solo (`_abs_alinea`).
+- WPT (dibujos) css-position 38 -> 54 de 92. Falta: de derecha a izquierda, `justify-self: anchor-center`, imprimir y los
+  márgenes auto en flex. Los botones y campos absolutos con los dos lados puestos se estiran, como en Chrome.
+  Test: test_maqueta_abs_linea.
