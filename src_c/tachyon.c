@@ -2616,6 +2616,25 @@ static JSValue _jsdom_matches(JSContext *ctx, JSValueConst this_val, int argc, J
     return JS_NewBool(ctx, r > 0);
 }
 
+/* closest(): the first of n and its parents that matches */
+static JSValue _jsdom_closest(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    char *s;
+    LONG r;
+    _JSDOM_ESTE;
+    s = _jsdom_arg(ctx, argc, argv, 0);
+    if (!s) return JS_EXCEPTION;
+    r = jsdom_cerca(n, (STRPTR)s);
+    if (r < -1) {
+        JSValue e = JS_ThrowSyntaxError(ctx, "'%s' is not a valid selector", s);
+        _jsdom_soltar(s);
+        return e;
+    }
+    _jsdom_soltar(s);
+    if (r < 0) return JS_NULL;
+    while (r-- > 0) n = n->padre;
+    return _jsdom_objeto(ctx, n);
+}
+
 /* the selector of getElementsByClassName(s) (malloc; free it), NULL without memory */
 static char *_jsdom_clases_selector(const char *s) {
     const char *p;
@@ -3689,6 +3708,7 @@ static const JSCFunctionListEntry _jsdom_metodos[] = {
     JS_CFUNC_DEF("compareDocumentPosition", 1, _jsdom_compareDocumentPosition),
     JS_CFUNC_DEF("matches", 1, _jsdom_matches),
     JS_CFUNC_DEF("webkitMatchesSelector", 1, _jsdom_matches),
+    JS_CFUNC_DEF("closest", 1, _jsdom_closest),
     JS_CFUNC_DEF("getElementsByClassName", 1, _jsdom_getElementsByClassName),
     JS_CGETSET_DEF("ownerDocument", _jsdom_ownerDocument, NULL),
     JS_CGETSET_DEF("outerHTML", _jsdom_outerHTML, NULL),
