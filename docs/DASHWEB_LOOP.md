@@ -10934,3 +10934,12 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - El `outline` de un elemento con `clip-path` no se pinta.
 - Corredor de dibujos: `tools/wpt.py` pasa el margen de `<meta name=fuzzy>` de cada prueba, y fuera del Amiga se pinta con las curvas suaves, como el navegador. Las cifras de dibujos anteriores a hoy no son comparables.
 - WPT: css/css-masking/clip-path 32 → 70 de 138 (49 sin las curvas suaves). Falta `clip-path: url(#…)` en elementos de HTML, los elementos en línea y lo de dentro de un SVG. Test nuevo: `test_formas`.
+
+### 2026-12-26 — mask con varias capas, y mask y clip-path con url(#id)
+
+- `mask` se reparte en las listas de `mask-image`, `mask-position`, `mask-size`, `mask-repeat`, `mask-origin`, `mask-clip`, `mask-composite` y `mask-mode`; los nombres con `-webkit-` son los mismos (al leer el CSS). `_mascaras_de` (lib/maqueta.dash) hace una capa por imagen y `_capa_mascaras` (lib/pintor.dash) las mezcla (`capa_luz` y `capa_mezclar`, en src_c/capas.c). El icono de siempre (una imagen sobre un color) sigue yendo teñido, sin componer.
+- `url(#id)`: el `<mask>` o el `<clipPath>` de la página se dibuja para la caja al componerla (`imagenes_recorte_pagina`).
+- Los textos entran en lo que se recorta con `mask` y `clip-path`; antes, solo al rectángulo de la forma.
+- Mientras no llega la imagen de una máscara, un grupo hecho solo de cajas no se pinta.
+- Un SVG de máscara que se ve mayor que su tamaño perdía el color al dibujarse otra vez. `round` y `space` valen también en lo compuesto. `linear-gradient(#000 0 0)`, de un solo color, vale.
+- WPT (dibujos): css-masking/mask-image 15 → 65 de 107; css-masking/clip-path 70 → 82 de 138. Falta: máscaras en elementos en línea y en lo de dentro de un SVG, `mask-image` con un `<mask>` de otro fichero. Test nuevo: `test_mascaras`.

@@ -292,28 +292,25 @@ func _imagenes_pedir_mascara(im: Imagenes, n: Nodo, base: Url)
         return
     end
     e = n.estilo
-    u = mascara_url(e)
-    if u == ""
+    if mascara_url(e) == ""
         return
     end
-    completa = u
-    if not url_es_data(u)
-        completa = url_text(url_resolve(base, u))
-    end
-    for k in ["mask-image", "-webkit-mask-image", "mask", "-webkit-mask"]
-        if e.has(k) and str_find(e[k], "url(") >= 0
-            e[k] = str_replace(e[k], u, completa)
-        end
-    end
+    _mascara_completa(e, base)
     clave = mascara_clave(e)
     if clave == ""
         # (sin un color que teñir: la máscara de una foto o de lo que haya dentro; lib/maqueta.dash, _dar_forma)
-        _imagenes_pedir_de_estilo(im, n, base, completa)
+        for c in css_partir(e["mask-image"], 44)
+            u = css_url(c)
+            if u != "" and not str_starts(u, "#")
+                _imagenes_pedir_de_estilo(im, n, base, u)
+            end
+        end
         return
     end
     if im.por_src.has(clave)
         return
     end
+    completa = mascara_url(e)
     pu = url_parse(completa)
     if pu.esquema == "http" or pu.esquema == "https" or url_es_data(completa)
         im.por_src[clave] = 0
@@ -327,7 +324,46 @@ func _imagenes_pedir_mascara(im: Imagenes, n: Nodo, base: Url)
             return
         end
         im.cola.push(pedida)
+    else
+        _mascara_traer(im, e, base)
     end
+end
+
+# Las direcciones de mask-image, completas (menos las de un <mask> de la página: url(#id))
+func _mascara_completa(e: {String: String}, base: Url)
+    r = ""
+    for c in css_partir(e["mask-image"], 44)
+        if r != ""
+            r = r + ","
+        end
+        u = css_url(c)
+        if u != "" and not str_starts(u, "#") and not url_es_data(u)
+            r = r + str_replace(c, u, url_text(url_resolve(base, u)))
+        else
+            r = r + c
+        end
+    end
+    if r != e["mask-image"]
+        e["mask-image"] = r
+    end
+end
+
+# La máscara teñida de un elemento, ya (la de un fichero del disco, o sin cola)
+func _mascara_traer(im: Imagenes, e: {String: String}, base: Url)
+    clave = mascara_clave(e)
+    u = mascara_url(e)
+    im.por_src[clave] = 0
+    antes = _imagen_traer(im, base, u)
+    if antes == 0
+        return
+    end
+    image_free(antes)
+    fichero = im.hechas[im.hechas.length - 1].fichero
+    if im.svg_ficheros != nil and im.svg_ficheros.has(u)
+        fichero = im.svg_ficheros[u]
+        im.svg_ficheros[clave] = fichero
+    end
+    im.por_src[clave] = imagen_decodificar_tinte(fichero, IMAGEN_MAX_ANCHO, IMAGEN_MAX_ALTO, css_color_opaco(e["background-color"]))
 end
 
 # El cartel de un vídeo (dom_video_poster), como dirección completa en su atributo poster (el pintor lo
@@ -1263,6 +1299,20 @@ func _imagenes_recorrer(im: Imagenes, n: Nodo, base: Url)
             end
         end
     end
+    if n.tipo == DOM_ELEMENTO and n.estilo != nil and mascara_url(n.estilo) != ""
+        _mascara_completa(n.estilo, base)
+        clave = mascara_clave(n.estilo)
+        if clave != "" and not im.por_src.has(clave)
+            _mascara_traer(im, n.estilo, base)
+        elif clave == ""
+            for c in css_partir(n.estilo["mask-image"], 44)
+                una = css_url(c)
+                if una != "" and not str_starts(una, "#") and not im.por_src.has(una)
+                    im.por_src[una] = _imagen_traer(im, base, una)
+                end
+            end
+        end
+    end
     fondo = _imagenes_en_estilo(n, base, "border-image-source")
     if fondo != "" and not im.por_src.has(fondo)
         im.por_src[fondo] = _imagen_traer(im, base, fondo)
@@ -1374,15 +1424,25 @@ var _svg_modos: {String: Int} = nil
 
 # Un SVG sin medidas propias: 1 si tiene proporción (viewBox), 2 si no; 0, lo demás
 func imagenes_svg_modo(src: String) -> Int
-    if _svg_modos == nil or not _svg_modos.has(src)
+    if _svg_modos == nil or not _svg_modos.has(_sin_tinte(src))
         return 0
     end
-    return _svg_modos[src]
+    return _svg_modos[_sin_tinte(src)]
+end
+
+# La dirección de una máscara teñida (mascara_clave: "mascara:color:dirección"); las demás, como están
+func _sin_tinte(src: String) -> String
+    if str_starts(src, "mascara:")
+        resto = src[8:]
+        return resto[str_find(resto, ":") + 1:]
+    end
+    return src
 end
 
 # background-size de una imagen de fondo: auto en un SVG sin ancho ni alto es contain si tiene proporción y, si no, toda
 # la caja (CSS Images 3, 4.3); a sus 300 px de repuesto, un icono de 24 en una caja de 40 solo enseñaba su esquina
-func imagenes_tamano_fondo(src: String, tam: String) -> String
+func imagenes_tamano_fondo(cual: String, tam: String) -> String
+    src = _sin_tinte(cual)
     if (tam == "cover" or tam == "contain") and imagenes_svg_modo(src) == 2
         return "100% 100%"
     end
@@ -1437,6 +1497,15 @@ func _svg_elastico(im: Imagenes, src: String, w: Int, h: Int) -> Int
     im.ficheros.push(f)
     if not file_write_text(f, _svg_a_medida(partes[0], partes[1], true, w, h))
         return 0
+    end
+    return _cargar_a_de(src, f, w, h)
+end
+
+# imagen_cargar_a de una imagen de la página: con su color si es una máscara teñida (mascara_clave)
+func _cargar_a_de(src: String, f: String, w: Int, h: Int) -> Int
+    if str_starts(src, "mascara:")
+        resto = src[8:]
+        return imagen_decodificar_tinte(f, w, h, str_to_int(resto[:str_find(resto, ":")], 0))
     end
     return imagen_cargar_a(f, w, h)
 end
@@ -1773,7 +1842,7 @@ func imagenes_a_tamano(im: Imagenes, src: String, ancho: Int, alto: Int) -> Int
         copia = _svg_elastico(im, src, ancho, alto)
         if copia == 0 and im.svg_ficheros != nil and im.svg_ficheros.has(src) and (ancho > image_width(img) or alto > image_height(img)) and ancho <= 2048 and alto <= 2048
             # (un SVG que se ve mayor: dibujado otra vez a ese tamaño, no estirado)
-            copia = imagen_cargar_a(im.svg_ficheros[src], ancho, alto)
+            copia = _cargar_a_de(src, im.svg_ficheros[src], ancho, alto)
             if copia != 0 and (image_width(copia) != ancho or image_height(copia) != alto)
                 justa = image_scale(copia, ancho, alto)
                 image_free(copia)
@@ -2464,6 +2533,79 @@ func _svg_mascara(n: Nodo, raiz: Nodo, r: Nodo) -> String
         return SVG_RECORTE + t + fin
     end
     return SVG_LUZ + t + fin
+end
+
+# Lo de dentro de un <mask> o un <clipPath> de la página (r), para una caja de HTML de cw x ch que está en cx, cy de un
+# dibujo de w x h: decodificado (en RGBA, a ese tamaño), o 0. En region, dónde vale (x, y, ancho y alto en el dibujo)
+func imagenes_recorte_pagina(im: Imagenes, r: Nodo, cx: Int, cy: Int, cw: Int, ch: Int, w: Int, h: Int, region: [Int]) -> Int
+    raiz = r
+    while raiz.padre != nil
+        raiz = raiz.padre
+    end
+    region.clear()
+    es_clip = r.nombre == "clippath"
+    if es_clip
+        for v in [0, 0, w, h]
+            region.push(v)
+        end
+    else
+        en_caja = str_lower(dom_atributo(r, "maskunits")) != "userspaceonuse"
+        x = _svg_de_caja(r, "x", "-10%", cw, en_caja)
+        y = _svg_de_caja(r, "y", "-10%", ch, en_caja)
+        for v in [cx + x, cy + y, _svg_de_caja(r, "width", "120%", cw, en_caja), _svg_de_caja(r, "height", "120%", ch, en_caja)]
+            region.push(v)
+        end
+    end
+    _svg_degradados = ""
+    _svg_juntar_degradados(raiz, raiz)
+    t = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + w + "\" height=\"" + h + "\" viewBox=\"" + (0 - cx) + " " + (0 - cy) + " " + w + " " + h + "\">" + _svg_degradados
+    fin = "</svg>"
+    giro = _svg_giro(r)
+    if giro != ""
+        t = t + giro
+        fin = "</g>" + fin
+    end
+    if str_lower(dom_atributo(r, "clippathunits")) == "objectboundingbox" or str_lower(dom_atributo(r, "maskcontentunits")) == "objectboundingbox"
+        t = t + "<g transform=\"scale(" + cw + " " + ch + ")\">"
+        fin = "</g>" + fin
+    end
+    _svg_con_capas = false
+    _svg_nitido = 0.0
+    _svg_de_recorte = es_clip
+    dentro = ""
+    for hijo in r.hijos
+        dentro = dentro + _svg_elemento(hijo, raiz, false, 0, 0)
+    end
+    _svg_de_recorte = false
+    if dentro == ""
+        return 0
+    end
+    color = "#000000"
+    if r.estilo != nil and r.estilo.has("color") and css_color(r.estilo["color"]) >= 0
+        color = _hex6(css_color(r.estilo["color"]))
+    end
+    f = temporal_nuevo("svg", ".svg")
+    d = _svg_dibujar(f, t + str_replace(str_replace(dentro, "currentColor", color), "currentcolor", color) + fin, w, h)
+    file_delete(f)
+    return d
+end
+
+func _svg_de_caja(r: Nodo, cual: String, siempre: String, lado: Int, en_caja: Bool) -> Int
+    v = str_trim(dom_atributo(r, cual))
+    if v == ""
+        v = siempre
+    end
+    if str_ends(v, "%")
+        return Int(str_to_double(v[:v.length - 1]) * Double(lado) / Double(100) + Double(1000) + 0.5) - 1000
+    end
+    if str_ends(v, "px")
+        v = v[:v.length - 2]
+    end
+    var n: Double = str_to_double(v)
+    if en_caja
+        n = n * Double(lado)
+    end
+    return Int(n + Double(1000) + 0.5) - 1000
 end
 
 func _svg_giro(n: Nodo) -> String

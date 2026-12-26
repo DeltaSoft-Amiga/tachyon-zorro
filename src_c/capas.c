@@ -58,6 +58,27 @@ LONG capa_matriz(LONG b, LONG n)
     return 0;
 }
 
+/* mask: la opacidad, por lo claro de su color (mask-mode: luminance), y la de una capa mezclada con las de debajo
+   (mask-composite: 0 add, 1 subtract, 2 intersect, 3 exclude) */
+LONG capa_luz(LONG b, LONG n)
+{
+    UBYTE *p = (UBYTE *)b;
+    for (; n > 0; n--, p += 4)
+        p[3] = (UBYTE)((((p[0] * 54UL + p[1] * 183UL + p[2] * 19UL + 128) >> 8) * p[3] + 127) / 255);
+    return 0;
+}
+
+LONG capa_mezclar(LONG dst, LONG src, LONG n, LONG modo)
+{
+    UBYTE *p = (UBYTE *)dst, *q = (UBYTE *)src; LONG v;
+    for (; n > 0; n--, p += 4, q += 4) {
+        LONG d = p[3], s = q[3], sd = (s * d + 127) / 255;
+        v = modo == 1 ? s - sd : modo == 2 ? sd : modo == 3 ? s + d - 2 * sd : s + d - sd;
+        p[3] = (UBYTE)(v < 0 ? 0 : v > 255 ? 255 : v);
+    }
+    return 0;
+}
+
 LONG capa_opaca(LONG b, LONG n, LONG v)
 {
     UBYTE *p = (UBYTE *)b;

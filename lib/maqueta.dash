@@ -96,11 +96,12 @@ struct Giro
     dh: Int
     clave: String = ""
     listo: Bool = false     # (en este repintado, está girado y se pinta así; si no, sus dibujos como estaban)
-    # clip-path y mask (grados 0): los puntos de la forma, x e y en 1/16 de px, y si es evenodd; y la máscara, un D_FONDO o
-    # un D_DEGRADADO
+    # clip-path y mask (grados 0): los puntos de la forma, x e y en 1/16 de px, y si es evenodd; y las capas de la
+    # máscara, de la de encima a la de abajo: D_FONDO, D_DEGRADADO o D_RECT (vacía), con su mezcla y su modo en mosaico[6] y [7]
     puntos: [Int] = nil
     par: Int = 0
-    mascara: Dibujo = nil
+    mascaras: [Dibujo] = nil
+    trazo: Dibujo = nil     # clip-path: url(#id): un D_RECT en la caja, con "#id" en texto
     filtros: [Int] = nil    # los de filter, antes del recorte: de seis en seis (_filtros_de)
 end
 
@@ -4116,11 +4117,11 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
         alfa_fondo = alfa_fondo * _opacidad(e["opacity"]) / 1000
     end
     # con mask-image (un icono hecho de un fondo del color del texto recortado por un SVG: los de Wikipedia) el fondo
-    # no se pinta: sin máscaras saldría un cuadrado lleno
-    if _con_mascara(e)
+    # no se pinta: sale teñida la máscara
+    mascara = mascara_clave(e)
+    if mascara != ""
         fondo = -1
     end
-    mascara = mascara_clave(e)
     # background-clip: text: el fondo solo se ve dentro de las letras (las pinta _palabras con su color)
     recorta_texto = _clip_texto(e)
     if recorta_texto or n == _raiz_fondo
@@ -4781,7 +4782,7 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     end
     _cat_fondo = false
     con_filtro = _midiendo == 0 and (_con_algo(e, "filter") or _con_algo(e, "-webkit-filter"))
-    if _midiendo == 0 and not con_filtro and (e.has("clip-path") or e.has("mask-image") or e.has("-webkit-mask-image") or e.has("mask") or e.has("-webkit-mask"))
+    if _midiendo == 0 and not con_filtro and (e.has("clip-path") or e.has("mask-image"))
         _dar_forma(m, n, inicio, x + ml, caja_y, interior + bl + br + pl + pr, alto_caja)
     end
     # overflow (hidden, clip, auto, scroll): lo de dentro, recortado a su caja
@@ -5793,7 +5794,12 @@ func _degradado(v: String, x: Int, y: Int, ancho: Int) -> Dibujo
             end
         end
     end
-    if partes.length - primera < 2
+    if partes.length - primera == 1
+        # (un solo color: "#000 0 0")
+        solo = css_partir(str_trim(partes[primera]), 32)[0]
+        partes = [solo, solo]
+        primera = 0
+    elif partes.length - primera < 2
         return nada
     end
     c1 = _parada(partes[primera])
@@ -7050,6 +7056,12 @@ end
 
 # Mete en g una copia de d, contada desde ox, oy; lo que la distingue, para la clave
 func _componer(g: Giro, d: Dibujo, ox: Int, oy: Int) -> String
+    c = _copia_en(d, ox, oy)
+    g.dibujos.push(c)
+    return _componer_clave(c)
+end
+
+func _copia_en(d: Dibujo, ox: Int, oy: Int) -> Dibujo
     c = Dibujo(d.tipo, d.x - ox, d.y - oy, d.ancho, d.alto, d.color, d.texto, d.fuente, d.estilo, "")
     c.espaciado = d.espaciado
     c.radio = d.radio
@@ -7075,8 +7087,7 @@ func _componer(g: Giro, d: Dibujo, ox: Int, oy: Int) -> String
         c.cw = d.cw
         c.ch = d.ch
     end
-    g.dibujos.push(c)
-    return _componer_clave(c)
+    return c
 end
 
 func _componer_clave(c: Dibujo) -> String
@@ -7109,7 +7120,7 @@ func _componer_clave(c: Dibujo) -> String
     if c.tipo == D_IMAGEN
         ks = ["object-fit", "object-position"]
     elif c.tipo == D_FONDO and c.estilo == 1
-        ks = ["mask-size", "-webkit-mask-size", "mask-position", "-webkit-mask-position", "mask-repeat", "-webkit-mask-repeat"]
+        ks = ["mask-size", "mask-position", "mask-repeat"]
     elif c.tipo == D_FONDO
         ks = ["background-size", "background-position", "background-repeat"]
     end
@@ -7148,25 +7159,9 @@ func _dar_forma(m: Maquetador, n: Nodo, antes: Int, x: Int, y: Int, w: Int, h: I
     if e.has("clip-path")
         puntos = _recorte_de(n, x, y, w, h)
     end
-    var masc: Dibujo = nil
-    if mascara_url(e) != ""
-        if mascara_clave(e) == ""
-            masc = _dibujo(D_FONDO, x, y, w, h, 0)
-            masc.texto = mascara_url(e)
-            masc.estilo = 1
-        end
-    else
-        for k in ["mask-image", "-webkit-mask-image", "mask", "-webkit-mask"]
-            if masc == nil and e.has(k) and _es_degradado(e[k])
-                uno = css_partir(css_partir(e[k], 44)[0], 32)[0]
-                masc = _degradado(_imagen_de(n, uno), x, y, w)
-                if masc != nil
-                    masc.alto = h
-                end
-            end
-        end
-    end
-    if puntos == nil and masc == nil
+    masc = _mascaras_de(n, x, y, w, h)
+    trazo = _trazo_de(n, x, y, w, h)
+    if puntos == nil and masc == nil and trazo == nil
         return
     end
     # el rectángulo que la encierra
@@ -7193,6 +7188,20 @@ func _dar_forma(m: Maquetador, n: Nodo, antes: Int, x: Int, y: Int, w: Int, h: I
             bx1 = x
             by1 = y
         end
+    else
+        # (un <mask>, un <clipPath> o mask-clip: no-clip dejan ver lo que se sale de la caja)
+        libre = masc == nil
+        if masc != nil
+            for una in masc
+                libre = libre or str_starts(una.texto, "#") or una.mosaico[4] == "no-clip"
+            end
+        end
+        if libre
+            bx0 = -1000000
+            by0 = -1000000
+            bx1 = 1000000
+            by1 = 1000000
+        end
     end
     for i in (antes..m.pagina.dibujos.length - 1)
         d = m.pagina.dibujos[i]
@@ -7202,7 +7211,7 @@ func _dar_forma(m: Maquetador, n: Nodo, antes: Int, x: Int, y: Int, w: Int, h: I
             _recortar_uno(d, bx0, by0, bx1 - 1, by1 - 1)
         end
     end
-    if forma_recta and masc == nil
+    if forma_recta and masc == nil and trazo == nil
         return
     end
     i = antes
@@ -7212,7 +7221,7 @@ func _dar_forma(m: Maquetador, n: Nodo, antes: Int, x: Int, y: Int, w: Int, h: I
         y1 = 1000000
         x2 = -1000000
         y2 = -1000000
-        while j < m.pagina.dibujos.length and (_en_grupo(m.pagina.dibujos[j]) or _componible(m.pagina.dibujos[j]))
+        while j < m.pagina.dibujos.length and (_en_grupo(m.pagina.dibujos[j]) or _componible(m.pagina.dibujos[j]) or _girable(m.pagina.dibujos[j]))
             d = m.pagina.dibujos[j]
             if j > i and (d.capa != m.pagina.dibujos[i].capa or d.pos != m.pagina.dibujos[i].pos or d.cat != m.pagina.dibujos[i].cat)
                 break
@@ -7254,13 +7263,27 @@ func _dar_forma(m: Maquetador, n: Nodo, antes: Int, x: Int, y: Int, w: Int, h: I
             g.puntos = suyos
             g.par = forma_par
         end
+        fuentes = ""
+        if trazo != nil
+            g.trazo = _copia_en(trazo, x1, y1)
+            clave = clave + "t" + _componer_clave(g.trazo) + _texto_de_recorte(_de_pagina(n, trazo.texto))
+        end
         if masc != nil
-            mc = Dibujo(masc.tipo, masc.x - x1, masc.y - y1, masc.ancho, masc.alto, masc.color, masc.texto, masc.fuente, masc.estilo, "")
-            mc.espaciado = masc.espaciado
-            mc.paradas = masc.paradas
-            mc.nodo = n
-            g.mascara = mc
-            clave = clave + "m" + _componer_clave(mc)
+            var ms: [Dibujo] = []
+            for una in masc
+                mc = _copia_en(una, x1, y1)
+                ms.push(mc)
+                clave = clave + "m" + _componer_clave(mc)
+                if str_starts(una.texto, "#")
+                    clave = clave + _texto_de_recorte(_de_pagina(n, una.texto))
+                elif una.tipo == D_FONDO
+                    if fuentes != ""
+                        fuentes = fuentes + "\n"
+                    end
+                    fuentes = fuentes + una.texto
+                end
+            end
+            g.mascaras = ms
         end
         ultimo = m.pagina.dibujos[j - 1]
         for k in (i..j - 1)
@@ -7273,12 +7296,140 @@ func _dar_forma(m: Maquetador, n: Nodo, antes: Int, x: Int, y: Int, w: Int, h: I
         r.cat = ultimo.cat
         r.fijo = ultimo.fijo
         r.giro = g
-        if masc != nil and masc.tipo == D_FONDO
-            r.texto = masc.texto
-        end
+        r.texto = fuentes
         m.pagina.dibujos.insert(j, r)
         i = j + 1
     end
+end
+
+# Las capas de mask de una caja (la de su borde: x, y, w, h), de la de encima a la de abajo; nil si no tiene ninguna
+func _mascaras_de(n: Nodo, x: Int, y: Int, w: Int, h: Int) -> [Dibujo]
+    var nada: [Dibujo] = nil
+    e = n.estilo
+    v = _val(e, "mask-image", "none")
+    if v == "none" or v == "" or mascara_clave(e) != ""
+        return nada
+    end
+    capas = css_partir(v, 44)
+    hay = false
+    for c in capas
+        hay = hay or str_lower(str_trim(c)) != "none"
+    end
+    if not hay
+        return nada
+    end
+    borde = [_borde(e, "top"), _borde(e, "right"), _borde(e, "bottom"), _borde(e, "left")]
+    relleno = [_px(e, "padding-top", w), _px(e, "padding-right", w), _px(e, "padding-bottom", w), _px(e, "padding-left", w)]
+    var r: [Dibujo] = []
+    i = 0
+    while i < capas.length
+        t = str_trim(capas[i])
+        img = ""
+        dir = ""
+        if _es_degradado(t)
+            img = _imagen_de(n, t)
+        else
+            dir = css_url(t)
+        end
+        suya = ""
+        if str_starts(dir, "#")
+            if _de_pagina(n, dir) != nil and _de_pagina(n, dir).nombre == "mask"
+                suya = dir
+            end
+            dir = ""
+        end
+        tam = _capa_de_lista(e, "mask-size", i)
+        if img != "" and tam.length > 0 and (tam[0] == "cover" or tam[0] == "contain")
+            tam = []
+        end
+        origen = _junto(_capa_de_lista(e, "mask-origin", i), "border-box")
+        recorte = _junto(_capa_de_lista(e, "mask-clip", i), "border-box")
+        var d: Dibujo = nil
+        if img != "" or dir != ""
+            d = _capa_dibujo(n, CapaLeida(img, dir, _capa_de_lista(e, "mask-position", i), tam, _junto(_capa_de_lista(e, "mask-repeat", i), "repeat"), origen, recorte, "scroll"), x, y, w)
+        end
+        if d == nil
+            # (una capa sin imagen: transparente)
+            d = _dibujo(D_RECT, x, y, 0, 0, 0)
+            d.nodo = n
+            if suya != ""
+                d.texto = suya
+                d.ancho = w
+                d.alto = h
+            end
+            d.mosaico = ["auto", "0% 0%", "repeat", origen, recorte, "scroll"]
+        else
+            _fondo_colocar(d, x, y, w, h, _mascara_entra(origen, borde, relleno), _mascara_entra(recorte, borde, relleno), _radios(e, w, h))
+        end
+        d.mosaico.push(_junto(_capa_de_lista(e, "mask-composite", i), "add"))
+        d.mosaico.push(_junto(_capa_de_lista(e, "mask-mode", i), "match-source"))
+        r.push(d)
+        i = i + 1
+    end
+    return r
+end
+
+# clip-path: url(#id), si hay un <clipPath> con ese nombre en la página
+func _trazo_de(n: Nodo, x: Int, y: Int, w: Int, h: Int) -> Dibujo
+    var nada: Dibujo = nil
+    v = str_trim(_val(n.estilo, "clip-path", "none"))
+    if not str_starts(str_lower(v), "url(")
+        return nada
+    end
+    u = css_url(v)
+    r = _de_pagina(n, u)
+    if r == nil or r.nombre != "clippath"
+        return nada
+    end
+    d = _dibujo(D_RECT, x, y, w, h, 0)
+    d.texto = u
+    d.nodo = n
+    return d
+end
+
+# El elemento de la página de n con ese "#id"; nil si no hay
+func _de_pagina(n: Nodo, u: String) -> Nodo
+    var nada: Nodo = nil
+    if not str_starts(u, "#")
+        return nada
+    end
+    raiz = n
+    while raiz.padre != nil
+        raiz = raiz.padre
+    end
+    return dom_por_id(raiz, u[1:])
+end
+
+# Lo que dibuja un <mask> o un <clipPath> (para saber si es el mismo)
+func _texto_de_recorte(n: Nodo) -> String
+    if n == nil or n.tipo != DOM_ELEMENTO
+        return ""
+    end
+    r = "<" + n.nombre
+    for a in n.atributos
+        r = r + " " + a.nombre + "=" + a.valor
+    end
+    if n.estilo != nil
+        for k in ["fill", "opacity", "display"]
+            if n.estilo.has(k)
+                r = r + ";" + n.estilo[k]
+            end
+        end
+    end
+    for h in n.hijos
+        r = r + _texto_de_recorte(h)
+    end
+    return r
+end
+
+func _mascara_entra(caja: String, b: [Int], p: [Int]) -> [Int]
+    q = caja
+    if q == "no-clip"
+        return [-4000, -4000, -4000, -4000]
+    elif q == "fill-box"
+        q = "content-box"
+    end
+    return _caja_entra(q, b[0], b[1], b[2], b[3], p[0], p[1], p[2], p[3])
 end
 
 func _suelo16(v: Int) -> Int
@@ -8334,7 +8485,7 @@ func _transformar_media(m: Maquetador, n: Nodo, antes: Int)
         return
     end
     e = n.estilo
-    if (e.has("filter") or e.has("-webkit-filter") or e.has("clip-path") or e.has("mask-image") or e.has("-webkit-mask-image") or e.has("mask") or e.has("-webkit-mask")) and antes < m.pagina.dibujos.length
+    if (e.has("filter") or e.has("-webkit-filter") or e.has("clip-path") or e.has("mask-image")) and antes < m.pagina.dibujos.length
         x1 = 1000000
         y1 = 1000000
         x2 = -1000000
@@ -12761,7 +12912,7 @@ end
 # el botón de siempre
 func _con_mascara(e: {String: String}) -> Bool
     # (sin una lista de los cuatro nombres en cada llamada: va una vez por bloque; tarea 76a)
-    return _url_en(e, "mask-image") or _url_en(e, "-webkit-mask-image") or _url_en(e, "mask") or _url_en(e, "-webkit-mask")
+    return _url_en(e, "mask-image")
 end
 
 func _url_en(e: {String: String}, k: String) -> Bool

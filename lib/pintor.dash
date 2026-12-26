@@ -386,7 +386,7 @@ func _pintar_en(p: Pagina, im: Imagenes, desde: Int, x0: Int, y0: Int, ancho: In
         end
         if d.giro != nil and im != nil and not en_bandas
             _giro_preparar(im, d.giro)
-            if d.giro.listo and d.tipo != D_GIRADO
+            if d.tipo != D_GIRADO and (d.giro.listo or _giro_escondido(im, d.giro))
                 continue
             end
         end
@@ -1549,7 +1549,7 @@ func _fondo_valor(e: {String: String}, d: Dibujo, nombre: String, siempre: Strin
     end
     var ks: [String] = ["background-" + nombre]
     if d.estilo == 1
-        ks = ["mask-" + nombre, "-webkit-mask-" + nombre]
+        ks = ["mask-" + nombre]
     elif d.estilo == 2
         # (la viñeta de una lista, list-style-image: una vez, a la derecha y abajo)
         if nombre == "repeat"
@@ -1601,6 +1601,8 @@ end
 # === border-image ===
 @extern("fuente") func capa_matriz_poner(i: Int, v: Int) -> Int
 @extern("fuente") func capa_matriz(b: Int, n: Int) -> Int
+@extern("fuente") func capa_luz(b: Int, n: Int) -> Int
+@extern("fuente") func capa_mezclar(dst: Int, src: Int, n: Int, modo: Int) -> Int
 @extern("fuente") func capa_opaca(b: Int, n: Int, v: Int) -> Int
 @extern("fuente") func capa_borrosa(b: Int, w: Int, h: Int, tmp: Int, sigma: Int) -> Int
 @extern("fuente") func capa_proyectar(b: Int, w: Int, h: Int, tmp: Int, dx: Int, dy: Int, sigma: Int, rgb: Int, alfa: Int) -> Int
@@ -1957,6 +1959,25 @@ func _piso(a: Int, b: Int) -> Int
     return a / b
 end
 
+# background-repeat: round: el tamaño que cabe un número entero de veces; si el otro lado es auto, con su proporción
+func _fondo_redondo(modos: [Int], tamano: String, aw: Int, ah: Int, sw: Int, sh: Int) -> [Int]
+    nw = sw
+    nh = sh
+    if modos[0] == 2
+        nw = (aw + _mayor((2 * aw + sw) / (2 * sw), 1) / 2) / _mayor((2 * aw + sw) / (2 * sw), 1)
+    end
+    if modos[1] == 2
+        nh = (ah + _mayor((2 * ah + sh) / (2 * sh), 1) / 2) / _mayor((2 * ah + sh) / (2 * sh), 1)
+    end
+    tam = css_partir(tamano, 32)
+    if modos[0] != 2 and tam[0] == "auto"
+        nw = sw * nh / sh
+    elif modos[1] != 2 and (tam.length < 2 or tam[1] == "auto") and tam[0] != "cover" and tam[0] != "contain"
+        nh = sh * nw / sw
+    end
+    return [_mayor(nw, 1), _mayor(nh, 1)]
+end
+
 func _fondo_pintar(im: Imagenes, d: Dibujo, x: Int, y: Int, x0: Int, y0: Int, x1: Int, y1: Int)
     img = imagenes_cargada(im, d.texto)
     if img == 0 or ((d.ancho <= 0 or d.alto <= 0) and d.sobra == nil)
@@ -1990,23 +2011,9 @@ func _fondo_pintar(im: Imagenes, d: Dibujo, x: Int, y: Int, x0: Int, y0: Int, x1
     end
     modos = _fondo_modos(_fondo_valor(e, d, "repeat", "repeat"))
     if modos[0] == 2 or modos[1] == 2
-        # (round: el tamaño que cabe un número entero de veces; si el otro lado es auto, con su proporción)
-        nw = sw
-        nh = sh
-        if modos[0] == 2
-            nw = (aw + _mayor((2 * aw + sw) / (2 * sw), 1) / 2) / _mayor((2 * aw + sw) / (2 * sw), 1)
-        end
-        if modos[1] == 2
-            nh = (ah + _mayor((2 * ah + sh) / (2 * sh), 1) / 2) / _mayor((2 * ah + sh) / (2 * sh), 1)
-        end
-        tam = css_partir(_fondo_valor(e, d, "size", "auto"), 32)
-        if modos[0] != 2 and tam[0] == "auto"
-            nw = sw * nh / sh
-        elif modos[1] != 2 and (tam.length < 2 or tam[1] == "auto") and tam[0] != "cover" and tam[0] != "contain"
-            nh = sh * nw / sw
-        end
-        sw = _mayor(nw, 1)
-        sh = _mayor(nh, 1)
+        medida = _fondo_redondo(modos, _fondo_valor(e, d, "size", "auto"), aw, ah, sw, sh)
+        sw = medida[0]
+        sh = medida[1]
     end
     # el sitio
     pos = _fondo_valor(e, d, "position", "0% 0%")
@@ -3620,7 +3627,32 @@ func _giro_cargado(im: Imagenes, g: Giro) -> Bool
             return false
         end
     end
-    return g.mascara == nil or g.mascara.tipo != D_FONDO or imagenes_cargada(im, g.mascara.texto) != 0
+    return _mascaras_cargadas(im, g)
+end
+
+func _mascaras_cargadas(im: Imagenes, g: Giro) -> Bool
+    if g.mascaras != nil
+        for c in g.mascaras
+            if c.tipo == D_FONDO and imagenes_cargada(im, c.texto) == 0
+                return false
+            end
+        end
+    end
+    return true
+end
+
+# Lo de un grupo sin sus máscaras todavía: si todo son cajas (un icono: un fondo recortado), no se pinta, que saldría un
+# cuadrado lleno
+func _giro_escondido(im: Imagenes, g: Giro) -> Bool
+    if g.mascaras == nil or _mascaras_cargadas(im, g)
+        return false
+    end
+    for c in g.dibujos
+        if c.tipo != D_RECT and c.tipo != D_REDONDO and c.tipo != D_DEGRADADO
+            return false
+        end
+    end
+    return true
 end
 
 # filter sobre un grupo de w x h puntos ya compuesto (lo de cada uno: _filtros_de de lib/maqueta.dash)
@@ -3739,20 +3771,19 @@ func _giro_componer(im: Imagenes, g: Giro) -> Int
         end
         capa_poligono(derecho, g.w, g.h, g.par)
     end
-    if g.mascara != nil
+    if g.trazo != nil and bien
         mb = buffer_alloc(g.w * g.h * 4)
         if mb == 0
             bien = false
         else
             buffer_fill(mb, 0, g.w * g.h * 4, 0)
-            if g.mascara.tipo == D_DEGRADADO
-                _capa_tonos(mb, g.w, g.h, g.mascara)
-            elif not _capa_fondo(im, mb, g.w, g.h, g.mascara)
-                bien = false
-            end
+            _capa_de_pagina(im, mb, g, g.trazo)
             capa_recortar(derecho, mb, g.w * g.h, 0)
             buffer_free(mb)
         end
+    end
+    if g.mascaras != nil and bien
+        bien = _capa_mascaras(im, derecho, g)
     end
     if not bien
         buffer_free(derecho)
@@ -3767,6 +3798,92 @@ func _giro_componer(im: Imagenes, g: Giro) -> Int
     end
     buffer_free(derecho)
     return girado
+end
+
+# Un <mask> o un <clipPath> de la página (c.texto, "#id") para la caja de c, en la capa b; true si vale por lo claro
+# (mask-type: luminance)
+func _capa_de_pagina(im: Imagenes, b: Int, g: Giro, c: Dibujo) -> Bool
+    raiz = c.nodo
+    while raiz.padre != nil
+        raiz = raiz.padre
+    end
+    r = dom_por_id(raiz, c.texto[1:])
+    if r == nil
+        return false
+    end
+    var zona: [Int] = []
+    q = imagenes_recorte_pagina(im, r, c.x, c.y, c.ancho, c.alto, g.w, g.h, zona)
+    if q != 0
+        if zona[2] > 0 and zona[3] > 0
+            capa_dentro(zona[0], zona[1], zona[2], zona[3], 0)
+            capa_imagen(b, g.w, g.h, 0, 0, g.w, g.h, image_decoded_pixels(q), image_decoded_width(q), image_decoded_height(q), 4, 0)
+            capa_dentro(0, 0, 0, 0, 0)
+        end
+        image_decoded_free(q)
+    end
+    tipo = dom_atributo(r, "mask-type")
+    if r.estilo != nil and r.estilo.has("mask-type")
+        tipo = r.estilo["mask-type"]
+    end
+    return r.nombre == "mask" and str_lower(str_trim(tipo)) != "alpha"
+end
+
+# Las capas de mask de un grupo ya compuesto en b: cada una se mezcla con las de debajo (mask-composite) y lo que queda es la
+# opacidad de lo compuesto
+func _capa_mascaras(im: Imagenes, b: Int, g: Giro) -> Bool
+    n = g.w * g.h
+    todo = buffer_alloc(n * 4)
+    una = 0
+    if g.mascaras.length > 1
+        una = buffer_alloc(n * 4)
+    end
+    if todo == 0 or (g.mascaras.length > 1 and una == 0)
+        if todo != 0
+            buffer_free(todo)
+        end
+        return false
+    end
+    bien = true
+    i = g.mascaras.length - 1
+    while i >= 0
+        c = g.mascaras[i]
+        en = una
+        if i == g.mascaras.length - 1
+            en = todo
+        end
+        buffer_fill(en, 0, n * 4, 0)
+        if c.tipo == D_DEGRADADO
+            _capa_mosaico(en, g.w, g.h, c)
+        elif c.tipo == D_FONDO and not _capa_fondo(im, en, g.w, g.h, c)
+            bien = false
+        end
+        luz = c.mosaico[7] == "luminance"
+        if c.tipo == D_RECT and c.texto != ""
+            por_claro = _capa_de_pagina(im, en, g, c)
+            luz = luz or (por_claro and c.mosaico[7] == "match-source")
+        end
+        if luz
+            capa_luz(en, n)
+        end
+        if en != todo
+            modo = 0
+            if c.mosaico[6] == "subtract"
+                modo = 1
+            elif c.mosaico[6] == "intersect"
+                modo = 2
+            elif c.mosaico[6] == "exclude"
+                modo = 3
+            end
+            capa_mezclar(todo, en, n, modo)
+        end
+        i = i - 1
+    end
+    capa_recortar(b, todo, n, 0)
+    buffer_free(todo)
+    if una != 0
+        buffer_free(una)
+    end
+    return bien
 end
 
 # Un texto que el borde de un overflow deja a medias: se pinta aparte, solo lo que se ve de él, y se pone encima
@@ -3883,6 +4000,12 @@ func _capa_fondo(im: Imagenes, b: Int, w: Int, h: Int, c: Dibujo) -> Bool
     if sw < 1 or sh < 1
         return true
     end
+    modos = _fondo_modos(_fondo_valor(e, c, "repeat", "repeat"))
+    if modos[0] == 2 or modos[1] == 2
+        medida = _fondo_redondo(modos, _fondo_valor(e, c, "size", "auto"), c.ancho, c.alto, sw, sh)
+        sw = medida[0]
+        sh = medida[1]
+    end
     q = imagenes_puntos(im, c.texto, sw, sh)
     if q == 0
         return false
@@ -3892,42 +4015,29 @@ func _capa_fondo(im: Imagenes, b: Int, w: Int, h: Int, c: Dibujo) -> Bool
         k = 4
     end
     sitio = _fondo_sitio(_fondo_valor(e, c, "position", "0% 0%"), c.ancho - sw, c.alto - sh, e)
-    rep = _fondo_valor(e, c, "repeat", "repeat")
     z = _capa_zona(w, h, c)
-    a = z[0]
-    d = z[1]
-    x2 = z[2]
-    y2 = z[3]
-    if x2 > a and y2 > d
-        ax = c.x + sitio[0]
-        ay = c.y + sitio[1]
-        while ax > a and (rep == "repeat" or rep == "repeat-x")
-            ax = ax - sw
-        end
-        while ay > d and (rep == "repeat" or rep == "repeat-y")
-            ay = ay - sh
-        end
-        cuantos = 0
-        ty = ay
-        while ty < y2 and cuantos < 4000
-            tx = ax
-            while tx < x2 and cuantos < 4000
-                capa_imagen(b, w, h, tx, ty, sw, sh, image_decoded_pixels(q), image_decoded_width(q), image_decoded_height(q), k, 0)
-                cuantos = cuantos + 1
-                if rep != "repeat" and rep != "repeat-x"
-                    break
-                end
-                tx = tx + sw
-            end
-            if rep != "repeat" and rep != "repeat-y"
-                break
-            end
-            ty = ty + sh
-        end
-        capa_dentro(0, 0, 0, 0, 0)
-    end
+    _capa_baldosas(b, w, h, c, modos, sitio, z, image_decoded_pixels(q), sw, sh, image_decoded_width(q), image_decoded_height(q), k)
+    capa_dentro(0, 0, 0, 0, 0)
     image_decoded_free(q)
     return true
+end
+
+# Una baldosa (q, de qw x qh y k octetos por punto) a sw x sh, desde sitio y tantas veces como digan los modos (_fondo_modos)
+func _capa_baldosas(b: Int, w: Int, h: Int, c: Dibujo, modos: [Int], sitio: [Int], z: [Int], q: Int, sw: Int, sh: Int, qw: Int, qh: Int, k: Int)
+    if z[2] <= z[0] or z[3] <= z[1]
+        return
+    end
+    ex = _fondo_eje(modos[0], c.ancho, sw, sitio[0], z[0] - c.x, z[2] - 1 - c.x)
+    ey = _fondo_eje(modos[1], c.alto, sh, sitio[1], z[1] - c.y, z[3] - 1 - c.y)
+    i = 0
+    while i + 1 < ey.length
+        j = 0
+        while j + 1 < ex.length and i * j < 16000
+            capa_imagen(b, w, h, c.x + ex[j], c.y + ey[i], ex[j + 1], ey[i + 1], q, qw, qh, k, 0)
+            j = j + 2
+        end
+        i = i + 2
+    end
 end
 
 # Dónde se ve un fondo en la capa (su caja y lo que sobra por fuera, dentro de su recorte), y se deja puesto; x0, y0, x1 y1, sin
@@ -3980,8 +4090,13 @@ func _capa_mosaico(b: Int, w: Int, h: Int, c: Dibujo)
     if sw < 1 or sh < 1 or sw * sh > 4000000 or z[2] <= z[0] or z[3] <= z[1]
         return
     end
-    sitio = _fondo_sitio(_fondo_valor(es, c, "position", "0% 0%"), c.ancho - sw, c.alto - sh, es)
     modos = _fondo_modos(_fondo_valor(es, c, "repeat", "repeat"))
+    if modos[0] == 2 or modos[1] == 2
+        medida = _fondo_redondo(modos, _fondo_valor(es, c, "size", "auto"), c.ancho, c.alto, sw, sh)
+        sw = medida[0]
+        sh = medida[1]
+    end
+    sitio = _fondo_sitio(_fondo_valor(es, c, "position", "0% 0%"), c.ancho - sw, c.alto - sh, es)
     t = buffer_alloc(sw * sh * 4)
     if t == 0
         return
@@ -3994,37 +4109,7 @@ func _capa_mosaico(b: Int, w: Int, h: Int, c: Dibujo)
     capa_dentro(0, 0, 0, 0, 0)
     _capa_tonos(t, sw, sh, una)
     _capa_zona(w, h, c)
-    ax = c.x + sitio[0]
-    ay = c.y + sitio[1]
-    if modos[0] >= 1
-        while ax > z[0]
-            ax = ax - sw
-        end
-        ax = ax + (z[0] - ax) / sw * sw
-    end
-    if modos[1] >= 1
-        while ay > z[1]
-            ay = ay - sh
-        end
-        ay = ay + (z[1] - ay) / sh * sh
-    end
-    cuantos = 0
-    ty = ay
-    while ty < z[3] and cuantos < 4000
-        tx = ax
-        while tx < z[2] and cuantos < 4000
-            capa_imagen(b, w, h, tx, ty, sw, sh, t, sw, sh, 4, 0)
-            cuantos = cuantos + 1
-            if modos[0] < 1
-                break
-            end
-            tx = tx + sw
-        end
-        if modos[1] < 1
-            break
-        end
-        ty = ty + sh
-    end
+    _capa_baldosas(b, w, h, c, modos, sitio, z, t, sw, sh, sw, sh, 4)
     buffer_free(t)
     capa_dentro(0, 0, 0, 0, 0)
 end
