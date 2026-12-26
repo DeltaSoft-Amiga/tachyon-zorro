@@ -10803,3 +10803,18 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
   css-flexbox 1628/1787, css-display 46/48. Test: `test_maqueta_grid_ancho`.
 - Queda: base de flex con `aspect-ratio` y relleno, `column-reverse` con varias líneas y `max-height`, líneas base en
   vertical, `align-self: start` vuelto a medir con la línea ya crecida.
+
+### 2026-12-26 — Formularios, iconos, lienzos y tablas dentro de flex
+
+- Los campos, los botones y los `<select>` de un flex en columna se estiran a su ancho (`_estira_columna`), como en un
+  grid; antes se quedaban en el suyo. Una casilla estirada con su fila sale en medio.
+- La caja anónima de lo reemplazado (campos, `<svg>`, `<iframe>`) ya no deja el hueco de una línea de texto debajo: los
+  iconos SVG con `align-items: center` salían 4 px altos.
+- `<canvas>` y `<video>` son ellos el elemento flex, como las imágenes: crecen, encogen y guardan su proporción. Los topes
+  `min-content` y compañía valen en ellos y en las imágenes.
+- Una tabla estirada en una columna o en su celda ocupa todo el ancho.
+- `<table>` lleva `box-sizing: border-box` en la hoja del navegador; un `display: table` de otro elemento suma sus bordes y
+  su relleno a su `width` y su `height`.
+- Un `<br>` suelto en un flex salta de línea en su texto, y lo absoluto parte el texto suelto en dos.
+- WPT (dibujos): css-flexbox entero por primera vez, 704 a 721 de 886; CSS2/tables 297 a 299 de 306. JavaScript:
+  css-flexbox 1630/1787. Test: `test_maqueta_flex_campos`.

@@ -3901,10 +3901,10 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
         else
             w = _px(e, "width", contenedor)
         end
-        # (el de una tabla es el de su caja con los bordes, como en los navegadores: una de width 100% y borde de 1 px
-        # salía 2 px más ancha; Web Platform Tests block-formatting-contexts-001; tarea 41b)
+        # (el de un <table> es el de su caja con los bordes: box-sizing: border-box en la hoja del navegador, como en los
+        # demás; el de un display: table de otro elemento, no)
         es_tabla = e["display"] == "table" or e["display"] == "inline-table"
-        if (e.has("box-sizing") and e["box-sizing"] == "border-box") or es_tabla
+        if e.has("box-sizing") and e["box-sizing"] == "border-box"
             w = w - bl - br - pl - pr
         end
         if es_tabla and (w <= 0 or (str_ends(e["width"], "-content") and _tabla_fija(e)))
@@ -4362,7 +4362,10 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
         if cap_a != 0 or cap_b != 0 or e["display"] == "table" or e["display"] == "inline-table"
             # (una tabla: su height es de la caja con el borde y sin los títulos, y lo de dentro, si es más, gana;
             # _tabla ya estira las filas: WPT fixed-table-layout-002a)
-            fijado = _px(e, "height", 0) - bt - bb - pt - pb + cap_a + cap_b
+            fijado = _px(e, "height", 0) + cap_a + cap_b
+            if _val(e, "box-sizing", "content-box") == "border-box"
+                fijado = fijado - bt - bb - pt - pb
+            end
             if fijado > alto and not filas_tapadas
                 alto = fijado
             end
@@ -8861,7 +8864,7 @@ func _ancho_flotante_medir(m: Maquetador, h: Nodo, ancho: Int) -> Int
         cero = w == 0 and not es_tabla and (e["width"] == "0" or e["width"] == "0px")
         if (w > 0 and not (es_tabla and w <= caja)) or cero
             # (una tabla más estrecha que sus bordes se mide: crece hasta sus columnas; WPT separated-border-model-004d)
-            if (e.has("box-sizing") and e["box-sizing"] == "border-box") or es_tabla
+            if e.has("box-sizing") and e["box-sizing"] == "border-box"
                 w = w - caja
                 if w < 0 and not es_tabla
                     w = 0
@@ -12400,6 +12403,20 @@ func _padre_grid(n: Nodo) -> Bool
     return d == "grid" or d == "inline-grid"
 end
 
+# ¿Un campo que es elemento de un flex en columna y se estira a su ancho? (align-items: stretch, sin márgenes auto)
+func _estira_columna(n: Nodo, e: {String: String}) -> Bool
+    p = n.padre
+    if p == nil or p.tipo != DOM_ELEMENTO
+        return false
+    end
+    d = _val(p.estilo, "display", "")
+    if d != "flex" and d != "inline-flex"
+        return false
+    end
+    _flex_ejes(p.estilo)
+    return not _fx_fila and _flex_alineacion(n, p.estilo) == "stretch" and _val(e, "margin-left", "0") != "auto" and _val(e, "margin-right", "0") != "auto"
+end
+
 # Un control de formulario: una pieza de su tamaño (lo dibuja el pintor con lo que tenga el nodo)
 func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enlace: String)
     tipo = str_lower(dom_atributo(n, "type"))
@@ -12537,6 +12554,10 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
         # en un grid, el ancho de su columna (con justify-self: center y demás, su caja ya viene de lo suyo)
         w = m.ancho_linea - _px(e, "margin-left", 0) - _px(e, "margin-right", 0)
         _algo_estirado = true
+    elif _forzado != nil and _forzado.hijos.length == 1 and _forzado.hijos[0] == n and tipo != "checkbox" and tipo != "radio" and ancho_css == "auto" and _midiendo == 0 and m.ancho_linea > 1 and m.ancho_linea < FLEX_GRANDE and _estira_columna(n, e)
+        # (en un flex en columna, de su ancho: los formularios con los campos uno debajo de otro)
+        w = m.ancho_linea - _px(e, "margin-left", 0) - _px(e, "margin-right", 0)
+        _algo_estirado = true
     elif _forzado != nil and _forzado_w >= 0 and _forzado.hijos.length == 1 and _forzado.hijos[0] == n and tipo != "checkbox" and tipo != "radio" and not _padre_grid(n) and (_val(e, "flex-grow", "0") != "0" or _val(e, "flex-shrink", "1") != "1" or _val(e, "flex-basis", "auto") != "auto" or (str_ends(ancho_css, "%") and _forzado_w < FLEX_GRANDE / 2))
         # el elemento de un flex (en su caja anónima) que crece o encoge: del ancho que le dio el flex, menos sus
         # márgenes
@@ -12658,6 +12679,13 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
         m.blanco = 0
     end
     ma = _px(e, "margin-top", m.ancho_linea)
+    if (tipo == "checkbox" or tipo == "radio") and _forzado != nil and _forzado_h > h and _forzado.hijos.length == 1 and _forzado.hijos[0] == n and n.padre != _forzado
+        # (una casilla estirada con su fila sale en medio)
+        sobra = _forzado_h - h - ma - _px(e, "margin-bottom", m.ancho_linea)
+        if sobra > 0
+            ma = ma + sobra / 2
+        end
+    end
     pz = Pieza("", w, h + ma + _px(e, "margin-bottom", m.ancho_linea), b + ma, f, 0, 0, false, enlace, m.blanco, false, false)
     pz.mar_a = ma
     pz.mar_b = pz.alto - h - ma
@@ -17400,7 +17428,10 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
     if hv != "auto" and (en_pct or not str_ends(hv, "%")) and altos.length > 0
         objetivo = _alto_definido
         if not en_pct
-            objetivo = _px(e, "height", 0) - _borde(e, "top") - _borde(e, "bottom") - _px(e, "padding-top", ancho) - _px(e, "padding-bottom", ancho)
+            objetivo = _px(e, "height", 0)
+            if _val(e, "box-sizing", "content-box") == "border-box"
+                objetivo = objetivo - _borde(e, "top") - _borde(e, "bottom") - _px(e, "padding-top", ancho) - _px(e, "padding-bottom", ancho)
+            end
         end
         suma = espv * (altos.length + 1)
         suma_filas = 0
@@ -18962,6 +18993,7 @@ struct FlexHijo
     caj0: Int = 0            # las cajas de lo suyo en m.cajas: [caj0, caj1) (_mover_cajas)
     caj1: Int = 0
     estira: Bool = false     # align stretch en una sola línea
+    llena: Bool = false      # estirado al ancho de su columna o de su celda
     img_c: Int = -1          # una imagen: su tamaño cruzado, si está fijado
     base_l: Int = 0          # con align baseline: su línea base, desde su borde exterior de arriba
 end
@@ -19059,11 +19091,18 @@ func _flex_hijos(n: Nodo) -> [Nodo]
     var r: [Nodo] = []
     var texto: Nodo = nil
     for h in _hijos(n)
-        if _oculto(h) or _fuera_del_flujo(h)
+        if _oculto(h)
             continue
         end
-        if h.tipo != DOM_ELEMENTO
-            if _solo_blanco(h)
+        if _fuera_del_flujo(h)
+            # (lo absoluto parte en dos el texto suelto de los lados)
+            var corta: Nodo = nil
+            texto = corta
+            continue
+        end
+        # (un <br> va con el texto suelto: salta de línea dentro de él)
+        if h.tipo != DOM_ELEMENTO or h.nombre == "br"
+            if h.tipo != DOM_ELEMENTO and _solo_blanco(h)
                 continue
             end
             if texto == nil
@@ -19078,9 +19117,12 @@ func _flex_hijos(n: Nodo) -> [Nodo]
         # (un botón con estilo propio se maqueta como una caja con su texto: es él el elemento, con su relleno; en una
         # caja anónima se medía sin él y su texto salía cortado: el "Buscar" de la página de inicio; tarea 45f)
         # (una imagen es ella el elemento: su tamaño, con su proporción; _flex_base_imagen)
-        if _reemplazado(h) and not _boton_propio(h) and not dom_es_imagen(h)
+        # (y un lienzo o un vídeo, igual)
+        if _reemplazado(h) and not _boton_propio(h) and not dom_es_imagen(h) and h.nombre != "canvas" and not dom_es_video(h)
             caja = _anonima(n)
             caja.hijos.push(h)
+            # (el elemento es un bloque: sin el hueco que deja una línea bajo lo que se apoya en ella, como un textarea)
+            caja.estilo["line-height"] = "0"
             # el elemento flex es él: lo que dice cómo crece y dónde va, a su caja (un campo con flex: 1 no crecía;
             # tarea 45f). Su ancho y sus márgenes se quedan en él (dentro de la caja)
             for k in ["flex-grow", "flex-shrink", "flex-basis", "order", "align-self", "justify-self", "grid-column-start", "grid-column-end", "grid-row-start", "grid-row-end", "grid-column", "grid-row", "grid-area"]
@@ -19125,8 +19167,13 @@ end
 
 # Maqueta el elemento en 0,0 con ese ancho exterior y, si no son -1, ese ancho y alto de contenido (forzados
 # mientras tanto en su estilo); guarda sus dibujos aparte y devuelve el alto exterior (márgenes incluidos)
-func _flex_maquetar(m: Maquetador, it: FlexHijo, ancho_ext: Int, contenedor: Int, w: Int, h: Int) -> Int
+func _flex_maquetar(m: Maquetador, it: FlexHijo, ancho_ext: Int, contenedor: Int, w0: Int, h: Int) -> Int
     e = it.nodo.estilo
+    w = w0
+    if w < 0 and it.llena and _val(e, "display", "") == "table" and _val(e, "width", "auto") == "auto" and ancho_ext < FLEX_GRANDE
+        # (una tabla estirada en una columna o en su celda: del ancho entero, no del de lo suyo)
+        w = _mayor_de(ancho_ext - _marco_ancho(e, contenedor), 0)
+    end
     # (una celda va sin medidas forzadas: su estilo no cambia y no hay nada que guardar)
     fuerza = w >= 0 or h >= 0 or h == -2
     var guardado: {String: String} = nil
@@ -19365,6 +19412,14 @@ func _contenido_ancho(m: Maquetador, n: Nodo, max: Bool) -> Int
     return r
 end
 
+# Un tope de una imagen: suyo si es min-content o parecido
+func _flex_tope_img(e: {String: String}, que: String, cien: Int, bp: Int, suyo: Int) -> Int
+    if _por_contenido(e, que)
+        return suyo
+    end
+    return _flex_tam(e, que, cien, bp)
+end
+
 # Una imagen: su tamaño, de la proporción de la suya (CSS Flexbox 9.2 y 4.5). cruz_def: el contenido de la línea en el
 # eje cruzado, si se sabe ya y se estira a él (-1 si no)
 func _flex_base_imagen(it: FlexHijo, fila: Bool, ancho: Int, alto_fijo: Int, cruz_def: Int)
@@ -19382,21 +19437,30 @@ func _flex_base_imagen(it: FlexHijo, fila: Bool, ancho: Int, alto_fijo: Int, cru
         w = -1
     end
     h = _flex_tam(e, "height", alto_fijo, bpv)
+    # (min-content y compañía en los topes: lo que mediría con la otra medida)
+    suyo_w = iw
+    suyo_h = ih
+    if nat[2] != 1 and h >= 0 and ih > 0
+        suyo_w = h * iw / ih
+    end
+    if nat[2] != 1 and w >= 0 and iw > 0
+        suyo_h = w * ih / iw
+    end
     # del eje principal (p) y del cruzado (c): lo que pide, su tamaño natural, y el mínimo y el máximo del cruzado
     p = w
     c = h
     np = iw
     nc = ih
-    cmin = _flex_tam(e, "min-height", alto_fijo, bpv)
-    cmax = _flex_tam(e, "max-height", alto_fijo, bpv)
+    cmin = _flex_tope_img(e, "min-height", alto_fijo, bpv, suyo_h)
+    cmax = _flex_tope_img(e, "max-height", alto_fijo, bpv, suyo_h)
     cien = ancho
     if not fila
         p = h
         c = w
         np = ih
         nc = iw
-        cmin = _flex_tam(e, "min-width", ancho, bph)
-        cmax = _flex_tam(e, "max-width", ancho, bph)
+        cmin = _flex_tope_img(e, "min-width", ancho, bph, suyo_w)
+        cmax = _flex_tope_img(e, "max-width", ancho, bph, suyo_w)
         cien = alto_fijo
     end
     if c < 0 and cruz_def >= 0
@@ -19431,11 +19495,13 @@ func _flex_base_imagen(it: FlexHijo, fila: Bool, ancho: Int, alto_fijo: Int, cru
     end
     it.base = base
     prop = "height"
+    suyo = suyo_h
     if fila
         prop = "width"
+        suyo = suyo_w
     end
-    it.maximo = _flex_tam(e, "max-" + prop, cien, it.bp)
-    minimo = _flex_tam(e, "min-" + prop, cien, it.bp)
+    it.maximo = _flex_tope_img(e, "max-" + prop, cien, it.bp, suyo)
+    minimo = _flex_tope_img(e, "min-" + prop, cien, it.bp, suyo)
     if mentira and fila
         if _con_algun_pc(e, "max-width")
             it.maximo = -1
@@ -19672,6 +19738,7 @@ end
 func _flex_ancho_columna(m: Maquetador, it: FlexHijo, ancho: Int, estirar: Bool) -> Int
     e = it.nodo.estilo
     w = ancho
+    it.llena = estirar and not it.auto_ci and not it.auto_cf
     if not (estirar and not it.auto_ci and not it.auto_cf and _val(e, "width", "auto") == "auto")
         w = _ancho_flotante(m, it.nodo, ancho)
         # (con su width puesto desborda, como en los navegadores)
@@ -21342,6 +21409,7 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int) -
         end
         it.ancho_ext = w
         fh = FlexHijo(it.nodo)
+        fh.llena = w == area and (js == "normal" or js == "stretch")
         it.alto = _flex_maquetar(m, fh, w, area, -1, -1)
         it.dibujos = fh.dibujos
         it.caj0 = fh.caj0
