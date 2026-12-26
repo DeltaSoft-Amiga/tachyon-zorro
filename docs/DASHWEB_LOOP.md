@@ -10948,3 +10948,8 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 
 - `::placeholder` (y `::-webkit-input-placeholder`): su `color` y su `opacity`, en `<input>` y `<textarea>` (`Nodo.ayuda_pe`, `_color_ayuda` en lib/pintor.dash). En la portada de github.com la ayuda del correo, escondida con `opacity: 0`, se pisaba con su etiqueta. Al enfocar un campo no se maqueta por esto: el campo ya se repinta. Test nuevo: `test_ayuda_campo`.
 - `fetch` con `mode: 'no-cors'` a otro origen da una respuesta opaca, deje leerla el servidor o no; con `mode: 'same-origin'`, falla sin salir.
+
+### 2026-12-26 — Zona desplazable de una caja que no se desplaza
+
+- `scrollWidth`/`scrollHeight`: lo que queda fuera de alcance por el otro eje solo se descarta si la caja se desplaza (`overflow` distinto de `visible`); con `visible` cuenta, como en Chrome. css-position (JS) vuelve a 247/261 y css-overflow sigue en 463/645.
+- En dashc, la variable de un `for` con el nombre de una función del fichero que importa el módulo toma el tipo de la función ("`.texto` aún no está"). En lib/, nombres poco comunes.
