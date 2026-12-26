@@ -29,7 +29,8 @@ In `third_party/quickjs/quickjs.c` (second commit of the repo, to see the diff):
    second from a VBlank interrupt, and `JS_PerfilVolcar(ctx, n)` writes out the heaviest ones (self and total,
    file:line:column of the start of the function). Usage:
    `tools/build_qjs.sh lib -DJS_PERFIL` and `DASH_CFLAGS=-DJS_PERFIL tools/medir_visor.py ...` (dashweb writes it
-   out when the page's scripts finish); then `tools/build_qjs.sh lib` to go back to the normal build. Without the
+   out when the page's scripts finish; also the seconds by how often each function repeats, and what is
+   interpreting, properties and memory: docs/JIT_PLAN.md, J0b); then `tools/build_qjs.sh lib` to go back to the normal build. Without the
    macro, the code isn't even compiled.
 
 5. `JS_SetInterruptCatchable(rt, 1)` (task 42e): the next "interrupted" from the interrupt handler can be
