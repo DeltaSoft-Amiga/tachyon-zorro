@@ -10829,3 +10829,14 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - Test: `test_formularios_barras`. Páginas de prueba comparadas con Chrome: medidas iguales.
 - Queda: `change` solo al soltar (en Linux la ventana no avisa de que se suelta el botón), deslizadores en vertical,
   `::-webkit-slider-thumb` y los demás trozos con estilo propio.
+
+### 2026-12-26 — Casillas, campos apagados, colores y fechas
+
+- Las casillas y los botones de radio marcados van rellenos con `accent-color` y su marca; miden lo que diga la página, y
+  con `appearance: none` los dibuja ella (los interruptores hechos con CSS).
+- Los campos y botones con `disabled` salen en gris (`:disabled` en la hoja del navegador), y los de siempre usan el
+  `color` de la página.
+- `<input type=color>` enseña su color (elegirlo, aún no). Las fechas y las horas (`date`, `time`, `month`, `week`,
+  `datetime-local`) se escriben a mano, con la forma que espera el formulario como ayuda: antes no se podían rellenar.
+- Test: `test_formularios_casillas`.
+- Queda: `indeterminate`, un calendario y una paleta.
