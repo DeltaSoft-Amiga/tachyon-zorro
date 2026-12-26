@@ -10867,3 +10867,14 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
   su curva; la difusa de una elipse, de elipse.
 - WPT: dibujos de css-backgrounds 260 → 268 de 314. Test: `test_maqueta_elipses`.
 - Queda: los bordes de distinto grueso con esquinas redondas, el recorte de letras y el suavizado.
+
+### 2026-12-26 — Curvas suaves y recorte exacto de las letras (escritorio)
+
+- En Linux y Windows los bordes de las curvas (cajas redondas, círculos, imágenes, degradados y recortes de `overflow`) se
+  mezclan con lo de debajo según lo que cubren de cada píxel (`pintor_suave`, lib/pintor.dash). Las cuentas, en
+  `curva_fila`, `curva_cubre` y `curva_entra` (src_c/capas.c): en Dash cada operación con `Double` cuesta unos 100 ns y una
+  pintada pasaba de 1,5 a 9 ms; así se queda en 1,6.
+- Lo que se pinta por filas (imágenes, degradados) guarda antes los píxeles del borde y los vuelve a poner mezclados. Con
+  lo mismo se recortan las letras que caen en una esquina redonda y la letra que queda a medias en el borde de una caja con
+  `overflow`: antes salía entera o no salía.
+- En el Amiga sigue apagado (`pintor_suave` = false).

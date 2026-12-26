@@ -313,7 +313,15 @@ func _pintar_en(p: Pagina, im: Imagenes, desde: Int, x0: Int, y0: Int, ancho: In
     total = p.dibujos.length
     en_bandas = false
     banda = 0
+    # (los radios de la tabla de lib/maqueta.dash pueden ser otros que en la pintada anterior)
+    _suave_ya = pintor_suave and rtg_get_depth() > 8
+    _cr_radios = 0
+    suave = _suave_ya
+    var borde: [Int] = []
     while i_dib < total
+        if borde.length > 0
+            _curva_poner(borde)
+        end
         d = p.dibujos[i_dib]
         i_dib = i_dib + 1
         # (lo fijo, position: fixed, va con la ventana: sin desplazar)
@@ -394,11 +402,35 @@ func _pintar_en(p: Pagina, im: Imagenes, desde: Int, x0: Int, y0: Int, ancho: In
             end
             if en_bandas
                 f = banda - rby
-                izq = _entra_lado(d.redondeo, 0, 0, rbh, f)
-                der = _entra_lado(d.redondeo, 1, 0, rbh, f)
+                izq = _entra_suave(d.redondeo, 0, rbh, f, false)
+                der = _entra_suave(d.redondeo, 1, rbh, f, false)
                 hasta = f + 1
-                while hasta <= cy1 - rby and _entra_lado(d.redondeo, 0, 0, rbh, hasta) == izq and _entra_lado(d.redondeo, 1, 0, rbh, hasta) == der
-                    hasta = hasta + 1
+                medio = f >= _radio_tope(d.redondeo, 0) and f < rbh - _radio_tope(d.redondeo, 2)
+                if suave
+                    # (las filas que entran parecido, juntas: volver a pintar el dibujo cuesta más que guardar unos píxeles)
+                    tope = rbh
+                    if medio
+                        tope = rbh - _radio_tope(d.redondeo, 2)
+                    elif f < _radio_tope(d.redondeo, 0)
+                        tope = _menor(_radio_tope(d.redondeo, 0), rbh - _radio_tope(d.redondeo, 2))
+                    end
+                    sigue = true
+                    i0 = izq
+                    d0 = der
+                    while sigue and hasta < tope and hasta <= cy1 - rby
+                        otra = _entra_suave(d.redondeo, 0, rbh, hasta, false)
+                        a = _entra_suave(d.redondeo, 1, rbh, hasta, false)
+                        sigue = _entero(otra - i0) <= 8 and _entero(a - d0) <= 8
+                        if sigue
+                            izq = _menor(izq, otra)
+                            der = _menor(der, a)
+                            hasta = hasta + 1
+                        end
+                    end
+                else
+                    while hasta <= cy1 - rby and _entra_lado(d.redondeo, 0, 0, rbh, hasta) == izq and _entra_lado(d.redondeo, 1, 0, rbh, hasta) == der
+                        hasta = hasta + 1
+                    end
                 end
                 cy0 = banda
                 if rby + hasta <= cy1
@@ -413,10 +445,45 @@ func _pintar_en(p: Pagina, im: Imagenes, desde: Int, x0: Int, y0: Int, ancho: In
                 if cx0 > cx1
                     continue
                 end
+                if suave and not medio
+                    _curva_forma(d.redondeo, 0)
+                    while f < hasta
+                        _curva_fila(rbw, rbh, 0, f)
+                        _curva_guardar(borde, rbx, rby + f, rbw, true, _mayor(cx0, x), cy0, _menor(cx1, x + d.ancho - 1), cy1)
+                        f = f + 1
+                    end
+                end
                 vx0 = _mayor(vx0, cx0)
                 vx1 = _menor(vx1, cx1)
                 vy0 = cy0
                 vy1 = cy1
+            end
+        end
+        if suave and d.redondeo != 0 and (d.tipo == D_TEXTO or d.tipo == D_ICONO)
+            # las letras no se pintan por franjas: se guarda lo que hay fuera de las esquinas y se vuelve a poner después
+            rbx = x0 + d.rx0
+            rby = y0 + d.ry0 - dd
+            rbw = d.rx1 - d.rx0 + 1
+            rbh = d.ry1 - d.ry0 + 1
+            if _toca_esquina(d, x - rbx, y - rby, rbw, rbh)
+                _curva_forma(d.redondeo, 0)
+                f = _mayor(vy0, y) - rby
+                while f <= _menor(vy1, y + d.alto - 1) - rby
+                    if f < _radio_tope(d.redondeo, 0) or f >= rbh - _radio_tope(d.redondeo, 2)
+                        _curva_fila(rbw, rbh, 0, f)
+                        _curva_guardar(borde, rbx, rby + f, rbw, true, _mayor(vx0, x), vy0, _menor(vx1, x + d.ancho - 1), vy1)
+                    end
+                    f = f + 1
+                end
+            end
+        end
+        if suave and d.recorte and d.tipo == D_TEXTO and (x < vx0 or x + d.ancho - 1 > vx1) and x <= vx1 and x + d.ancho > vx0
+            # (la letra que cae a medias en el borde del recorte se pinta entera: lo de fuera, otra vez como estaba)
+            if x < vx0
+                _curva_guardar_caja(borde, _mayor(_mayor(x, vx0 - d.alto * 2), lx0), _mayor(y, ly0), vx0 - 1, _menor(y + d.alto - 1, abajo))
+            end
+            if x + d.ancho - 1 > vx1
+                _curva_guardar_caja(borde, vx1 + 1, _mayor(y, ly0), _menor(_menor(x + d.ancho - 1, vx1 + d.alto * 2), derecha), _menor(y + d.alto - 1, abajo))
             end
         end
         if d.tipo == D_TEXTO
@@ -595,6 +662,7 @@ func _pintar_en(p: Pagina, im: Imagenes, desde: Int, x0: Int, y0: Int, ancho: In
             _rect_recortado(x + d.ancho - 1, y, 1, d.alto, cx0, cy0, cx1, cy1, gris)
         end
     end
+    _curva_poner(borde)
     font_style(0)
 end
 
@@ -627,8 +695,8 @@ func _sombra_esquinas(d: Dibujo, x: Int, y: Int, bx: Int, by: Int, cx0: Int, cy0
             f = d.ch - abajo
             continue
         end
-        izq = _entra_lado(radios, 0, 0, d.ch, f)
-        der = _entra_lado(radios, 1, 0, d.ch, f)
+        izq = _entra_suave(radios, 0, d.ch, f, true)
+        der = _entra_suave(radios, 1, d.ch, f, true)
         if izq > 0
             _sombra_trozo(d, x, y, _mayor(cx0, bx), by + f, _menor(cx1, bx + izq - 1), by + f)
         end
@@ -718,14 +786,22 @@ func _imagen_redonda(d: Dibujo, x: Int, y: Int, img: Int, ix: Int, iy: Int, iw: 
     abajo = _radio_tope(d.radio, 2)
     f = _mayor(0, cy0 - y)
     ultima = _menor(d.alto - 1, cy1 - y)
+    suave = _suave()
+    _curva_forma(d.radio, 0)
+    var borde: [Int] = []
     while f <= ultima
         hasta = f
         if f >= arriba and f < d.alto - abajo
             hasta = _menor(ultima, d.alto - abajo - 1)
         end
-        a = x + _entra_lado(d.radio, 0, 0, d.alto, f)
-        c = x + d.ancho - 1 - _entra_lado(d.radio, 1, 0, d.alto, f)
+        a = x + _entra_suave(d.radio, 0, d.alto, f, false)
+        c = x + d.ancho - 1 - _entra_suave(d.radio, 1, d.alto, f, false)
+        if suave and hasta == f
+            _curva_fila(d.ancho, d.alto, 0, f)
+            _curva_guardar(borde, x, y + f, d.ancho, false, cx0, cy0, cx1, cy1)
+        end
         _imagen_recortada(img, ix, iy, iw, ih, _mayor(a, cx0), y + f, _menor(c, cx1), y + hasta)
+        _curva_poner(borde)
         f = hasta + 1
     end
 end
@@ -2287,6 +2363,15 @@ func _elipse_pintar(d: Dibujo, x: Int, y: Int, x0: Int, y0: Int, x1: Int, y1: In
     # y corrida respecto a lo de dentro) y dentro de lo visible
     f = _mayor(0, y0 - y)
     ultima = _menor(h - 1, y1 - y)
+    if _suave()
+        _curva_forma_elipse(w, h, g)
+        while f <= ultima
+            _curva_fila(w, h, g, f)
+            _curva_fila_pintar(d, x, y + f, w, x0, y0, x1, y1, lapiz)
+            f = f + 1
+        end
+        return
+    end
     while f <= ultima
         a = _elipse_entra(w, h, f)
         hasta = f
@@ -2611,6 +2696,9 @@ func _degradado_redondo(d: Dibujo, x: Int, y: Int, a: Int, b: Int, c: Int, e: In
     arriba = _radio_tope(r, 0)
     abajo = d.alto - _radio_tope(r, 2)
     d.radio = 0
+    suave = _suave()
+    _curva_forma(r, 0)
+    var borde: [Int] = []
     fila = b
     while fila <= e
         f = fila - y
@@ -2619,7 +2707,12 @@ func _degradado_redondo(d: Dibujo, x: Int, y: Int, a: Int, b: Int, c: Int, e: In
             _degradado_pintar(d, x, y, a, fila, c, hasta)
             fila = hasta + 1
         else
-            _degradado_pintar(d, x, y, _mayor(a, x + _entra_lado(r, 0, 0, d.alto, f)), fila, _menor(c, x + d.ancho - 1 - _entra_lado(r, 1, 0, d.alto, f)), fila)
+            if suave
+                _curva_fila(d.ancho, d.alto, 0, f)
+                _curva_guardar(borde, x, fila, d.ancho, false, a, b, c, e)
+            end
+            _degradado_pintar(d, x, y, _mayor(a, x + _entra_suave(r, 0, d.alto, f, false)), fila, _menor(c, x + d.ancho - 1 - _entra_suave(r, 1, d.alto, f, false)), fila)
+            _curva_poner(borde)
             fila = fila + 1
         end
     end
@@ -3134,6 +3227,185 @@ func _toca_esquina(d: Dibujo, x: Int, y: Int, w: Int, h: Int) -> Bool
     return false
 end
 
+# === Curvas suaves ===
+# Los bordes de las curvas (cajas redondas, elipses, imágenes y recortes), mezclados con lo de debajo según lo que cubren de
+# cada píxel. Solo fuera del Amiga: ahí cada píxel del borde costaría una mezcla aparte
+
+var pintor_suave: Bool = false
+
+var _cu_anillo: Bool = false   # (la fila lleva también la curva de dentro del borde)
+var _cu_a: Int = 0             # (de _cu_a a _cu_m, el borde de la izquierda; de _cu_b a _cu_n, desde la derecha, el otro)
+var _cu_m: Int = 0
+var _cu_b: Int = 0
+var _cu_n: Int = 0
+
+# (lo mira _pintar_en una vez por pintada: preguntar la profundidad de la pantalla no es gratis)
+var _suave_ya: Bool = false
+
+func _suave() -> Bool
+    return _suave_ya
+end
+
+# Las esquinas para _curva_fila: las de Dibujo.radio, con un borde de g px (0, sin borde), o las de una elipse entera
+func _curva_forma(radios: Int, g: Int)
+    for k in (0..3)
+        rx = maqueta_radio_de(radios, k)
+        ry = maqueta_radio_alto(radios, k)
+        curva_radio(k, rx * 2, ry * 2)
+        curva_radio(4 + k, (rx - g) * 2, (ry - g) * 2)
+    end
+end
+
+func _curva_forma_elipse(w: Int, h: Int, g: Int)
+    for k in (0..3)
+        curva_radio(k, w, h)
+        curva_radio(4 + k, w - 2 * g, h - 2 * g)
+    end
+end
+
+# La fila f de esa caja, de w x h (las cuentas, en src_c/capas.c: son muchas por píxel)
+func _curva_fila(w: Int, h: Int, g: Int, f: Int)
+    _cu_anillo = curva_fila(w, h, g, f) != 0
+    _cu_a = curva_limite(0)
+    _cu_m = curva_limite(1)
+    _cu_b = curva_limite(2)
+    _cu_n = curva_limite(3)
+end
+
+# Los píxeles p0..p1 de esa fila, cada uno con lo que cubre
+func _curva_trozo(d: Dibujo, x: Int, yy: Int, w: Int, p0: Int, p1: Int, cx0: Int, cy0: Int, cx1: Int, cy1: Int, lapiz: Int)
+    p = _mayor(p0, cx0 - x)
+    ultimo = _menor(p1, cx1 - x)
+    cubre = 0
+    otro = -1
+    while p <= ultimo
+        if otro >= 0
+            cubre = otro
+        else
+            cubre = curva_cubre(p)
+        end
+        q = p
+        otro = -1
+        while q < ultimo and otro < 0
+            otro = curva_cubre(q + 1)
+            if otro == cubre
+                otro = -1
+                q = q + 1
+            end
+        end
+        if cubre >= 254
+            _tramo(x + p, x + q, yy, cx0, cy0, cx1, cy1, lapiz, d.color, d.espaciado)
+        elif cubre > 0
+            if d.espaciado > 0
+                cubre = cubre * d.espaciado / 255
+            end
+            if cubre > 0
+                _mezcla_recortada(x + p, yy, q - p + 1, 1, cx0, cy0, cx1, cy1, d.color, cubre)
+            end
+        end
+        p = q + 1
+    end
+end
+
+func _curva_fila_pintar(d: Dibujo, x: Int, yy: Int, w: Int, cx0: Int, cy0: Int, cx1: Int, cy1: Int, lapiz: Int)
+    if yy < cy0 or yy > cy1
+        return
+    end
+    if _cu_m > w - _cu_n
+        _curva_trozo(d, x, yy, w, _cu_a, w - 1 - _cu_b, cx0, cy0, cx1, cy1, lapiz)
+        return
+    end
+    _curva_trozo(d, x, yy, w, _cu_a, _cu_m - 1, cx0, cy0, cx1, cy1, lapiz)
+    if not _cu_anillo
+        _tramo(x + _cu_m, x + w - 1 - _cu_n, yy, cx0, cy0, cx1, cy1, lapiz, d.color, d.espaciado)
+    end
+    _curva_trozo(d, x, yy, w, w - _cu_n, w - 1 - _cu_b, cx0, cy0, cx1, cy1, lapiz)
+end
+
+# Lo que hay en el borde de la fila de _curva_fila antes de pintar encima, para volver a ponerlo (_curva_poner) según lo que
+# la caja no cubre; con fuera, también lo que cae del todo fuera de las esquinas. En r, de cuatro en cuatro: x, y, color, alfa
+func _curva_guardar(r: [Int], x: Int, yy: Int, w: Int, fuera: Bool, cx0: Int, cy0: Int, cx1: Int, cy1: Int)
+    if yy < cy0 or yy > cy1
+        return
+    end
+    a = _cu_a
+    b = _cu_b
+    if fuera
+        a = 0
+        b = 0
+    end
+    for lado in (0..1)
+        p = a
+        q = _menor(_cu_m, w) - 1
+        if lado == 1
+            p = _mayor(w - _cu_n, _menor(_cu_m, w))
+            q = w - 1 - b
+        end
+        p = _mayor(p, cx0 - x)
+        q = _menor(q, cx1 - x)
+        while p <= q
+            falta = 255 - curva_cubre(p)
+            if falta > 1
+                r.push(x + p)
+                r.push(yy)
+                r.push(gfx_pixel_rgb(x + p, yy))
+                r.push(falta)
+            end
+            p = p + 1
+        end
+    end
+end
+
+func _curva_guardar_caja(r: [Int], x0: Int, y0: Int, x1: Int, y1: Int)
+    y = y0
+    while y <= y1
+        x = x0
+        while x <= x1
+            r.push(x)
+            r.push(y)
+            r.push(gfx_pixel_rgb(x, y))
+            r.push(255)
+            x = x + 1
+        end
+        y = y + 1
+    end
+end
+
+func _entero(v: Int) -> Int
+    if v < 0
+        return 0 - v
+    end
+    return v
+end
+
+func _curva_poner(r: [Int])
+    i = 0
+    while i < r.length
+        gfx_blend_rect(r[i], r[i + 1], r[i], r[i + 1], r[i + 2], r[i + 3])
+        i = i + 4
+    end
+    r.clear()
+end
+
+# Lo que entra el lado en la fila f: hasta donde la caja ya cubre del todo (dentro) o desde donde empieza a cubrir algo
+var _cr_radios: Int = 0
+
+func _entra_suave(radios: Int, lado: Int, h: Int, f: Int, dentro: Bool) -> Int
+    if not _suave()
+        return _entra_lado(radios, lado, 0, h, f)
+    end
+    if radios != _cr_radios
+        _cr_radios = radios
+        for k in (0..3)
+            curva_radio(8 + k, maqueta_radio_de(radios, k) * 2, maqueta_radio_alto(radios, k) * 2)
+        end
+    end
+    if dentro
+        return curva_entra(lado, h, f, 1)
+    end
+    return curva_entra(lado, h, f, 0)
+end
+
 # Lo que entra el lado izquierdo (lado 0) o el derecho (1) en la fila f de una caja de alto h con esos radios
 # (Dibujo.radio), cada uno con menos px
 func _entra_lado(radios: Int, lado: Int, menos: Int, h: Int, f: Int) -> Int
@@ -3246,6 +3518,10 @@ func _redondo_pintar(d: Dibujo, x: Int, y: Int, cx0: Int, cy0: Int, cx1: Int, cy
     lapiz = _lleno(d.color)
     alfa = d.espaciado
     g = d.estilo
+    suave = _suave()
+    if suave
+        _curva_forma(d.radio, g)
+    end
     # (solo las filas que se ven)
     f = cy0 - y - 1
     if f < -1
@@ -3282,6 +3558,11 @@ func _redondo_pintar(d: Dibujo, x: Int, y: Int, cx0: Int, cy0: Int, cx1: Int, cy
                 _rect_recortado(x + w - g, yy, g, hasta - f + 1, cx0, cy0, cx1, cy1, lapiz)
             end
             f = hasta
+            continue
+        end
+        if suave
+            _curva_fila(w, h, g, f)
+            _curva_fila_pintar(d, x, yy, w, cx0, cy0, cx1, cy1, lapiz)
             continue
         end
         izq = _entra_lado(d.radio, 0, 0, h, f)

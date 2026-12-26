@@ -48,6 +48,71 @@ LONG capa_juntar(LONG base, LONG capa, LONG n)
     return 0;
 }
 
+/* Las curvas suaves de lib/pintor.dash: cuánto entra cada lado de la fila f de una caja con esquinas de elipse, en 8
+   subfilas, y lo que cubre de cada píxel. Los radios, en medios píxeles: 0-3 los de fuera, 4-7 los de dentro del borde,
+   8-11 los de curva_entra */
+#define CUR_SUB 8
+static float _cur_rx[12], _cur_ry[12], _cur_l[CUR_SUB], _cur_r[CUR_SUB], _cur_il[CUR_SUB], _cur_ir[CUR_SUB];
+static LONG _cur_w, _cur_anillo, _cur_lim[4];
+LONG curva_radio(LONG k, LONG rx2, LONG ry2)
+{
+    if (rx2 <= 0 || ry2 <= 0) rx2 = ry2 = 0;
+    _cur_rx[k] = (float)rx2 / 2.0f; _cur_ry[k] = (float)ry2 / 2.0f;
+    return 0;
+}
+static float _cur_en(LONG base, LONG lado, float y, float h)
+{
+    LONG k = base + lado; float d = y, t;
+    if (y >= _cur_ry[k]) { k = base + 3 - lado; d = h - y; }
+    if (_cur_ry[k] <= 0 || d >= _cur_ry[k]) return 0;
+    t = 1.0f - d / _cur_ry[k];
+    return _cur_rx[k] * (1.0f - (float)sqrt(1.0f - t * t));
+}
+/* devuelve si la fila lleva también la curva de dentro (un borde de g px) */
+LONG curva_fila(LONG w, LONG h, LONG g, LONG f)
+{
+    LONG k; float a = (float)w, m = 0, b = (float)w, n = 0, y, l, r;
+    _cur_w = w;
+    _cur_anillo = g > 0 && f >= g && f < h - g && w > 2 * g;
+    for (k = 0; k < CUR_SUB; k++) {
+        y = (float)f + ((float)k + 0.5f) / CUR_SUB;
+        l = _cur_l[k] = _cur_en(0, 0, y, (float)h);
+        r = _cur_r[k] = _cur_en(0, 1, y, (float)h);
+        if (l < a) a = l;
+        if (r < b) b = r;
+        if (_cur_anillo) {
+            l = _cur_il[k] = (float)g + _cur_en(4, 0, y - g, (float)(h - 2 * g));
+            r = _cur_ir[k] = (float)g + _cur_en(4, 1, y - g, (float)(h - 2 * g));
+        }
+        if (l > m) m = l;
+        if (r > n) n = r;
+    }
+    _cur_lim[0] = (LONG)a; _cur_lim[1] = (LONG)(m + 0.999f); _cur_lim[2] = (LONG)b; _cur_lim[3] = (LONG)(n + 0.999f);
+    return _cur_anillo;
+}
+LONG curva_limite(LONG i) { return _cur_lim[i & 3]; }
+static float _cur_parte(float v) { return v <= 0 ? 0 : v >= 1 ? 1 : v; }
+LONG curva_cubre(LONG p)
+{
+    LONG k; float s = 0, v, a = (float)(p + 1), b = (float)(_cur_w - p);
+    for (k = 0; k < CUR_SUB; k++) {
+        v = _cur_parte(a - _cur_l[k]) + _cur_parte(b - _cur_r[k]) - 1.0f;
+        if (v <= 0) continue;
+        s += v;
+        if (!_cur_anillo) continue;
+        v = _cur_parte(a - _cur_il[k]) + _cur_parte(b - _cur_ir[k]) - 1.0f;
+        if (v > 0) s -= v;
+    }
+    return (LONG)(s * 255.0f / CUR_SUB + 0.5f);
+}
+/* lo que entra el lado en la fila f: hasta donde la caja ya cubre del todo (dentro) o desde donde empieza a cubrir */
+LONG curva_entra(LONG lado, LONG h, LONG f, LONG dentro)
+{
+    float a = _cur_en(8, lado, (float)f + 0.0625f, (float)h), b = _cur_en(8, lado, (float)f + 0.9375f, (float)h);
+    if ((a < b) == (dentro != 0)) a = b;
+    return (LONG)(dentro ? a + 0.999f : a);
+}
+
 /* Cuánto cubre (0-255) un rectángulo de esquinas redondas del píxel px, py; radios: tl, tr, br, bl, un byte cada uno */
 /* (o, en negativo, los de elipse que puso capa_radio_poner: el hueco 0 o el 1) */
 static LONG _cap_radio[16][2];
