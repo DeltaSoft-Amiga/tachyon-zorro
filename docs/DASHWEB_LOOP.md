@@ -10675,3 +10675,22 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - La 0.14.2-beta se cierra en el Amiga al abrir la portada de github.com ("división por cero", el SVG de 1x0 arreglado en 9452af2).
 - Baterías: Linux 319 de 339 (20 saltados, sin fallos nuevos); Amiga 360 de 361, y `test_jsdom_animaciones_css`, que falla con la máquina
   cargada, pasa a solas.
+
+### 2026-12-26 — La 0.14.3-beta, publicada
+
+- PR 59 a main (bf51031), etiqueta v0.14.3-beta y sus 15 ficheros, hechos de e616bb1 (el mismo árbol que main); bajados otra vez,
+  idénticos a los probados. Los del Amiga y Linux, con Dash e61a3856; el de Windows, con 8075a00d.
+- Windows rechazaba webs buenas (github.com, githubassets, python.org) en un sistema recién instalado: Dash no llegaba a preguntar a
+  Windows por la cadena (Dash PR 325). Con el arreglo entran, y self-signed, wrong.host, expired y untrusted-root de badssl.com y una web
+  buena por su IP se rechazan, también después de un sí en el mismo proceso.
+- Para probar certificados en Windows desde cero hay que quitar las raíces que Windows va bajando Y lo que guarda Dash:
+  `%APPDATA%\dash\ENVARC\Dash\tls_verificados` y `%TEMP%\dash\ENV\Dash` (tls_verificados y tls_sesiones). Y pasar antes el programa
+  viejo de control: si no rechaza, el sistema no está limpio.
+- github.com: Linux x64 con seis tamaños de ventana, Linux ARM64, Windows 11, CoffinOS y un Amiga de 128 MB. Con 64 MB se queda sin
+  memoria, igual que la 0.14.2.
+- La ventana de Tachyon mide 1228x921 al arrancar sea cual sea la pantalla: para probar otros tamaños hay que redimensionarla.
+- Baterías: Amiga 359 de 361; `test_http_gzip` y `test_http_seguir` fallaron con otra sesión en los mismos puertos y pasan tres veces
+  seguidas en una red aislada (`unshare -rn`). Linux, 319 de 339 (20 saltados, sin fallos nuevos).
+- La 0.14.2-beta publicada se actualiza sola desde el GitHub de verdad (Amiga emulado, MUI 3.8): el programa queda idéntico, arranca y
+  recupera sus pestañas. Con el PC muy cargado tarda más de 60 s en bajar: la prueba necesita unos 150 s.
+- Sin probar en un Amiga ni en un ARM64 de verdad. Pendiente: Aminet (la última subida fue el 24-12; una por semana).
