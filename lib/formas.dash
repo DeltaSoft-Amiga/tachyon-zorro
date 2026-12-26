@@ -1,0 +1,952 @@
+# Las formas de clip-path (CSS Shapes 1 y 2, CSS Masking 1): polygon, circle, ellipse, inset, rect, xywh, path y shape, pasadas
+# a una sola línea de puntos, x e y en 1/16 de px. Varios trazos seguidos van en la misma línea: cada uno vuelve al principio del
+# primero y, como ese puente se recorre a la ida y a la vuelta, no cuenta para el relleno (capa_poligono, src_c/capas.c)
+
+import "css.dash"
+import "estilo.dash"
+
+var forma_par: Int = 0          # de forma_puntos: evenodd
+var forma_recta: Bool = false   # y si es un rectángulo de px enteros, sin más
+
+# Los puntos de v sobre la caja x, y, w, h; nil si no se entiende
+func forma_puntos(v: String, x: Int, y: Int, w: Int, h: Int, em: Int) -> [Int]
+    var nada: [Int] = nil
+    var r: [Int] = []
+    forma_par = 0
+    forma_recta = false
+    p = str_find(v, "(")
+    if p <= 0 or not str_ends(v, ")")
+        return nada
+    end
+    f = str_lower(v[:p])
+    crudo = str_trim(v[p + 1:v.length - 1])
+    if f == "path"
+        return _camino_de(crudo, x, y)
+    end
+    dentro = str_lower(crudo)
+    if f == "polygon"
+        for parte in css_partir(dentro, 44)
+            t = _trozos(parte)
+            if t.length > 0 and (t[0] == "evenodd" or t[0] == "nonzero")
+                if t[0] == "evenodd"
+                    forma_par = 1
+                end
+                continue
+            end
+            if t.length != 2
+                return nada
+            end
+            r.push(x * 16 + _en16(t[0], em, w))
+            r.push(y * 16 + _en16(t[1], em, h))
+        end
+        if r.length < 6
+            return nada
+        end
+        return r
+    elif f == "shape"
+        return _forma_shape(dentro, x, y, w, h, em)
+    end
+    t = _trozos(dentro)
+    if f == "circle" or f == "ellipse"
+        return _redonda_de(f, t, x, y, w, h, em)
+    end
+    if f != "inset" and f != "rect" and f != "xywh"
+        return nada
+    end
+    var lados: [String] = []
+    i = 0
+    while i < t.length and t[i] != "round"
+        lados.push(t[i])
+        i = i + 1
+    end
+    if lados.length == 0 or lados.length > 4 or (f != "inset" and lados.length != 4)
+        return nada
+    end
+    x0 = 0
+    y0 = 0
+    x1 = w * 16
+    y1 = h * 16
+    if f == "xywh"
+        x0 = _en16(lados[0], em, w)
+        y0 = _en16(lados[1], em, h)
+        x1 = x0 + _en16(lados[2], em, w)
+        y1 = y0 + _en16(lados[3], em, h)
+    elif f == "rect"
+        # (desde arriba y desde la izquierda; auto, el borde)
+        if lados[0] != "auto"
+            y0 = _en16(lados[0], em, h)
+        end
+        if lados[1] != "auto"
+            x1 = _en16(lados[1], em, w)
+        end
+        if lados[2] != "auto"
+            y1 = _en16(lados[2], em, h)
+        end
+        if lados[3] != "auto"
+            x0 = _en16(lados[3], em, w)
+        end
+    else
+        _cuatro(lados)
+        y0 = _en16(lados[0], em, h)
+        x1 = w * 16 - _en16(lados[1], em, w)
+        y1 = h * 16 - _en16(lados[2], em, h)
+        x0 = _en16(lados[3], em, w)
+    end
+    var radios: [Int] = []
+    if i + 1 < t.length
+        # round: hasta cuatro radios a lo ancho y, tras la barra, hasta cuatro a lo alto
+        var a: [String] = []
+        var b: [String] = []
+        barra = false
+        for k in (i + 1..t.length - 1)
+            for q in _con_barra(t[k])
+                if q == "/"
+                    barra = true
+                elif barra
+                    b.push(q)
+                else
+                    a.push(q)
+                end
+            end
+        end
+        if a.length == 0 or a.length > 4 or b.length > 4 or (barra and b.length == 0)
+            return nada
+        end
+        _cuatro(a)
+        if b.length == 0
+            b = a
+        else
+            _cuatro(b)
+        end
+        for k in (0..3)
+            radios.push(_en16(a[k], em, w))
+        end
+        for k in (0..3)
+            radios.push(_en16(b[k], em, h))
+        end
+    end
+    return forma_caja(x * 16 + x0, y * 16 + y0, x * 16 + x1, y * 16 + y1, radios)
+end
+
+# Una caja, en 1/16 de px, con sus radios (o ninguno): los cuatro a lo ancho desde arriba a la izquierda y los cuatro a lo alto
+func forma_caja(x0: Int, y0: Int, x1: Int, y1: Int, radios: [Int]) -> [Int]
+    var r: [Int] = []
+    if x1 <= x0 or y1 <= y0
+        # (no queda nada)
+        forma_recta = true
+        return r
+    end
+    curva = false
+    for v in radios
+        if v > 0
+            curva = true
+        end
+    end
+    if not curva
+        forma_recta = x0 % 16 == 0 and y0 % 16 == 0 and x1 % 16 == 0 and y1 % 16 == 0
+        return [x0, y0, x1, y0, x1, y1, x0, y1]
+    end
+    # (si dos no caben en un lado, todos encogen igual)
+    var enc: Double = 1.0
+    var suma: [Int] = [radios[0] + radios[1], radios[2] + radios[3], radios[4] + radios[7], radios[5] + radios[6]]
+    for k in (0..3)
+        lado = x1 - x0
+        if k > 1
+            lado = y1 - y0
+        end
+        if suma[k] > lado
+            c = Double(lado) / Double(suma[k])
+            if c < enc
+                enc = c
+            end
+        end
+    end
+    for k in (0..3)
+        rx = Double(radios[k]) * enc
+        ry = Double(radios[k + 4]) * enc
+        cx = Double(x0) + rx
+        cy = Double(y0) + ry
+        if k == 1 or k == 2
+            cx = Double(x1) - rx
+        end
+        if k > 1
+            cy = Double(y1) - ry
+        end
+        if rx <= 0.0 or ry <= 0.0
+            # (sin curva: la esquina de la caja)
+            if k == 0
+                cx = Double(x0)
+                cy = Double(y0)
+            elif k == 1
+                cx = Double(x1)
+                cy = Double(y0)
+            elif k == 2
+                cx = Double(x1)
+                cy = Double(y1)
+            else
+                cx = Double(x0)
+                cy = Double(y1)
+            end
+            r.push(Int(cx))
+            r.push(Int(cy))
+            continue
+        end
+        for j in (0..12)
+            an = (Double(k) - 2.0 + Double(j) / 12.0) * 1.57079632679490
+            r.push(_cerca(cx + cos(an) * rx))
+            r.push(_cerca(cy + sin(an) * ry))
+        end
+    end
+    return r
+end
+
+func _redonda_de(f: String, t: [String], x: Int, y: Int, w: Int, h: Int, em: Int) -> [Int]
+    var nada: [Int] = nil
+    var r: [Int] = []
+    var medidas: [String] = []
+    i = 0
+    while i < t.length and t[i] != "at"
+        medidas.push(t[i])
+        i = i + 1
+    end
+    c = [w * 8, h * 8]
+    if i < t.length
+        c = _lugar(t, i + 1, t.length - i - 1, em, w, h)
+        if c == nil
+            return nada
+        end
+    end
+    cx = c[0]
+    cy = c[1]
+    ancho = w * 16
+    alto = h * 16
+    rx = 0
+    ry = 0
+    if f == "circle"
+        m = "closest-side"
+        if medidas.length > 0
+            m = medidas[0]
+        end
+        ax = _abs(cx)
+        bx = _abs(ancho - cx)
+        ay = _abs(cy)
+        by = _abs(alto - cy)
+        if m == "closest-side"
+            rx = _min(_min(ax, bx), _min(ay, by))
+        elif m == "farthest-side"
+            rx = _max(_max(ax, bx), _max(ay, by))
+        elif m == "closest-corner"
+            rx = _larga(_min(ax, bx), _min(ay, by))
+        elif m == "farthest-corner"
+            rx = _larga(_max(ax, bx), _max(ay, by))
+        elif str_ends(m, "%") and str_find(m, "(") < 0
+            rx = Int(str_to_double(m[:m.length - 1]) * Double(_larga(ancho, alto)) / 141.421356)
+        else
+            rx = _en16(m, em, Int(Double(_larga(ancho, alto)) / 22.627417))
+        end
+        ry = rx
+    else
+        rx = _radio_eje(medidas, 0, em, w, cx)
+        ry = _radio_eje(medidas, 1, em, h, cy)
+    end
+    if rx <= 0 or ry <= 0
+        return r
+    end
+    for k in (0..95)
+        an = Double(k) * 3.14159265358979 / 48.0
+        r.push(_cerca(Double(x * 16 + cx) + cos(an) * Double(rx)))
+        r.push(_cerca(Double(y * 16 + cy) + sin(an) * Double(ry)))
+    end
+    return r
+end
+
+func _radio_eje(medidas: [String], cual: Int, em: Int, largo: Int, centro: Int) -> Int
+    v = "closest-side"
+    if cual < medidas.length
+        v = medidas[cual]
+    end
+    a = _abs(centro)
+    b = _abs(largo * 16 - centro)
+    if v == "closest-side"
+        return _min(a, b)
+    elif v == "farthest-side"
+        return _max(a, b)
+    elif v == "closest-corner"
+        return Int(Double(_min(a, b)) * 1.41421356)
+    elif v == "farthest-corner"
+        return Int(Double(_max(a, b)) * 1.41421356)
+    end
+    return _en16(v, em, largo)
+end
+
+# Un <position>: cuantos trozos de t desde i (uno, dos o cuatro); [x, y] en 1/16, nil si no se entiende
+func _lugar(t: [String], i: Int, cuantos: Int, em: Int, w: Int, h: Int) -> [Int]
+    var nada: [Int] = nil
+    if cuantos == 4
+        a = _desde_lado(t[i], t[i + 1], em, w)
+        b = _desde_lado(t[i + 2], t[i + 3], em, h)
+        if t[i] == "top" or t[i] == "bottom"
+            a = _desde_lado(t[i + 2], t[i + 3], em, w)
+            b = _desde_lado(t[i], t[i + 1], em, h)
+        end
+        return [a, b]
+    elif cuantos != 1 and cuantos != 2
+        return nada
+    end
+    a = t[i]
+    b = "center"
+    if cuantos == 2
+        b = t[i + 1]
+    end
+    if a == "top" or a == "bottom" or b == "left" or b == "right"
+        cambio = a
+        a = b
+        b = cambio
+    end
+    return [_lugar_eje(a, em, w), _lugar_eje(b, em, h)]
+end
+
+func _desde_lado(lado: String, v: String, em: Int, largo: Int) -> Int
+    if lado == "right" or lado == "bottom"
+        return largo * 16 - _en16(v, em, largo)
+    end
+    return _en16(v, em, largo)
+end
+
+func _lugar_eje(t: String, em: Int, largo: Int) -> Int
+    if t == "left" or t == "top" or t == "x-start" or t == "y-start"
+        return 0
+    elif t == "right" or t == "bottom" or t == "x-end" or t == "y-end"
+        return largo * 16
+    elif t == "center"
+        return largo * 8
+    end
+    return _en16(t, em, largo)
+end
+
+# === Trazados ===
+# El que se va haciendo: _tr, los puntos ya puestos; el actual y el principio de su trazo, en px
+var _tr: [Int] = []
+var _tr_x: Double = 0.0
+var _tr_y: Double = 0.0
+var _tr_x0: Double = 0.0
+var _tr_y0: Double = 0.0
+var _tr_ox: Double = 0.0     # dónde está la caja
+var _tr_oy: Double = 0.0
+var _tr_abierto: Bool = false
+
+func _tr_empezar(x: Int, y: Int)
+    var vacia: [Int] = []
+    _tr = vacia
+    _tr_x = 0.0
+    _tr_y = 0.0
+    _tr_x0 = 0.0
+    _tr_y0 = 0.0
+    _tr_ox = Double(x)
+    _tr_oy = Double(y)
+    _tr_abierto = false
+end
+
+func _tr_punto(x: Double, y: Double)
+    _tr.push(_cerca((_tr_ox + x) * 16.0))
+    _tr.push(_cerca((_tr_oy + y) * 16.0))
+end
+
+func _tr_mover(x: Double, y: Double)
+    _tr_cerrar()
+    _tr_x = x
+    _tr_y = y
+    _tr_x0 = x
+    _tr_y0 = y
+end
+
+func _tr_linea(x: Double, y: Double)
+    if not _tr_abierto
+        _tr_abierto = true
+        _tr_punto(_tr_x, _tr_y)
+    end
+    _tr_punto(x, y)
+    _tr_x = x
+    _tr_y = y
+end
+
+func _tr_cerrar()
+    if _tr_abierto
+        _tr_punto(_tr_x0, _tr_y0)
+        # (y de vuelta al principio del primero)
+        _tr.push(_tr[0])
+        _tr.push(_tr[1])
+    end
+    _tr_abierto = false
+    _tr_x = _tr_x0
+    _tr_y = _tr_y0
+end
+
+func _tr_cubica(x1: Double, y1: Double, x2: Double, y2: Double, x: Double, y: Double)
+    ax = _tr_x
+    ay = _tr_y
+    for k in (1..16)
+        t = Double(k) / 16.0
+        u = 1.0 - t
+        a = u * u * u
+        b = 3.0 * u * u * t
+        c = 3.0 * u * t * t
+        e = t * t * t
+        _tr_linea(a * ax + b * x1 + c * x2 + e * x, a * ay + b * y1 + c * y2 + e * y)
+    end
+end
+
+func _tr_cuadrada(x1: Double, y1: Double, x: Double, y: Double)
+    ax = _tr_x
+    ay = _tr_y
+    _tr_cubica(ax + (x1 - ax) * 2.0 / 3.0, ay + (y1 - ay) * 2.0 / 3.0, x + (x1 - x) * 2.0 / 3.0, y + (y1 - y) * 2.0 / 3.0, x, y)
+end
+
+# Un arco de elipse hasta x, y (SVG 2, B.2.4: de los extremos al centro)
+func _tr_arco(rx0: Double, ry0: Double, giro: Double, grande: Bool, horario: Bool, x: Double, y: Double)
+    rx = _absd(rx0)
+    ry = _absd(ry0)
+    ax = _tr_x
+    ay = _tr_y
+    if rx < 0.001 or ry < 0.001 or (_absd(ax - x) < 0.0001 and _absd(ay - y) < 0.0001)
+        _tr_linea(x, y)
+        return
+    end
+    fi = giro * 3.14159265358979 / 180.0
+    co = cos(fi)
+    se = sin(fi)
+    dx = (ax - x) / 2.0
+    dy = (ay - y) / 2.0
+    px = co * dx + se * dy
+    py = co * dy - se * dx
+    l = px * px / (rx * rx) + py * py / (ry * ry)
+    if l > 1.0
+        l = sqrt(l)
+        rx = rx * l
+        ry = ry * l
+    end
+    q = (rx * rx * ry * ry - rx * rx * py * py - ry * ry * px * px) / (rx * rx * py * py + ry * ry * px * px)
+    if q < 0.0
+        q = 0.0
+    end
+    q = sqrt(q)
+    if grande == horario
+        q = 0.0 - q
+    end
+    mx = q * rx * py / ry
+    my = 0.0 - q * ry * px / rx
+    cx = co * mx - se * my + (ax + x) / 2.0
+    cy = se * mx + co * my + (ay + y) / 2.0
+    a1 = atan2((py - my) / ry, (px - mx) / rx)
+    a2 = atan2((0.0 - py - my) / ry, (0.0 - px - mx) / rx)
+    vuelta = a2 - a1
+    if horario and vuelta < 0.0
+        vuelta = vuelta + 6.28318530717959
+    elif not horario and vuelta > 0.0
+        vuelta = vuelta - 6.28318530717959
+    end
+    pasos = Int(_absd(vuelta) * 8.0) + 2
+    for k in (1..pasos - 1)
+        a = a1 + vuelta * Double(k) / Double(pasos)
+        ex = rx * cos(a)
+        ey = ry * sin(a)
+        _tr_linea(cx + co * ex - se * ey, cy + se * ex + co * ey)
+    end
+    _tr_linea(x, y)
+end
+
+# path([evenodd,] "...")
+func _camino_de(dentro: String, x: Int, y: Int) -> [Int]
+    var nada: [Int] = nil
+    a = str_find(dentro, "\"")
+    if a < 0
+        a = str_find(dentro, "'")
+    end
+    if a < 0 or dentro.length < a + 2
+        return nada
+    end
+    if str_find(str_lower(dentro[:a]), "evenodd") >= 0
+        forma_par = 1
+    end
+    _tr_empezar(x, y)
+    if not forma_svg(dentro[a + 1:dentro.length - 1])
+        return nada
+    end
+    _tr_cerrar()
+    return _tr
+end
+
+# Las órdenes de un "d" de SVG, en el trazado que se está haciendo
+var _d: String = ""
+var _di: Int = 0
+var _d_mal: Bool = false
+
+func forma_svg(d: String) -> Bool
+    _d = d
+    _di = 0
+    _d_mal = false
+    orden = 0
+    antes = 0
+    var ux: Double = 0.0     # el último punto de control
+    var uy: Double = 0.0
+    while true
+        _d_blancos()
+        if _di >= d.length
+            break
+        end
+        c = str_code(d, _di)
+        if (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+            orden = c
+            _di = _di + 1
+        elif orden == 0 or orden == 90 or orden == 122
+            return false
+        end
+        rel = orden >= 97
+        o = orden
+        if rel
+            o = orden - 32
+        end
+        var bx: Double = 0.0
+        var by: Double = 0.0
+        if rel
+            bx = _tr_x
+            by = _tr_y
+        end
+        if o == 90
+            _tr_cerrar()
+            antes = o
+            continue
+        elif o == 77
+            x = bx + _d_num()
+            y = by + _d_num()
+            if _d_mal
+                return _tr.length > 0
+            end
+            _tr_mover(x, y)
+            # (los pares que siguen son líneas)
+            orden = orden - 1
+        elif o == 76
+            x = bx + _d_num()
+            y = by + _d_num()
+            if not _d_mal
+                _tr_linea(x, y)
+            end
+        elif o == 72
+            x = bx + _d_num()
+            if not _d_mal
+                _tr_linea(x, _tr_y)
+            end
+        elif o == 86
+            y = by + _d_num()
+            if not _d_mal
+                _tr_linea(_tr_x, y)
+            end
+        elif o == 67 or o == 83
+            x1 = _tr_x
+            y1 = _tr_y
+            if o == 67
+                x1 = bx + _d_num()
+                y1 = by + _d_num()
+            elif antes == 67 or antes == 83
+                x1 = 2.0 * _tr_x - ux
+                y1 = 2.0 * _tr_y - uy
+            end
+            ux = bx + _d_num()
+            uy = by + _d_num()
+            x = bx + _d_num()
+            y = by + _d_num()
+            if not _d_mal
+                _tr_cubica(x1, y1, ux, uy, x, y)
+            end
+        elif o == 81 or o == 84
+            if o == 81
+                ux = bx + _d_num()
+                uy = by + _d_num()
+            elif antes == 81 or antes == 84
+                ux = 2.0 * _tr_x - ux
+                uy = 2.0 * _tr_y - uy
+            else
+                ux = _tr_x
+                uy = _tr_y
+            end
+            x = bx + _d_num()
+            y = by + _d_num()
+            if not _d_mal
+                _tr_cuadrada(ux, uy, x, y)
+            end
+        elif o == 65
+            rx = _d_num()
+            ry = _d_num()
+            giro = _d_num()
+            grande = _d_marca()
+            horario = _d_marca()
+            x = bx + _d_num()
+            y = by + _d_num()
+            if not _d_mal
+                _tr_arco(rx, ry, giro, grande, horario, x, y)
+            end
+        else
+            return _tr.length > 0
+        end
+        if _d_mal
+            # (lo de antes del error sí vale)
+            return _tr.length > 0
+        end
+        antes = o
+    end
+    return true
+end
+
+func _d_blancos()
+    while _di < _d.length
+        c = str_code(_d, _di)
+        if c != 32 and c != 44 and c != 10 and c != 13 and c != 9
+            return
+        end
+        _di = _di + 1
+    end
+end
+
+func _d_marca() -> Bool
+    _d_blancos()
+    if _di >= _d.length
+        _d_mal = true
+        return false
+    end
+    c = str_code(_d, _di)
+    _di = _di + 1
+    if c != 48 and c != 49
+        _d_mal = true
+    end
+    return c == 49
+end
+
+func _d_num() -> Double
+    _d_blancos()
+    a = _di
+    punto = false
+    cifras = 0
+    while _di < _d.length
+        c = str_code(_d, _di)
+        if c >= 48 and c <= 57
+            cifras = cifras + 1
+        elif c == 46 and not punto
+            punto = true
+        elif (c == 45 or c == 43) and _di == a
+            cifras = cifras + 0
+        elif (c == 101 or c == 69) and cifras > 0 and _di + 1 < _d.length
+            # (un exponente, con su signo)
+            z = str_code(_d, _di + 1)
+            if z == 45 or z == 43
+                _di = _di + 1
+            end
+            punto = true
+        else
+            break
+        end
+        _di = _di + 1
+    end
+    if cifras == 0
+        _d_mal = true
+        return 0.0
+    end
+    return str_to_double(_d[a:_di])
+end
+
+# shape([evenodd] from x y, orden, orden...)
+func _forma_shape(dentro: String, x: Int, y: Int, w: Int, h: Int, em: Int) -> [Int]
+    var nada: [Int] = nil
+    _tr_empezar(x, y)
+    primera = true
+    var ux: Double = 0.0
+    var uy: Double = 0.0
+    antes = ""
+    for parte in css_partir(dentro, 44)
+        t = _con_barras(_trozos(parte))
+        i = 0
+        if primera
+            if t.length > 0 and (t[0] == "evenodd" or t[0] == "nonzero")
+                if t[0] == "evenodd"
+                    forma_par = 1
+                end
+                i = 1
+            end
+            if t.length != i + 3 or t[i] != "from"
+                return nada
+            end
+            c = _lugar(t, i + 1, 2, em, w, h)
+            _tr_mover(Double(c[0]) / 16.0, Double(c[1]) / 16.0)
+            primera = false
+            continue
+        end
+        if t.length == 0
+            return nada
+        end
+        o = t[0]
+        if o == "close"
+            _tr_cerrar()
+            antes = o
+            continue
+        end
+        if t.length < 3 or (t[1] != "by" and t[1] != "to")
+            return nada
+        end
+        rel = t[1] == "by"
+        ax = _tr_x
+        ay = _tr_y
+        if o == "hline" or o == "vline"
+            largo = w
+            if o == "vline"
+                largo = h
+            end
+            v = Double(_lugar_eje(t[2], em, largo)) / 16.0
+            if o == "hline"
+                if rel
+                    v = v + ax
+                end
+                _tr_linea(v, ay)
+            else
+                if rel
+                    v = v + ay
+                end
+                _tr_linea(ax, v)
+            end
+            antes = o
+            continue
+        end
+        if t.length < 4
+            return nada
+        end
+        c = _lugar(t, 2, 2, em, w, h)
+        px = Double(c[0]) / 16.0
+        py = Double(c[1]) / 16.0
+        if rel
+            px = px + ax
+            py = py + ay
+        end
+        if o == "move"
+            _tr_mover(px, py)
+        elif o == "line"
+            _tr_linea(px, py)
+        elif o == "curve" or o == "smooth"
+            # los de control, tras "with" y separados por una barra
+            var cs: [Double] = []
+            i = 5
+            while i + 1 < t.length and t[4] == "with"
+                q = _lugar(t, i, 2, em, w, h)
+                qx = Double(q[0]) / 16.0
+                qy = Double(q[1]) / 16.0
+                i = i + 2
+                desde = "origin"
+                if rel
+                    desde = "start"
+                end
+                if i + 1 < t.length and t[i] == "from"
+                    desde = t[i + 1]
+                    i = i + 2
+                end
+                if desde == "start"
+                    qx = qx + ax
+                    qy = qy + ay
+                elif desde == "end"
+                    qx = qx + px
+                    qy = qy + py
+                end
+                cs.push(qx)
+                cs.push(qy)
+                if i < t.length and t[i] == "/"
+                    i = i + 1
+                end
+            end
+            if o == "curve"
+                if cs.length == 2
+                    ux = cs[0]
+                    uy = cs[1]
+                    _tr_cuadrada(ux, uy, px, py)
+                    antes = "q"
+                elif cs.length == 4
+                    ux = cs[2]
+                    uy = cs[3]
+                    _tr_cubica(cs[0], cs[1], ux, uy, px, py)
+                    antes = "c"
+                else
+                    return nada
+                end
+                continue
+            end
+            rx = ax
+            ry = ay
+            if (cs.length == 2 and antes == "c") or (cs.length == 0 and antes == "q")
+                rx = 2.0 * ax - ux
+                ry = 2.0 * ay - uy
+            end
+            if cs.length == 2
+                ux = cs[0]
+                uy = cs[1]
+                _tr_cubica(rx, ry, ux, uy, px, py)
+                antes = "c"
+            else
+                ux = rx
+                uy = ry
+                _tr_cuadrada(rx, ry, px, py)
+                antes = "q"
+            end
+            continue
+        elif o == "arc"
+            var rs: [Int] = []
+            horario = false
+            grande = false
+            var giro: Double = 0.0
+            i = 4
+            while i < t.length
+                if t[i] == "cw"
+                    horario = true
+                elif t[i] == "large"
+                    grande = true
+                elif t[i] == "rotate" and i + 1 < t.length
+                    i = i + 1
+                    if str_ends(t[i], "deg")
+                        giro = str_to_double(t[i][:t[i].length - 3])
+                    elif str_ends(t[i], "turn")
+                        giro = str_to_double(t[i][:t[i].length - 4]) * 360.0
+                    end
+                elif t[i] != "of" and t[i] != "ccw" and t[i] != "small"
+                    # (un solo radio en %: de la diagonal, como el de circle())
+                    if rs.length == 0 and (i + 1 >= t.length or not _es_medida(t[i + 1]))
+                        rs.push(_en16(t[i], em, Int(Double(_larga(w * 16, h * 16)) / 22.627417)))
+                    elif rs.length == 0
+                        rs.push(_en16(t[i], em, w))
+                    else
+                        rs.push(_en16(t[i], em, h))
+                    end
+                end
+                i = i + 1
+            end
+            if rs.length == 0
+                return nada
+            end
+            r1 = Double(rs[0]) / 16.0
+            r2 = r1
+            if rs.length > 1
+                r2 = Double(rs[1]) / 16.0
+            end
+            _tr_arco(r1, r2, giro, grande, horario, px, py)
+        else
+            return nada
+        end
+        antes = o
+    end
+    if primera
+        return nada
+    end
+    _tr_cerrar()
+    return _tr
+end
+
+func _es_medida(t: String) -> Bool
+    c = str_code(t, 0)
+    return (c >= 48 and c <= 57) or c == 46 or c == 45 or c == 43 or str_starts(t, "calc(")
+end
+
+# === Lo común ===
+func _trozos(s: String) -> [String]
+    var r: [String] = []
+    for t in css_partir(str_trim(s), 32)
+        for q in str_split(t, "\n")
+            if str_trim(q) != ""
+                r.push(str_trim(q))
+            end
+        end
+    end
+    return r
+end
+
+# "20px/10px" en tres
+func _con_barra(s: String) -> [String]
+    var r: [String] = []
+    if str_find(s, "(") >= 0 or str_find(s, "/") < 0
+        r.push(s)
+        return r
+    end
+    primero = true
+    for q in str_split(s, "/")
+        if not primero
+            r.push("/")
+        end
+        primero = false
+        if q != ""
+            r.push(q)
+        end
+    end
+    return r
+end
+
+func _con_barras(l: [String]) -> [String]
+    var r: [String] = []
+    for s in l
+        for q in _con_barra(s)
+            r.push(q)
+        end
+    end
+    return r
+end
+
+func _cuatro(l: [String])
+    if l.length == 1
+        l.push(l[0])
+    end
+    if l.length == 2
+        l.push(l[0])
+    end
+    if l.length == 3
+        l.push(l[1])
+    end
+end
+
+# Una medida en 1/16 de px
+func _en16(v: String, em: Int, largo: Int) -> Int
+    if str_find(v, "(") < 0
+        if str_ends(v, "px")
+            return _cerca(str_to_double(v[:v.length - 2]) * 16.0)
+        elif str_ends(v, "%")
+            return _cerca(str_to_double(v[:v.length - 1]) * Double(largo) * 0.16)
+        end
+    end
+    return estilo_px(v, em, largo) * 16
+end
+
+func _cerca(v: Double) -> Int
+    return Int(floor(v + 0.5))
+end
+
+func _larga(a: Int, b: Int) -> Int
+    return Int(sqrt(Double(a) * Double(a) + Double(b) * Double(b)))
+end
+
+func _abs(a: Int) -> Int
+    if a < 0
+        return 0 - a
+    end
+    return a
+end
+
+func _absd(a: Double) -> Double
+    if a < 0.0
+        return 0.0 - a
+    end
+    return a
+end
+
+func _min(a: Int, b: Int) -> Int
+    if a < b
+        return a
+    end
+    return b
+end
+
+func _max(a: Int, b: Int) -> Int
+    if a > b
+        return a
+    end
+    return b
+end

@@ -10926,3 +10926,11 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - Una imagen `display: block`, flotante o hija de un flex recibía su `transform` dos veces (translate el doble, scale al cuadrado): `_media_bloque`.
 - Sin hacer: `backdrop-filter` (haría falta leer deprisa lo ya pintado), `filter: url(#…)`, filter en elementos en línea y en `<html>`.
 - WPT: css/filter-effects 102 → 105 de 232 en dibujos; pasan de verdad los de `filter`, y dejan de pasar ocho de `backdrop-filter` cuya referencia usa `filter` (antes no se pintaba ninguno de los dos). Test nuevo: `test_filtros`.
+
+### 2026-12-26 — clip-path completo y margen de las pruebas de dibujo
+
+- `lib/formas.dash` (nuevo): las formas de `clip-path` en puntos. Añade `path()`, `shape()` y `xywh()`, las cajas de referencia (`content-box`, `padding-box`, `margin-box` y sus equivalentes de SVG, también solas, con las esquinas de la caja), `closest-corner` y `farthest-corner`, posiciones de cuatro valores, los ocho radios de `round` y medidas con decimales. Varios trazos van en una sola línea de puntos (el puente se recorre dos veces y no cuenta).
+- Los degradados con borde, tamaño o repetición y los fondos con `background-clip` ya se componen dentro de un grupo (`_capa_mosaico`, `_capa_zona`): antes, un elemento así se quedaba sin recortar.
+- El `outline` de un elemento con `clip-path` no se pinta.
+- Corredor de dibujos: `tools/wpt.py` pasa el margen de `<meta name=fuzzy>` de cada prueba, y fuera del Amiga se pinta con las curvas suaves, como el navegador. Las cifras de dibujos anteriores a hoy no son comparables.
+- WPT: css/css-masking/clip-path 32 → 70 de 138 (49 sin las curvas suaves). Falta `clip-path: url(#…)` en elementos de HTML, los elementos en línea y lo de dentro de un SVG. Test nuevo: `test_formas`.

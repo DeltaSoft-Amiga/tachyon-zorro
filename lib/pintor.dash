@@ -3693,6 +3693,8 @@ func _giro_componer(im: Imagenes, g: Giro) -> Int
             if not _capa_fondo(im, derecho, g.w, g.h, c)
                 bien = false
             end
+        elif c.tipo == D_DEGRADADO and c.borde == 1
+            _capa_mosaico(derecho, g.w, g.h, c)
         elif c.tipo == D_DEGRADADO
             _capa_tonos(derecho, g.w, g.h, c)
         elif c.tipo == D_GIRADO
@@ -3891,18 +3893,12 @@ func _capa_fondo(im: Imagenes, b: Int, w: Int, h: Int, c: Dibujo) -> Bool
     end
     sitio = _fondo_sitio(_fondo_valor(e, c, "position", "0% 0%"), c.ancho - sw, c.alto - sh, e)
     rep = _fondo_valor(e, c, "repeat", "repeat")
-    a = _mayor(c.x, 0)
-    d = _mayor(c.y, 0)
-    x2 = _menor(c.x + c.ancho, w)
-    y2 = _menor(c.y + c.alto, h)
-    if c.recorte
-        a = _mayor(a, c.rx0)
-        d = _mayor(d, c.ry0)
-        x2 = _menor(x2, c.rx1 + 1)
-        y2 = _menor(y2, c.ry1 + 1)
-    end
+    z = _capa_zona(w, h, c)
+    a = z[0]
+    d = z[1]
+    x2 = z[2]
+    y2 = z[3]
     if x2 > a and y2 > d
-        capa_dentro(a, d, x2 - a, y2 - d, _radios_capa(c.redondeo, 1))
         ax = c.x + sitio[0]
         ay = c.y + sitio[1]
         while ax > a and (rep == "repeat" or rep == "repeat-x")
@@ -3932,6 +3928,105 @@ func _capa_fondo(im: Imagenes, b: Int, w: Int, h: Int, c: Dibujo) -> Bool
     end
     image_decoded_free(q)
     return true
+end
+
+# Dónde se ve un fondo en la capa (su caja y lo que sobra por fuera, dentro de su recorte), y se deja puesto; x0, y0, x1 y1, sin
+# contar los últimos
+func _capa_zona(w: Int, h: Int, c: Dibujo) -> [Int]
+    a = c.x
+    b = c.y
+    x2 = c.x + c.ancho
+    y2 = c.y + c.alto
+    if c.sobra != nil
+        b = b - c.sobra[0]
+        x2 = x2 + c.sobra[1]
+        y2 = y2 + c.sobra[2]
+        a = a - c.sobra[3]
+    end
+    if c.recorte
+        a = _mayor(a, c.rx0)
+        b = _mayor(b, c.ry0)
+        x2 = _menor(x2, c.rx1 + 1)
+        y2 = _menor(y2, c.ry1 + 1)
+    end
+    if x2 > a and y2 > b
+        # (por dentro del recorte, sus esquinas son menores)
+        esquinas = c.redondeo
+        if esquinas != 0 and a > c.rx0
+            esquinas = maqueta_radios_menos(esquinas, a - c.rx0)
+        end
+        capa_dentro(a, b, x2 - a, y2 - b, _radios_capa(esquinas, 1))
+    end
+    return [_mayor(a, 0), _mayor(b, 0), _menor(x2, w), _menor(y2, h)]
+end
+
+# Un degradado con su tamaño, su sitio y repetido (como _degradado_mosaico): una baldosa, puesta tantas veces como haga falta
+func _capa_mosaico(b: Int, w: Int, h: Int, c: Dibujo)
+    if c.nodo == nil or c.ancho <= 0 or c.alto <= 0
+        return
+    end
+    es = c.nodo.estilo
+    sw = c.ancho
+    sh = c.alto
+    partes = css_partir(imagenes_tamano_fondo(c.texto, _fondo_valor(es, c, "size", "auto")), 32)
+    em = _em_de(es)
+    if partes.length > 0 and partes[0] != "auto" and partes[0] != "cover" and partes[0] != "contain"
+        sw = estilo_px(partes[0], em, c.ancho)
+    end
+    if partes.length > 1 and partes[1] != "auto"
+        sh = estilo_px(partes[1], em, c.alto)
+    end
+    z = _capa_zona(w, h, c)
+    if sw < 1 or sh < 1 or sw * sh > 4000000 or z[2] <= z[0] or z[3] <= z[1]
+        return
+    end
+    sitio = _fondo_sitio(_fondo_valor(es, c, "position", "0% 0%"), c.ancho - sw, c.alto - sh, es)
+    modos = _fondo_modos(_fondo_valor(es, c, "repeat", "repeat"))
+    t = buffer_alloc(sw * sh * 4)
+    if t == 0
+        return
+    end
+    buffer_fill(t, 0, sw * sh * 4, 0)
+    una = Dibujo(D_DEGRADADO, 0, 0, sw, sh, c.color, c.texto, c.fuente, c.estilo, "")
+    una.espaciado = c.espaciado
+    una.paradas = c.paradas
+    una.nodo = c.nodo
+    capa_dentro(0, 0, 0, 0, 0)
+    _capa_tonos(t, sw, sh, una)
+    _capa_zona(w, h, c)
+    ax = c.x + sitio[0]
+    ay = c.y + sitio[1]
+    if modos[0] >= 1
+        while ax > z[0]
+            ax = ax - sw
+        end
+        ax = ax + (z[0] - ax) / sw * sw
+    end
+    if modos[1] >= 1
+        while ay > z[1]
+            ay = ay - sh
+        end
+        ay = ay + (z[1] - ay) / sh * sh
+    end
+    cuantos = 0
+    ty = ay
+    while ty < z[3] and cuantos < 4000
+        tx = ax
+        while tx < z[2] and cuantos < 4000
+            capa_imagen(b, w, h, tx, ty, sw, sh, t, sw, sh, 4, 0)
+            cuantos = cuantos + 1
+            if modos[0] < 1
+                break
+            end
+            tx = tx + sw
+        end
+        if modos[1] < 1
+            break
+        end
+        ty = ty + sh
+    end
+    buffer_free(t)
+    capa_dentro(0, 0, 0, 0, 0)
 end
 
 # Un linear-gradient en la capa: sus tonos, y la caja

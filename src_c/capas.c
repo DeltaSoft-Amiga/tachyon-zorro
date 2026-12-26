@@ -426,7 +426,7 @@ LONG capa_girar(LONG dst, LONG dw, LONG dh, LONG src, LONG w, LONG h, LONG mg, L
 }
 
 /* clip-path: los puntos de un polígono, en 1/16 de píxel */
-#define CAP_PUNTOS 512
+#define CAP_PUNTOS 1024
 static LONG _cap_px[CAP_PUNTOS], _cap_py[CAP_PUNTOS]; static LONG _cap_n = 0;
 LONG capa_punto(LONG x, LONG y)
 {
