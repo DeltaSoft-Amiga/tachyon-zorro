@@ -10943,3 +10943,8 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - Mientras no llega la imagen de una máscara, un grupo hecho solo de cajas no se pinta.
 - Un SVG de máscara que se ve mayor que su tamaño perdía el color al dibujarse otra vez. `round` y `space` valen también en lo compuesto. `linear-gradient(#000 0 0)`, de un solo color, vale.
 - WPT (dibujos): css-masking/mask-image 15 → 65 de 107; css-masking/clip-path 70 → 82 de 138. Falta: máscaras en elementos en línea y en lo de dentro de un SVG, `mask-image` con un `<mask>` de otro fichero. Test nuevo: `test_mascaras`.
+
+### 2026-12-26 — ::placeholder y fetch con mode: no-cors
+
+- `::placeholder` (y `::-webkit-input-placeholder`): su `color` y su `opacity`, en `<input>` y `<textarea>` (`Nodo.ayuda_pe`, `_color_ayuda` en lib/pintor.dash). En la portada de github.com la ayuda del correo, escondida con `opacity: 0`, se pisaba con su etiqueta. Al enfocar un campo no se maqueta por esto: el campo ya se repinta. Test nuevo: `test_ayuda_campo`.
+- `fetch` con `mode: 'no-cors'` a otro origen da una respuesta opaca, deje leerla el servidor o no; con `mode: 'same-origin'`, falla sin salir.
