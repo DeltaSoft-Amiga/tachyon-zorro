@@ -107,7 +107,7 @@ void tachyon_traza_c(const char *fichero) {
 static void _js_decir(const char *t) { BPTR o = Output(); if (o) Write(o, (APTR)t, strlen(t)); _registro(t); _traza_c_linea(t); }
 /* a la salida y al registro */
 static void _js_poner(const char *t) { PutStr((CONST_STRPTR)t); _registro(t); }
-#ifndef __amigaos__
+#if !defined(__amigaos__) || defined(__PPC__)
 #define __stdargs                   /* (en el escritorio, Dash 3.0: no hay convenciones de llamada del Amiga) */
 #endif
 __stdargs void __assert_func(const char *f, int l, const char *fn, const char *e) {
