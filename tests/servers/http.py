@@ -140,6 +140,8 @@ class Handler(socketserver.StreamRequestHandler):
         if path.startswith("/act/"):       # a pretend GitHub for the updater (lib/actualizar.dash): the releases
             import gzip, os                    # (v9.9.0-alfa first) and its Tachyon.gz, a tiny hunk file with a $VER;
             exe = b"\x00\x00\x03\xf3" + b"\x00" * 60 + b"$VER: Tachyon 9.9.0-alfa (1.1.2030)\x00" + b"x" * 200
+            if "-os4" in path or "-mos" in path:   # (the PowerPC ones: Tachyon-os4.gz, Tachyon-mos.gz, an ELF)
+                exe = b"\x7fELF\x01\x02\x01" + b"\x00" * 9 + b"\x00\x02\x00\x14" + b"\x00" * 44 + exe[64:]
             if os.environ.get("ACT_EXE"):          # (or a real one, to try Reiniciar)
                 exe = open(os.environ["ACT_EXE"], "rb").read()
             # each Tachyon.gz with its Tachyon.gz.sig, signed with the test key (seed 11...11; tests/test_actualizar.dash)
@@ -154,6 +156,10 @@ class Handler(socketserver.StreamRequestHandler):
                         '{"name":"tachyon.lha","browser_download_url":"' + base + '/tachyon.lha"},'
                         '{"name":"Tachyon.gz","browser_download_url":"' + base + '/Tachyon.gz"},'
                         '{"name":"Tachyon.gz.sig","browser_download_url":"' + base + '/Tachyon.gz.sig"},'
+                        '{"name":"Tachyon-os4.gz","browser_download_url":"' + base + '/Tachyon-os4.gz"},'
+                        '{"name":"Tachyon-os4.gz.sig","browser_download_url":"' + base + '/Tachyon-os4.gz.sig"},'
+                        '{"name":"Tachyon-mos.gz","browser_download_url":"' + base + '/Tachyon-mos.gz"},'
+                        '{"name":"Tachyon-mos.gz.sig","browser_download_url":"' + base + '/Tachyon-mos.gz.sig"},'
                         '{"name":"Tachyon-espanol.catalog","browser_download_url":"' + base + '/Tachyon-espanol.catalog"}],"body":"a"},'
                         '{"url":"y","tag_name":"v0.4.0-alfa","assets":[]}]').encode()
                 kind = "application/json; charset=utf-8"
@@ -165,9 +171,9 @@ class Handler(socketserver.StreamRequestHandler):
             elif path.endswith(".catalog"):
                 self.wfile.write(reply("404 Not Found", [("Content-Length", "0")], b""))
                 return
-            elif path in ("/act/Tachyon.gz", "/act/roto/Tachyon.gz", "/act/falsa/Tachyon.gz"):
+            elif path.endswith(".gz"):
                 data, kind = gz_de(path), "application/octet-stream"
-            elif path.endswith("/Tachyon.gz.sig"):
+            elif path.endswith(".gz.sig"):
                 from cryptography.hazmat.primitives.asymmetric import ed25519
                 k = ed25519.Ed25519PrivateKey.from_private_bytes(bytes.fromhex("11" * 32))
                 firmado = gz_de(path) if "falsa" not in path else b"otra cosa"

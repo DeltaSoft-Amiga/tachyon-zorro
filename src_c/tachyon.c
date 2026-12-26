@@ -5193,6 +5193,8 @@ STRPTR _ag_procesador(void)
     return (STRPTR)"x86_64";
 #elif defined(__aarch64__)
     return (STRPTR)"aarch64";
+#elif defined(__powerpc__) || defined(__PPC__)
+    return (STRPTR)"ppc";
 #else
     return (STRPTR)"68k";
 #endif
