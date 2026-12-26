@@ -9,7 +9,7 @@
 # espacio, retroceso) desplazan; un clic llega al JavaScript de la página y, si no lo para, sigue el
 # enlace (#ancla: dentro de la página).
 # Hasta 4 ventanas (menú Proyecto: Nueva ventana, Cerrar ventana), cada una con su página.
-# Necesita MUI 3.8 o 5 y un 68020.
+# Necesita MUI 3.8 o 5 y un 68020 con FPU.
 
 import "navegador.dashui"
 import "../lib/documento.dash"
@@ -114,6 +114,7 @@ const ID_TIC = 11         # el temporizador: las cargas en curso y los setTimeou
 const ID_RANGO = 12       # la barra, después de maquetar en el dibujo (el ancho cambió)
 const ID_CERRADA = 100    # + número de ventana: su botón de cerrar
 const ID_RATON = 120      # + número de ventana: el ratón se movió sobre su página (o salió; D63, tarea 37f3)
+const ID_ARRASTRE = 150   # + número de ventana: el ratón se mueve sobre su página con el botón pulsado, o lo suelta
 const ID_SOLTADO = 130    # + número de ventana: iconos del Workbench soltados en ella (tarea 60, D83)
 const ID_INSP_LIENZO = 140   # el lienzo del panel de Inspeccionar: un clic, la rueda o una tecla (tarea 79)
 const ID_INSP_LADO = 141     # el del lado de Elementos: la rueda o una tecla
@@ -2720,6 +2721,10 @@ func raton(w: Ventana)
         insp_raton(w)
         return
     end
+    if dw_marco_tirado != nil or maqueta_rodillo_tirando()
+        # (en Linux y Windows no llega ID_ARRASTRE, pero mui_canvas_mouse_x/y sí siguen al ratón con el botón pulsado)
+        arrastrar(w)
+    end
     if w.lista != nil and lista_vale(w)
         i = desplegable_fila(w.lista, mui_canvas_pointer_x(w.v.pagina), mui_canvas_pointer_y(w.v.pagina))
         if i >= 0 and i != w.lista.marcada and not formulario_fila_apagada(w.lista.filas[i])
@@ -2923,13 +2928,22 @@ func clic(w: Ventana)
     if insp_clic_pagina(w)
         return
     end
+    arrastre_fin()
     if marco_barra_clic(w, mui_canvas_mouse_x(w.v.pagina), mui_canvas_mouse_y(w.v.pagina))
+        return
+    end
+    rod = maqueta_rodillo_barra(w.actual.pagina, w.actual.doc, mui_canvas_mouse_x(w.v.pagina), mui_canvas_mouse_y(w.v.pagina), w.desde)
+    if rod != nil
+        if maqueta_rodado
+            rodado(w, rod)
+        end
         return
     end
     n = maqueta_nodo_bajo(w.actual.doc, w.actual.pagina, mui_canvas_mouse_x(w.v.pagina), mui_canvas_mouse_y(w.v.pagina), w.desde)
     while n != nil and str_starts(n.nombre, "::")
         n = n.padre
     end
+    dw_pulsado = n
     if n == nil
         # (donde no hay nada, el clic es de <html>: una página cierra así lo que tiene abierto)
         for h in w.actual.doc.hijos
@@ -3860,12 +3874,36 @@ func botones(w: Ventana)
 end
 
 # Desplaza la página n píxeles (la barra avisa con ID_SCROLL y se repinta)
+# Lo pulsado por última vez: las teclas mueven la caja que se desplaza donde está, si puede, y si no, la página
+var dw_pulsado: Nodo = nil
+
+func desplazar_tecla(w: Ventana, n: Int)
+    if dw_pulsado != nil and w.actual != nil and w.actual.pagina != nil and dom_raiz_pagina(dw_pulsado) == w.actual.doc
+        r = maqueta_rodillo_bajo(w.actual.pagina, w.actual.doc, dw_pulsado, 0, n)
+        if r != nil and maqueta_rodar(w.actual.pagina, w.actual.doc, r, r.x, r.y + n)
+            rodado(w, r)
+            return
+        end
+    end
+    desplazar(w, n)
+end
+
 func desplazar(w: Ventana, n: Int)
     if w.actual != nil and w.actual.pagina != nil and dom_marcos.length > 0 and w.actual.pagina.alto <= mui_height(w.v.pagina)
         # (una página de marcos no se mueve: baja el mayor)
         en = maqueta_marco_mayor(w.actual.doc)
         if en != nil
             marco_mover(w, en, en.marco.desde + n)
+            return
+        end
+    end
+    if w.actual != nil and w.actual.pagina != nil and w.actual.pagina.alto <= mui_height(w.v.pagina)
+        # (si la página cabe entera, la caja más grande de las que se desplazan por dentro)
+        r = maqueta_rodillo_mayor(w.actual.pagina)
+        if r != nil
+            if maqueta_rodar(w.actual.pagina, w.actual.doc, r, r.x, r.y + n)
+                rodado(w, r)
+            end
             return
         end
     end
@@ -3882,6 +3920,81 @@ func marco_mover(w: Ventana, en: MarcoEn, y: Int) -> Bool
         temporizadores(w)
     end
     mui_canvas_redraw(w.v.pagina)
+    return true
+end
+
+# r se ha movido: su scroll al JavaScript, y a pintar
+func rodado(w: Ventana, r: Rodillo)
+    maqueta_rodado = false
+    if w.actual.js != 0
+        jsdom_evento(w.actual.js, r.nodo, "rodado")
+        intersecciones(w, true)
+        if documento_al_dia(w.actual)
+            ajustar_barra(w)
+        end
+        temporizadores(w)
+    end
+    mui_canvas_redraw(w.v.pagina)
+end
+
+# El ratón con el botón pulsado: el tirador de una caja que se desplaza por dentro, o el de un marco, va con él
+var dw_marco_tirado: MarcoEn = nil
+var dw_marco_cogido: Int = 0
+
+func arrastre(w: Ventana)
+    if w.actual == nil or w.actual.pagina == nil or mui_canvas_drag(w.v.pagina) != 1
+        arrastre_fin()
+        return
+    end
+    arrastrar(w)
+end
+
+func arrastre_fin()
+    var nada: MarcoEn = nil
+    maqueta_rodillo_suelta()
+    dw_marco_tirado = nada
+end
+
+func arrastrar(w: Ventana)
+    x = mui_canvas_mouse_x(w.v.pagina)
+    y = mui_canvas_mouse_y(w.v.pagina)
+    if dw_marco_tirado != nil
+        en = dw_marco_tirado
+        t = marco_tirador(en.marco, en.pagina)
+        hueco = en.marco.alto - t[1]
+        if hueco > 0
+            marco_mover(w, en, (y - en.y - dw_marco_cogido) * (en.pagina.alto - en.marco.alto) / hueco)
+        end
+        return
+    end
+    r = maqueta_rodillo_tira(w.actual.pagina, w.actual.doc, x, y)
+    if r != nil and maqueta_rodado
+        rodado(w, r)
+    end
+end
+
+# La rueda sobre una caja que se desplaza por dentro (overflow: auto o scroll) la mueve a ella, hasta su tope
+func rodillo_rueda(w: Ventana, n: Int) -> Bool
+    if w.actual == nil or w.actual.pagina == nil or not mui_canvas_pointer_inside(w.v.pagina)
+        return false
+    end
+    bajo = maqueta_nodo_bajo(w.actual.doc, w.actual.pagina, mui_canvas_pointer_x(w.v.pagina), mui_canvas_pointer_y(w.v.pagina), w.desde)
+    if bajo == nil
+        return false
+    end
+    p = w.actual.pagina
+    doc = dom_raiz_pagina(bajo)
+    marco = dom_marco_de_doc(doc)
+    if marco != nil
+        p = marco_pagina(marco.el)
+    else
+        doc = w.actual.doc
+    end
+    r = maqueta_rodillo_bajo(p, doc, bajo, 0, n)
+    if r == nil or not maqueta_rodar(p, doc, r, r.x, r.y + n)
+        return false
+    end
+    rodado(w, r)
     return true
 end
 
@@ -3909,6 +4022,13 @@ func marco_barra_clic(w: Ventana, x: Int, y: Int) -> Bool
     t = marco_tirador(en.marco, en.pagina)
     hueco = en.marco.alto - t[1]
     if hueco > 0
+        dw_marco_tirado = en
+        dw_marco_cogido = t[1] / 2
+        if y >= en.y + t[0] and y < en.y + t[0] + t[1]
+            # (sobre el tirador: se coge por ahí, sin saltar)
+            dw_marco_cogido = y - en.y - t[0]
+            return true
+        end
         marco_mover(w, en, (y - en.y - t[1] / 2) * (en.pagina.alto - en.marco.alto) / hueco)
     end
     return true
@@ -4438,6 +4558,7 @@ func ventana_vacia() -> Ventana
     mui_canvas_on_input(v.pagina, ID_PAGINA)
     mui_canvas_take_tab(v.pagina, 1)
     mui_canvas_on_move(v.pagina, ID_RATON + k)
+    mui_canvas_on_drag(v.pagina, ID_ARRASTRE + k)
     # la página se pinta aparte y llega a la ventana de una vez: no se ve redibujarse
     mui_canvas_buffered(v.pagina, true)
     mui_on_close(v.window, ID_CERRADA + k)
@@ -4692,7 +4813,7 @@ Main
     dos_requesters(false)
     rexx_port(PUERTO_AREXX)
     if mui_app_begin("Tachyon", "TACHYON") == 0
-        Print "Tachyon necesita MUI (3.8 o 5) y un 68020"
+        Print "Tachyon necesita MUI (3.8 o 5) y un 68020 con FPU"
     else
         # en su propia pantalla (preferencia): antes de abrir ninguna ventana. No pasa a ser la pública por defecto:
         # un navegador no lanza programas que deban salir en ella (Forja sí)
@@ -4903,6 +5024,10 @@ Main
             end
             if ev >= ID_CERRADA and ev < ID_CERRADA + MAX_VENTANAS
                 cerrar_ventana(dw_ventanas[ev - ID_CERRADA])
+                continue
+            end
+            if ev >= ID_ARRASTRE and ev < ID_ARRASTRE + MAX_VENTANAS
+                arrastre(dw_ventanas[ev - ID_ARRASTRE])
                 continue
             end
             if ev >= ID_RATON and ev < ID_RATON + MAX_VENTANAS
@@ -5147,7 +5272,7 @@ Main
                 elif w.lista != nil and lista_vale(w) and tecla >= 0
                     lista_tecla(w, tecla)
                 elif rueda != 0
-                    if not marco_rueda(w, 0 - rueda * 30)
+                    if not rodillo_rueda(w, 0 - rueda * 30) and not marco_rueda(w, 0 - rueda * 30)
                         desplazar(w, 0 - rueda * 30)
                     end
                 elif tecla == 0x42 and w.actual != nil and w.actual.js == 0
@@ -5207,19 +5332,19 @@ Main
                         programar()
                     end
                 elif tecla == 0x4D
-                    desplazar(w, 20)
+                    desplazar_tecla(w, 20)
                 elif tecla == 0x4C
-                    desplazar(w, -20)
+                    desplazar_tecla(w, -20)
                 elif tecla == 0x40 or tecla == 0x49
                     # (espacio o Av Pág, que no tiene el teclado del Amiga pero sí el de un PC o un Mac)
-                    desplazar(w, mui_height(w.v.pagina) - 20)
+                    desplazar_tecla(w, mui_height(w.v.pagina) - 20)
                 elif tecla == 0x41 or tecla == 0x48
-                    desplazar(w, 20 - mui_height(w.v.pagina))
+                    desplazar_tecla(w, 20 - mui_height(w.v.pagina))
                 elif tecla == 0x70
                     # (Inicio y Fin: al principio y al final de la página; la barra no pasa de sus límites)
-                    desplazar(w, -mui_get_value(w.v.barra))
+                    desplazar_tecla(w, -mui_get_value(w.v.barra))
                 elif tecla == 0x71 and w.actual != nil
-                    desplazar(w, w.actual.pagina.alto)
+                    desplazar_tecla(w, w.actual.pagina.alto)
                 elif mui_canvas_button(w.v.pagina) == 1
                     if not lista_clic(w) and not sugerencias_clic(w)
                         clic(w)

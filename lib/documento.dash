@@ -257,65 +257,8 @@ end
         lados = ["top", "right", "bottom", "left"]
         return _documento_borde(n, lados[lado - 2])
     end
-    e = n.estilo
-    _desborde_max = 0
-    # (desde el borde de su relleno por donde empieza lo que se desplaza: en una fila al revés o en RTL, el otro)
-    _desborde_atras = maqueta_desborda_atras(e, lado)
-    if lado == 1
-        _desborde_cero = n.caja_y + maqueta_borde(e, "top")
-        if _desborde_atras
-            _desborde_cero = n.caja_y + n.caja_h - maqueta_borde(e, "bottom")
-        end
-    else
-        _desborde_cero = n.caja_x + maqueta_borde(e, "left")
-        if _desborde_atras
-            _desborde_cero = n.caja_x + n.caja_w - maqueta_borde(e, "right")
-        end
-    end
-    _desborde_de = nil
-    if _documento_recorta(n)
-        _desborde_de = n
-        _desborde_lado = "right"
-        if lado == 1 and _desborde_atras
-            _desborde_lado = "top"
-        elif lado == 1
-            _desborde_lado = "bottom"
-        elif _desborde_atras
-            _desborde_lado = "left"
-        end
-        _desborde_relleno = maqueta_relleno(e, _desborde_lado, n.caja_w)
-    end
-    _documento_desborde_en(doc, n, lado)
-    pagina = _documento_pagina_de(doc)
-    if pagina != nil
-        for dib in pagina.dibujos
-            if dib.tipo == D_TEXTO and dib.nodo != nil
-                fin = _desborde_hasta(dib.x, dib.ancho)
-                if lado == 1
-                    fin = _desborde_hasta(dib.y, dib.alto)
-                end
-                if fin > _desborde_max and _documento_desborda(dib.nodo, n)
-                    _desborde_max = fin
-                end
-            end
-        end
-    end
-    return _desborde_max
+    return maqueta_desborde(_documento_pagina_de(doc), doc, n, lado)
 end
-
-func _desborde_hasta(desde: Int, largo: Int) -> Int
-    if _desborde_atras
-        return _desborde_cero - desde
-    end
-    return desde + largo - _desborde_cero
-end
-
-var _desborde_atras: Bool = false
-var _desborde_cero: Int = 0
-var _desborde_de: Nodo = nil        # el que se desplaza: tras lo suyo en el flujo va también su relleno
-var _desborde_lado: String = ""
-var _desborde_relleno: Int = 0
-var _desborde_max: Int = 0
 
 func _documento_pagina_de(doc: Nodo) -> Pagina
     var nada: Pagina = nil
@@ -329,54 +272,6 @@ func _documento_pagina_de(doc: Nodo) -> Pagina
         end
     end
     return nada
-end
-
-# ¿t está dentro de n sin que lo recorte algo de en medio?
-func _documento_desborda(t: Nodo, n: Nodo) -> Bool
-    p = t
-    while p != nil and p != n
-        if p.tipo == DOM_ELEMENTO and p != t and _documento_recorta(p)
-            return false
-        end
-        p = p.padre
-    end
-    return p == n
-end
-
-func _documento_recorta(n: Nodo) -> Bool
-    for k in ["overflow", "overflow-x", "overflow-y"]
-        v = _val_estilo(n.estilo, k, "visible")
-        if v != "visible"
-            return true
-        end
-    end
-    return false
-end
-
-func _documento_desborde_en(doc: Nodo, n: Nodo, lado: Int)
-    for h in n.hijos
-        if h.tipo == DOM_ELEMENTO
-            pos = _val_estilo(h.estilo, "position", "static")
-            if pos == "fixed"
-                continue
-            end
-            if h.caja_pase == doc.caja_pase
-                fin = _desborde_hasta(h.caja_x, h.caja_w)
-                if lado == 1
-                    fin = _desborde_hasta(h.caja_y, h.caja_h)
-                end
-                if n == _desborde_de and pos != "absolute" and _val_estilo(h.estilo, "display", "inline") != "inline"
-                    fin = fin + maqueta_margen(h.estilo, _desborde_lado, n.caja_w) + _desborde_relleno
-                end
-                if fin > _desborde_max
-                    _desborde_max = fin
-                end
-            end
-            if not _documento_recorta(h)
-                _documento_desborde_en(doc, h, lado)
-            end
-        end
-    end
 end
 
 # Lo mismo para getComputedStyle (solo con medidas exactas; si no, lib/jsdom.dash calcula el de ese elemento)
@@ -512,7 +407,7 @@ end
 func documento_resize(d: Documento)
     if d.resize_pendiente and d.js != 0
         d.resize_pendiente = false
-        js_evaluar(d.js, "dispatchEvent(new Event('resize'))", "dashweb")
+        js_evaluar(d.js, "dispatchEvent(new Event('resize')); __dashweb_medios()", "dashweb")
     end
 end
 
@@ -566,6 +461,59 @@ func _marco_por_js(m: Marco, n: Nodo) -> Bool
         end
     end
     return false
+end
+
+# Desplazar n por dentro desde el JavaScript (scrollTop, scrollTo...): true si se movió. Uno que recorta y aún no tenía su
+# Rodillo (overflow: hidden) lo tiene en la maqueta que se hace aquí
+@export func documento_rodar(doc: Nodo, n: Nodo, x: Int, y: Int) -> Bool
+    p = _documento_pagina_de(doc)
+    if p == nil or not maqueta_se_rueda(n) or not jsdom_caja_valida(n, doc)
+        return false
+    end
+    r = maqueta_rodillo_de(p, n)
+    if r == nil
+        ancho = n.caja_w - maqueta_borde(n.estilo, "left") - maqueta_borde(n.estilo, "right")
+        alto = n.caja_h - maqueta_borde(n.estilo, "top") - maqueta_borde(n.estilo, "bottom")
+        if maqueta_desborde(p, doc, n, 0) <= ancho and maqueta_desborde(p, doc, n, 1) <= alto
+            return false
+        end
+        maqueta_bajado_poner(n)
+        marco = dom_marco_de_doc(doc)
+        if marco != nil
+            marco_maquetar(marco)
+        else
+            for d in _documentos_js
+                if d.doc == doc
+                    maqueta_conservar = true
+                    d.pagina = maquetar(d.doc, d.ancho)
+                    _documento_vistas(d)
+                    break
+                end
+            end
+        end
+        p = _documento_pagina_de(doc)
+        r = maqueta_rodillo_de(p, n)
+        if r == nil
+            return false
+        end
+    end
+    return maqueta_rodar(p, doc, r, x, y)
+end
+
+# Las letras de los textos de n (maqueta_letras)
+@export func documento_letras(doc: Nodo, n: Nodo) -> String
+    return maqueta_letras(_documento_pagina_de(doc), n)
+end
+
+# Lo desplazado (lado 0, x; 1, y); con 2, si es de los que se desplazan (1) o no (0)
+@export func documento_rodado(n: Nodo, lado: Int) -> Int
+    if lado == 2
+        if maqueta_se_rueda(n)
+            return 1
+        end
+        return 0
+    end
+    return maqueta_bajado(n, lado)
 end
 
 @export func documento_maquetar_por_js(doc: Nodo, n: Nodo) -> Bool
@@ -1606,6 +1554,11 @@ func documento_al_dia(d: Documento) -> Bool
     if documento_marcos(d)
         luego = true
     end
+    if maqueta_rodado
+        # (algo se desplazó por dentro desde el JavaScript)
+        maqueta_rodado = false
+        luego = true
+    end
     if luego
         # (lo maquetado al pedir una medida, entero: no se sabe qué zona cambió)
         d.zona = false
@@ -2183,7 +2136,7 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
         end
         # (un ::before o ::after que cambia solo en lo que no mueve nada, como el visibility que hereda: html5test
         # enseña así su columna de resultados, 3600 elementos, y rehacía la maqueta entera, 9 s; tarea 76)
-        if c.viejo == nil or (c.pseudo and not (_documento_pseudo_ligero(c.p_antes, n.pseudo_antes) and _documento_pseudo_ligero(c.p_despues, n.pseudo_despues)))
+        if c.viejo == nil or c.letra or (c.pseudo and not (_documento_pseudo_ligero(c.p_antes, n.pseudo_antes) and _documento_pseudo_ligero(c.p_despues, n.pseudo_despues)))
             return _lig_no("un estilo nuevo o de ::before/::after", n)
         end
         # (uno absoluto que cambia de left y top: se corre)
@@ -2773,6 +2726,10 @@ func _documento_mover_cajas(doc: Nodo, n: Nodo, dx: Int, dy: Int)
     if n.caja_pase == doc.caja_pase
         n.caja_x = n.caja_x + dx
         n.caja_y = n.caja_y + dy
+        if n.caja_mov != nil
+            n.caja_mov[0] = n.caja_mov[0] + dx
+            n.caja_mov[1] = n.caja_mov[1] + dy
+        end
     end
     for h in n.hijos
         _documento_mover_cajas(doc, h, dx, dy)
@@ -2991,6 +2948,7 @@ func documento_soltar_js(d: Documento)
             recursos_cancelar(d.marcos_rec)
         end
         marco_paginas_soltar(d.doc)
+        maqueta_bajados_soltar(d.doc)
         dom_marcos_soltar(d.doc)
         jsdom_marcos_limpiar()
         js_liberar(d.js)
