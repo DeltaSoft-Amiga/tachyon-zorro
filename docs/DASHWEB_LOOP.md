@@ -10855,3 +10855,15 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - Test: `test_jsdom_campos`.
 - Queda: `showPicker` (hace falta un calendario y una paleta), `:invalid` con `pattern`, los colores con `alpha` y
   `colorspace`, y desmarcar los demás de un grupo al entrar en él un radio ya marcado.
+
+### 2026-12-26 — Esquinas de elipse
+
+- `border-radius` con ancho y alto distintos (`60px 20px / 20px 50px`, `50%` en una caja que no es cuadrada) sale de elipse,
+  y sin el tope de 127 px: un círculo grande salía como un cuadrado con las esquinas redondas. Los radios que no caben en
+  cuatro bytes van en una tabla y `Dibujo.radio` lleva su puesto, en negativo (`_radios_poner`, lib/maqueta.dash;
+  `_entra_lado`, lib/pintor.dash; `capa_radio_poner`, src_c/capas.c).
+- Las curvas de dentro (relleno, recorte de `overflow`, imágenes), con lo que mide el borde de cada lado.
+- Sombras: la extensión sin difuminar se pinta también en las esquinas; `inset` igual por los cuatro lados, un anillo con
+  su curva; la difusa de una elipse, de elipse.
+- WPT: dibujos de css-backgrounds 260 → 268 de 314. Test: `test_maqueta_elipses`.
+- Queda: los bordes de distinto grueso con esquinas redondas, el recorte de letras y el suavizado.

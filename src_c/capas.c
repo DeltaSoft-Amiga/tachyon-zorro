@@ -49,12 +49,33 @@ LONG capa_juntar(LONG base, LONG capa, LONG n)
 }
 
 /* Cuánto cubre (0-255) un rectángulo de esquinas redondas del píxel px, py; radios: tl, tr, br, bl, un byte cada uno */
+/* (o, en negativo, los de elipse que puso capa_radio_poner: el hueco 0 o el 1) */
+static LONG _cap_radio[16][2];
+LONG capa_radio_poner(LONG i, LONG rx, LONG ry) { _cap_radio[i & 15][0] = rx; _cap_radio[i & 15][1] = ry; return 0; }
 static ULONG _cap_cubre(LONG px, LONG py, LONG x, LONG y, LONG w, LONG h, ULONG radios, LONG menos)
 {
     LONG r, izq, arr; float dx, dy, d;
     if (px < x || py < y || px >= x + w || py >= y + h) return 0;
     if (!radios) return 255;
     izq = px - x < w / 2; arr = py - y < h / 2;
+    if ((LONG)radios < 0) {
+        LONG k = (-1 - (LONG)radios) * 8, rx, ry; float nx, ny;
+        /* (la esquina en la que cae: con radios distintos no basta con el cuarto de la caja) */
+        for (r = 0; r < 4; r++) {
+            izq = r == 0 || r == 3; arr = r < 2;
+            rx = _cap_radio[k + r][0] - menos; ry = _cap_radio[k + r][1] - menos;
+            if (rx <= 0 || ry <= 0) continue;
+            dx = izq ? (float)(x + rx - px) - 0.5f : (float)(px - (x + w - rx)) + 0.5f;
+            dy = arr ? (float)(y + ry - py) - 0.5f : (float)(py - (y + h - ry)) + 0.5f;
+            if (dx <= 0 || dy <= 0) continue;
+            nx = dx / rx; ny = dy / ry;
+            d = (float)sqrt(nx * nx + ny * ny);
+            d = (1.0f - d) * d / (float)sqrt(nx * nx / ((float)rx * rx) + ny * ny / ((float)ry * ry)) + 0.5f;
+            if (d <= 0) return 0;
+            return d >= 1 ? 255 : (ULONG)(d * 255.0f);
+        }
+        return 255;
+    }
     r = (LONG)((radios >> (arr ? (izq ? 24 : 16) : (izq ? 0 : 8))) & 255) - menos;
     if (r <= 0) return 255;
     dx = izq ? (float)(x + r - px) - 0.5f : (float)(px - (x + w - r)) + 0.5f;
@@ -150,6 +171,10 @@ LONG capa_sombra(LONG b, LONG w, LONG h, LONG x, LONG y, LONG cw, LONG ch, LONG 
             ULONG tapa = _cap_hay ? _cap_cubre(i, j, _cap_rx, _cap_ry, _cap_rw, _cap_rh, _cap_rr, 0) : 0, a;
             if (tapa >= 255) continue;
             dx = (float)i + 0.5f - mx; dy = (float)j + 0.5f - my;
+            if (radios < 0) {
+                r = (-1 - radios) * 8 + (dy < 0 ? (dx < 0 ? 0 : 1) : (dx < 0 ? 3 : 2));
+                r = _cap_radio[r][0] < _cap_radio[r][1] ? _cap_radio[r][0] : _cap_radio[r][1];
+            } else
             r = (LONG)(((ULONG)radios >> (dy < 0 ? (dx < 0 ? 24 : 16) : (dx < 0 ? 0 : 8))) & 255);
             if (r < difuso) r = difuso;
             if (r > cw / 2) r = cw / 2;
