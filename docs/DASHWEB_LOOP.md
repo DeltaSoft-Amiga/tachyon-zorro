@@ -11015,3 +11015,15 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - css-transforms (dibujos): de 182 a 217 de 250. Tests: `test_planos`; cambia el orden de lo dibujado en `test_maqueta_caras`, `_css`, `_girado` y `_transform`.
 - Ojo con `for i in (antes..n - 1)` si puede no haber nada: el rango cuenta hacia atrás.
 - Falta: fondo fijo girado, planos que se cruzan, hijos de SVG con `perspective`, `transform: inherit`.
+
+### 2026-12-27 — Calcular estilos cuesta menos de la mitad
+
+- Banco nuevo: `tests/bench/estilo.dash URL [VECES [uh]]`. Da lo que tarda en leer hojas y cada pasada de estilo y, con `h`, una huella de todos los estilos (con `--x`, `::before` y `::after`): un cambio que solo acelera tiene que dejarla igual. Con el equipo cargado los milisegundos no valen; lo medido va en instrucciones del procesador.
+- Las `--x` (`lib/variables.dash`): cada elemento que cambiaba una se llevaba copia de las miles que hereda. Ahora comparten la lista grande y guardan solo lo suyo. Un trozo con el tema puesto (`data-color-mode`) calcula sus `--x` una vez, no en cada elemento con las mismas reglas.
+- El filtro de antecesores (`_requisitos`) sigue por los hermanos y entra en los `:is()`: GitHub trae `.Prose * + *` cuatro veces y se probaba en todos los elementos. Pruebas de selectores en su portada: 409 000 → 41 000. Las reglas de cada clave del índice van en grupos por lo que piden (`ListaReglas`), y un grupo se salta mirando un número.
+- Las propiedades se clasifican una vez por juego de reglas (`PrepGan`); las claves de los juegos son cortas (`_clave_corta`); un solo almacén de estilos hechos (`_memo`), en el que entran también los `::before` y `::after`.
+- Instrucciones de una pasada en Linux, en millones: portada de GitHub 2258 → 711; repositorio 563 → 239; Wikipedia 154 → 110; Menéame 316 → 160.
+- En el Amiga emulado (68040 con JIT), en miles de millones de instrucciones del emulador: portada de GitHub, primera pasada 236 → 105 y siguientes 177 → 50; Wikipedia, 16,8 → 13,9 y 10,5 → 7,4. Los estilos salen iguales que en Linux (misma huella en las dos). Se cuentan instrucciones porque los milisegundos del emulador cambian hasta el triple con la carga del equipo. La huella del banco gasta más que antes (junta las `--x` de cada elemento): para medir, sin `h`.
+- `:checked` no se seguía en los cambios parciales: un menú hecho con `#m:checked ~ .menu` no se abría al marcar la casilla (lo encontró la sesión tachyon-funciones). Los radios y opciones que se desmarcan avisan también. Y dos de `:has()`: lo que depende de una pseudoclase del último (`:has(#r:checked)`) y lo de detrás de un `+` o `~` (`a:has(x) ~ b`). Test nuevo: `test_estilo_checked`; `test_variables`, de las `--x`.
+- Batería de Linux: 347 de 367, los 20 que fallan ya fallaban. Amiga con JIT: pasan las 66 de estilo, variables, jsdom_c*, formularios y maqueta_c*/transform. Acid3 100/100 (Linux).
+- Pendiente: leer las hojas (en el Amiga, 11-13 s las de la portada de GitHub), a falta de `str_find_any` en Dash.
