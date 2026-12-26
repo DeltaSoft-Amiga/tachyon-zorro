@@ -144,6 +144,10 @@ Acordado el 2026-10-15 por mensaje entre sesiones (escribirle con SendMessage si
 Se hacen cuando una tarea de dashweb las pide ("necesita D<n>"). Los nombres concretos se deciden en cada
 tarea, con el estilo de Dash.
 
+- [ ] D89. **La red de fondo, sin siestas de 20 ms en Linux y Windows** (2026-12-26, encargada a la sesión "jefe-dash").
+      El hilo de `net_bg_*` hace `Delay(1)` cada vez que no llega nada, y el programa solo puede esperarlo con otro
+      `time_delay(1)`: 20 ms por paso de cada conexión. Que el hilo espere en sus sockets, y un builtin `net_bg_wait(ms)` que
+      despierte al programa en cuanto se mueva algo. Al llegar: `red_siesta()` (lib/red.dash) pasa a usarlo.
 - [x] D1. **Errores encontrados.** `lista + [x]` transpila pero da C inválido (error de gcc); `String < String`
       compara punteros (debe comparar el texto o dar error). Test de cada uno.
 - [x] D2. **Texto.** Código de un carácter y carácter desde código; buscar un texto (desde una posición);
