@@ -39,6 +39,7 @@ const D_VIDEO = 11       # un vídeo (<video>): texto, su dirección; nodo, el e
 const D_TRAZO = 9        # una barra girada 45 grados (transform: rotate): estilo 0 de arriba a la izquierda
                          # abajo a la derecha, 1 de abajo a la izquierda arriba a la derecha; fuente, su grosor
 
+const D_MARCA = 16       # el hueco de una caja que se desplaza (Rodillo.marca), mientras se maqueta
 const D_GIRADO = 15      # una caja girada (transform: rotate) cuyo contenido son cajas e imágenes: giro, lo que lleva
 
 const EST_SUBRAYADO = 1
@@ -54,6 +55,29 @@ struct Pegajoso
     y0: Int = 0
     fin: Int = 0
     fuera: Pegajoso = nil
+    # el de dentro de una caja que se desplaza: cuál, dónde está en ella y lo que lo empuja ahora
+    rodillo: Rodillo = nil
+    rel: Int = 0
+    baja: Int = 0
+    delta: Int = 0
+end
+
+# Una caja que se desplaza por dentro (overflow: auto, scroll o hidden, y lo suyo no cabe): _rodillo
+struct Rodillo
+    nodo: Nodo
+    marca: Dibujo            # su hueco (la caja de su relleno): los de fuera lo mueven y lo recortan como a un dibujo más
+    x: Int = 0               # lo que se ha desplazado (en negativo si lo suyo sale por la izquierda o por arriba)
+    y: Int = 0
+    max_x: Int = 0
+    max_y: Int = 0
+    atras_x: Bool = false
+    atras_y: Bool = false
+    mano_x: Bool = false     # también con el ratón (auto y scroll; con hidden, solo desde el JavaScript)
+    mano_y: Bool = false
+    medido: Bool = false     # max_x y max_y, exactos
+    tira_x: Dibujo = nil     # los tiradores de sus barras
+    tira_y: Dibujo = nil
+    pegados: [Pegajoso] = nil
 end
 
 # Lo que se gira de una vez (D_GIRADO): copias de sus dibujos, con x e y contados desde la esquina de la caja sin girar (de
@@ -146,6 +170,9 @@ struct Dibujo
     sobra: [Int] = nil      # y lo que se ve por fuera de la caja donde se coloca: arriba, derecha, abajo e izquierda
     mov: [Int] = nil     # lo que lo han movido los transform (x, y) y lo que medía antes de ellos (ancho, alto)
     giro: Giro = nil     # D_GIRADO, y los dibujos que van dentro (no se pintan si giro.listo)
+    rueda: Rodillo = nil # va dentro de una caja que se desplaza (la de más dentro)
+    propio: [Int] = nil  # y su recorte sin el de ella: x0, y0, x1, y1 y las esquinas
+    pega_r: Pegajoso = nil  # el position: sticky de dentro de ella
     color0: Int = -1     # el color de un texto (o de su subrayado) sin la opacity de fuera; -1: sin ella (_opacar)
 end
 const BORDE_RAYAS = 1
@@ -206,6 +233,7 @@ struct Pagina
     # ya liberado: el Amiga se colgaba con un <col> o con algo suelto en una tabla (WPT tables, 6 reftests)
     anonimas: [Nodo] = nil
     alto_flujo: Int = 0       # el alto de <html> en el flujo, sin lo absoluto (tarea 76, c2: _correr)
+    rodillos: [Rodillo] = nil # las cajas que se desplazan por dentro, las de fuera antes
     apilada: Bool = false     # tiene contextos de apilado anidados ya en su orden (_apilar): no se maquetan a trozos
 end
 
@@ -592,6 +620,7 @@ struct CajaNodo
     h: Int
     mx: Int = 0         # lo que ya habían movido a ref los transform de dentro al apuntarla
     my: Int = 0
+    tapada: Bool = false    # la recorta un overflow de dentro: no cuenta para lo que se desplaza uno de fuera
 end
 
 # La caja del último bloque maquetado (de borde a borde), para su transform: por lo que dibuja no se sabe si no tiene
@@ -1649,8 +1678,12 @@ func maquetar(doc: Nodo, ancho: Int) -> Pagina
         _contornos(m, html)
     end
     _pegajosos(m)
+    _rodillos_listos(m)
     _alto_con_absolutos(p, doc)
     _por_capas(p)
+    if p.rodillos != nil
+        _rodillos_puestos(p, doc)
+    end
     if _raiz_fondo != nil
         _telon(m, html, ancho)
     end
@@ -1791,6 +1824,8 @@ func _contorno(m: Maquetador, n: Nodo)
             d.pos = ref.pos
             d.fijo = ref.fijo
             d.velado = ref.velado
+            d.rueda = ref.rueda
+            d.pega = ref.pega
             if recorta and ref.recorte
                 d.recorte = true
                 d.rx0 = ref.rx0
@@ -2007,6 +2042,813 @@ func _marcos_raya(m: Maquetador, n: Nodo, x: Int, y: Int, w: Int, h: Int, vertic
         b.nodo = n
         m.pagina.dibujos.push(a)
         m.pagina.dibujos.push(b)
+    end
+end
+
+# === Cajas que se desplazan por dentro (CSS Overflow 3) ===
+# Lo de dentro se maqueta donde iría sin desplazar. Al maquetar la caja, un dibujo que no se pinta (Rodillo.marca) se
+# queda con su hueco y con lo que le hagan los de fuera; al acabar la página, lo de dentro se recorta a ese hueco. Para
+# desplazarla se mueve lo de dentro (sus dibujos y sus cajas) y se recorta otra vez: ni el pintor ni el ratón lo notan.
+
+# Lo desplazado de cada elemento (se conserva de una maqueta a otra)
+struct Bajado
+    nodo: Nodo
+    x: Int
+    y: Int
+end
+var maqueta_bajados: [Bajado] = []
+
+# (se desplazó algo desde el último repintado)
+var maqueta_rodado: Bool = false
+
+func _bajado_de(n: Nodo) -> Bajado
+    for b in maqueta_bajados
+        if b.nodo == n
+            return b
+        end
+    end
+    var nada: Bajado = nil
+    return nada
+end
+
+# Lo que se ha desplazado n (0, en horizontal; 1, en vertical)
+func maqueta_bajado(n: Nodo, lado: Int) -> Int
+    b = _bajado_de(n)
+    if b == nil
+        return 0
+    elif lado == 0
+        return b.x
+    end
+    return b.y
+end
+
+# n se va a desplazar desde el JavaScript: en la maqueta siguiente tiene su Rodillo aunque sea hidden
+func maqueta_bajado_poner(n: Nodo)
+    if _bajado_de(n) == nil
+        maqueta_bajados.push(Bajado(n, 0, 0))
+    end
+end
+
+# Fuera los de la página doc
+func maqueta_bajados_soltar(doc: Nodo)
+    var quedan: [Bajado] = []
+    for b in maqueta_bajados
+        if dom_raiz_pagina(b.nodo) != doc
+            quedan.push(b)
+        end
+    end
+    maqueta_bajados = quedan
+end
+
+# overflow en un eje (0, x; 1, y), ya calculado: visible con el otro que recorta es auto
+func maqueta_overflow(e: {String: String}, eje: Int) -> String
+    var v: [String] = ["", ""]
+    if e.has("overflow")
+        partes = str_split(str_trim(e["overflow"]), " ")
+        v[0] = partes[0]
+        v[1] = partes[partes.length - 1]
+    end
+    if e.has("overflow-x")
+        v[0] = e["overflow-x"]
+    end
+    if e.has("overflow-y")
+        v[1] = e["overflow-y"]
+    end
+    otro = v[1 - eje]
+    if v[eje] == "" or v[eje] == "visible"
+        if otro == "auto" or otro == "scroll" or otro == "hidden" or otro == "overlay"
+            return "auto"
+        end
+        return "visible"
+    end
+    return v[eje]
+end
+
+# ¿Es un contenedor de los que se desplazan? El overflow de <html>, y el de <body> si <html> no tiene, es el de la ventana
+func maqueta_se_rueda(n: Nodo) -> Bool
+    if n.tipo != DOM_ELEMENTO or n.estilo == nil or n.nombre == "html"
+        return false
+    end
+    if n.nombre == "body" and n.padre != nil and n.padre.estilo != nil and maqueta_overflow(n.padre.estilo, 1) == "visible"
+        return false
+    end
+    v = maqueta_overflow(n.estilo, 1)
+    return v != "visible" and v != "clip"
+end
+
+# Al acabar una caja con overflow: si lo suyo no cabe, su Rodillo. x, y, w y h, la caja de su relleno
+func _rodillo(m: Maquetador, n: Nodo, inicio: Int, cajas_ini: Int, x: Int, y: Int, w: Int, h: Int, radios: Int, grueso: Int)
+    e = n.estilo
+    if w > 0 and h > 0 and maqueta_se_rueda(n)
+        ox = maqueta_overflow(e, 0)
+        oy = maqueta_overflow(e, 1)
+        mano_x = ox == "auto" or ox == "scroll"
+        mano_y = oy == "auto" or oy == "scroll"
+        if mano_x or mano_y or _bajado_de(n) != nil
+            _rodillo_mirar(m, n, inicio, cajas_ini, x, y, w, h, _radios_menos(radios, grueso), mano_x, mano_y)
+        end
+    end
+    i = cajas_ini
+    while i < m.cajas.length
+        m.cajas[i].tapada = true
+        i = i + 1
+    end
+end
+
+func _rodillo_mirar(m: Maquetador, n: Nodo, inicio: Int, cajas_ini: Int, x: Int, y: Int, w: Int, h: Int, radios: Int, mano_x: Bool, mano_y: Bool)
+    atras_x = maqueta_desborda_atras(n.estilo, 0)
+    atras_y = maqueta_desborda_atras(n.estilo, 1)
+    sx = 0
+    sy = 0
+    i = cajas_ini
+    while i < m.cajas.length
+        c = m.cajas[i]
+        i = i + 1
+        if c.tapada or c.nodo == n
+            continue
+        end
+        cx = c.x
+        cy = c.y
+        if c.ref != nil
+            if c.ref.fijo
+                continue
+            end
+            cx = cx + c.ref.x - c.rx
+            cy = cy + c.ref.y - c.ry
+        end
+        sx = _mayor_de(sx, _rodillo_sale(cx, c.w, x, w, atras_x))
+        sy = _mayor_de(sy, _rodillo_sale(cy, c.h, y, h, atras_y))
+    end
+    i = inicio
+    while i < m.pagina.dibujos.length
+        d = m.pagina.dibujos[i]
+        i = i + 1
+        if d.rueda != nil or d.recorte or d.fijo or (d.tipo != D_TEXTO and d.tipo != D_IMAGEN and d.tipo != D_CONTROL and d.tipo != D_LIENZO)
+            continue
+        end
+        sx = _mayor_de(sx, _rodillo_sale(d.x, d.ancho, x, w, atras_x))
+        sy = _mayor_de(sy, _rodillo_sale(d.y, d.alto, y, h, atras_y))
+    end
+    if _bajado_de(n) == nil and not (mano_x and sx > 0) and not (mano_y and sy > 0)
+        return
+    end
+    marca = _dibujo(D_MARCA, x, y, w, h, 0)
+    marca.radio = radios
+    r = Rodillo(n, marca)
+    r.max_x = sx
+    r.max_y = sy
+    r.atras_x = atras_x
+    r.atras_y = atras_y
+    r.mano_x = mano_x
+    r.mano_y = mano_y
+    i = inicio
+    while i < m.pagina.dibujos.length
+        d = m.pagina.dibujos[i]
+        i = i + 1
+        # (su fondo, sus bordes y su sombra no se mueven)
+        if d.rueda == nil and not d.fijo and not (d.nodo == n and d.sub_de == nil and d.tipo != D_TEXTO and d.tipo != D_IMAGEN and d.tipo != D_ICONO)
+            d.rueda = r
+        end
+    end
+    m.pagina.dibujos.push(marca)
+    if m.pagina.rodillos == nil
+        var l: [Rodillo] = []
+        m.pagina.rodillos = l
+    end
+    m.pagina.rodillos.push(r)
+end
+
+func _rodillo_sale(desde: Int, largo: Int, x: Int, w: Int, atras: Bool) -> Int
+    if atras
+        return x - desde
+    end
+    return desde + largo - x - w
+end
+
+# Con la página ya maquetada: las marcas, fuera de la lista; los sticky de dentro, a su caja, y cada dibujo, recortado
+func _rodillos_listos(m: Maquetador)
+    var p: Pagina = m.pagina
+    if p.rodillos == nil
+        return
+    end
+    var quedan: [Dibujo] = []
+    var marcas: [Dibujo] = []
+    for d in p.dibujos
+        if d.tipo == D_MARCA
+            marcas.push(d)
+        else
+            quedan.push(d)
+        end
+    end
+    p.dibujos = quedan
+    var l: [Rodillo] = []
+    i = p.rodillos.length - 1
+    while i >= 0
+        for d in marcas
+            if p.rodillos[i].marca == d
+                l.push(p.rodillos[i])
+                break
+            end
+        end
+        i = i - 1
+    end
+    p.rodillos = l
+    if l.length == 0
+        var ninguno: [Rodillo] = nil
+        p.rodillos = ninguno
+        return
+    end
+    if m.pegajosos != nil
+        for pg in m.pegajosos
+            a = dom_padre_pintado(pg.nodo)
+            while a != nil and pg.rodillo == nil
+                for r in l
+                    if r.nodo == a
+                        pg.rodillo = r
+                        # (se pega al borde de su relleno)
+                        pg.rel = pg.y0 - r.marca.y - _px(r.nodo.estilo, "padding-top", r.marca.ancho)
+                        if r.pegados == nil
+                            var lp: [Pegajoso] = []
+                            r.pegados = lp
+                        end
+                        r.pegados.push(pg)
+                        pg.nodo.pg_pase = 0
+                    end
+                end
+                a = dom_padre_pintado(a)
+            end
+        end
+    end
+    for r in l
+        _rodillo_dibujo(r.marca)
+    end
+    for d in p.dibujos
+        _rodillo_dibujo(d)
+    end
+end
+
+func _rodillo_dibujo(d: Dibujo)
+    if d.pega != nil
+        k = d.pega
+        dentro = false
+        while k != nil
+            if k.rodillo != nil
+                dentro = true
+            end
+            k = k.fuera
+        end
+        if dentro
+            d.pega_r = d.pega
+            while d.pega != nil and d.pega.rodillo != nil
+                d.pega = d.pega.fuera
+            end
+        end
+    end
+    if d.rueda != nil
+        if d.recorte
+            d.propio = [d.rx0, d.ry0, d.rx1, d.ry1, d.redondeo]
+        end
+        _rodar_recorte(d)
+    end
+end
+
+# El recorte de d: el suyo, el hueco de su caja y el recorte de ese hueco
+func _rodar_recorte(d: Dibujo)
+    r = d.rueda
+    var fuera: Rodillo = nil
+    d.rueda = fuera
+    d.recorte = false
+    d.redondeo = 0
+    if d.propio != nil
+        d.recorte = true
+        d.rx0 = d.propio[0]
+        d.ry0 = d.propio[1]
+        d.rx1 = d.propio[2]
+        d.ry1 = d.propio[3]
+        d.redondeo = d.propio[4]
+    end
+    k = r.marca
+    _recorte_junto(d, k.x, k.y, k.x + k.ancho - 1, k.y + k.alto - 1, k.radio)
+    if k.recorte
+        _recorte_junto(d, k.rx0, k.ry0, k.rx1, k.ry1, k.redondeo)
+    end
+    d.rueda = r
+end
+
+# Tras ordenar los dibujos: sus barras (encima de lo suyo) y lo que estaba desplazado, como estaba
+func _rodillos_puestos(p: Pagina, doc: Nodo)
+    for r in p.rodillos
+        # (el tope, con su relleno; todo está aún sin desplazar)
+        b = _bajado_de(r.nodo)
+        if b != nil
+            x = b.x
+            y = b.y
+            b.x = 0
+            b.y = 0
+            maqueta_rodillo_medir(p, doc, r)
+            b.x = x
+            b.y = y
+        else
+            maqueta_rodillo_medir(p, doc, r)
+        end
+    end
+    for r in p.rodillos
+        # (unos pocos píxeles son la letra, algo más alta que su línea: sin barra)
+        if (r.mano_x and r.max_x > 4 or r.mano_y and r.max_y > 4) and _val(r.nodo.estilo, "scrollbar-width", "auto") != "none" and not _invisible(r.nodo)
+            ultimo = -1
+            for i in (0..p.dibujos.length - 1)
+                if p.dibujos[i].rueda != nil and _rueda_en(p.dibujos[i].rueda, r) or p.dibujos[i].nodo == r.nodo
+                    ultimo = i
+                end
+            end
+            if ultimo >= 0
+                de = p.dibujos[ultimo]
+                if r.mano_y and r.max_y > 4
+                    r.tira_y = _tirador_nuevo(r, de)
+                    p.dibujos.insert(ultimo + 1, r.tira_y)
+                end
+                if r.mano_x and r.max_x > 4
+                    r.tira_x = _tirador_nuevo(r, de)
+                    p.dibujos.insert(ultimo + 1, r.tira_x)
+                end
+                _tiradores(r)
+            end
+        end
+    end
+    for r in p.rodillos
+        b = _bajado_de(r.nodo)
+        if b != nil and (b.x != 0 or b.y != 0) or r.pegados != nil
+            x = 0
+            y = 0
+            if b != nil
+                x = b.x
+                y = b.y
+            end
+            maqueta_rodar(p, doc, r, x, y)
+        end
+    end
+end
+
+const RODILLO_BARRA = 6
+
+func _tirador_nuevo(r: Rodillo, de: Dibujo) -> Dibujo
+    d = _dibujo(D_RECT, 0, 0, RODILLO_BARRA, RODILLO_BARRA, 10066329)
+    d.nodo = r.nodo
+    d.cat = de.cat
+    d.capa = de.capa
+    d.pos = de.pos
+    d.fijo = r.marca.fijo
+    d.velado = de.velado
+    d.pega = r.marca.pega
+    d.pega_r = r.marca.pega_r
+    d.rueda = r.marca.rueda
+    if r.marca.recorte
+        d.recorte = true
+        d.rx0 = r.marca.rx0
+        d.ry0 = r.marca.ry0
+        d.rx1 = r.marca.rx1
+        d.ry1 = r.marca.ry1
+    end
+    return d
+end
+
+# Dónde empieza y cuánto mide el tirador en una barra de largo px
+func _tirador(largo: Int, hueco: Int, max: Int, va: Int, atras: Bool) -> [Int]
+    t = largo
+    if hueco + max > 0
+        t = largo * hueco / (hueco + max)
+    end
+    t = _mayor_de(t, _menor_de(20, largo))
+    if max <= 0
+        return [0, t]
+    end
+    if atras
+        va = max + va
+    end
+    return [(largo - t) * va / max, t]
+end
+
+func _tiradores(r: Rodillo)
+    k = r.marca
+    if r.tira_y != nil
+        v = _tirador(k.alto - 4, k.alto, r.max_y, r.y, r.atras_y)
+        r.tira_y.x = k.x + k.ancho - RODILLO_BARRA - 2
+        r.tira_y.y = k.y + 2 + v[0]
+        r.tira_y.alto = v[1]
+    end
+    if r.tira_x != nil
+        v = _tirador(k.ancho - 4, k.ancho, r.max_x, r.x, r.atras_x)
+        r.tira_x.x = k.x + 2 + v[0]
+        r.tira_x.y = k.y + k.alto - RODILLO_BARRA - 2
+        if k.alto < 30
+            # (en una caja baja, más fina: que no tape la línea)
+            r.tira_x.alto = 3
+            r.tira_x.y = k.y + k.alto - 3
+        end
+        r.tira_x.ancho = v[1]
+    end
+end
+
+func _rueda_en(de: Rodillo, r: Rodillo) -> Bool
+    k = de
+    while k != nil
+        if k == r
+            return true
+        end
+        k = k.marca.rueda
+    end
+    return false
+end
+
+# El Rodillo de n en esa página, o nil
+func maqueta_rodillo_de(p: Pagina, n: Nodo) -> Rodillo
+    if p != nil and p.rodillos != nil
+        for r in p.rodillos
+            if r.nodo == n
+                return r
+            end
+        end
+    end
+    var nada: Rodillo = nil
+    return nada
+end
+
+func maqueta_rodillo_medir(p: Pagina, doc: Nodo, r: Rodillo)
+    if not r.medido
+        r.medido = true
+        r.max_x = _mayor_de(maqueta_desborde(p, doc, r.nodo, 0) - r.marca.ancho, 0)
+        r.max_y = _mayor_de(maqueta_desborde(p, doc, r.nodo, 1) - r.marca.alto, 0)
+    end
+end
+
+func _rodillo_tope(v: Int, max: Int, atras: Bool) -> Int
+    if atras
+        return _menor_de(_mayor_de(v, 0 - max), 0)
+    end
+    return _mayor_de(_menor_de(v, max), 0)
+end
+
+# Desplaza r a x, y (hasta donde se puede); true si se movió
+func maqueta_rodar(p: Pagina, doc: Nodo, r: Rodillo, x: Int, y: Int) -> Bool
+    maqueta_rodillo_medir(p, doc, r)
+    nx = _rodillo_tope(x, r.max_x, r.atras_x)
+    ny = _rodillo_tope(y, r.max_y, r.atras_y)
+    dx = r.x - nx
+    dy = r.y - ny
+    pegan = false
+    if r.pegados != nil
+        for pg in r.pegados
+            hasta = pg.fin - pg.y0
+            if dom_padre_pintado(pg.nodo) == r.nodo
+                # (hijo de la caja misma: hasta el final de todo lo suyo)
+                hasta = r.max_y + r.marca.alto - pg.rel - _px(r.nodo.estilo, "padding-top", r.marca.ancho) - _px(r.nodo.estilo, "padding-bottom", r.marca.ancho) - pg.nodo.caja_h
+            end
+            k = _mayor_de(_menor_de(ny + pg.top - pg.rel, hasta), 0)
+            pg.delta = k - pg.baja
+            pg.baja = k
+            if pg.delta != 0
+                pegan = true
+            end
+        end
+    end
+    b = _bajado_de(r.nodo)
+    if b == nil
+        b = Bajado(r.nodo, 0, 0)
+        maqueta_bajados.push(b)
+    end
+    b.x = nx
+    b.y = ny
+    if dx == 0 and dy == 0 and not pegan
+        _tiradores(r)
+        return false
+    end
+    r.x = nx
+    r.y = ny
+    for q in p.rodillos
+        if q != r and q.marca.rueda != nil and _rueda_en(q.marca.rueda, r)
+            _rodar_dibujo(q.marca, dx, dy)
+        end
+    end
+    for d in p.dibujos
+        if d.rueda != nil and _rueda_en(d.rueda, r)
+            _rodar_dibujo(d, dx, dy)
+        end
+    end
+    _rodar_cajas(r.nodo, dx, dy, doc.caja_pase, _posicionado(r.nodo))
+    if pegan
+        for pg in r.pegados
+            if pg.delta != 0
+                pg.nodo.caja_y = pg.nodo.caja_y + pg.delta
+                _rodar_cajas(pg.nodo, 0, pg.delta, doc.caja_pase, true)
+                pg.delta = 0
+            end
+        end
+    end
+    _tiradores(r)
+    maqueta_rodado = true
+    return true
+end
+
+# ¿Algo de fuera de n se puede desplazar de lado (overflow-x: auto o scroll)?
+func _en_rodillo_x(n: Nodo) -> Bool
+    p = dom_padre_pintado(n)
+    while p != nil and p.nombre != "body" and p.nombre != "html"
+        if p.tipo == DOM_ELEMENTO and p.estilo != nil
+            v = maqueta_overflow(p.estilo, 0)
+            if v == "auto" or v == "scroll"
+                return true
+            end
+        end
+        p = dom_padre_pintado(p)
+    end
+    return false
+end
+
+func _posicionado(n: Nodo) -> Bool
+    return n.estilo != nil and (_val(n.estilo, "position", "static") != "static" or _con_transform(n.estilo))
+end
+
+func _rodar_dibujo(d: Dibujo, dx: Int, dy0: Int)
+    dy = dy0
+    k = d.pega_r
+    while k != nil
+        dy = dy + k.delta
+        k = k.fuera
+    end
+    d.recorte = false
+    _mover(d, dx, dy)
+    if d.base
+        d.bx = d.bx + dx
+        d.by = d.by + dy
+        d.bcx = d.bcx + dx
+        d.bcy = d.bcy + dy
+    end
+    if d.propio != nil
+        d.propio[0] = d.propio[0] + dx
+        d.propio[1] = d.propio[1] + dy
+        d.propio[2] = d.propio[2] + dx
+        d.propio[3] = d.propio[3] + dy
+    end
+    _rodar_recorte(d)
+end
+
+# Las cajas de lo de dentro de n (lo absoluto de otro de más fuera, no: no se desplaza con él)
+func _rodar_cajas(n: Nodo, dx: Int, dy: Int, pase: Int, suyo: Bool)
+    if n.pseudo_antes != nil
+        _rodar_caja(n.pseudo_antes, dx, dy, pase)
+    end
+    for h in _vistos(n)
+        if h.tipo == DOM_ELEMENTO and h.estilo != nil
+            pos = _val(h.estilo, "position", "static")
+            if pos == "fixed" or (pos == "absolute" and not suyo)
+                continue
+            end
+            _rodar_caja(h, dx, dy, pase)
+            _rodar_cajas(h, dx, dy, pase, suyo or pos != "static" or _con_transform(h.estilo))
+        end
+    end
+    if n.pseudo_despues != nil
+        _rodar_caja(n.pseudo_despues, dx, dy, pase)
+    end
+end
+
+func _rodar_caja(n: Nodo, dx: Int, dy: Int, pase: Int)
+    if n.caja_pase == pase
+        n.caja_x = n.caja_x + dx
+        n.caja_y = n.caja_y + dy
+        if n.caja_mov != nil
+            n.caja_mov[0] = n.caja_mov[0] + dx
+            n.caja_mov[1] = n.caja_mov[1] + dy
+        end
+    end
+end
+
+# El que se mueve con la rueda sobre n (él o uno de fuera) hacia ahí (dx, dy); nil si ninguno
+func maqueta_rodillo_bajo(p: Pagina, doc: Nodo, n: Nodo, dx: Int, dy: Int) -> Rodillo
+    var nada: Rodillo = nil
+    if p == nil or p.rodillos == nil
+        return nada
+    end
+    a = n
+    while a != nil
+        r = maqueta_rodillo_de(p, a)
+        if r != nil
+            maqueta_rodillo_medir(p, doc, r)
+            if dy != 0 and r.mano_y and _rodillo_tope(r.y + dy, r.max_y, r.atras_y) != r.y
+                return r
+            elif dx != 0 and r.mano_x and _rodillo_tope(r.x + dx, r.max_x, r.atras_x) != r.x
+                return r
+            end
+        end
+        a = dom_padre_pintado(a)
+    end
+    return nada
+end
+
+# El más grande que se mueve en vertical (para las teclas, si la página cabe entera)
+func maqueta_rodillo_mayor(p: Pagina) -> Rodillo
+    var mejor: Rodillo = nil
+    if p != nil and p.rodillos != nil
+        for r in p.rodillos
+            if r.mano_y and r.max_y > 0 and (mejor == nil or r.marca.ancho * r.marca.alto > mejor.marca.ancho * mejor.marca.alto)
+                mejor = r
+            end
+        end
+    end
+    return mejor
+end
+
+# Un clic en x, y (de la vista) sobre una de sus barras: la desplaza hasta ahí; true si era una
+func maqueta_rodillo_barra(p: Pagina, doc: Nodo, x: Int, y: Int, desde: Int) -> Rodillo
+    var nada: Rodillo = nil
+    if p == nil or p.rodillos == nil
+        return nada
+    end
+    i = p.rodillos.length - 1
+    while i >= 0
+        r = p.rodillos[i]
+        i = i - 1
+        k = r.marca
+        yy = y + desde
+        if k.fijo
+            yy = y
+        elif k.pega != nil
+            yy = yy - maqueta_pega_dy(k.pega, desde)
+        end
+        if x < k.x or x >= k.x + k.ancho or yy < k.y or yy >= k.y + k.alto or _recortado(k, x, yy)
+            continue
+        end
+        if r.tira_y != nil and x >= k.x + k.ancho - RODILLO_BARRA - 4
+            maqueta_rodillo_a(p, doc, r, true, yy - k.y - 2 - r.tira_y.alto / 2)
+            return r
+        elif r.tira_x != nil and yy >= k.y + k.alto - RODILLO_BARRA - 4
+            maqueta_rodillo_a(p, doc, r, false, x - k.x - 2 - r.tira_x.ancho / 2)
+            return r
+        end
+    end
+    return nada
+end
+
+# El tirador de r, a d px de donde empieza su barra
+func maqueta_rodillo_a(p: Pagina, doc: Nodo, r: Rodillo, vertical: Bool, d: Int)
+    maqueta_rodillo_medir(p, doc, r)
+    if vertical
+        hueco = r.marca.alto - 4 - r.tira_y.alto
+        if hueco > 0
+            v = d * r.max_y / hueco
+            if r.atras_y
+                v = v - r.max_y
+            end
+            maqueta_rodar(p, doc, r, r.x, v)
+        end
+    else
+        hueco = r.marca.ancho - 4 - r.tira_x.ancho
+        if hueco > 0
+            v = d * r.max_x / hueco
+            if r.atras_x
+                v = v - r.max_x
+            end
+            maqueta_rodar(p, doc, r, v, r.y)
+        end
+    end
+end
+
+# Hasta dónde llega lo de dentro de n por la derecha (lado 0) o por abajo (1), sin contar lo que se ha desplazado
+func maqueta_desborde(pagina: Pagina, doc: Nodo, n: Nodo, lado: Int) -> Int
+    e = n.estilo
+    _desborde_max = 0
+    # (desde el borde de su relleno por donde empieza lo que se desplaza: en una fila al revés o en RTL, el otro)
+    _desborde_atras = maqueta_desborda_atras(e, lado)
+    if lado == 1
+        _desborde_cero = n.caja_y + _borde(e, "top")
+        if _desborde_atras
+            _desborde_cero = n.caja_y + n.caja_h - _borde(e, "bottom")
+        end
+    else
+        _desborde_cero = n.caja_x + _borde(e, "left")
+        if _desborde_atras
+            _desborde_cero = n.caja_x + n.caja_w - _borde(e, "right")
+        end
+    end
+    if maqueta_bajados.length > 0
+        # (lo de dentro, donde iría sin desplazar)
+        _desborde_cero = _desborde_cero - maqueta_bajado(n, lado)
+    end
+    _desborde_de = nil
+    if _desborde_recorta(n) and _val(n.estilo, "overflow", "") != "clip"
+        _desborde_de = n
+        _desborde_lado = "right"
+        if lado == 1 and _desborde_atras
+            _desborde_lado = "top"
+        elif lado == 1
+            _desborde_lado = "bottom"
+        elif _desborde_atras
+            _desborde_lado = "left"
+        end
+        _desborde_relleno = maqueta_relleno(e, _desborde_lado, n.caja_w)
+    end
+    _desborde_en(doc, n, lado)
+    if pagina != nil
+        for dib in pagina.dibujos
+            if dib.tipo == D_TEXTO and dib.nodo != nil
+                fin = _desborde_hasta(dib.x, dib.ancho)
+                if lado == 1
+                    fin = _desborde_hasta(dib.y, dib.alto)
+                end
+                if fin > _desborde_max and _desborda_sin(dib.nodo, n)
+                    _desborde_max = fin
+                end
+            end
+        end
+    end
+    return _desborde_max
+end
+
+func _desborde_hasta(desde: Int, largo: Int) -> Int
+    if _desborde_atras
+        return _desborde_cero - desde
+    end
+    return desde + largo - _desborde_cero
+end
+
+var _desborde_atras: Bool = false
+var _desborde_cero: Int = 0
+var _desborde_de: Nodo = nil        # el que se desplaza: tras lo suyo en el flujo va también su relleno
+var _desborde_lado: String = ""
+var _desborde_relleno: Int = 0
+var _desborde_max: Int = 0
+
+# ¿t está dentro de n sin que lo recorte algo de en medio?
+func _desborda_sin(t: Nodo, n: Nodo) -> Bool
+    p = t
+    while p != nil and p != n
+        if p.tipo == DOM_ELEMENTO and p != t and _desborde_recorta(p)
+            return false
+        end
+        p = p.padre
+    end
+    return p == n
+end
+
+func _desborde_recorta(n: Nodo) -> Bool
+    for k in ["overflow", "overflow-x", "overflow-y"]
+        v = _val(n.estilo, k, "visible")
+        if v != "visible"
+            return true
+        end
+    end
+    return false
+end
+
+func _desborde_en(doc: Nodo, n: Nodo, lado: Int)
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO
+            pos = _val(h.estilo, "position", "static")
+            if pos == "fixed"
+                continue
+            end
+            if h.caja_pase == doc.caja_pase
+                # (con scale, lo que se ve de él)
+                ancho = h.caja_w
+                alto = h.caja_h
+                if h.caja_mov != nil and maqueta_girado(h) == h
+                    esc = maqueta_escala_de(h.estilo)
+                    ancho = ancho * esc[0] / 1000
+                    alto = alto * esc[1] / 1000
+                end
+                fin = _desborde_hasta(h.caja_x, ancho)
+                if lado == 1
+                    fin = _desborde_hasta(h.caja_y, alto)
+                end
+                if n == _desborde_de and pos != "absolute" and _val(h.estilo, "display", "inline") != "inline"
+                    movida = maqueta_movida(h.estilo, lado, n.caja_w, n.caja_h)
+                    if h.caja_mov != nil
+                        # (los transform no cuentan para el relleno)
+                        visto = fin
+                        fin = _desborde_hasta(h.caja_mov[0], h.caja_w)
+                        if lado == 1
+                            fin = _desborde_hasta(h.caja_mov[1], h.caja_h)
+                        end
+                        if visto > _desborde_max
+                            _desborde_max = visto
+                        end
+                    end
+                    if _desborde_atras
+                        movida = -movida
+                    end
+                    sitio = fin - movida + maqueta_margen(h.estilo, _desborde_lado, n.caja_w) + _desborde_relleno
+                    if sitio > fin or movida == 0
+                        fin = sitio
+                    end
+                end
+                if fin > _desborde_max
+                    _desborde_max = fin
+                end
+            end
+            if not _desborde_recorta(h)
+                _desborde_en(doc, h, lado)
+            end
+        end
     end
 end
 
@@ -2883,6 +3725,10 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
         _marca_dentro = n
     end
     inicio = m.pagina.dibujos.length
+    cajas_ini = 0
+    if m.cajas != nil
+        cajas_ini = m.cajas.length
+    end
     pend_inicio = _abs_pend.length
     c = _caja_leida(n, contenedor)
     mt = c[0]
@@ -2960,10 +3806,11 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
                 ml = ml + (interior - w) * _mitades(n) / 2
             end
             interior = w
-        elif w > interior and ((x + ml + bl + br + pl + pr + w <= estilo_vw and not _contenedor_rtl(n)) or (_contenedor_rtl(n) and x + ancho - mr - w - bl - br - pl - pr >= 0))
+        elif w > interior and ((x + ml + bl + br + pl + pr + w <= estilo_vw and not _contenedor_rtl(n)) or (_contenedor_rtl(n) and x + ancho - mr - w - bl - br - pl - pr >= 0) or _en_rodillo_x(n))
             # más ancho que su contenedor: lo desborda por la derecha (CSS 2.1 10.3.3; la frente de Acid2), pero solo
             # si sigue dentro de la ventana: una página de 1200 px en una del Amiga de 800 se queda en lo que cabe
-            # (con el contenedor en RTL, por la izquierda: WPT block-non-replaced-width-004)
+            # (con el contenedor en RTL, por la izquierda: WPT block-non-replaced-width-004). Dentro de una caja que se
+            # desplaza de lado, siempre
             if _contenedor_rtl(n)
                 ml = ancho - mr - w - bl - br - pl - pr
             end
@@ -3651,6 +4498,9 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     end
     # overflow (hidden, clip, auto, scroll): lo de dentro, recortado a su caja
     if _recorta(e)
+        if _midiendo == 0 and m.cajas != nil
+            _rodillo(m, n, inicio, cajas_ini, x + ml + bl, caja_y + bt, interior + pl + pr, alto_caja - bt - bb, radios_c, _mayor_de(_mayor_de(bt, bb), _mayor_de(bl, br)))
+        end
         if radios_c != 0
             _recortar_redondo(m, n, inicio, x + ml + bl, caja_y + bt, x + ml + bl + interior + pl + pr - 1, caja_y + alto_caja - bb - 1, _radios_menos(radios_c, _mayor_de(_mayor_de(bt, bb), _mayor_de(bl, br))))
         end
@@ -3764,41 +4614,51 @@ func _recortar_redondo(m: Maquetador, n: Nodo, inicio: Int, x0: Int, y0: Int, x1
         if d.nodo == n and d.tipo != D_IMAGEN
             continue
         end
-        antes = d.redondeo
-        ax0 = d.rx0
-        ay0 = d.ry0
-        ax1 = d.rx1
-        ay1 = d.ry1
-        _recortar_uno(d, x0, y0, x1, y1)
-        r = 0
-        for k in (0..3)
-            cx = d.rx0
-            tx = x0
-            ox = ax0
-            if k == 1 or k == 2
-                cx = d.rx1
-                tx = x1
-                ox = ax1
-            end
-            cy = d.ry0
-            ty = y0
-            oy = ay0
-            if k >= 2
-                cy = d.ry1
-                ty = y1
-                oy = ay1
-            end
-            uno = 0
-            if cx == tx and cy == ty
-                uno = maqueta_radio_de(radios, k)
-            end
-            if antes != 0 and cx == ox and cy == oy
-                uno = _mayor_de(uno, maqueta_radio_de(antes, k))
-            end
-            r = r * 256 + uno
+        if d.rueda == nil
+            _recorte_junto(d, x0, y0, x1, y1, radios)
         end
-        d.redondeo = r
     end
+end
+
+# El recorte de d con el de una caja con esas esquinas: conserva las suyas que sigan en su sitio
+func _recorte_junto(d: Dibujo, x0: Int, y0: Int, x1: Int, y1: Int, radios: Int)
+    antes = d.redondeo
+    ax0 = d.rx0
+    ay0 = d.ry0
+    ax1 = d.rx1
+    ay1 = d.ry1
+    _recortar_uno(d, x0, y0, x1, y1)
+    if radios == 0 and antes == 0
+        return
+    end
+    r = 0
+    for k in (0..3)
+        cx = d.rx0
+        tx = x0
+        ox = ax0
+        if k == 1 or k == 2
+            cx = d.rx1
+            tx = x1
+            ox = ax1
+        end
+        cy = d.ry0
+        ty = y0
+        oy = ay0
+        if k >= 2
+            cy = d.ry1
+            ty = y1
+            oy = ay1
+        end
+        uno = 0
+        if cx == tx and cy == ty
+            uno = maqueta_radio_de(radios, k)
+        end
+        if antes != 0 and cx == ox and cy == oy
+            uno = _mayor_de(uno, maqueta_radio_de(antes, k))
+        end
+        r = r * 256 + uno
+    end
+    d.redondeo = r
 end
 
 # El radio k (0 arriba a la izquierda, 1 arriba a la derecha, 2 abajo a la derecha, 3 abajo a la izquierda)
@@ -3830,6 +4690,10 @@ func _radios_menos(radios: Int, menos: Int) -> Int
 end
 
 func _recortar_uno(d: Dibujo, x0: Int, y0: Int, x1: Int, y1: Int)
+    if d.rueda != nil
+        # (lo recorta el hueco de su caja, que es a quien recortan los de fuera: _rodar_recorte)
+        return
+    end
     if not d.recorte
         d.recorte = true
         d.rx0 = x0
@@ -19254,6 +20118,10 @@ end
 
 func maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     # (las anónimas de lo que se rehace, a la página de siempre)
+    var nada: [Dibujo] = nil
+    if p.rodillos != nil
+        return nada
+    end
     _anon_pagina = p
     _maqueta_seguir(doc)
     r = _maqueta_rehacer(p, doc, b)
@@ -19387,6 +20255,9 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
         _abs_py.pop()
     end
     l2 = _limite_en(p2, b)
+    if p2.rodillos != nil
+        return nada
+    end
     if not alto_ok or l2 == nil or l2.ref == nil or m2.pegajosos != nil
         return nada
     end

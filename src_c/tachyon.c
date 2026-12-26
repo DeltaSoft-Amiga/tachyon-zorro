@@ -25,6 +25,8 @@ __declspec(dllimport) void __stdcall GetCurrentThreadStackLimits(ULONG_PTR *bajo
 #pragma weak documento_estilo_por_js
 #pragma weak documento_desborde
 #pragma weak documento_en_punto
+#pragma weak documento_rodar
+#pragma weak documento_rodado
 #pragma weak dom_olvidar_toques
 #pragma weak jsdom_modulo_url
 #pragma weak jsdom_modulo_traer
@@ -3350,6 +3352,8 @@ static int (*jsdom_al_pedir_caja)(_Dash_Nodo *doc, _Dash_Nodo *n) = 0;
 /* Las de lib/documento.dash que usa el DOM, si el programa la trae (las pone _documento_enganchar): el enlazador del
    Amiga no tiene referencias weak */
 static LONG (*_doc_desborde)(_Dash_Nodo *, _Dash_Nodo *, LONG);
+static int (*_doc_rodar)(_Dash_Nodo *, _Dash_Nodo *, LONG, LONG);
+static LONG (*_doc_rodado)(_Dash_Nodo *, LONG);
 static _Dash_Nodo *(*_doc_en_punto)(_Dash_Nodo *, LONG, LONG, LONG);
 static int (*jsdom_al_pedir_estilo)(_Dash_Nodo *doc, _Dash_Nodo *n) = 0;
 /* (devuelve el documento de su maqueta: el de la página o el del <iframe> en que está) */
@@ -3449,6 +3453,24 @@ static JSValue _jsdom_desborde(JSContext *ctx, JSValueConst this_val, int argc, 
     int32_t lado = 0;
     if (!n || argc < 2 || JS_ToInt32(ctx, &lado, argv[1]) || !_doc_desborde || !jsdom_caja_valida(n, doc)) return JS_NULL;
     return JS_NewInt32(ctx, _doc_desborde(doc, n, lado));
+}
+
+/* __dashweb_rodar(node, x, y): scrolls what is inside a box with overflow; true if it moved (lib/documento.dash) */
+static JSValue _jsdom_rodar(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL;
+    _Dash_Nodo *doc = _jsdom_caja_al_dia(ctx, n);
+    int32_t x = 0, y = 0;
+    if (!n || !doc || argc < 3 || JS_ToInt32(ctx, &x, argv[1]) || JS_ToInt32(ctx, &y, argv[2]) || !_doc_rodar) return JS_FALSE;
+    return JS_NewBool(ctx, _doc_rodar(doc, n, x, y));
+}
+
+/* __dashweb_rodado(node, 0 or 1): how far it is scrolled (x, y); 2: whether it is a scroll container */
+static JSValue _jsdom_rodado(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL;
+    int32_t lado = 0;
+    if (!n || argc < 2 || JS_ToInt32(ctx, &lado, argv[1]) || !_doc_rodado) return JS_NewInt32(ctx, 0);
+    _jsdom_caja_al_dia(ctx, n);
+    return JS_NewInt32(ctx, _doc_rodado(n, lado));
 }
 
 /* __dashweb_vista(): [width, height, scroll y, page height] (jsdom_vista) */
@@ -4550,6 +4572,8 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_version", JS_NewCFunction(m->ctx, _jsdom_version, "__dashweb_version", 0));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_galletas", JS_NewCFunction(m->ctx, _jsdom_galletas, "__dashweb_galletas", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_desborde", JS_NewCFunction(m->ctx, _jsdom_desborde, "__dashweb_desborde", 2));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_rodar", JS_NewCFunction(m->ctx, _jsdom_rodar, "__dashweb_rodar", 3));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_rodado", JS_NewCFunction(m->ctx, _jsdom_rodado, "__dashweb_rodado", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_caja", JS_NewCFunction(m->ctx, _jsdom_caja, "__dashweb_caja", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_modulo", JS_NewCFunction(m->ctx, _jsdom_modulo, "__dashweb_modulo", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_definido", JS_NewCFunction(m->ctx, _jsdom_definido, "__dashweb_definido", 1));
@@ -5210,6 +5234,8 @@ static int _documento_por_js_c(_Dash_Nodo *doc, _Dash_Nodo *n) { return document
 static int _documento_estilo_c(_Dash_Nodo *doc, _Dash_Nodo *n) { return documento_estilo_por_js(doc, n) ? 1 : 0; }
 /* (por aqui y no directas: en el escritorio, un Int de Dash es de 64 bits y LONG, de 32) */
 static LONG _documento_desborde_c(_Dash_Nodo *doc, _Dash_Nodo *n, LONG lado) { return (LONG)documento_desborde(doc, n, lado); }
+static int _documento_rodar_c(_Dash_Nodo *doc, _Dash_Nodo *n, LONG x, LONG y) { return documento_rodar(doc, n, x, y) ? 1 : 0; }
+static LONG _documento_rodado_c(_Dash_Nodo *n, LONG lado) { return (LONG)documento_rodado(n, lado); }
 static _Dash_Nodo *_documento_en_punto_c(_Dash_Nodo *doc, LONG x, LONG y, LONG desde) { return documento_en_punto(doc, x, y, desde); }
 void _documento_enganchar(void)
 {
@@ -5217,4 +5243,6 @@ void _documento_enganchar(void)
     jsdom_al_pedir_estilo = _documento_estilo_c;
     _doc_desborde = _documento_desborde_c;
     _doc_en_punto = _documento_en_punto_c;
+    _doc_rodar = _documento_rodar_c;
+    _doc_rodado = _documento_rodado_c;
 }

@@ -10579,3 +10579,22 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - WPT: css/mediaqueries 881 → 1655 de 1768. Falta: `@custom-media`, `navigator.preferences` y `calc()` al escribir una
   resolución.
 - Tests: `tests/test_media_queries.dash`, `tests/test_deco_linea.dash`.
+
+### 2026-12-26 — cajas que se desplazan por dentro (overflow: auto, scroll y hidden)
+
+- Hasta ahora lo que no cabía en un `overflow: auto` no se podía ver. `lib/maqueta.dash` ("Cajas que se desplazan por
+  dentro"): cada caja cuyo contenido no cabe tiene un `Rodillo`; los dibujos y las cajas de dentro se mueven y se
+  recortan a su hueco sin volver a maquetar. Lo desplazado se guarda por nodo (`maqueta_bajados`) y vuelve a su sitio
+  tras cada maqueta. Vale anidado, con esquinas redondas, al revés (RTL, column-reverse) y con `sticky` dentro.
+- La rueda mueve la caja de debajo del ratón y, en su tope, sigue la página. Una barra fina de 6 px (3 en cajas bajas)
+  dice cuánto queda; un clic en ella salta ahí. No quita ancho al contenido, así que la maqueta no cambia.
+- JavaScript: `scrollTop`, `scrollLeft`, `scrollTo`, `scrollBy`, `scrollIntoView` (block e inline) en cualquier caja, con
+  sus eventos `scroll` y `scrollend`; `offsetTop`/`offsetLeft` no cuentan lo desplazado.
+- `overflow: hidden` solo tiene rodillo cuando un script lo desplaza.
+- El renglón que el borde deja a medias se pinta a medias (`_texto_cortado`, con `capa_texto`); antes no salía.
+- Dentro de una caja con desplazamiento lateral, un `width` mayor que la ventana ya no se encoge a lo que cabe.
+- `css_media_vale` entiende `svw`, `lvh`, `dvmin`, `vi`, `vb`, `vmin` y `vmax`.
+- Dibujos de WPT que dejan de coincidir: `overflow-clip-margin-002/005` (la propiedad no existe aquí) y
+  `no-scrollable-overflow-vertical-rl*` (no hay escritura vertical): ahora se ve la barra donde antes no había nada.
+- Falta: arrastrar el tirador, teclado en la caja con el foco y desplazar de lado la página entera.
+- css/cssom-view 905 → 1000/2156. Test: `tests/test_rodillos.dash`.
