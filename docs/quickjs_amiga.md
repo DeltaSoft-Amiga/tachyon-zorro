@@ -137,6 +137,12 @@ objetivo (68040 + JIT); `fib(20)`: 5,95 s y 59 ms.
 Al terminar un programa Dash que usaba QuickJS se colgaba: Dash dejaba `DOSBase` (la variable de libnix) a
 NULL y la limpieza de stdio de libnix la usaba después (arreglado en Dash, D25).
 
+## Expresiones regulares con `v`
+
+`get_class_atom` (libregexp.c) también lee los caracteres sueltos de fuera de los corchetes, y allí aplicaba lo que `v`
+solo prohíbe dentro: `/` y `|` o dos signos seguidos. `new RegExp("http://a.es", "v")` daba SyntaxError. Ahora mira
+`inclass`.
+
 ## Siguiente
 
 - Memoria del motor en los pools de exec (como Dash) en vez del `malloc` de libnix.

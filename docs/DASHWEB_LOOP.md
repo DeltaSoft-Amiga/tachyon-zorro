@@ -10840,3 +10840,18 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
   `datetime-local`) se escriben a mano, con la forma que espera el formulario como ayuda: antes no se podían rellenar.
 - Test: `test_formularios_casillas`.
 - Queda: `indeterminate`, un calendario y una paleta.
+
+### 2026-12-26 — Campos de formulario desde JavaScript
+
+- Validez: los campos apagados y los de solo lectura también dicen qué tienen mal (`validity`), aunque no se comprueben al
+  enviar; un grupo de radio es obligatorio si lo pide uno cualquiera; horas que dan la vuelta (de 22:00 a 6:00); `pattern`
+  solo con la `v`, y con `multiple`, correo a correo.
+- `type` cambiado: lo escrito pasa al atributo `value` o se olvida, según el tipo nuevo. `value` de una casilla sin
+  atributo, "on". `input type=color` entiende cualquier color de CSS. `stepUp()`/`stepDown()` con los pasos y los topes de
+  HTML. `width` y `height` de `input type=image`. `indeterminate` se copia y vuelve si se cancela el clic.
+- `navigator.userActivation`.
+- QuickJS: `v` fuera de los corchetes (docs/quickjs_amiga.md). Hay que rehacer `libqjs.a` en todos los sistemas.
+- WPT: forms/the-input-element 1403 → 1574 de 2011; forms/constraints 771 → 910 de 921.
+- Test: `test_jsdom_campos`.
+- Queda: `showPicker` (hace falta un calendario y una paleta), `:invalid` con `pattern`, los colores con `alpha` y
+  `colorspace`, y desmarcar los demás de un grupo al entrar en él un radio ya marcado.
