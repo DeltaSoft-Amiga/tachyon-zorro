@@ -721,7 +721,7 @@ tarea, con el estilo de Dash.
       orden; lo que pide algo de Dash o del motor va al final:
       a. [x] buscar en la página; b. [x] recuperar las pestañas al arrancar y reabrir la última cerrada; c. [x]
       sugerencias y atajos de búsqueda en la dirección; d. [x] instalar desde Aminet (bajar, descomprimir y abrir el
-      cajón); e. [ ] copiar texto, enlace e imagen, y guardar imagen, con el botón derecho (la imagen al portapapeles
+      cajón); e. [x] marcar y copiar texto, copiar direcciones y guardar imagen, con el botón derecho (la imagen al portapapeles
       necesita Dash); f. [ ] ventana de preferencias; g. [ ] marcadores con carpetas, importar y exportar; h. [ ]
       favicon (la 74); i. [ ] pestaña privada y borrar datos; j. [ ] más ARexx y scripts en el menú; k. [ ] lector de
       RSS; l. [ ] JavaScript, imágenes y rastreadores por web (toca el motor); m. [ ] capturar la página entera
@@ -10723,3 +10723,20 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
   saltados. Amiga con JIT, solo lo tocado (red, http, hojas, módulos, recursos, imágenes, test_js_*): pasa todo. Acid3, 100/100 en
   Linux (servida por tests/servers/http.py: con `python -m http.server` da 99, por los tipos). Sin medir la velocidad en el Amiga, ni
   probar la batería entera allí ni un Windows de verdad.
+
+### 2026-12-26 — Tarea 82e: marcar y copiar texto, copiar direcciones y guardar imágenes
+
+- Se marca arrastrando con el botón izquierdo, y la palabra con doble clic; Amiga+C (o Ctrl+C) copia y Amiga+A marca todo. En el menú
+  del botón derecho: copiar la dirección del enlace, guardar la imagen, copiar su dirección, copiar y marcar todo. Textos 573-582.
+- `lib/seleccion.dash`: el texto sale con los saltos de la página, una línea en blanco entre párrafos y tabulador entre celdas. El
+  punto se busca en la caja sobre la que va el ratón y en las de fuera: por distancia sola, en Wikipedia saltaba a la columna de al lado.
+- Al mover el ratón solo se repintan las líneas que cambian, y para saber si algo tapa cada trozo solo se mira lo que está a la vista
+  (`buscar_a_la_vista`; lo usa también buscar en la página). Con TRAZA, "marcado hasta x,y en N ms".
+- La imagen se encuentra aunque la tape algo transparente. Una `data:` se guarda con el nombre de su clase (imagen.png, .jpg, .svg...).
+- `tools/amiga/clicar.dash`: "l X Y X2 Y2" arrastra con el botón izquierdo.
+- Probado en Linux (local y Wikipedia: arrastrar, doble clic, marcar todo, pegar en la barra; la imagen guardada, idéntica) y en el Amiga
+  emulado (68040, RTG): arrastrar, copiar (el portapapeles en Latin-1) y el menú, con MUI 3.8 y MUI 5; guardar la imagen, con MUI 3.8.
+  Un movimiento, 1-6 ms en una página corta y 15-125 en un artículo entero de Wikipedia, con el PC cargado. Tests: `test_seleccion` y
+  `test_buscar`, en Linux y en el Amiga. Batería de Linux: 322 de 342, los 20 de siempre.
+- Se queda fuera: marcar dentro de un `<iframe>`, empezar a marcar sobre un enlace (al pulsar se abre) y copiar la imagen misma
+  (falta en Dash). Sin probar: Windows, ARM64, y la batería entera del Amiga.
