@@ -10788,3 +10788,18 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - WPT (dibujos): CSS2/margin-padding-clear 299 -> 358 de 400, css-display 35 -> 50 de 78, css-sizing 119 -> 124 de 214,
   css-position 54 -> 57 de 92, css-flexbox 253 -> 255 de 330. Test: test_maqueta_margen_pc.
 - tests/run.py: los programas de más de 4 MB (antes 5) llevan memoria de más: tres de estilo, de 4,87, fallaban en grupo.
+
+### 2026-12-26 — Grid que encoge, fotos que llenan su celda y `aspect-ratio` desde el alto
+
+- Un grid que encoge (inline-grid, flotante o dentro de un flex) mide la suma de sus columnas y huecos, también las que
+  tienen medida y nada dentro. `_grid` tiene un modo que solo mide (`_grid_mide`); un grid sin elementos ocupa sus filas.
+- Una imagen con `height`, `min-height` o `max-height` en % dentro de un grid usa el alto de su celda.
+- `aspect-ratio` con el alto sabido y `width: auto` da el ancho (bloques, flex, grid y lo que encoge). En un grid, con el
+  ancho puesto, ya no se estira a lo alto.
+- `z-index` vale en los elementos de un flex o un grid sin posicionar, al pintar y al buscar qué hay bajo el puntero.
+- Flex: la base por el contenido no mira `max-width`; `flex-basis` en % sin alto conocido es la del contenido;
+  `flex-basis`, `flex-grow` y `flex-shrink` negativos no valen; `overflow: clip` no quita el mínimo automático.
+- WPT (dibujos): css-flexbox 255 a 270 de 330, css-grid 36 a 41 de 54, css-sizing 124 a 128 de 214. JavaScript:
+  css-flexbox 1628/1787, css-display 46/48. Test: `test_maqueta_grid_ancho`.
+- Queda: base de flex con `aspect-ratio` y relleno, `column-reverse` con varias líneas y `max-height`, líneas base en
+  vertical, `align-self: start` vuelto a medir con la línea ya crecida.

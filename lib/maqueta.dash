@@ -3507,7 +3507,9 @@ func _bloque_de_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedo
         end
     end
     # posicionado: lo suyo (que no sea de otro posicionado de dentro) va con su orden en el árbol
-    if n.k_pos != KP_STATIC and n.orden > 0
+    # (z-index vale también en los elementos de un flex o un grid sin posicionar, como si fueran relative: CSS Flexbox 5.4)
+    con_z = n.k_pos != KP_STATIC or _z_de_caja(n)
+    if con_z and n.orden > 0
         i = antes
         while i < m.pagina.dibujos.length
             if m.pagina.dibujos[i].pos == 0
@@ -3518,7 +3520,7 @@ func _bloque_de_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedo
     end
     # z-index en un elemento posicionado: un contexto de apilado con todo lo suyo (el de fuera manda)
     # (o con isolation: isolate, como con z-index: 0)
-    if n.k_pos != KP_STATIC and ((n.estilo.has("z-index") and n.estilo["z-index"] != "auto") or (n.estilo.has("isolation") and n.estilo["isolation"] == "isolate"))
+    if con_z and ((n.estilo.has("z-index") and n.estilo["z-index"] != "auto") or (n.estilo.has("isolation") and n.estilo["isolation"] == "isolate"))
         z = 0
         if n.estilo.has("z-index") and n.estilo["z-index"] != "auto"
             z = Int(n.estilo["z-index"])
@@ -3930,6 +3932,19 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
             # (con el contenedor en RTL, por la izquierda: WPT block-non-replaced-width-004). Dentro de una caja que se
             # desplaza de lado, siempre
             if _contenedor_rtl(n)
+                ml = ancho - mr - w - bl - br - pl - pr
+            end
+            interior = w
+        end
+    end
+    if e.has("aspect-ratio") and not es_media and _val(e, "width", "auto") == "auto"
+        # (con el alto sabido, el ancho sale de la proporción y los márgenes auto lo centran)
+        w = _ancho_de_alto(n, bl + br + pl + pr)
+        if w >= 0
+            auto_i = _val(e, "margin-left", "0") == "auto"
+            if auto_i and _val(e, "margin-right", "0") == "auto" and w < interior
+                ml = (ancho - w - bl - br - pl - pr) / 2
+            elif auto_i and w < interior
                 ml = ancho - mr - w - bl - br - pl - pr
             end
             interior = w
@@ -8516,7 +8531,7 @@ func _ancho_por_dentro(m: Maquetador, h: Nodo, ancho: Int) -> Int
         return _ancho_flex(m, h, ancho)
     end
     if d == "grid" or d == "inline-grid"
-        return _ancho_grid_simple(m, h, ancho)
+        return _ancho_grid(m, h, ancho)
     end
     hijos = _hijos(h)
     bloques = false
@@ -8613,6 +8628,29 @@ func _ancho_grid_simple(m: Maquetador, h: Nodo, ancho: Int) -> Int
         end
     end
     return mayor
+end
+
+# Lo que pide _grid: 0, maquetarlo; 1 o 2, solo la suma de sus columnas, a lo estrecho o a lo ancho, en _grid_mide_w
+var _grid_mide: Int = 0
+var _grid_mide_w: Int = 0
+
+# Lo mismo de cualquier grid: la suma de sus columnas y sus huecos, también las que tienen medida y nada dentro
+# (grid-template-columns: 60px con una letra medía la letra; CSS Grid 5.2)
+func _ancho_grid(m: Maquetador, h: Nodo, ancho: Int) -> Int
+    w = _ancho_grid_simple(m, h, ancho)
+    if w >= 0 or h.estilo.has("writing-mode")
+        return w
+    end
+    _grid_mide = 2
+    if ancho <= 1
+        _grid_mide = 1
+    end
+    _grid_mide_w = 0
+    _midiendo = _midiendo + 1
+    _grid(m, h, 0, 0, ancho, _alto_definido)
+    _midiendo = _midiendo - 1
+    _grid_mide = 0
+    return _grid_mide_w
 end
 
 # Lo mismo de una caja flex: en fila, la suma de sus elementos (o el mayor, a lo estrecho si puede partir la línea); en
@@ -8757,6 +8795,28 @@ func _alto_de_dentro(h: Nodo) -> Int
     return _alto_con_topes(e, a, bordes)
 end
 
+# El ancho del contenido que da aspect-ratio a una caja con el alto sabido y width auto (CSS Sizing 4, 6.1), o -1; caja: sus
+# bordes y rellenos a lo ancho
+func _ancho_de_alto(n: Nodo, caja: Int) -> Int
+    e = n.estilo
+    if _val(e, "aspect-ratio", "auto") == "auto" or _val(e, "width", "auto") != "auto" or _es_media(n)
+        return -1
+    end
+    alto = _alto_de_dentro(n)
+    if alto < 0
+        return -1
+    end
+    pr = _proporcion(e["aspect-ratio"])
+    if pr <= 0
+        return -1
+    end
+    if _val(e, "box-sizing", "content-box") == "border-box" and not str_starts(e["aspect-ratio"], "auto")
+        alto = alto + _borde(e, "top") + _borde(e, "bottom") + _px(e, "padding-top", 0) + _px(e, "padding-bottom", 0)
+        return _mayor_de(alto * pr / 1000 - caja, 0)
+    end
+    return alto * pr / 1000
+end
+
 func _ancho_flotante_medir(m: Maquetador, h: Nodo, ancho: Int) -> Int
     _si_colapsa(h)
     e = h.estilo
@@ -8784,6 +8844,12 @@ func _ancho_flotante_medir(m: Maquetador, h: Nodo, ancho: Int) -> Int
     mn = _min_ancho(e, ancho, caja)
     if e.has("min-width") and str_ends(e["min-width"], "-content")
         mn = _tope_contenido(m, h, "min-width", ancho - caja - extra)
+    end
+    if e.has("aspect-ratio")
+        w = _ancho_de_alto(h, caja)
+        if w >= 0
+            return _mayor_de(w, mn) + caja + extra
+        end
     end
     # (un ancho en % al medir lo mínimo o lo máximo del contenido, con un sitio de mentira de 1 o FLEX_GRANDE, es auto,
     # como en CSS con el contenedor sin ancho: una tabla con width=100% medía 1 y su columna no crecía; tarea 66)
@@ -15067,6 +15133,10 @@ end
 
 # Un hijo de un flex o de un grid: aunque diga display: inline es un bloque (CSS Flexbox 4: se "bloquifica"); su fondo
 # lo pinta su caja, no _fondos_linea (el menú de amigatronics.com, test_maqueta_menu_wp)
+func _z_de_caja(n: Nodo) -> Bool
+    return n.estilo.has("z-index") and n.estilo["z-index"] != "auto" and _hijo_de_caja(n)
+end
+
 func _hijo_de_caja(n: Nodo) -> Bool
     p = n.padre
     if p == nil or p.tipo != DOM_ELEMENTO or p.estilo == nil
@@ -18807,7 +18877,7 @@ func _caja_mas_dentro(n: Nodo, x: Int, y: Int, pase: Int, fija: Bool) -> Nodo
             continue
         end
         # (con z-index negativo va debajo de lo que ya se ha mirado)
-        if str_starts(_val(h.estilo, "z-index", ""), "-") and _val(h.estilo, "position", "static") != "static"
+        if str_starts(_val(h.estilo, "z-index", ""), "-") and (_val(h.estilo, "position", "static") != "static" or _z_de_caja(h))
             continue
         end
         if x < h.caja_x or x >= h.caja_x + h.caja_w or y < h.caja_y or y >= h.caja_y + h.caja_h or _sin_raton(h) or _val(h.estilo, "visibility", "visible") != "visible"
@@ -19260,6 +19330,17 @@ func _tope_contenido(m: Maquetador, n: Nodo, que: String, sitio: Int) -> Int
 end
 
 func _flex_contenido_ancho(m: Maquetador, it: FlexHijo, max: Bool) -> Int
+    e = it.nodo.estilo
+    if max and e.has("max-width") and e["max-width"] != "none" and _val(e, "width", "auto") == "auto"
+        # (la base es sin su max-width, que limita después: con él salía más estrecho al repartir; CSS Flexbox 9.2)
+        tope = e["max-width"]
+        e["max-width"] = "none"
+        it.nodo.af_pase = 0
+        r = _contenido_ancho(m, it.nodo, max)
+        it.nodo.af_pase = 0
+        e["max-width"] = tope
+        return r
+    end
     return _contenido_ancho(m, it.nodo, max)
 end
 
@@ -19496,7 +19577,12 @@ func _flex_base(m: Maquetador, it: FlexHijo, fila: Bool, ancho: Int, alto_fijo: 
             base = base - it.mi - it.mf - it.bp
         else
             it.ancho_usado = _flex_ancho_columna(m, it, ancho, estirar)
-            base = _flex_maquetar(m, it, it.ancho_usado, ancho, -1, -1) - it.mi - it.mf - it.bp
+            # (flex-basis: content, o en % de un alto que no se sabe: lo de dentro, diga lo que diga su height)
+            como = -1
+            if fb == "content" or (str_ends(fb, "%") and _val(e, "flex-basis", "auto") == fb)
+                como = -2
+            end
+            base = _flex_maquetar(m, it, it.ancho_usado, ancho, -1, como) - it.mi - it.mf - it.bp
             it.medido = base
         end
     end
@@ -19515,7 +19601,8 @@ func _flex_base(m: Maquetador, it: FlexHijo, fila: Bool, ancho: Int, alto_fijo: 
     if minimo < 0
         minimo = 0
         # mínimo automático (4.5): lo menos que ocupa su contenido (sin pasar de su width o su height)
-        if not _recorta(e)
+        # (overflow: clip recorta sin ser una caja que se desplaza: con él, también)
+        if not _recorta(e) or _val(e, "overflow", "") == "clip"
             minimo = -2
         end
     end
@@ -20708,6 +20795,21 @@ end
 # Tamaño de las pistas de un eje (12.3-12.7, simplificado): base y límite de cada una por su tipo y por lo que
 # piden los elementos de una sola pista (los de varias reparten lo que les falta), el espacio libre hasta los
 # límites, las fr con lo que queda y las auto estiradas (justify/align-content normal)
+func _grid_fijas(pistas: [Pista], gap: Int) -> Int
+    if pistas.length == 0
+        return 0
+    end
+    suma = gap * (pistas.length - 1)
+    for p in pistas
+        if p.tmax == PISTA_FIJA
+            suma = suma + _mayor_de(p.vmax, 0)
+        elif p.tmin == PISTA_FIJA
+            suma = suma + _mayor_de(p.vmin, 0)
+        end
+    end
+    return suma
+end
+
 func _grid_medir(pistas: [Pista], items: [GridHijo], columnas: Bool, total: Int, gap: Int, estirar: Bool, m: Maquetador)
     n = pistas.length
     for p in pistas
@@ -20834,6 +20936,10 @@ func _grid_medir(pistas: [Pista], items: [GridHijo], columnas: Bool, total: Int,
         if p.tmax != PISTA_FR and p.limite < 0
             p.limite = p.base
         end
+    end
+    if total == -2
+        # (lo más estrecho: las fr, lo que piden a lo estrecho)
+        return
     end
     if total < 0
         _grid_fr_sin_total(pistas, items, columnas, gap, m)
@@ -21012,13 +21118,20 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int) -
     e = n.estilo
     gap_f = 0
     gap_c = 0
+    # (al medirlo, los % y auto-fill no tienen de qué: como sin saber el ancho)
+    mide = _grid_mide
+    _grid_mide = 0
+    total_c = ancho
+    if mide > 0
+        total_c = -1
+    end
     if _val(e, "row-gap", "normal") != "normal"
         gap_f = _px(e, "row-gap", ancho)
     end
     if _val(e, "column-gap", "normal") != "normal"
-        gap_c = _px(e, "column-gap", ancho)
+        gap_c = _px(e, "column-gap", _mayor_de(total_c, 0))
     end
-    var cols: [Pista] = _grid_pistas(_val(e, "grid-template-columns", "none"), ancho, gap_c, e)
+    var cols: [Pista] = _grid_pistas(_val(e, "grid-template-columns", "none"), total_c, gap_c, e)
     var filas: [Pista] = _grid_pistas(_val(e, "grid-template-rows", "none"), alto_fijo, gap_f, e)
     areas = _grid_areas(_val(e, "grid-template-areas", ""))
     for nombre in areas.keys()
@@ -21027,7 +21140,7 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int) -
             filas.push(_grid_pista_auto(_val(e, "grid-auto-rows", "auto"), alto_fijo, e))
         end
         while cols.length < a[3]
-            cols.push(_grid_pista_auto(_val(e, "grid-auto-columns", "auto"), ancho, e))
+            cols.push(_grid_pista_auto(_val(e, "grid-auto-columns", "auto"), total_c, e))
         end
     end
     explicitas_c = cols.length
@@ -21047,7 +21160,11 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int) -
         items.push(it)
     end
     if items.length == 0
-        return 0
+        # (sin nadie, sus pistas con medida ocupan igual)
+        if mide > 0
+            _grid_mide_w = _grid_fijas(cols, gap_c)
+        end
+        return _grid_fijas(filas, gap_f)
     end
     # colocación: primero los que tienen sitio, luego los demás por orden (sin dense)
     var ocupado: {String: Bool} = {}
@@ -21152,7 +21269,7 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int) -
     # pistas implícitas
     for it in items
         while cols.length < it.c1
-            cols.push(_grid_pista_auto(_val(e, "grid-auto-columns", "auto"), ancho, e))
+            cols.push(_grid_pista_auto(_val(e, "grid-auto-columns", "auto"), total_c, e))
         end
         while filas.length < it.f1
             filas.push(_grid_pista_auto(_val(e, "grid-auto-rows", "auto"), alto_fijo, e))
@@ -21169,6 +21286,20 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int) -
         while cols.length > ultima and cols.length > 0
             cols.pop()
         end
+    end
+    if mide > 0
+        # (1: lo que piden a lo estrecho; 2: a lo ancho, hasta el límite de cada una)
+        _grid_medir(cols, items, true, 0 - 3 + mide, gap_c, false, m)
+        suma = gap_c * (cols.length - 1)
+        for p in cols
+            if mide == 2 and p.tmax != PISTA_FR and p.limite > p.base
+                suma = suma + p.limite
+            else
+                suma = suma + p.base
+            end
+        end
+        _grid_mide_w = suma
+        return 0
     end
     # columnas
     jc = _val(e, "justify-content", "normal")
@@ -21232,7 +21363,18 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int) -
             al = ai
         end
         ne = it.nodo.estilo
-        if (al == "stretch" or (al == "normal" and not _es_media(it.nodo))) and _val(ne, "height", "auto") == "auto" and it.alto != area_h or (_con_algun_pc(ne, "height") and not _es_media(it.nodo))
+        if _es_media(it.nodo) and (_con_algun_pc(ne, "height") or _con_algun_pc(ne, "max-height") or _con_algun_pc(ne, "min-height"))
+            # (una imagen con height: 100%, del alto de su área, ya sabido: las fotos que llenan su tarjeta)
+            ad = _alto_definido
+            _alto_definido = area_h
+            fh = FlexHijo(it.nodo)
+            it.alto = _flex_maquetar(m, fh, it.ancho_ext, area_w, -1, -1)
+            it.dibujos = fh.dibujos
+            it.caj0 = fh.caj0
+            it.caj1 = fh.caj1
+            _alto_definido = ad
+        end
+        if (al == "stretch" or (al == "normal" and not _es_media(it.nodo) and (_val(ne, "aspect-ratio", "auto") == "auto" or _val(ne, "width", "auto") == "auto"))) and _val(ne, "height", "auto") == "auto" and it.alto != area_h or (_con_algun_pc(ne, "height") and not _es_media(it.nodo))
             mv = _px(ne, "margin-top", area_w) + _px(ne, "margin-bottom", area_w)
             bpv = _borde(ne, "top") + _borde(ne, "bottom") + _px(ne, "padding-top", area_w) + _px(ne, "padding-bottom", area_w)
             h = area_h - mv - bpv
@@ -21891,13 +22033,13 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     pos_fuera = 0
     a = b.padre
     while a != nil and a.tipo == DOM_ELEMENTO
-        if pos_fuera == 0 and a.orden > 0 and _val(a.estilo, "position", "static") != "static"
+        if pos_fuera == 0 and a.orden > 0 and (_val(a.estilo, "position", "static") != "static" or _z_de_caja(a))
             pos_fuera = a.orden
         end
         if _transformacion(a.estilo) != "" or a.alta != 0
             return nada
         end
-        if a.estilo.has("z-index") and a.estilo["z-index"] != "auto" and _val(a.estilo, "position", "static") != "static"
+        if a.estilo.has("z-index") and a.estilo["z-index"] != "auto" and (_val(a.estilo, "position", "static") != "static" or _z_de_caja(a))
             capa = Int(a.estilo["z-index"])
             con_capa = true
             if p.apilada
