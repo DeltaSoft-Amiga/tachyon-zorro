@@ -175,6 +175,19 @@ static LONG _js_extra = 0;
    dice: daba "SyntaxError: invalid assignment left-hand side" en una línea correcta del preludio (un A1200 de 10 MB,
    test_maqueta_sola_flex; lo encargó jefe-dash) */
 static ULONG _jm_sin_memoria = 0, _jm_marca = 0;
+/* El JIT de FS-UAE (3.2.35) no apunta que se ha usado la FPU: hasta que el intérprete ejecuta una instrucción suya,
+   FSAVE da un marco vacío, exec no guarda FP0-FP7 al cambiar de tarea y vuelven como NaN. En un proceso nuevo con el
+   código ya traducido (_ja_proceso) no la ejecutaba nunca: "invalid number literal" en scripts que estaban bien, la
+   mitad de las pasadas de test_js_aparte. Leer FPSR no lo traduce: con una vez por proceso basta. En un 68k de verdad,
+   no hace nada */
+static void _js_fpu_en_uso(void)
+{
+#if defined(__amigaos__) && defined(__HAVE_68881__)
+    ULONG x;
+    __asm volatile ("fmove.l fpsr,%0" : "=d" (x));
+    (void)x;
+#endif
+}
 static void _js_empieza(void) { _js_desde = _js_ms(); _js_avisado = 0; _js_extra = 0; _jm_marca = _jm_sin_memoria; }
 /* lo que tardÃ³ en compilarse el Ãºltimo script de js_evaluar */
 static LONG _js_compilado_ms = 0;
@@ -736,6 +749,7 @@ LONG js_nuevo(void)
     _JsMotor *m = (_JsMotor *)_BAJO_CALLOC(sizeof(_JsMotor));
     JSValue global, console;
     if (!m) return 0;
+    _js_fpu_en_uso();
 #ifdef _JS_GUARDAS
     m->rt = JS_NewRuntime2(&_jg_funciones, NULL);
 #else
@@ -1073,6 +1087,7 @@ static void _ja_proceso(void)
     APTR pool = _jm_pool_crear();
     JSRuntime *rt = pool ? JS_NewRuntime2(&_ja_funciones, pool) : NULL;
     JSContext *ctx = NULL;
+    _js_fpu_en_uso();
     if (rt) {
         JS_SetMaxStackSize(rt, _JA_PILA - 48 * 1024);
         JS_SetMemoryLimit(rt, _js_memoria_tope());

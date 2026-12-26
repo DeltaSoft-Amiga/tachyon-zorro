@@ -113,6 +113,11 @@ En `third_party/quickjs/quickjs.c` (segundo commit del repo, para ver el diff):
   último dígito: haría falta una libm en C (fdlibm, la de V8).
 - `build_qjs.sh` usa las opciones de GCC de Dash: el optimizador de bebbo con sus pasadas `e` y `r` dio
   código erróneo en Dash.
+- El JIT de FS-UAE (3.2.35) no apunta que se ha usado la FPU (`regs.fpu_state`, que solo pone su intérprete). Si un
+  proceso no ha ejecutado aún ninguna instrucción de la FPU en el intérprete, `FSAVE` da un marco vacío, exec no guarda
+  FP0-FP7 al cambiar de tarea y vuelven como NaN. Al compilar un script en su proceso daba "invalid number literal" en
+  código correcto (34 de 225 intentos; con `uae_compfpu=false`, 0 de 215), y se compilaba otra vez en el programa.
+  `_js_fpu_en_uso` (`src_c/tachyon.c`) lee `FPSR` al empezar, que el JIT no traduce: 0 de 429.
 
 ## Tamaño y velocidad
 
