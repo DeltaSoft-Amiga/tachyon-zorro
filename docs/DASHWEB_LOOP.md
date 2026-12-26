@@ -10740,3 +10740,6 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
   `test_buscar`, en Linux y en el Amiga. Batería de Linux: 322 de 342, los 20 de siempre.
 - Se queda fuera: marcar dentro de un `<iframe>`, empezar a marcar sobre un enlace (al pulsar se abre) y copiar la imagen misma
   (falta en Dash). Sin probar: Windows, ARM64, y la batería entera del Amiga.
+- La ventana puede ser más estrecha: el ancho mínimo de la página baja de 500 a 260 (en Linux y Windows, por debajo de 540 la página
+  se salía por la izquierda). En el Amiga se abre igual que antes, al 96 % de la pantalla (MUI 3.8 y MUI 5). Por debajo de unos 460 en
+  Linux aún se cortan botones de la barra: el campo de la dirección no baja de 200 (es de Dash).
