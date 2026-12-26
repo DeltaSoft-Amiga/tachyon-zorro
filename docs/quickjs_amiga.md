@@ -104,6 +104,18 @@ En `third_party/quickjs/quickjs.c` (segundo commit del repo, para ver el diff):
     ponían `length`, `name` y `prototype` de una en una, pasando por tres formas (`JSShape`). Ahora el contexto guarda la
     forma final de las normales (`func_shape`, como `array_shape` para las listas) y `js_closure` crea la función ya con
     ella; ponerle otro nombre es solo cambiar el valor (`js_function_replace_name`). Prueba: `test_js_funciones`.
+13. `JS_CompilePoll` (2026-12-26): se llama cada 32 funciones mientras se compila un script, para la ventana (abajo).
+
+### La ventana mientras corre un script
+
+Un script tenía parado todo el navegador hasta acabar: el grande de YouTube, 2,5-2,9 s en el 68040 emulado, con su
+vídeo. Ahora el manejador de interrupciones (`_js_interrumpir`), `JS_CompilePoll` y el estilo de la página
+(`ceder_ventana`, `lib/ceder.dash`) llaman a `dw_mientras_js` (`src/dashweb.dash`, por `src_c/bombeo.c`) cada 40 ms,
+cuando el script lleva 100 ms. Desplaza, pinta, deja cambiar el tamaño de la ventana y enseña las imágenes siguientes del
+vídeo. Nunca llama al JavaScript ni toca el DOM o la maqueta. Los clics, las teclas y los botones esperan en
+`dw_retenidos` a que acabe el script. Con 420 KB de pila libre o menos, o en otro proceso, no hace nada. Lo más que está
+la ventana sin mirarse durante ese script son 0,54-0,57 s; el script tarda 4,6-5,1 s, porque el vídeo tiene su parte de
+la CPU. La traza (`TRAZA`) dice cuántas veces se miró la ventana y el hueco más largo.
 
 ## Problemas encontrados
 
