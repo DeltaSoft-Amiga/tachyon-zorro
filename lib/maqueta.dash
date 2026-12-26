@@ -1613,6 +1613,9 @@ func maquetar(doc: Nodo, ancho: Int) -> Pagina
     end
     cuerpo = dom_buscar(html, "body")
     _orden_arbol = 0
+    if estilo_con_contadores
+        estilo_contar(html)
+    end
     _numerar(html)
     # (el lienzo lleva el fondo de <html>; solo si no tiene, el de <body>: CSS 2.1 14.2. Antes el de <body> pisaba al de
     # <html> y el plateado de Acid3 salía blanco)
@@ -13084,6 +13087,9 @@ end
 
 # El número de un elemento de una lista: su value, o el de antes más uno, desde el start de su <ol>
 func _marca_numero(n: Nodo) -> Int
+    if estilo_con_contadores
+        return n.marca_num
+    end
     numero = 1
     if n.padre == nil or n.padre.tipo != DOM_ELEMENTO
         return numero
@@ -13093,6 +13099,18 @@ func _marca_numero(n: Nodo) -> Int
         s = str_trim(dom_atributo(n.padre, "start"))
         if s != "" and _es_entero(s)
             numero = Int(s)
+        end
+        if dom_tiene_atributo(n.padre, "reversed")
+            # (hacia atrás: desde los que son hasta el 1)
+            paso = -1
+            if s == "" or not _es_entero(s)
+                numero = 0
+                for h in n.padre.hijos
+                    if h.tipo == DOM_ELEMENTO and h.estilo != nil and h.estilo["display"] == "list-item"
+                        numero = numero + 1
+                    end
+                end
+            end
         end
     end
     for h in n.padre.hijos
@@ -13130,53 +13148,65 @@ func _es_entero(s: String) -> Bool
     return s != ""
 end
 
-var MARCA_ROMANOS_V: [Int] = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1]
-var _marca_romanos: [String] = ["m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i"]
+# Lo que dice la marca de un elemento de lista, en UTF-8, y si es tal cual (de un ::marker { content } o un texto de
+# list-style-type) o el número de un estilo, con su punto; "" si es un dibujo o no lleva
+var _marca_tal_cual: Bool = false
 
-# El texto de la marca de un tipo de lista (CSS Counter Styles 6); "" si no es de los de texto
-func marca_texto(tipo: String, numero: Int) -> String
-    if tipo == "decimal" or tipo == "decimal-leading-zero"
-        if tipo != "decimal" and numero >= 0 and numero < 10
-            return "0" + numero + "."
-        end
-        return "" + numero + "."
+func _marca_dice(n: Nodo) -> String
+    e = n.estilo
+    _marca_tal_cual = true
+    if e.has("-marca-content")
+        return e.get("-marca-texto", "")
     end
-    if tipo == "lower-alpha" or tipo == "lower-latin" or tipo == "upper-alpha" or tipo == "upper-latin"
-        if numero < 1
-            return "" + numero + "."
-        end
-        s = ""
-        k = numero
-        while k > 0
-            k = k - 1
-            s = str_char(97 + k % 26) + s
-            k = k / 26
-        end
-        if str_starts(tipo, "upper")
-            s = str_upper(s)
-        end
-        return s + "."
+    tipo = _val(e, "list-style-type", "disc")
+    if str_starts(tipo, "\"") or str_starts(tipo, "'")
+        return estilo_cuenta(tipo, 0)
     end
-    if tipo == "lower-roman" or tipo == "upper-roman"
-        if numero < 1 or numero > 3999
-            return "" + numero + "."
-        end
-        s = ""
-        k = numero
-        i = 0
-        while i < MARCA_ROMANOS_V.length
-            while k >= MARCA_ROMANOS_V[i]
-                s = s + _marca_romanos[i]
-                k = k - MARCA_ROMANOS_V[i]
-            end
-            i = i + 1
-        end
-        if tipo == "upper-roman"
-            s = str_upper(s)
-        end
-        return s + "."
+    _marca_tal_cual = false
+    s = marca_cuenta(tipo, _marca_numero(n))
+    if s == ""
+        return ""
     end
-    return ""
+    return s + "."
+end
+
+# El estilo de letra de la marca: el del elemento, con lo que diga su ::marker
+func _marca_letra(n: Nodo) -> {String: String}
+    e = n.estilo
+    if not (e.has("-marca-font-size") or e.has("-marca-font-weight") or e.has("-marca-font-family") or e.has("-marca-font-style"))
+        return e
+    end
+    var r: {String: String} = {}
+    for k in ["font-size", "font-weight", "font-family", "font-style"]
+        if e.has("-marca-" + k)
+            r[k] = e["-marca-" + k]
+        elif e.has(k)
+            r[k] = e[k]
+        end
+    end
+    return r
+end
+
+# Los trozos de la marca con sus fuentes (0: f), como una línea de <pre>; devuelve lo que ocupan
+var _marca_textos: [String] = []
+var _marca_fuentes: [Int] = []
+
+func _marca_medir(texto: String, f: Int, tam: Int, estilo: Int) -> Int
+    _trozos_pre(texto, f, tam, estilo, "", _marca_textos, _marca_fuentes)
+    w = 0
+    k = 0
+    while k < _marca_textos.length
+        font_use(f)
+        if _marca_fuentes[k] != 0
+            font_use(_marca_fuentes[k])
+        end
+        font_style(estilo)
+        w = w + font_text_width(_marca_textos[k])
+        k = k + 1
+    end
+    font_use(f)
+    font_style(estilo)
+    return w
 end
 
 # La marca de una lista que va dentro de su primera línea: la que espera a sus líneas, la que se pone con la primera y lo
@@ -13191,18 +13221,26 @@ func _marca_ancho(m: Maquetador, n: Nodo) -> Int
     end
     tipo = _val(n.estilo, "list-style-type", "disc")
     tam = estilo_px(n.estilo["font-size"], 0, 0)
-    if _url_en(n.estilo, "list-style-image")
+    if n.estilo.has("-marca-content")
+        # (lo que diga su ::marker)
+    elif _url_en(n.estilo, "list-style-image")
         return 22
     elif tipo == "none"
         return 0
     elif str_starts(tipo, "disclosure-")
         return (tam * 1059 + 500) / 1000
-    elif marca_texto(tipo, 1) == ""
+    end
+    texto = _marca_dice(n)
+    if texto == "" and not _marca_tal_cual
         return (tam * 4 + 2) / 3
     end
-    font_use(_fuente_ancha(m, n.estilo["font-family"], tam, _cara_de(n.estilo)))
-    font_style(0)
-    return font_text_width(marca_texto(tipo, _marca_numero(n)) + " ")
+    el = _marca_letra(n)
+    tam = estilo_px(el["font-size"], 0, 0)
+    f = _fuente_ancha(m, el["font-family"], tam, _cara_de(el))
+    if not _marca_tal_cual
+        texto = texto + " "
+    end
+    return _marca_medir(texto, f, tam, _estilo_con(f, _estilo_texto(el)))
 end
 
 # ¿Lo primero de un elemento de lista es una línea suya? (no un flotante, una tabla ni otra caja)
@@ -13265,7 +13303,8 @@ func _marca(m: Maquetador, n: Nodo, x: Int, y: Int, en_base: Bool)
     end
     # la imagen (list-style-image): D_FONDO de estilo 2, que el pintor pone una vez, a la derecha y abajo del todo de su
     # hueco (hasta la base de la letra)
-    if _url_en(n.estilo, "list-style-image")
+    con_texto = n.estilo.has("-marca-content")
+    if not con_texto and _url_en(n.estilo, "list-style-image")
         im = _dibujo(D_FONDO, x - 8 - 64, y + (alto_linea - font_height()) / 2 + font_baseline() + 1 - 64, 64, 64, 0)
         im.texto = css_url(n.estilo["list-style-image"])
         im.estilo = 2
@@ -13273,7 +13312,7 @@ func _marca(m: Maquetador, n: Nodo, x: Int, y: Int, en_base: Bool)
         m.pagina.dibujos.push(im)
         return
     end
-    if tipo == "none"
+    if tipo == "none" and not con_texto
         return
     end
     color = css_color(n.estilo["color"])
@@ -13286,7 +13325,7 @@ func _marca(m: Maquetador, n: Nodo, x: Int, y: Int, en_base: Bool)
     end
     # (la letra de la primera línea empieza en medio de su alto)
     arriba = (alto_linea - font_height()) / 2
-    if str_starts(tipo, "disclosure-")
+    if not con_texto and str_starts(tipo, "disclosure-")
         # (un triángulo: hacia abajo si está abierto; un borde en bisel que se come sus dos puntas)
         ancho = (tam * 65 + 50) / 100
         hondo = (tam * 57 + 50) / 100
@@ -13305,16 +13344,44 @@ func _marca(m: Maquetador, n: Nodo, x: Int, y: Int, en_base: Bool)
         m.pagina.dibujos.push(tr)
         return
     end
-    texto = marca_texto(tipo, 1)
-    if texto != ""
-        texto = marca_texto(tipo, _marca_numero(n))
-        if dentro
-            x = x + font_text_width(texto) + 4
+    texto = _marca_dice(n)
+    if texto != "" or _marca_tal_cual
+        # (con la letra de su ::marker, en la misma línea base)
+        pie = y + arriba + font_baseline()
+        el = _marca_letra(n)
+        tam = estilo_px(el["font-size"], 0, 0)
+        if tam <= 0
+            return
         end
-        d = _dibujo(D_TEXTO, x - font_text_width(texto) - 4, y + arriba, font_text_width(texto), font_height(), color)
-        d.texto = texto
-        d.fuente = f
-        m.pagina.dibujos.push(d)
+        f = _fuente_ancha(m, el["font-family"], tam, _cara_de(el))
+        letra = _estilo_con(f, _estilo_texto(el))
+        w = _marca_medir(" ", f, tam, letra)
+        hueco = w
+        if _marca_tal_cual
+            hueco = 0
+        end
+        w = _marca_medir(texto, f, tam, letra)
+        if dentro
+            x = x + w + hueco
+        end
+        px = x - w - hueco
+        k = 0
+        while k < _marca_textos.length
+            fk = f
+            if _marca_fuentes[k] != 0
+                fk = _marca_fuentes[k]
+            end
+            font_use(fk)
+            font_style(letra)
+            wk = font_text_width(_marca_textos[k])
+            d = _dibujo(D_TEXTO, px, pie - font_baseline(), wk, font_height(), color)
+            d.texto = _marca_textos[k]
+            d.fuente = fk
+            d.estilo = letra
+            m.pagina.dibujos.push(d)
+            px = px + wk
+            k = k + 1
+        end
     else
         # (el tamaño y el sitio de los navegadores, que salen de lo que sube la letra: unas 9 décimas de su tamaño)
         dos = (tam * 9 + 5) / 10 * 2 / 3
@@ -13345,9 +13412,11 @@ end
 
 # Lo que se corre a la derecha una marca de dentro: la imagen y el punto se ponen a la izquierda de su x
 func _marca_corrida(n: Nodo, tipo: String, tam: Int) -> Int
-    if _url_en(n.estilo, "list-style-image")
+    if n.estilo.has("-marca-content")
+        return 0
+    elif _url_en(n.estilo, "list-style-image")
         return 22
-    elif str_starts(tipo, "disclosure-") or marca_texto(tipo, 1) != ""
+    elif str_starts(tipo, "disclosure-") or _marca_dice(n) != ""
         return 0
     end
     return (tam * 9 + 5) / 10 * 2 / 3 + 7
@@ -19169,6 +19238,19 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     var nada: [Dibujo] = nil
     maqueta_bloques = 0
     maqueta_corrido_dy = 0
+    if estilo_con_contadores
+        # (un número que cambia fuera de b: la maqueta entera)
+        estilo_contar(dom_buscar(doc, "html"))
+        for n in estilo_contados
+            a = n
+            while a != nil and a != b
+                a = a.padre
+            end
+            if a == nil
+                return nada
+            end
+        end
+    end
     _letras_rehacer(b)
     l = _limite_en(p, b)
     if l == nil or l.ref == nil or _en_sombra(b)

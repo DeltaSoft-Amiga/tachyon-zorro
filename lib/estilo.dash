@@ -15,6 +15,7 @@ import "ceder.dash"
 import "mezcla.dash"
 import "temporal.dash"
 import "cuentas.dash"
+import "marcas.dash"
 
 const ESTILO_MEDIUM = 16
 const ESTILO_ORDEN_HOJA = 100000     # orden de la primera regla de cada hoja (una hoja puede tener miles)
@@ -316,7 +317,7 @@ func _estilo_leer_navegador() -> HojaCSS
     # (<marquee>: su caja, con el texto quieto)
     c = c + "fieldset { margin: 0 2px; border: 2px groove #c0c0c0; padding: 0.35em 0.75em 0.625em } legend { padding: 0 2px } "
     c = c + "marquee { display: inline-block; width: 100%; text-align: left } "
-    c = c + "q::before { content: '\\201C' } q::after { content: '\\201D' } q q::before { content: '\\2018' } q q::after { content: '\\2019' } "
+    c = c + "q::before { content: open-quote } q::after { content: close-quote } "
     c = c + "ul, ol, menu, dir { padding-left: 40px } ol { list-style-type: decimal } ul, menu, dir { list-style-type: disc } "
     c = c + "ul ul, ol ul { list-style-type: circle } ul ul ul, ul ol ul, ol ul ul, ol ol ul { list-style-type: square } ul ul, ul ol, ol ul, ol ol { margin-top: 0; margin-bottom: 0 } blockquote { margin-left: 40px; margin-right: 40px } "
     c = c + "dd { margin-left: 40px } center { text-align: -webkit-center } th { text-align: -internal-center } table { text-align: -internal-table } "
@@ -3912,7 +3913,7 @@ func _props_all() -> [String]
             "text-indent", "text-transform", "text-shadow", "text-overflow", "white-space", "letter-spacing",
             "word-spacing", "word-break", "overflow-wrap", "word-wrap", "vertical-align", "list-style-type",
             "list-style-position", "list-style-image", "visibility", "opacity", "overflow", "overflow-x", "overflow-y",
-            "cursor", "content", "quotes", "counter-reset", "counter-increment", "transform", "transform-origin",
+            "cursor", "content", "quotes", "counter-reset", "counter-increment", "counter-set", "transform", "transform-origin",
             "box-shadow", "filter", "clip", "clip-path", "object-fit", "object-position",
             "flex-direction", "flex-wrap", "flex-grow", "flex-shrink", "flex-basis", "order", "justify-content",
             "align-items", "align-self", "align-content", "justify-items", "justify-self", "row-gap", "column-gap",
@@ -6629,9 +6630,16 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
     if n.nombre == "html" and e.has("font-size")
         estilo_rem = estilo_px(e["font-size"], 0, 0)       # 1rem: el font-size de <html>
     end
+    if css_hay_contadores and not estilo_con_contadores and (e.has("counter-reset") or e.has("counter-increment") or e.has("counter-set"))
+        estilo_con_contadores = true
+    end
     if _con_pseudo_posible(n, hojas)
         n.pseudo_antes = _pseudo_nodo(n, _estilo_pseudo(n, hojas, e, vars, "before"), "::before")
         n.pseudo_despues = _pseudo_nodo(n, _estilo_pseudo(n, hojas, e, vars, "after"), "::after")
+        if (estilo_con_contadores or antes_a != nil or antes_d != nil)
+            _pseudo_misma_cuenta(antes_a, n.pseudo_antes)
+            _pseudo_misma_cuenta(antes_d, n.pseudo_despues)
+        end
     else
         var sin_pseudo: Nodo = nil
         n.pseudo_antes = sin_pseudo
@@ -7930,7 +7938,11 @@ func _con_marca(n: Nodo, hojas: Hojas, e: {String: String}, vars: {String: Strin
         v = str_lower(str_trim(ganadoras["content"].valor))
         sin = v == "none" or v == "''" or v == "\"\""
     end
-    if not sin and not ganadoras.has("color")
+    con = ganadoras.has("content") and not sin and str_lower(str_trim(ganadoras["content"].valor)) != "normal"
+    # (una imagen sola: como list-style-image)
+    con_imagen = con and str_starts(str_lower(str_trim(ganadoras["content"].valor)), "url(") and str_ends(str_trim(ganadoras["content"].valor), ")")
+    letra = ganadoras.has("font-size") or ganadoras.has("font-weight") or ganadoras.has("font-family") or ganadoras.has("font-style") or ganadoras.has("font")
+    if not sin and not con and not letra and not ganadoras.has("color")
         return e
     end
     me = _calcular(ganadoras, e, vars, "inline")
@@ -7941,6 +7953,35 @@ func _con_marca(n: Nodo, hojas: Hojas, e: {String: String}, vars: {String: Strin
     r["-marca-color"] = me["color"]
     if sin
         r["-marca-no"] = "1"
+    end
+    if con_imagen
+        r["list-style-image"] = me["content"]
+    elif con
+        r["-marca-content"] = me["content"]
+        if ganadoras.has("quotes")
+            r["-marca-quotes"] = me["quotes"]
+        end
+        r["-marca-texto"] = ""
+        if n.estilo != nil and n.estilo.get("-marca-content", "") == me["content"] and _ct_cuenta(me["content"])
+            # (el de la última cuenta: estilo_contar)
+            r["-marca-texto"] = n.estilo.get("-marca-texto", "")
+        else
+            tm = ""
+            _ct_comillas_de(n, me)
+            for t in _contenido_trozos(n, me["content"])
+                if str_code(t, 0) > 2
+                    tm = tm + t
+                end
+            end
+            r["-marca-texto"] = tm
+        end
+    end
+    if letra
+        for k in ["font-size", "font-weight", "font-family", "font-style"]
+            if me.has(k)
+                r["-marca-" + k] = me[k]
+            end
+        end
     end
     return r
 end
@@ -8170,17 +8211,41 @@ func _pseudo_nodo(n: Nodo, pe: {String: String}, nombre: String) -> Nodo
     p = dom_nodo(DOM_ELEMENTO, nombre, "")
     p.estilo = pe
     p.padre = n
-    familia = ""
-    if pe.has("font-family")
-        familia = str_lower(pe["font-family"])
+    _ct_comillas_de(n, pe)
+    _pseudo_contenido(p, _contenido_trozos(n, pe["content"]))
+    return p
+end
+
+# Los nodos de lo que dice el content de p
+func _pseudo_contenido(p: Nodo, sueltos: [String])
+    # (los textos seguidos, en uno)
+    var trozos: [String] = []
+    for s in sueltos
+        if trozos.length > 0 and s.length > 0 and str_code(s, 0) > 2 and str_code(trozos[trozos.length - 1], 0) > 2
+            trozos[trozos.length - 1] = trozos[trozos.length - 1] + s
+        elif s.length > 0
+            trozos.push(s)
+        end
     end
-    for trozo in _contenido_trozos(n, pe["content"])
+    for trozo in trozos
         if trozo.length > 0 and str_code(trozo, 0) == 1
             # un icono: "\x01" y el código en hexadecimal
             i = dom_nodo(DOM_ELEMENTO, "::icono", "")
-            i.estilo = pe
+            i.estilo = p.estilo
             i.atributos.push(Atributo("codigo", trozo[1:]))
             dom_agregar(p, i)
+        elif trozo.length > 0 and str_code(trozo, 0) == 2
+            # una imagen, en línea con lo demás y con su tamaño
+            im = dom_nodo(DOM_ELEMENTO, "img", "")
+            var ei: {String: String} = {"display": "inline"}
+            for k in ["color", "font-size", "font-family", "font-weight", "font-style", "line-height", "white-space", "visibility"]
+                if p.estilo.has(k)
+                    ei[k] = p.estilo[k]
+                end
+            end
+            im.estilo = ei
+            im.atributos.push(Atributo("src", trozo[1:]))
+            dom_agregar(p, im)
         elif trozo != ""
             # (en UTF-8: lo que no cabe en Latin-1, también como es, para pintarlo; lib/letras.dash)
             t = dom_nodo(DOM_TEXTO, "", utf8_a_latin1(trozo))
@@ -8190,7 +8255,6 @@ func _pseudo_nodo(n: Nodo, pe: {String: String}, nombre: String) -> Nodo
             dom_agregar(p, t)
         end
     end
-    return p
 end
 
 # Los trozos de un content, en UTF-8: textos entre comillas (con \hex), attr(nombre); los caracteres de la zona
@@ -8254,11 +8318,689 @@ func _contenido_trozos(n: Nodo, c: String) -> [String]
             end
             r.push(valor)
             i = fin + 1
+        elif (ch == 117 or ch == 85) and str_lower(c[i:i + 4]) == "url("
+            # (una imagen: "\x02" y su dirección)
+            fin = i + 4
+            comilla = 0
+            while fin < k and (comilla != 0 or str_code(c, fin) != 41)
+                q = str_code(c, fin)
+                if comilla == 0 and (q == 34 or q == 39)
+                    comilla = q
+                elif q == comilla
+                    comilla = 0
+                end
+                fin = fin + 1
+            end
+            r.push(str_char(2) + css_url(c[i:fin + 1]))
+            i = fin + 1
+        elif (ch == 111 or ch == 99 or ch == 110) and (str_starts(c[i:], "open-quote") or str_starts(c[i:], "close-quote") or str_starts(c[i:], "no-open-quote") or str_starts(c[i:], "no-close-quote"))
+            estilo_con_contadores = true
+            fin = i
+            while fin < k and str_code(c, fin) > 32
+                fin = fin + 1
+            end
+            w = c[i:fin]
+            if str_ends(w, "close-quote")
+                if _ct_hondo > 0
+                    _ct_hondo = _ct_hondo - 1
+                    if ch == 99
+                        r.push(_ct_comilla(1))
+                    end
+                end
+            else
+                if ch == 111
+                    r.push(_ct_comilla(0))
+                end
+                _ct_hondo = _ct_hondo + 1
+            end
+            i = fin
+        elif ch == 47
+            # (lo de detrás de la barra es el texto para lectores de pantalla)
+            return r
+        elif (ch == 99 or ch == 67) and (str_starts(str_lower(c[i:i + 9]), "counter(") or str_starts(str_lower(c[i:i + 9]), "counters("))
+            i = i + 1
+            while str_code(c, i - 1) != 40
+                i = i + 1
+            end
+            # (hasta su paréntesis, sin mirar los de dentro de unas comillas)
+            fin = i
+            comilla = 0
+            while fin < k and (comilla != 0 or str_code(c, fin) != 41)
+                q = str_code(c, fin)
+                if comilla == 0 and (q == 34 or q == 39)
+                    comilla = q
+                elif q == comilla
+                    comilla = 0
+                end
+                fin = fin + 1
+            end
+            estilo_con_contadores = true
+            r.push(_ct_texto(n, c[i:fin]))
+            i = fin + 1
         else
             i = i + 1
         end
     end
     return r
+end
+
+# === Contadores (CSS Lists 3) ===
+# Cada maqueta (lib/maqueta.dash) llama a estilo_contar, que recorre el documento por orden con los contadores que hay a la
+# vista y pone al día los textos con counter() y counters() y el número de cada elemento de lista. Un contador lo ven el
+# elemento que lo crea, lo de dentro y sus hermanos siguientes con lo suyo: al salir de un elemento se quitan los que
+# crearon sus hijos.
+
+struct Contador
+    nombre: String
+    valor: Int
+    nivel: Int          # la profundidad del que lo creó
+    cruz: Int = -1      # el suyo en _ct_cruces, si va hacia atrás: reversed(x) sin número
+    baja: Bool = false  # va hacia atrás
+end
+
+# Un reversed(x) sin número empieza en lo que haga falta para acabar en 1: se sabe al final de una primera vuelta
+struct ContadorCruz
+    suma: Int = 0
+    ultimo: Int = 0
+    hecho: Bool = false
+end
+
+# ¿Hay en alguna página counter-reset, counter-increment, counter-set o counter()?
+var estilo_con_contadores: Bool = false
+var _ct_pila: [Contador] = []
+var _ct_cruces: [ContadorCruz] = []
+var _ct_van: Int = 0            # cuántos reversed() llevamos en esta vuelta
+var _ct_midiendo: Bool = false
+var _ct_cambios: [Nodo] = []    # los elementos a los que les cambia un número o un texto
+
+# "a 2 b reversed(c)" en nombres, valores y si van hacia atrás (y si llevan número)
+var _ct_nombres: [String] = []
+var _ct_valores: [Int] = []
+var _ct_atras: [Bool] = []
+var _ct_con_valor: [Bool] = []
+
+func _ct_leer(v: String, defecto: Int)
+    _ct_nombres.clear()
+    _ct_valores.clear()
+    _ct_atras.clear()
+    _ct_con_valor.clear()
+    if v == "" or v == "none"
+        return
+    end
+    for w in str_split(str_replace(str_trim(v), ",", " "), " ")
+        if w == ""
+            continue
+        end
+        c = str_code(w, 0)
+        if _ct_nombres.length > 0 and ((c >= 48 and c <= 57) or ((c == 45 or c == 43) and w.length > 1 and str_code(w, 1) >= 48 and str_code(w, 1) <= 57))
+            _ct_valores[_ct_valores.length - 1] = str_to_int(w, 0)
+            if c == 43
+                _ct_valores[_ct_valores.length - 1] = str_to_int(w[1:], 0)
+            end
+            _ct_con_valor[_ct_con_valor.length - 1] = true
+        elif str_starts(str_lower(w), "reversed(")
+            _ct_nombres.push(str_replace(w[9:], ")", ""))
+            _ct_valores.push(0)
+            _ct_atras.push(true)
+            _ct_con_valor.push(false)
+        else
+            _ct_nombres.push(w)
+            _ct_valores.push(defecto)
+            _ct_atras.push(false)
+            _ct_con_valor.push(false)
+        end
+    end
+end
+
+func _ct_de(nombre: String) -> Contador
+    var nada: Contador = nil
+    i = _ct_pila.length - 1
+    while i >= 0
+        if _ct_pila[i].nombre == nombre
+            return _ct_pila[i]
+        end
+        i = i - 1
+    end
+    return nada
+end
+
+func _ct_crear(nombre: String, valor: Int, nivel: Int, atras: Bool, con_valor: Bool) -> Contador
+    # (el de un hermano, o el suyo: lo sustituye)
+    i = _ct_pila.length - 1
+    while i >= 0
+        if _ct_pila[i].nombre == nombre
+            if _ct_pila[i].nivel == nivel
+                _ct_pila.remove(i)
+            end
+            break
+        end
+        i = i - 1
+    end
+    c = Contador(nombre, valor, nivel)
+    c.baja = atras
+    if atras and not con_valor
+        if _ct_midiendo
+            _ct_cruces.push(ContadorCruz())
+        end
+        if _ct_van < _ct_cruces.length
+            c.cruz = _ct_van
+            if not _ct_midiendo
+                c.valor = _ct_cruces[_ct_van].suma + _ct_cruces[_ct_van].ultimo
+            end
+        else
+            _ct_falta = true
+        end
+        _ct_van = _ct_van + 1
+    end
+    _ct_pila.push(c)
+    return c
+end
+
+func _ct_entero(s: String) -> Bool
+    i = 0
+    if s.length > 1 and (str_code(s, 0) == 45 or str_code(s, 0) == 43)
+        i = 1
+    end
+    if s.length - i > 8 or s.length == 0
+        return false
+    end
+    while i < s.length
+        if str_code(s, i) < 48 or str_code(s, i) > 57
+            return false
+        end
+        i = i + 1
+    end
+    return true
+end
+
+func _ct_atributo(n: Nodo, a: String) -> String
+    s = str_trim(dom_atributo(n, a))
+    if str_starts(s, "+")
+        s = s[1:]
+    end
+    if _ct_entero(s)
+        return s
+    end
+    return ""
+end
+
+# Lo que hacen con los contadores las propiedades de un elemento (o de un ::before): crear, sumar y poner
+func _ct_aplicar(n: Nodo, e: {String: String}, nivel: Int)
+    lista = n.tipo == DOM_ELEMENTO and (n.nombre == "ol" or n.nombre == "ul" or n.nombre == "menu" or n.nombre == "dir")
+    if lista or e.has("counter-reset")
+        _ct_leer(e.get("counter-reset", ""), 0)
+        # (con un counter-reset suyo, solo ese: el de las listas es de la hoja del navegador)
+        if lista and not e.has("counter-reset")
+            empieza = 0
+            atras = n.nombre == "ol" and dom_tiene_atributo(n, "reversed")
+            s = ""
+            if n.nombre == "ol"
+                s = _ct_atributo(n, "start")
+            end
+            if s != ""
+                empieza = str_to_int(s, 0) - 1
+                if atras
+                    empieza = empieza + 2
+                end
+            end
+            _ct_crear("list-item", empieza, nivel, atras, s != "")
+        end
+        i = 0
+        while i < _ct_nombres.length
+            _ct_crear(_ct_nombres[i], _ct_valores[i], nivel, _ct_atras[i], _ct_con_valor[i])
+            i = i + 1
+        end
+    end
+    es_lista = e.get("display", "") == "list-item" or str_ends(e.get("display", ""), " list-item")
+    if not es_lista and not e.has("counter-increment") and not e.has("counter-set") and n.nombre != "li"
+        return
+    end
+    # (lo que pone, antes: el reversed() que se mide necesita saberlo al sumar)
+    var pn: [String] = []
+    var pv: [Int] = []
+    _ct_leer(e.get("counter-set", ""), 0)
+    i = 0
+    dicho = false
+    while i < _ct_nombres.length
+        pn.push(_ct_nombres[i])
+        pv.push(_ct_valores[i])
+        dicho = dicho or _ct_nombres[i] == "list-item"
+        i = i + 1
+    end
+    if n.nombre == "li" and not dicho
+        s = _ct_atributo(n, "value")
+        if s != ""
+            pn.push("list-item")
+            pv.push(str_to_int(s, 0))
+        end
+    end
+    _ct_leer(e.get("counter-increment", ""), 1)
+    dicho = false
+    for q in _ct_nombres
+        dicho = dicho or q == "list-item"
+    end
+    if es_lista and not dicho
+        suma = 1
+        li = _ct_de("list-item")
+        if li != nil and li.baja
+            suma = -1
+        end
+        _ct_nombres.push("list-item")
+        _ct_valores.push(suma)
+    end
+    i = 0
+    while i < _ct_nombres.length
+        c = _ct_de(_ct_nombres[i])
+        if c == nil
+            c = _ct_crear(_ct_nombres[i], 0, nivel, false, true)
+        end
+        # (si no cabe en 32 bits, no se suma)
+        suma = c.valor + _ct_valores[i]
+        if not ((_ct_valores[i] > 0 and c.valor > 0 and suma < 0) or (_ct_valores[i] < 0 and c.valor < 0 and suma > 0) or suma > 2147483647 or suma < -2147483647)
+            c.valor = suma
+        end
+        if c.cruz >= 0 and _ct_midiendo and not _ct_cruces[c.cruz].hecho
+            z = _ct_cruces[c.cruz]
+            if _ct_valores[i] != 0
+                z.ultimo = 0 - _ct_valores[i]
+            end
+            pone = false
+            for q in pn
+                pone = pone or q == c.nombre
+            end
+            if not pone
+                z.suma = z.suma - _ct_valores[i]
+            end
+        end
+        i = i + 1
+    end
+    i = 0
+    while i < pn.length
+        c = _ct_de(pn[i])
+        if c == nil
+            c = _ct_crear(pn[i], 0, nivel, false, true)
+        end
+        c.valor = pv[i]
+        if c.cruz >= 0 and _ct_midiendo and not _ct_cruces[c.cruz].hecho
+            _ct_cruces[c.cruz].suma = _ct_cruces[c.cruz].suma + pv[i]
+            _ct_cruces[c.cruz].hecho = true
+        end
+        i = i + 1
+    end
+end
+
+func _ct_nodo(n: Nodo, nivel: Int)
+    e = n.estilo
+    if e == nil or e.get("display", "") == "none"
+        return
+    end
+    # (display: contents: ni tiene caja ni cuenta; lo suyo, como si fuera de su padre)
+    if e.get("display", "") == "contents"
+        _ct_hijos(n, nivel)
+        return
+    end
+    _ct_aplicar(n, e, nivel)
+    if not _ct_midiendo and str_ends(e.get("display", ""), "list-item")
+        c = _ct_de("list-item")
+        num = 0
+        if c != nil
+            num = c.valor
+        end
+        cambia = num != n.marca_num
+        n.marca_num = num
+        if e.has("-marca-content") and _ct_cuenta(e["-marca-content"])
+            _ct_comillas_de(n, e)
+            t = estilo_marca_texto(n)
+            if t != e.get("-marca-texto", "")
+                e["-marca-texto"] = t
+                cambia = true
+            end
+        end
+        if cambia
+            _ct_cambios.push(n)
+        end
+    end
+    dentro = _ct_pila.length
+    _ct_hijos(n, nivel + 1)
+    while _ct_pila.length > dentro
+        _ct_pila.pop()
+    end
+end
+
+# Quita los contadores que acaba de crear un hermano (desde el antes) si ya había otro con ese nombre: no los ven los que
+# siguen
+func _ct_tapar(antes: Int)
+    i = _ct_pila.length - 1
+    while i >= antes
+        tapa = false
+        j = 0
+        while j < i
+            tapa = tapa or _ct_pila[j].nombre == _ct_pila[i].nombre
+            j = j + 1
+        end
+        if tapa
+            _ct_pila.remove(i)
+        end
+        i = i - 1
+    end
+end
+
+# Los de dentro de n, por orden
+func _ct_hijos(n: Nodo, nivel: Int)
+    antes = _ct_pila.length
+    if n.pseudo_antes != nil
+        _ct_pseudo(n, n.pseudo_antes, nivel)
+        _ct_tapar(antes)
+    end
+    hijos = n.hijos
+    if dom_hay_sombras
+        hijos = dom_vistos(n)
+    end
+    for h in hijos
+        if h.tipo == DOM_ELEMENTO
+            _ct_nodo(h, nivel)
+            _ct_tapar(antes)
+        end
+    end
+    if n.pseudo_despues != nil
+        antes = _ct_pila.length
+        _ct_pseudo(n, n.pseudo_despues, nivel)
+        while _ct_pila.length > antes
+            _ct_pila.pop()
+        end
+    end
+end
+
+func _ct_pseudo(n: Nodo, p: Nodo, nivel: Int)
+    _ct_aplicar(p, p.estilo, nivel)
+    if _ct_midiendo
+        return
+    end
+    if str_ends(p.estilo.get("display", ""), "list-item")
+        c = _ct_de("list-item")
+        if c != nil and c.valor != p.marca_num
+            p.marca_num = c.valor
+            _ct_cambios.push(n)
+        end
+    end
+    if not p.estilo.has("content") or not _ct_cuenta(p.estilo["content"])
+        return
+    end
+    _ct_comillas_de(n, p.estilo)
+    nuevo = ""
+    trozos = _contenido_trozos(n, p.estilo["content"])
+    for t in trozos
+        nuevo = nuevo + t
+    end
+    if nuevo != p.cuenta
+        p.cuenta = nuevo
+        p.hijos.clear()
+        _pseudo_contenido(p, trozos)
+        _ct_cambios.push(n)
+    end
+end
+
+# Pone al día los contadores de la página; los elementos que cambian, en estilo_contados
+var estilo_contados: [Nodo] = []
+
+# ¿Depende de lo que haya antes en la página? (counter(), open-quote)
+func _ct_cuenta(c: String) -> Bool
+    return str_find(str_lower(c), "counter") >= 0 or str_find(c, "-quote") >= 0
+end
+
+# Las comillas de quotes: de dos en dos, abrir y cerrar, de fuera adentro; auto, las del idioma del texto
+var _ct_comillas: [String] = []
+var _ct_hondo: Int = 0
+
+func _ct_comillas_de(n: Nodo, pe: {String: String})
+    c = pe.get("content", "")
+    if str_find(c, "-quote") < 0 and str_find(pe.get("-marca-content", ""), "-quote") < 0
+        return
+    end
+    v = pe.get("quotes", "")
+    if pe.has("-marca-content")
+        v = pe.get("-marca-quotes", v)
+    end
+    a = n
+    while v == "" and a != nil
+        if a.estilo != nil
+            v = a.estilo.get("quotes", "")
+        end
+        a = a.padre
+    end
+    if v == "none"
+        _ct_comillas.clear()
+        return
+    end
+    if v == "" or v == "auto"
+        # (el del texto de alrededor)
+        idioma = ""
+        a = n.padre
+        while idioma == "" and a != nil
+            if a.tipo == DOM_ELEMENTO
+                idioma = str_lower(dom_atributo(a, "lang"))
+            end
+            a = a.padre
+        end
+        if idioma.length > 2 and str_code(idioma, 2) == 45
+            idioma = idioma[0:2]
+        end
+        v = _ct_comillas_idioma(idioma)
+    end
+    var r: [String] = []
+    i = 0
+    while i < v.length
+        q = str_code(v, i)
+        if q == 34 or q == 39
+            j = i + 1
+            while j < v.length and str_code(v, j) != q
+                if str_code(v, j) == 92
+                    j = j + 1
+                end
+                j = j + 1
+            end
+            t = ""
+            for w in _contenido_trozos(n, v[i:j + 1])
+                t = t + w
+            end
+            r.push(t)
+            i = j
+        end
+        i = i + 1
+    end
+    _ct_comillas = r
+end
+
+# Las de cada idioma (CLDR): las de fuera y las de dentro
+func _ct_comillas_idioma(idioma: String) -> String
+    l = idioma
+    if l == "it" or l == "pt-pt" or l == "ca" or l == "el"
+        return "'\\AB' '\\BB' '\\201C' '\\201D'"
+    elif l == "fr"
+        return "'\\AB' '\\BB' '\\AB' '\\BB'"
+    elif l == "fr-ch" or l == "fa" or l == "am"
+        return "'\\AB' '\\BB' '\\2039' '\\203A'"
+    elif l == "no" or l == "nb" or l == "nn"
+        return "'\\AB' '\\BB' '\\2018' '\\2019'"
+    elif l == "ru" or l == "uk"
+        return "'\\AB' '\\BB' '\\201E' '\\201C'"
+    elif l == "de" or l == "cs" or l == "sk" or l == "sl" or l == "hr" or l == "et"
+        return "'\\201E' '\\201C' '\\201A' '\\2018'"
+    elif l == "bg" or l == "lt"
+        return "'\\201E' '\\201C' '\\201E' '\\201C'"
+    elif l == "pl" or l == "ro"
+        return "'\\201E' '\\201D' '\\AB' '\\BB'"
+    elif l == "hu"
+        return "'\\201E' '\\201D' '\\BB' '\\AB'"
+    elif l == "sv" or l == "fi" or l == "he"
+        return "'\\201D' '\\201D' '\\2019' '\\2019'"
+    elif l == "ja" or l == "zh-tw"
+        return "'\\300C' '\\300D' '\\300E' '\\300F'"
+    end
+    if l.length > 2 and str_code(l, 2) == 45
+        return _ct_comillas_idioma(l[0:2])
+    end
+    return "'\\201C' '\\201D' '\\2018' '\\2019'"
+end
+
+func _ct_comilla(cierra: Int) -> String
+    if _ct_comillas.length < 2
+        return ""
+    end
+    k = _ct_hondo
+    if k > _ct_comillas.length / 2 - 1
+        k = _ct_comillas.length / 2 - 1
+    end
+    return _ct_comillas[k * 2 + cierra]
+end
+
+var _ct_atras_hay: Bool = false
+var _ct_falta: Bool = false
+
+func _ct_vuelta(html: Nodo, midiendo: Bool)
+    _ct_pila.clear()
+    _ct_van = 0
+    _ct_hondo = 0
+    _ct_falta = false
+    _ct_midiendo = midiendo
+    if midiendo
+        _ct_cruces.clear()
+    end
+    _ct_nodo(html, 0)
+    _ct_pila.clear()
+    _ct_midiendo = false
+end
+
+func estilo_contar(html: Nodo)
+    _ct_cambios.clear()
+    if _ct_atras_hay
+        _ct_vuelta(html, true)
+    end
+    _ct_vuelta(html, false)
+    if _ct_falta
+        # (el primer reversed() de la página: con sus cuentas)
+        _ct_atras_hay = true
+        _ct_vuelta(html, true)
+        _ct_vuelta(html, false)
+    end
+    estilo_contados = _ct_cambios
+    for n in _ct_cambios
+        dom_tocar(n)
+    end
+end
+
+# counter(nombre, estilo) y counters(nombre, "entre", estilo), sin el nombre de la función: args
+func _ct_texto(n: Nodo, args: String) -> String
+    partes = css_partir(args, 44)
+    if partes.length == 0
+        return ""
+    end
+    nombre = str_trim(partes[0])
+    entre = ""
+    varios = false
+    tipo = "decimal"
+    i = 1
+    while i < partes.length
+        v = str_trim(partes[i])
+        if str_starts(v, "\"") or str_starts(v, "'")
+            varios = true
+            for t in _contenido_trozos(n, v)
+                entre = entre + t
+            end
+        elif v != ""
+            tipo = v
+        end
+        i = i + 1
+    end
+    if not varios
+        c = _ct_de(nombre)
+        if c == nil
+            return estilo_cuenta(tipo, 0)
+        end
+        return estilo_cuenta(tipo, c.valor)
+    end
+    r = ""
+    hay = false
+    for c in _ct_pila
+        if c.nombre == nombre
+            if hay
+                r = r + entre
+            end
+            hay = true
+            r = r + estilo_cuenta(tipo, c.valor)
+        end
+    end
+    if not hay
+        return estilo_cuenta(tipo, 0)
+    end
+    return r
+end
+
+# Un número en un estilo de contador, sin lo que lleva detrás en una lista; en UTF-8
+func estilo_cuenta(tipo: String, numero: Int) -> String
+    if str_starts(tipo, "\"") or str_starts(tipo, "'")
+        r = ""
+        var nadie: Nodo = nil
+        for t in _contenido_trozos(nadie, tipo)
+            r = r + t
+        end
+        return r
+    end
+    t = str_lower(tipo)
+    if t == "none"
+        return ""
+    elif t == "disc"
+        return utf8_char(8226)
+    elif t == "circle"
+        return utf8_char(9702)
+    elif t == "square"
+        return utf8_char(9642)
+    elif t == "disclosure-open"
+        return utf8_char(9662)
+    elif t == "disclosure-closed"
+        return utf8_char(9656)
+    end
+    s = marca_cuenta(t, numero)
+    if s == ""
+        return "" + numero
+    end
+    return s
+end
+
+# El texto del ::marker de n, si su content lo dice; "" si no lleva
+func estilo_marca_texto(n: Nodo) -> String
+    r = ""
+    for t in _contenido_trozos(n, n.estilo["-marca-content"])
+        if str_code(t, 0) > 2
+            r = r + t
+        end
+    end
+    return r
+end
+
+# Un ::before o ::after recién hecho, con el texto de sus contadores de antes: no cambia hasta la próxima cuenta
+func _pseudo_misma_cuenta(viejo: Nodo, nuevo: Nodo)
+    if viejo == nil or nuevo == nil or (viejo.cuenta == "" and not _pseudo_con_imagen(viejo)) or not viejo.estilo.has("content") or viejo.estilo["content"] != nuevo.estilo.get("content", "")
+        return
+    end
+    nuevo.cuenta = viejo.cuenta
+    nuevo.hijos.clear()
+    for h in viejo.hijos
+        nuevo.hijos.push(h)
+        h.padre = nuevo
+        if h.tipo == DOM_ELEMENTO and h.nombre != "img"
+            h.estilo = nuevo.estilo
+        end
+    end
+end
+
+func _pseudo_con_imagen(p: Nodo) -> Bool
+    for h in p.hijos
+        if h.nombre == "img"
+            return true
+        end
+    end
+    return false
 end
 
 func _es_hex(c: Int) -> Bool

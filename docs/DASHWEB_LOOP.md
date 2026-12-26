@@ -10522,3 +10522,24 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - WPT: css-ui 616 → 940 de 1026, css-pseudo 74 → 142 de 445; dibujos de css-pseudo, 59 → 72 de 200 (tres pasaban por no
   aplicar nada: dos piden una imagen que el corredor no carga y otra, `::first-line`).
 - Test: `tests/test_letra_capital.dash`.
+
+### 2026-12-26 — Contadores de CSS, marcas con texto y `content` con imágenes
+
+- No había contadores. `estilo_contar` (lib/estilo.dash) recorre el documento por orden al maquetar y pone al día los
+  textos con `counter()` y `counters()` y el número de cada elemento de lista (`Nodo.marca_num`). Crea, suma y pone:
+  `counter-reset`, `counter-increment`, `counter-set` y el `list-item` de las listas, con `start`, `value` y `reversed`.
+  Un `reversed()` sin número pide una vuelta antes, para saber en qué empieza. Al rehacer solo un trozo, si cambia un
+  número de fuera se rehace la maqueta entera. Las páginas sin contadores no hacen nada de esto.
+- Un contador lo ven los hermanos siguientes solo si su padre no tenía otro con ese nombre (la norma de ahora).
+- `<ol reversed>` también sin contadores.
+- `::marker` con `content`, tamaño, grueso y familia, y `list-style-type` con un texto. El hueco entre el número y el
+  elemento es un blanco de su letra, no 4 px. Los estilos de número están en lib/marcas.dash, con las cifras de otras
+  escrituras y el griego.
+- `quotes`, `open-quote` y `close-quote`, con las comillas del idioma del texto en `<q>`.
+- `content: url(...)` pinta la imagen (salía escrita su dirección), y lo de detrás de `/` no se pinta.
+- Los signos de fuera de Latin-1 escritos en la hoja se guardan también en `list-style`, `quotes` y las variables.
+- Una dirección entre comillas en `url()` puede llevar paréntesis.
+- Dibujos de WPT: css-lists 33 → 129 de 151, css-content 24 → 41 de 60, css-pseudo 72 → 81 de 200.
+- Falta: `display: inline list-item`, `@counter-style`, un degradado en `content`, cambiar un elemento entero con
+  `content`, y que una marca más alta que su línea la haga crecer.
+- Test: `tests/test_contadores.dash`.
