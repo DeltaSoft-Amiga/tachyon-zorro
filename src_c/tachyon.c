@@ -386,7 +386,10 @@ static void _jm_sano(APTR pool) {
     (void)pool;                     /* (en el escritorio, Dash 3.0, los charcos no son los de exec) */
 }
 #else
-    struct Node *h = (struct Node *)((struct MinList *)pool)->mlh_Head;
+    struct Node *h;
+    /* (AmigaOS 4 y MorphOS, exec 50 o más: sus charcos son de otra forma, y mirarlos por dentro tumba el programa) */
+    if (((struct Library *)SysBase)->lib_Version >= 50) return;
+    h = (struct Node *)((struct MinList *)pool)->mlh_Head;
     if (h->ln_Succ && h->ln_Type == NT_MEMORY
         && (UBYTE *)((struct MemHeader *)h)->mh_Lower == (UBYTE *)h + sizeof(struct MemHeader) + 4)
         *(ULONG *)((UBYTE *)h + sizeof(struct MemHeader)) = 0;
