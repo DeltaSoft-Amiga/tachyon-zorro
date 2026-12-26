@@ -3626,12 +3626,15 @@ static JSValue _jsdom_attributes(JSContext *ctx, JSValueConst this_val) {
     return a;
 }
 
-/* __dashweb_media("(max-width: 600px)"): matchMedia, como lib/css.dash los @media */
+/* __dashweb_media("(max-width: 600px)", que, ancho, alto): css_media_js (lib/css.dash) */
 static JSValue _jsdom_media(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     char *q = _jsdom_arg(ctx, argc, argv, 0);
     BOOL r;
+    int que = 0, ancho = -1, alto = -1;
     if (!q) return JS_EXCEPTION;
-    r = css_media_vale((STRPTR)q);
+    if (argc > 1) JS_ToInt32(ctx, &que, argv[1]);
+    if (argc > 3) { JS_ToInt32(ctx, &ancho, argv[2]); JS_ToInt32(ctx, &alto, argv[3]); }
+    r = css_media_js((STRPTR)q, que, ancho, alto);
     _jsdom_soltar(q);
     return JS_NewBool(ctx, r);
 }
@@ -4577,7 +4580,7 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_foco", JS_NewCFunction(m->ctx, _jsdom_foco, "__dashweb_foco", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_soporta", JS_NewCFunctionMagic(m->ctx, _jsdom_soporta, "__dashweb_soporta", 1, JS_CFUNC_generic_magic, 0));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_css_vale", JS_NewCFunctionMagic(m->ctx, _jsdom_soporta, "__dashweb_css_vale", 2, JS_CFUNC_generic_magic, 1));
-    JS_SetPropertyStr(m->ctx, global, "__dashweb_media", JS_NewCFunction(m->ctx, _jsdom_media, "__dashweb_media", 1));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_media", JS_NewCFunction(m->ctx, _jsdom_media, "__dashweb_media", 4));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_documento_nuevo", JS_NewCFunction(m->ctx, _jsdom_documento_nuevo, "__dashweb_documento_nuevo", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_instruccion", JS_NewCFunction(m->ctx, _jsdom_instruccion, "__dashweb_instruccion", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_tipo_doc", JS_NewCFunction(m->ctx, _jsdom_tipo_doc, "__dashweb_tipo_doc", 3));

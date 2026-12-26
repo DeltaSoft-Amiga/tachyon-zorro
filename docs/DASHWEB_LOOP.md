@@ -10562,3 +10562,20 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - WPT: css-logical 165 → 606 de 668; dibujos de css-backgrounds 258 → 260 de 314.
 - Falta: radios de elipse, y el texto vertical con propiedades lógicas en las tablas.
 - Tests: `tests/test_estilo_logicas.dash`, `tests/test_document_write.dash`.
+
+### 2026-12-26 — Media Queries 4, matchMedia que avisa y text-decoration-line
+
+- `lib/css.dash`, "Media Queries 4": las consultas se leen enteras, con `and`, `or`, `not (…)`, paréntesis anidados, rasgos
+  sin valor (`(width)`, `(orientation)`), rangos con `<`, `<=`, `=`, `>=`, `>` y todas las unidades. Cada condición da falso,
+  verdadero o desconocido: lo que no se conoce no vale ni con `not`. Rasgos nuevos: aspect-ratio, device-aspect-ratio,
+  resolution, color-index, grid, scan, update, overflow-block, overflow-inline, any-hover, any-pointer, scripting,
+  prefers-contrast y los demás de preferencias.
+- `device-width` y `device-height` son los de la pantalla (`css_pantalla`), no los de la ventana. Lo ya mirado se guarda
+  mientras no cambie la ventana.
+- `matchMedia` devuelve una `MediaQueryList` de verdad: `matches` es siempre lo de ahora y `change` avisa al cambiar el
+  tamaño, también en un marco (con su propio `innerWidth`). Antes `matches` se quedaba como al principio y no avisaba nunca.
+- `text-decoration` se reparte en `-line`, `-style`, `-color` y `-thickness`: `text-decoration-line: underline` suelta no
+  subrayaba, y `getComputedStyle` decía siempre `none`.
+- WPT: css/mediaqueries 881 → 1655 de 1768. Falta: `@custom-media`, `navigator.preferences` y `calc()` al escribir una
+  resolución.
+- Tests: `tests/test_media_queries.dash`, `tests/test_deco_linea.dash`.
