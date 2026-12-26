@@ -10596,5 +10596,22 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - `css_media_vale` entiende `svw`, `lvh`, `dvmin`, `vi`, `vb`, `vmin` y `vmax`.
 - Dibujos de WPT que dejan de coincidir: `overflow-clip-margin-002/005` (la propiedad no existe aquí) y
   `no-scrollable-overflow-vertical-rl*` (no hay escritura vertical): ahora se ve la barra donde antes no había nada.
-- Falta: arrastrar el tirador, teclado en la caja con el foco y desplazar de lado la página entera.
+- `CSS2/normal-flow/overflow-scroll-paint-order` tampoco coincide ya: la barra va encima del contenido.
+- Falta: teclado en la caja con el foco y desplazar de lado la página entera.
 - css/cssom-view 905 → 1000/2156. Test: `tests/test_rodillos.dash`.
+
+### 2026-12-26 — el tirador se arrastra, y CSSOM View desde el JavaScript
+
+- El tirador de una caja (y el de un marco) va con el ratón mientras se pulsa: `arrastre`, `arrastrar` y
+  `maqueta_rodillo_tira`. En el Amiga avisa `mui_canvas_on_drag`; en Linux y Windows ese aviso no llega (falta en la
+  parte de escritorio de Dash) y se sigue por `mui_canvas_on_move`, que sí cambia `mui_canvas_mouse_x/y`.
+- `Range.getClientRects` y `getBoundingClientRect` dan dónde está cada trozo de texto (`maqueta_letras` da el ancho de cada
+  letra pintada; el preludio las casa con el texto, con los blancos juntos como uno). Antes, siempre ceros. Un elemento en
+  línea que ocupa varias da un rectángulo por línea.
+- Nuevos: `caretPositionFromPoint`, `caretRangeFromPoint`, `checkVisibility`, `scrollParent`, `visualViewport`, la clase
+  `Screen`, `DOMRect`/`DOMRectReadOnly`/`DOMPoint`/`DOMQuad` de verdad, y `scroll()`, `scrollTo()`, `scrollBy()` y
+  `scrollIntoView()` devuelven una promesa.
+- El `srcdoc` de un `<iframe>` se ve también en una página abierta del disco. Un marco con `src` a otro fichero del disco
+  sigue vacío: la página podría leerlo.
+- Sin hacer: `behavior: smooth` (se desplaza de una vez) y `getBoxQuads`.
+- css/cssom-view 1030 → 1179/2133. Test: `tests/test_jsdom_vista_letras.dash`.

@@ -27,6 +27,7 @@ __declspec(dllimport) void __stdcall GetCurrentThreadStackLimits(ULONG_PTR *bajo
 #pragma weak documento_en_punto
 #pragma weak documento_rodar
 #pragma weak documento_rodado
+#pragma weak documento_letras
 #pragma weak dom_olvidar_toques
 #pragma weak jsdom_modulo_url
 #pragma weak jsdom_modulo_traer
@@ -3354,6 +3355,7 @@ static int (*jsdom_al_pedir_caja)(_Dash_Nodo *doc, _Dash_Nodo *n) = 0;
 static LONG (*_doc_desborde)(_Dash_Nodo *, _Dash_Nodo *, LONG);
 static int (*_doc_rodar)(_Dash_Nodo *, _Dash_Nodo *, LONG, LONG);
 static LONG (*_doc_rodado)(_Dash_Nodo *, LONG);
+static STRPTR (*_doc_letras)(_Dash_Nodo *, _Dash_Nodo *);
 static _Dash_Nodo *(*_doc_en_punto)(_Dash_Nodo *, LONG, LONG, LONG);
 static int (*jsdom_al_pedir_estilo)(_Dash_Nodo *doc, _Dash_Nodo *n) = 0;
 /* (devuelve el documento de su maqueta: el de la página o el del <iframe> en que está) */
@@ -3462,6 +3464,14 @@ static JSValue _jsdom_rodar(JSContext *ctx, JSValueConst this_val, int argc, JSV
     int32_t x = 0, y = 0;
     if (!n || !doc || argc < 3 || JS_ToInt32(ctx, &x, argv[1]) || JS_ToInt32(ctx, &y, argv[2]) || !_doc_rodar) return JS_FALSE;
     return JS_NewBool(ctx, _doc_rodar(doc, n, x, y));
+}
+
+/* __dashweb_letras(node): where each letter of its own texts is (maqueta_letras) */
+static JSValue _jsdom_letras(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL;
+    _Dash_Nodo *doc = _jsdom_caja_al_dia(ctx, n);
+    STRPTR t = n && doc && _doc_letras ? _doc_letras(doc, n) : NULL;
+    return JS_NewString(ctx, t ? (const char *)t : "");
 }
 
 /* __dashweb_rodado(node, 0 or 1): how far it is scrolled (x, y); 2: whether it is a scroll container */
@@ -4573,6 +4583,7 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_galletas", JS_NewCFunction(m->ctx, _jsdom_galletas, "__dashweb_galletas", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_desborde", JS_NewCFunction(m->ctx, _jsdom_desborde, "__dashweb_desborde", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_rodar", JS_NewCFunction(m->ctx, _jsdom_rodar, "__dashweb_rodar", 3));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_letras", JS_NewCFunction(m->ctx, _jsdom_letras, "__dashweb_letras", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_rodado", JS_NewCFunction(m->ctx, _jsdom_rodado, "__dashweb_rodado", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_caja", JS_NewCFunction(m->ctx, _jsdom_caja, "__dashweb_caja", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_modulo", JS_NewCFunction(m->ctx, _jsdom_modulo, "__dashweb_modulo", 2));
@@ -5245,4 +5256,5 @@ void _documento_enganchar(void)
     _doc_en_punto = _documento_en_punto_c;
     _doc_rodar = _documento_rodar_c;
     _doc_rodado = _documento_rodado_c;
+    _doc_letras = (STRPTR (*)(_Dash_Nodo *, _Dash_Nodo *))documento_letras;
 }
