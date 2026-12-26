@@ -100,6 +100,10 @@ En `third_party/quickjs/quickjs.c` (segundo commit del repo, para ver el diff):
     - `parse_ident` busca los nombres ASCII en la propia fuente y `js_parse_string` copia de una vez el texto sin escapes.
     - `get_line_col` cuenta de cuatro en cuatro bytes; las tablas y los `DynBuf` no crecen desde 1; y el último bloque
       vacío de cada tamaño de `js_malloc` no se devuelve (se pedía y se soltaba sin parar).
+15. Crear funciones más deprisa (`quickjs.c`, 2026-12-26). Un script grande define miles al arrancar, y a cada una se le
+    ponían `length`, `name` y `prototype` de una en una, pasando por tres formas (`JSShape`). Ahora el contexto guarda la
+    forma final de las normales (`func_shape`, como `array_shape` para las listas) y `js_closure` crea la función ya con
+    ella; ponerle otro nombre es solo cambiar el valor (`js_function_replace_name`). Prueba: `test_js_funciones`.
 
 ## Problemas encontrados
 

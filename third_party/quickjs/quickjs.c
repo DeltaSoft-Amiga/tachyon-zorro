@@ -521,6 +521,9 @@ struct JSContext {
     int binary_object_size;
     
     JSShape *array_shape;   /* initial shape for Array objects */
+    /* Tachyon: the shape of a function just made (length, name) and of one
+       with 'prototype' too; NULL until the first one is made (js_closure) */
+    JSShape *func_shape[2];
     JSShape *arguments_shape;  /* shape for arguments objects */
     JSShape *mapped_arguments_shape;  /* shape for mapped arguments objects */
     JSShape *regexp_shape;  /* shape for regexp objects */
@@ -2823,6 +2826,10 @@ static void JS_MarkContext(JSRuntime *rt, JSContext *ctx,
 
     if (ctx->array_shape)
         mark_func(rt, &ctx->array_shape->header);
+    if (ctx->func_shape[0])
+        mark_func(rt, &ctx->func_shape[0]->header);
+    if (ctx->func_shape[1])
+        mark_func(rt, &ctx->func_shape[1]->header);
 
     if (ctx->arguments_shape)
         mark_func(rt, &ctx->arguments_shape->header);
@@ -2898,6 +2905,8 @@ void JS_FreeContext(JSContext *ctx)
     JS_FreeValue(ctx, ctx->function_proto);
 
     js_free_shape_null(ctx->rt, ctx->array_shape);
+    js_free_shape_null(ctx->rt, ctx->func_shape[0]);
+    js_free_shape_null(ctx->rt, ctx->func_shape[1]);
     js_free_shape_null(ctx->rt, ctx->arguments_shape);
     js_free_shape_null(ctx->rt, ctx->mapped_arguments_shape);
     js_free_shape_null(ctx->rt, ctx->regexp_shape);
@@ -5999,6 +6008,18 @@ static JSValue js_get_function_name(JSContext *ctx, JSAtom name)
     return name_str;
 }
 
+/* Tachyon: 'name' of a function whose properties are still the ones js_closure()
+   gave it: just the value. FALSE, and 'name_str' as it was, if it has others */
+static BOOL js_function_replace_name(JSContext *ctx, JSValueConst func_obj,
+                                     JSValue name_str)
+{
+    JSObject *p = JS_VALUE_GET_OBJ(func_obj);
+    if (p->shape != ctx->func_shape[0] && p->shape != ctx->func_shape[1])
+        return FALSE;
+    set_value(ctx, &p->prop[1].u.value, name_str);
+    return TRUE;
+}
+
 /* Modify the name of a method according to the atom and
    'flags'. 'flags' is a bitmask of JS_PROP_HAS_GET and
    JS_PROP_HAS_SET. Also set the home object of the method.
@@ -6016,7 +6037,8 @@ static int js_method_set_properties(JSContext *ctx, JSValueConst func_obj,
     }
     if (JS_IsException(name_str))
         return -1;
-    if (JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_name, name_str,
+    if (!js_function_replace_name(ctx, func_obj, name_str) &&
+        JS_DefinePropertyValue(ctx, func_obj, JS_ATOM_name, name_str,
                                JS_PROP_CONFIGURABLE) < 0)
         return -1;
     js_method_set_home_object(ctx, func_obj, home_obj);
@@ -11111,9 +11133,13 @@ static int JS_DefineObjectName(JSContext *ctx, JSValueConst obj,
 {
     if (name != JS_ATOM_NULL
     &&  JS_IsObject(obj)
-    &&  !js_object_has_name(ctx, obj)
-    &&  JS_DefinePropertyValue(ctx, obj, JS_ATOM_name, JS_AtomToString(ctx, name), flags) < 0) {
-        return -1;
+    &&  !js_object_has_name(ctx, obj)) {
+        JSValue name_str = JS_AtomToString(ctx, name);
+        if (flags == JS_PROP_CONFIGURABLE && !JS_IsException(name_str) &&
+            js_function_replace_name(ctx, obj, name_str))
+            return 0;
+        if (JS_DefinePropertyValue(ctx, obj, JS_ATOM_name, name_str, flags) < 0)
+            return -1;
     }
     return 0;
 }
@@ -17745,8 +17771,43 @@ static JSValue js_closure(JSContext *ctx, JSValue bfunc,
     JSFunctionBytecode *b;
     JSValue func_obj;
     JSAtom name_atom;
+    JSObject *p;
+    JSShape *sh;
 
     b = JS_VALUE_GET_PTR(bfunc);
+    /* Tachyon: a script defines thousands of functions when it starts, and
+       each got its properties one by one, going through three shapes. Now it
+       starts with the last one, as arrays do */
+    if (likely(b->func_kind == JS_FUNC_NORMAL &&
+               (sh = ctx->func_shape[b->has_prototype]) != NULL)) {
+        JSValue name;
+        func_obj = JS_NewObjectFromShape(ctx, js_dup_shape(sh),
+                                         JS_CLASS_BYTECODE_FUNCTION, NULL);
+        if (JS_IsException(func_obj)) {
+            JS_FreeValue(ctx, bfunc);
+            return JS_EXCEPTION;
+        }
+        p = JS_VALUE_GET_OBJ(func_obj);
+        p->prop[0].u.value = JS_NewInt32(ctx, b->defined_arg_count);
+        p->prop[1].u.value = JS_UNDEFINED;
+        if (b->has_prototype) {
+            p->is_constructor = TRUE;
+            p->prop[2].u.init.realm_and_id = (uintptr_t)JS_DupContext(ctx) |
+                JS_AUTOINIT_ID_PROTOTYPE;
+            p->prop[2].u.init.opaque = NULL;
+        }
+        func_obj = js_closure2(ctx, func_obj, b, cur_var_refs, sf, is_eval, NULL);
+        if (JS_IsException(func_obj))
+            return JS_EXCEPTION; /* everything has been freed */
+        name_atom = b->func_name;
+        if (name_atom == JS_ATOM_NULL)
+            name_atom = JS_ATOM_empty_string;
+        name = JS_AtomToString(ctx, name_atom);
+        if (JS_IsException(name))
+            goto fail;
+        p->prop[1].u.value = name;
+        return func_obj;
+    }
     func_obj = JS_NewObjectClass(ctx, func_kind_to_class_id[b->func_kind]);
     if (JS_IsException(func_obj)) {
         JS_FreeValue(ctx, bfunc);
@@ -17786,6 +17847,10 @@ static JSValue js_closure(JSContext *ctx, JSValue bfunc,
                                   JS_AUTOINIT_ID_PROTOTYPE, NULL,
                                   JS_PROP_WRITABLE);
     }
+    p = JS_VALUE_GET_OBJ(func_obj);
+    if (b->func_kind == JS_FUNC_NORMAL && p->shape->is_hashed &&
+        p->shape->prop_count == 2 + b->has_prototype)
+        ctx->func_shape[b->has_prototype] = js_dup_shape(p->shape);
     return func_obj;
  fail:
     /* bfunc is freed when func_obj is freed */

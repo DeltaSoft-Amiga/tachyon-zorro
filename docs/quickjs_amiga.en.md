@@ -81,6 +81,10 @@ In `third_party/quickjs/quickjs.c` (second commit of the repo, to see the diff):
     - `parse_ident` looks ASCII names up in the source itself, and `js_parse_string` copies text without escapes at once.
     - `get_line_col` counts four bytes at a time; tables and `DynBuf`s do not grow from 1; and the last empty block of each
       size of `js_malloc` is not given back (it was asked for and freed over and over).
+12. Making functions faster (`quickjs.c`, 2026-12-26). A big script defines thousands when it starts, and each one got its
+    `length`, `name` and `prototype` one by one, going through three shapes (`JSShape`). Now the context keeps the final
+    shape of the normal ones (`func_shape`, like `array_shape` for arrays) and `js_closure` makes the function with it from
+    the start; giving it another name only changes the value (`js_function_replace_name`). Test: `test_js_funciones`.
 
 ## Problems found
 
