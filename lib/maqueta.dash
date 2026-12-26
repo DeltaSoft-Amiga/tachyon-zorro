@@ -1130,8 +1130,42 @@ func _px(e: {String: String}, prop: String, cien: Int) -> Int
     if str_ends(v, "ch") and _maquetador != nil and str_find(v, "(") < 0
         # ch: el ancho del 0 de su letra (con medio em, un párrafo de 62ch salía una décima parte más estrecho)
         return estilo_px(v, _diez_ceros(e, em) * 2, cien) / 10
+    elif _maquetador != nil and str_find(v, "(") > 0 and str_find(v, "ch") > 0
+        return estilo_px(_cuenta_sin_ch(v, _diez_ceros(e, em)), em, cien)
     end
     return estilo_px(v, em, cien)
+end
+
+# Los ch de una cuenta (calc(100% - 3ch)), en px: diez, lo que miden diez ceros
+func _cuenta_sin_ch(v: String, diez: Int) -> String
+    r = ""
+    n = v.length
+    i = 0
+    while i < n
+        c = str_code(v, i)
+        otra = i > 0 and _letra_o_num(str_code(v, i - 1))
+        if otra or not ((c >= 48 and c <= 57) or c == 46)
+            r = r + v[i:i + 1]
+            i = i + 1
+            continue
+        end
+        k = i
+        while k < n and ((str_code(v, k) >= 48 and str_code(v, k) <= 57) or str_code(v, k) == 46)
+            k = k + 1
+        end
+        if v[k:k + 2] == "ch" and (k + 2 >= n or not _letra_o_num(str_code(v, k + 2)))
+            r = r + str_from_double(str_to_double(v[i:k]) * Double(diez) / 10.0, 3) + "px"
+            i = k + 2
+        else
+            r = r + v[i:k]
+            i = k
+        end
+    end
+    return r
+end
+
+func _letra_o_num(c: Int) -> Bool
+    return (c >= 48 and c <= 57) or (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or c == 45 or c == 95
 end
 
 # Lo que miden diez ceros con la letra de e
@@ -4389,6 +4423,13 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
             if e.has("box-sizing") and e["box-sizing"] == "border-box"
                 maximo = maximo - bt - bb - pt - pb
             end
+        end
+        if _alto_tope >= 0 and e.has("-tope-mide")
+            # (-webkit-line-clamp: el alto de verdad de sus líneas, no el que se calculó con la letra)
+            if e["-tope-mide"] == "1"
+                maximo = _alto_tope
+            end
+            _alto_tope = -1
         end
         if alto > maximo
             alto = maximo
@@ -14585,7 +14626,7 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
     # esconde el texto de un logo que se pinta como fondo) y tiene ese ancho menos
     sangria = 0
     if not _sin_sangria and e.has("text-indent") and e["text-indent"] != "0" and e["text-indent"] != "0px"
-        sangria = estilo_px(e["text-indent"], estilo_px(_val(e, "font-size", "16px"), 0, 0), ancho)
+        sangria = _px(e, "text-indent", ancho)
     end
     # (la marca de una lista con list-style-position: inside, delante de su primera línea)
     if _marca_dentro != nil and _marca_dentro.estilo == e
@@ -14611,11 +14652,21 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
     # texto no cuenta, como al principio de la línea; WPT block-in-inline-nested-002)
     vacia = true
     presa = false           # (la línea no se puede cortar por ningún sitio: no se mira otra vez en cada palabra)
+    quedan = -1             # (las líneas que deja ver -webkit-line-clamp: _caja_vieja, lib/estilo.dash)
+    if e.has("-tope-lineas")
+        quedan = Int(e["-tope-lineas"])
+    end
     for p in piezas
         if p.salto
             presa = false
             _linea_ultima = true
+            quedan = quedan - 1
+            _linea_corta = quedan == 0 and p != piezas[piezas.length - 1]
             cy = cy + _poner_linea(m, linea, x + lx + sangria, cy, lw - sangria, e, p.alto)
+            _linea_corta = false
+            if quedan == 0
+                _alto_tope = cy - y
+            end
             _linea_ultima = false
             if _est_nodos.length > 0 and _midiendo == 0 and not _lineas_ensayo
                 _est_salto(p, x + lx, cy)
@@ -14686,7 +14737,13 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
                 while linea.length > k
                     resto.insert(0, linea.pop())
                 end
+                quedan = quedan - 1
+                _linea_corta = quedan == 0
                 cy = cy + _poner_linea(m, linea, x + lx + sangria, cy, lw - sangria, e, 0)
+                _linea_corta = false
+                if quedan == 0
+                    _alto_tope = cy - y
+                end
                 sangria = 0
                 linea.clear()
                 vacia = true
@@ -15221,8 +15278,25 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
             break
         end
     end
+    # text-overflow en una caja que recorta, y la última línea que deja ver -webkit-line-clamp
+    corta = _linea_corta
+    _linea_corta = false    # (dentro de sus cajas, no)
+    con_puntos = corta
+    if not con_puntos and desplaza + total > ancho and e.has("text-overflow")
+        con_puntos = e["text-overflow"] != "clip" and (_val(e, "overflow", "visible") != "visible" or _val(e, "overflow-x", "visible") != "visible")
+    end
+    var sueltos: [Int] = []     # (con ellos, lo que va entero, imágenes y cajas: su primer dibujo, el siguiente al último, x y ancho)
     for p in linea
         cx = cx + p.espacio
+        if con_puntos and (p.caja != nil or p.control or p.video or p.icono or p.imagen)
+            _suelto_acaba(sueltos, m.pagina.dibujos.length)
+            sueltos.push(m.pagina.dibujos.length)
+            sueltos.push(-1)
+            sueltos.push(cx)
+            sueltos.push(p.ancho)
+        elif con_puntos
+            _suelto_acaba(sueltos, m.pagina.dibujos.length)
+        end
         if xs != nil
             xs.push(cx)
             ds.push(m.pagina.dibujos.length)
@@ -15388,8 +15462,8 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
         cx = cx + p.ancho
     end
     # text-overflow: ellipsis en una caja que recorta: lo que no cabe se cambia por "..."
-    if desplaza + total > ancho and _val(e, "text-overflow", "clip") == "ellipsis" and (_val(e, "overflow", "visible") != "visible" or _val(e, "overflow-x", "visible") != "visible")
-        _puntos(m, inicio, x + ancho)
+    if con_puntos
+        _puntos(m, e, inicio, x + desplaza, x + ancho, y + base + uno, sueltos, corta)
     end
     if xs != nil
         _fondos_linea(m, linea, xs, ds, inicio, y + base + uno)
@@ -15836,30 +15910,151 @@ func _fondos_linea(m: Maquetador, linea: [Pieza], xs: [Int], ds: [Int], inicio: 
     end
 end
 
-# Los textos de una línea (desde el dibujo inicio) cortados en limite: el que lo cruza acaba en "...", los de
-# después se vacían
-func _puntos(m: Maquetador, inicio: Int, limite: Int)
-    i = inicio
-    while i < m.pagina.dibujos.length
-        d = m.pagina.dibujos[i]
-        if d.tipo == D_TEXTO
-            if d.x >= limite
-                d.texto = ""
-                d.ancho = 0
-            elif d.x + d.ancho > limite
-                font_use(d.fuente)
-                font_style(d.estilo)
-                puntos = font_text_width("...")
-                k = d.texto.length
-                while k > 0 and font_text_width(d.texto[:k]) + d.espaciado * k + puntos > limite - d.x
-                    k = k - 1
-                end
-                d.texto = str_trim(d.texto[:k]) + "..."
-                d.ancho = font_text_width(d.texto) + d.espaciado * d.texto.length
-            end
-        end
-        i = i + 1
+var _alto_tope: Int = -1         # (lo que miden las líneas que deja ver)
+var _linea_corta: Bool = false   # (la línea que se pone es la última que deja ver -webkit-line-clamp, y sigue el texto)
+
+func _suelto_acaba(sueltos: [Int], hasta: Int)
+    n = sueltos.length
+    if n > 0 and sueltos[n - 3] < 0
+        sueltos[n - 3] = hasta
     end
+end
+
+# Lo que pone text-overflow: "..." o el texto que diga la página
+func _puntos_texto(e: {String: String}) -> String
+    v = str_trim(_val(e, "text-overflow", "ellipsis"))
+    partes = css_partir(v, 32)
+    if partes.length > 1
+        v = str_trim(partes[partes.length - 1])
+    end
+    n = v.length
+    if n >= 2 and (str_code(v, 0) == 34 or str_code(v, 0) == 39)
+        r = ""
+        # (los saltos y blancos seguidos, un espacio)
+        for ch in str_split(str_replace(str_replace(str_replace(css_desescapar(v[1:n - 1]), "\n", " "), "\r", " "), str_char(12), " "), " ")
+            if ch != "" and r != ""
+                r = r + " "
+            end
+            r = r + ch
+        end
+        return r
+    end
+    return "..."
+end
+
+# La línea (desde el dibujo inicio) que no cabe hasta limite: se ven las letras y lo que va entero (sueltos) que quepan antes
+# de los puntos, y al menos lo primero; lo demás se tapa. Los puntos, con la letra y el color del bloque (CSS Overflow 4, 4)
+func _puntos(m: Maquetador, e: {String: String}, inicio: Int, x0: Int, limite: Int, linea_base: Int, sueltos: [Int], siempre: Bool)
+    _suelto_acaba(sueltos, m.pagina.dibujos.length)
+    texto = _puntos_texto(e)
+    tam = estilo_px(_val(e, "font-size", "16px"), 0, 0)
+    f = 0
+    mide = 0
+    est = 0
+    if tam > 0
+        f = _fuente_ancha(m, _val(e, "font-family", ""), tam, _cara_de(e))
+        est = _estilo_con(f, _estilo_texto(e))
+        font_use(f)
+        font_style(est)
+        mide = font_text_width(texto)
+    end
+    cabe = limite - mide
+    fin = x0                # (dónde acaba lo que se ve)
+    primero = true
+    corta = false
+    var tapado: Dibujo = nil    # (el primer texto que se tapa: un clic en los puntos es suyo)
+    s = 0
+    i = inicio
+    total = m.pagina.dibujos.length
+    while i < total
+        while s < sueltos.length and sueltos[s + 1] <= i
+            if not corta and sueltos[s] == sueltos[s + 1]
+                fin = _mayor_de(fin, _menor_de(sueltos[s + 2] + sueltos[s + 3], limite))
+            end
+            s = s + 4
+        end
+        if s < sueltos.length and sueltos[s] <= i
+            # (entero, o nada)
+            derecha = sueltos[s + 2] + sueltos[s + 3]
+            if not primero and derecha > cabe
+                corta = true
+            end
+            if corta
+                for k in (i..sueltos[s + 1] - 1)
+                    m.pagina.dibujos[k].velado = true
+                end
+            else
+                fin = derecha
+                primero = false
+                if derecha > cabe
+                    corta = true
+                end
+            end
+            i = sueltos[s + 1]
+            s = s + 4
+            continue
+        end
+        d = m.pagina.dibujos[i]
+        i = i + 1
+        if d.tipo != D_TEXTO
+            # (las rayas de un subrayado, hasta lo que se ve)
+            if d.tipo == D_LINEA and d.x >= fin
+                d.velado = true
+            elif d.tipo == D_LINEA and d.x + d.ancho > fin
+                d.ancho = fin - d.x
+            end
+            continue
+        end
+        if d.texto == ""
+            continue
+        end
+        if tapado == nil and (corta or d.x + d.ancho > cabe)
+            tapado = d
+        end
+        if corta
+            d.texto = ""
+            d.ancho = 0
+            continue
+        end
+        if d.x + d.ancho <= cabe
+            fin = d.x + d.ancho
+            primero = false
+            continue
+        end
+        corta = true
+        font_use(d.fuente)
+        font_style(d.estilo)
+        k = d.texto.length
+        while k > 0 and font_text_width(d.texto[:k]) + d.espaciado * k > cabe - d.x
+            k = k - 1
+        end
+        if k == 0 and primero
+            k = 1
+        end
+        if k > 0
+            d.texto = d.texto[:k]
+            d.ancho = font_text_width(d.texto) + d.espaciado * k
+            fin = d.x + d.ancho
+        else
+            d.texto = ""
+            d.ancho = 0
+        end
+        primero = false
+    end
+    if f == 0 or texto == "" or fin >= limite or not (corta or siempre)
+        return
+    end
+    font_use(f)
+    font_style(est)
+    p = _dibujo(D_TEXTO, fin, linea_base - font_baseline(), mide, font_height(), css_color(_val(e, "color", "#000")))
+    p.texto = texto
+    p.fuente = f
+    p.estilo = est
+    if tapado != nil
+        p.nodo = tapado.nodo
+        p.enlace = tapado.enlace
+    end
+    m.pagina.dibujos.push(p)
 end
 
 # text-shadow: la primera sombra como una copia del texto desplazada (x e y del dibujo: el desplazamiento), con

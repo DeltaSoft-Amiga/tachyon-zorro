@@ -10891,3 +10891,11 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
   las columnas vacías si las demás lo tienen fijado, como Chrome.
 - `<html>` con `display: none` no pinta nada.
 - WPT: dibujos de css-backgrounds 268 → 274 de 314. Test: `test_maqueta_fondos_capas`.
+
+### 2026-12-26 — text-overflow y -webkit-line-clamp
+
+- `_puntos` (lib/maqueta.dash) rehecho. Los puntos son un dibujo aparte, con la letra y el color del bloque; el clic en ellos es del elemento tapado. `text-overflow: "texto"` vale, con sus escapes. Una imagen, un control o un inline-block que no cabe se tapa entero; lo primero de la línea se ve siempre.
+- `-webkit-line-clamp`: puntos en la última línea que se ve (`_linea_corta`), y el alto es el de sus líneas de verdad (`_alto_tope`), no el calculado con la letra.
+- `ch` dentro de `calc()` y en `text-indent`, con el ancho del 0 de su letra (`_cuenta_sin_ch`).
+- WPT (dibujos): css-overflow 83 → 101 de 196. En css-text/white-space, dos de balance fallan ahora porque con topaz los tres puntos ocupan tres letras y no una.
+- Test nuevo: `test_maqueta_puntos`.
