@@ -65,7 +65,7 @@ lib "$B/libimg.a" "$B/o/*.o"
 
 # El vídeo: MintVID en C (sin su ensamblador de 68k), de momento sin sonido (ppc/audio_mudo.c)
 B=$R/build/video-lib/$SIS; mkdir -p "$B/o"
-VCF="-std=gnu99 -DMR_HAVE_H264 -DMR_PL_MPEG_SKIP_AUDIO_TIME=1 -I$M/libavc_port -I$M/libavc/common -I$M/libavc/decoder
+VCF="-std=gnu99 $PF -DMR_HAVE_H264 -DMR_PL_MPEG_SKIP_AUDIO_TIME=1 -I$M/libavc_port -I$M/libavc/common -I$M/libavc/decoder
     -include $M/libavc_port/compat.h -I$M/core -I$M/audio -I$M/amiga"
 for f in mr_codec mr_source mr_demux mr_latm mr_mkv mr_avi mr_mov mr_ts mr_ps mr_raw_mjpeg mr_raw_mpeg4 mr_cinepak mr_dither mr_ham \
     mr_scale mr_c2p mr_mjpeg picojpeg mr_mpeg1 mr_mpeg4 mr_msmpeg4v2 mr_wmv mr_wmv2 mr_h263 mr_msvideo1 mr_rle mr_rawvideo \

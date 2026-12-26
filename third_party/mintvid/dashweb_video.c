@@ -19,7 +19,7 @@ typedef struct mr_audio_decoder mr_audio_decoder;
 typedef struct mr_audio mr_audio;
 #endif
 #include "dashweb_video.h"
-#ifdef AMIGA_M68K
+#if defined(AMIGA_M68K) || defined(__amigaos4__) || defined(__MORPHOS__)
 #include <proto/dos.h>
 #include <dos/dosextens.h>
 #define DWV_ABRIR(n) Open((STRPTR)(n), MODE_OLDFILE)
