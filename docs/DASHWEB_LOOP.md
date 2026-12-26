@@ -10640,3 +10640,38 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
   la versión de `src/dashweb.dash`, que pone `tools/paquete.sh`. Pasa el validador de referencia del formato.
 - `tools/paquete.sh` rehace siempre `libpegamento.a`: enlazaba con la que hubiera, también la de otra rama. En la 0.14.2-beta no afectó
   (no cambió nada de C desde la 0.14.1-beta).
+
+### 2026-12-26 — Varias columnas (column-count, column-width) y cortes de línea junto a un nowrap
+
+- `column-count`, `column-width`, `columns`, `column-gap`, `column-rule`, `column-span: all` (en los hijos directos),
+  `column-fill`, `break-before/after: column`, `break-inside: avoid`, `orphans` y `widows`. Lo de dentro se maqueta en una
+  sola columna (`_col_tramo`, lib/maqueta.dash), se busca el alto menor con el que cabe en las que hay (`_col_cortes`) y cada
+  dibujo se mueve a la suya; los fondos y bordes que pasan de una a otra se parten. Las referencias de Wikipedia salen como
+  en Chrome.
+- Enteros en su columna: imágenes, tablas, flex, grid, flotantes, otra caja con columnas, `contain: size` y las que se
+  desplazan. Sin hacer: `column-span: all` más adentro, columnas dentro de columnas que se parten, un flotante más alto que
+  la columna, `column-height`, y un rectángulo por columna en `getClientRects`.
+- Un texto con `white-space: nowrap` detrás de otro que sí se corta no dejaba cortar delante de él y se salía de la caja
+  ("Retrieved <span class=nowrap>30 November</span>", en toda Wikipedia). Manda el elemento más cercano que tiene dentro a
+  los dos lados (`_sin_corte_entre`; CSS Text 3, 5.1).
+- La portada de github.com cerraba Tachyon en Linux (división por cero): un SVG con `viewBox` y sin ancho, medido en una caja
+  de 1 px, se quedaba en 0 de alto. Con `height` en el CSS su ancho sale ahora de la proporción del `viewBox`.
+- `dash --check src/dashweb.dash --gcc` vuelve a pasar (color5.dash y maqueta.dash).
+- WPT (dibujos) css-multicol 82 -> 218 de 413; las que más faltan son de columnas anidadas y `column-height`. JavaScript de
+  css-multicol, 44 -> 69 de 158. CSS2 normal-flow (493/524) y tables (297/306), igual. Test: test_maqueta_columnas.
+
+### 2026-12-26 — GitHub: cinco millones de preguntas de sobra
+
+- La página de un repositorio de GitHub llamaba cinco millones de veces a `matches()`. No era ella: `ce_todos` (preludio), en cada
+  `customElements.define()`, subía de padre en padre desde cada elemento de la página para ver si estaba en un `<template>`. Sobraba:
+  `querySelectorAll` no entra en ellos (salvo si la raíz es el propio `<template>`, que se mira aparte).
+- `matches()` y `querySelector()` leen cada selector una vez y lo guardan mientras dura la página: tope de 256, 1 KB cada uno en el Amiga;
+  GitHub usa 117. 20.000 `matches()` en el Amiga con JIT, de 22,9 a 1,3 s.
+- `closest()` va en C, y en él y en `matches()` `:scope` es el propio elemento (WPT Element-closest, 29 de 29).
+- Linux, carga: repositorio de 12,9 a 5,4 s; portada, de 10,5 a 6,2 s. Wikipedia, Aminet y tachyon.freemem.space, igual.
+- CoffinOS: el módulo grande de GitHub llegaba al tope de 120 s por script y se cortaba siempre ahí; ya no se corta ninguno y se
+  ejecuta entero. No carga claramente antes (repositorio, 208 s; antes, entre 232 y 371 según la carga del PC; portada, 325 s y 281-321),
+  porque ahora hace todo el trabajo. Lo que más tarda: ese módulo (86 s con el PC cargado) y leer las hojas (25 s).
+- La 0.14.2-beta se cierra en el Amiga al abrir la portada de github.com ("división por cero", el SVG de 1x0 arreglado en 9452af2).
+- Baterías: Linux 319 de 339 (20 saltados, sin fallos nuevos); Amiga 360 de 361, y `test_jsdom_animaciones_css`, que falla con la máquina
+  cargada, pasa a solas.

@@ -3551,7 +3551,7 @@ func _flujo_cadena(b: Nodo) -> Bool
         if d != "block" and d != "flow-root" and d != "list-item"
             return false
         end
-        if _val(e, "float", "none") != "none" or e.has("column-count") or e.has("columns")
+        if _val(e, "float", "none") != "none" or e.has("column-count") or e.has("column-width")
             return false
         end
         pos = _val(e, "position", "static")
@@ -3581,7 +3581,7 @@ func _flujo_anclado(b: Nodo) -> Bool
         if d != "block" and d != "flow-root" and d != "list-item"
             return false
         end
-        if _val(e, "float", "none") != "none" or e.has("column-count") or e.has("columns")
+        if _val(e, "float", "none") != "none" or e.has("column-count") or e.has("column-width")
             return false
         end
         pos = _val(e, "position", "static")
@@ -4255,7 +4255,18 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
         if e["display"] == "list-item"
             _primera_base = -1
         end
-        alto = _contenido(m, n, cx, cy + ley_mas, interior)
+        if (e.has("column-count") or e.has("column-width")) and _es_columnas(e)
+            alto_max_col = -1
+            if e.has("max-height") and _medida_puesta(e["max-height"])
+                alto_max_col = _px(e, "max-height", 0)
+                if e.has("box-sizing") and e["box-sizing"] == "border-box"
+                    alto_max_col = _mayor_de(alto_max_col - bt - bb - pt - pb, 0)
+                end
+            end
+            alto = _columnas_css(m, n, cx, cy + ley_mas, interior, _alto_definido, alto_max_col)
+        else
+            alto = _contenido(m, n, cx, cy + ley_mas, interior)
+        end
         if e["display"] == "list-item"
             marca_base = _primera_base
             if base_fuera >= 0
@@ -8282,6 +8293,7 @@ func _piezas_medir(piezas: [Pieza])
     linea = 0       # lo que lleva la línea entera y lo que lleva sin poderse cortar
     trozo = 0
     vacia = true
+    var previa: Pieza = nil
     for p in piezas
         if p.salto
             linea = 0
@@ -8297,11 +8309,12 @@ func _piezas_medir(piezas: [Pieza])
         if str_ends(p.texto, " ")
             fin = fin - _cuelga_en(p)
         end
-        if vacia or not (p.pegada or _sin_corte_antes(p))
+        if vacia or not (p.pegada or _sin_corte_entre(previa, p))
             trozo = 0
         else
             trozo = trozo + hueco
         end
+        previa = p
         if linea + hueco + fin > _celda_max
             _celda_max = linea + hueco + fin
         end
@@ -9105,10 +9118,623 @@ func _dibujo_igual(d: Dibujo) -> Dibujo
     return r
 end
 
+# === Varias columnas (column-count y column-width; CSS Multi-column 1) ===
+# Lo de dentro se maqueta en una sola, con el ancho de una columna, y luego se corta por donde se puede y cada trozo se
+# mueve a su sitio: un fondo o un borde que pasa de una a otra se parte; una línea, una imagen, una tabla o una caja flex van
+# enteras.
+
+# Las líneas de lo que se maqueta para columnas (y0, y1 de cada una, o de las que van juntas); nil: no se apuntan
+var _col_lineas: [Int] = nil
+var _col_mide: Int = 0
+var _col_de: Nodo = nil            # el _contenido que viene es el de la caja de las columnas
+var _col_lista: [Nodo] = nil       # y de sus hijos, estos
+var _col_viudas: Int = 2
+var _col_huerfanas: Int = 2
+
+func _es_columnas(e: {String: String}) -> Bool
+    return (e.has("column-count") and e["column-count"] != "auto") or (e.has("column-width") and e["column-width"] != "auto")
+end
+
+# Una caja que no se reparte entre columnas
+func _col_entera(n: Nodo) -> Bool
+    e = n.estilo
+    if n.tipo != DOM_ELEMENTO or e == nil
+        return false
+    end
+    d = _val(e, "display", "inline")
+    if d == "inline" and not _es_media(n) or d == "contents"
+        return false
+    end
+    if (d != "block" and d != "list-item" and d != "flow-root") or _es_media(n) or _reemplazado(n) or _flota(n) != "" or _es_columnas(e) or _fuera_del_flujo(n)
+        return true
+    end
+    if e.has("contain") and (str_find(e["contain"], "size") >= 0 or e["contain"] == "strict")
+        return true
+    end
+    return _recorta(e) and _val(e, "overflow", "") != "clip"
+end
+
+func _col_junta(e: {String: String}) -> Bool
+    for k in ["break-inside", "page-break-inside", "-webkit-column-break-inside"]
+        if e.has(k) and (e[k] == "avoid" or e[k] == "avoid-column")
+            return true
+        end
+    end
+    return false
+end
+
+func _col_forzado(e: {String: String}, k: String) -> Bool
+    v = _val(e, k, "auto")
+    return v == "column" or v == "always" or v == "all"
+end
+
+# Los cortes: principio y fin de cada columna, con hc de alto; más de tope, no sigue. juntos: lo que no se parte; hay: dónde
+# hay algo; forzados: donde se corta siempre
+func _col_cortes(juntos: [Int], hay: [Int], forzados: [Int], ini: Int, fin: Int, hc: Int, tope: Int) -> [Int]
+    var r: [Int] = []
+    s = ini
+    while s < fin
+        e = s + hc
+        por_fuerza = false
+        for f in forzados
+            if f > s and f < e and f < fin
+                e = f
+                por_fuerza = true
+            end
+        end
+        if e >= fin
+            r.push(s)
+            r.push(fin)
+            return r
+        end
+        if not por_fuerza
+            piso = s
+            i = 0
+            while i < juntos.length
+                if juntos[i] <= s and juntos[i + 1] > piso
+                    piso = juntos[i + 1]
+                end
+                i = i + 2
+            end
+            if piso > e
+                # (no cabe: sobresale)
+                e = piso
+            else
+                cambia = true
+                while cambia
+                    cambia = false
+                    i = 0
+                    while i < juntos.length
+                        if juntos[i] < e and juntos[i] > s and juntos[i + 1] > e
+                            e = juntos[i]
+                            cambia = true
+                        end
+                        i = i + 2
+                    end
+                end
+            end
+        end
+        if e <= s
+            e = s + 1
+        end
+        r.push(s)
+        r.push(e)
+        if tope > 0 and r.length / 2 > tope or r.length > 4000
+            return r
+        end
+        # (lo siguiente: el margen que queda en el corte se pierde)
+        sig = -1
+        i = 0
+        while i < hay.length
+            if hay[i + 1] > e
+                a = _mayor_de(hay[i], e)
+                if sig < 0 or a < sig
+                    sig = a
+                end
+            end
+            i = i + 2
+        end
+        if por_fuerza
+            sig = e
+        end
+        if sig < 0
+            # (solo queda el margen de abajo: en la última)
+            r[r.length - 1] = fin
+            return r
+        end
+        s = sig
+    end
+    return r
+end
+
+# En qué columna cae y
+func _col_en(cortes: [Int], y: Int) -> Int
+    k = 0
+    i = 2
+    while i < cortes.length
+        if cortes[i] <= y
+            k = i / 2
+        end
+        i = i + 2
+    end
+    return k
+end
+
+func _dibujo_copia(d: Dibujo) -> Dibujo
+    r = Dibujo(d.tipo, d.x, d.y, d.ancho, d.alto, d.color, d.texto, d.fuente, d.estilo, d.enlace)
+    r.nodo = d.nodo
+    r.espaciado = d.espaciado
+    r.radio = d.radio
+    r.capa = d.capa
+    r.pega = d.pega
+    r.difuso = d.difuso
+    r.cat = d.cat
+    r.pos = d.pos
+    r.recorte = d.recorte
+    r.rx0 = d.rx0
+    r.ry0 = d.ry0
+    r.rx1 = d.rx1
+    r.ry1 = d.ry1
+    r.redondeo = d.redondeo
+    r.velado = d.velado
+    r.sombra = d.sombra
+    r.cx = d.cx
+    r.cy = d.cy
+    r.cw = d.cw
+    r.ch = d.ch
+    r.lim = d.lim
+    r.sub_de = d.sub_de
+    r.borde = d.borde
+    r.paradas = d.paradas
+    r.relleno = d.relleno
+    r.salvo = d.salvo
+    r.mosaico = d.mosaico
+    r.sobra = d.sobra
+    r.color0 = d.color0
+    return r
+end
+
+# Un tramo entre dos column-span: all: lista, en cuantas columnas de w cada paso px; lim, el alto que hay (-1: el que haga
+# falta). Da el alto
+func _col_tramo(m: Maquetador, n: Nodo, lista: [Nodo], x: Int, y: Int, w: Int, cuantas: Int, paso: Int, lim: Int, iguala: Bool, regla: Int, regla_color: Int, regla_borde: Int) -> Int
+    i0 = m.pagina.dibujos.length
+    c0 = 0
+    if m.cajas != nil
+        c0 = m.cajas.length
+    end
+    a0 = _abs_pend.length
+    antes_l = _col_lineas
+    antes_m = _col_mide
+    antes_v = _col_viudas
+    antes_h = _col_huerfanas
+    var lineas: [Int] = []
+    _col_lineas = lineas
+    _col_mide = _midiendo
+    _col_viudas = _mayor_de(str_to_int(_val(n.estilo, "widows", "2"), 2), 1)
+    _col_huerfanas = _mayor_de(str_to_int(_val(n.estilo, "orphans", "2"), 2), 1)
+    _col_de = n
+    _col_lista = lista
+    alto = _contenido(m, n, x, y, w)
+    var ninguna: [Nodo] = nil
+    _col_lista = ninguna
+    _col_lineas = antes_l
+    _col_mide = antes_m
+    _col_viudas = antes_v
+    _col_huerfanas = antes_h
+    if alto <= 0
+        return 0
+    end
+    fin = y + alto
+    var hay: [Int] = []
+    var forzados: [Int] = []
+    for v in lineas
+        hay.push(v)
+    end
+    # las cajas de dentro, donde están ahora
+    var cx: [Int] = []
+    var cy: [Int] = []
+    var rx: [Int] = []
+    var ry: [Int] = []
+    c1 = c0
+    if m.cajas != nil
+        c1 = m.cajas.length
+    end
+    i = c0
+    while i < c1
+        c = m.cajas[i]
+        dx = 0
+        dy = 0
+        if c.ref != nil
+            dx = c.ref.x
+            dy = c.ref.y
+        end
+        rx.push(dx)
+        ry.push(dy)
+        if c.ref != nil
+            dx = dx - c.rx
+            dy = dy - c.ry
+        end
+        cx.push(c.x + dx)
+        cy.push(c.y + dy)
+        cn = c.nodo
+        if cn != n and cn != nil and cn.tipo == DOM_ELEMENTO and cn.estilo != nil and c.h > 0 and not _fuera_del_flujo(cn)
+            a = c.y + dy
+            entera = _col_entera(cn) or _col_junta(cn.estilo)
+            if entera
+                lineas.push(a)
+                lineas.push(a + c.h)
+            end
+            if entera or i == c0 or not _dentro_de(m.cajas[i - 1].nodo, cn)
+                hay.push(a)
+                hay.push(a + c.h)
+            end
+            if _col_forzado(cn.estilo, "break-before") or _col_forzado(cn.estilo, "-webkit-column-break-before")
+                forzados.push(a)
+            end
+            if _col_forzado(cn.estilo, "break-after") or _col_forzado(cn.estilo, "-webkit-column-break-after")
+                forzados.push(a + c.h)
+            end
+        end
+        i = i + 1
+    end
+    if _midiendo > 0
+        # (al medir no hay cajas: lo pintado)
+        i = i0
+        while i < m.pagina.dibujos.length
+            d = m.pagina.dibujos[i]
+            hay.push(d.y)
+            hay.push(d.y + d.alto)
+            if d.tipo != D_RECT and d.tipo != D_REDONDO and d.tipo != D_FONDO and d.tipo != D_DEGRADADO and d.tipo != D_TEXTO
+                lineas.push(d.y + d.alto / 4)
+                lineas.push(d.y + d.alto - d.alto / 4)
+            end
+            i = i + 1
+        end
+    end
+    if hay.length == 0
+        hay.push(y)
+        hay.push(fin)
+    end
+    # el alto de las columnas: el menor con el que todo cabe en las que hay (column-fill: balance) o el que haya
+    hc = alto
+    if iguala or lim < 0
+        if iguala
+            lo = 1
+            i = 0
+            while i < lineas.length
+                lo = _mayor_de(lo, _menor_de(lineas[i + 1], fin) - _mayor_de(lineas[i], y))
+                i = i + 2
+            end
+            hi = alto
+            salen = _mayor_de(cuantas, _col_cortes(lineas, hay, forzados, y, fin, alto, 0).length / 2)
+            while lo < hi
+                medio = lo + (hi - lo) / 2
+                if _col_cortes(lineas, hay, forzados, y, fin, medio, salen).length / 2 <= salen
+                    hi = medio
+                else
+                    lo = medio + 1
+                end
+            end
+            hc = _mayor_de(hi, 1)
+        end
+        if lim >= 0 and hc > lim
+            hc = _mayor_de(lim, 1)
+        end
+    else
+        hc = _mayor_de(lim, 1)
+    end
+    cortes = _col_cortes(lineas, hay, forzados, y, fin, hc, 0)
+    ncol = cortes.length / 2
+    usado = 0
+    for k in (0..ncol - 1)
+        usado = _mayor_de(usado, cortes[k * 2 + 1] - cortes[k * 2])
+    end
+    if ncol <= 1
+        return usado
+    end
+    if usado < hc and not iguala
+        usado = hc
+    end
+    # cada dibujo, a su columna
+    var nuevos: [Dibujo] = []
+    if regla >= 0
+        for k in (1..ncol - 1)
+            ln = _dibujo(D_RECT, x + k * paso - (paso - w + regla) / 2, y, regla, usado, regla_color)
+            if paso < 0
+                ln.x = x + k * paso + w + (-paso - w - regla) / 2
+            end
+            ln.nodo = n
+            ln.borde = regla_borde
+            ln.cat = 0
+            if _cat_atomica >= 0
+                ln.cat = _cat_atomica
+            end
+            nuevos.push(ln)
+        end
+    end
+    i = i0
+    while i < m.pagina.dibujos.length
+        d = m.pagina.dibujos[i]
+        i = i + 1
+        nuevos.push(d)
+        if d.fijo
+            continue
+        end
+        if (d.tipo == D_RECT or d.tipo == D_REDONDO or d.tipo == D_FONDO or d.tipo == D_DEGRADADO) and not d.sombra and d.alto > 0
+            ka = _col_en(cortes, d.y)
+            kb = _col_en(cortes, d.y + d.alto - 1)
+            if ka < kb
+                y0 = d.y
+                y1 = d.y + d.alto
+                sencillo = d.tipo == D_RECT and d.difuso == 0 and (d.borde == 0 or d.borde == BORDE_RAYAS + BORDE_VERTICAL or d.borde == BORDE_PUNTOS + BORDE_VERTICAL)
+                var trozos: [Dibujo] = [d]
+                for k in (ka + 1..kb)
+                    trozos.push(_dibujo_copia(d))
+                end
+                for k in (ka..kb)
+                    t = trozos[k - ka]
+                    a = _mayor_de(y0, cortes[k * 2])
+                    b = cortes[k * 2] + usado
+                    if k == kb
+                        b = y1
+                    end
+                    if k > ka
+                        nuevos.push(t)
+                    end
+                    if sencillo
+                        t.y = a
+                        t.alto = _mayor_de(b - a, 0)
+                    else
+                        _recortar_uno(t, t.x - 2000, a, t.x + t.ancho + 2000, b - 1)
+                    end
+                    _mover(t, k * paso, y - cortes[k * 2])
+                end
+                continue
+            end
+        end
+        k = _col_en(cortes, d.y + d.alto / 2)
+        if k > 0
+            _mover(d, k * paso, y - cortes[k * 2])
+        end
+    end
+    while m.pagina.dibujos.length > i0
+        m.pagina.dibujos.pop()
+    end
+    for d in nuevos
+        m.pagina.dibujos.push(d)
+    end
+    # las cajas (la de una que ocupa varias columnas: la que las abarca) y las posiciones de lo absoluto que espera
+    i = c0
+    while i < c1
+        c = m.cajas[i]
+        q = i - c0
+        ka = _col_en(cortes, cy[q])
+        kb = ka
+        if c.h > 0
+            kb = _mayor_de(_col_en(cortes, cy[q] + c.h - 1), ka)
+        end
+        bx = cx[q] + ka * paso
+        by = cy[q] + y - cortes[ka * 2]
+        if kb > ka
+            bx = _menor_de(bx, cx[q] + kb * paso)
+            c.w = c.w + (kb - ka) * _mayor_de(paso, -paso)
+            by = y
+            c.h = usado
+        end
+        if c.ref != nil
+            bx = bx - (c.ref.x - c.rx)
+            by = by - (c.ref.y - c.ry)
+        end
+        c.x = bx
+        c.y = by
+        i = i + 1
+    end
+    i = a0
+    while i < _abs_pend.length
+        h = _abs_pend[i]
+        k = _col_en(cortes, _abs_py[i])
+        _abs_px[i] = _abs_px[i] + k * paso
+        _abs_py[i] = _abs_py[i] + y - cortes[k * 2]
+        if h.est_pase == _maqueta_epoca
+            k = _col_en(cortes, h.est_y)
+            h.est_x = h.est_x + k * paso
+            h.est_y = h.est_y + y - cortes[k * 2]
+        end
+        i = i + 1
+    end
+    # (lo de dentro no se rehace suelto: el corte depende de todo)
+    if m.pagina.limites != nil
+        k = 0
+        quita = false
+        while k < m.pagina.limites.length
+            ln2 = m.pagina.limites[k].nodo
+            if ln2 != n and _dentro_de(ln2, n)
+                m.pagina.limites.remove(k)
+                quita = true
+            else
+                k = k + 1
+            end
+        end
+        if quita
+            _limites_numerar(m.pagina)
+        end
+    end
+    return usado
+end
+
+# Los column-span: all seguidos, a todo el ancho
+func _col_de_lado(m: Maquetador, n: Nodo, cuales: [Nodo], x: Int, y: Int, ancho: Int) -> Int
+    var estos: [Nodo] = []
+    for h in cuales
+        estos.push(h)
+    end
+    _col_de = n
+    _col_lista = estos
+    r = _contenido(m, n, x, y, ancho)
+    var nada: [Nodo] = nil
+    _col_lista = nada
+    return r
+end
+
+# Lo que mide lo de dentro de n, desde i, por la derecha de x
+func _col_derecha(m: Maquetador, i: Int, x: Int) -> Int
+    r = 0
+    while i < m.pagina.dibujos.length
+        d = m.pagina.dibujos[i]
+        if d.tipo == D_TEXTO or d.tipo == D_IMAGEN or d.tipo == D_CONTROL or d.tipo == D_ICONO or d.tipo == D_MARCA or (d.nodo != nil and d.nodo.estilo != nil and _medida_puesta(_val(d.nodo.estilo, "width", "auto")))
+            r = _mayor_de(r, d.x + d.ancho - x)
+        end
+        i = i + 1
+    end
+    return r
+end
+
+# Un column-span: all, que ocupa todas las columnas
+func _col_a_todo(h: Nodo) -> Bool
+    return h.tipo == DOM_ELEMENTO and h.estilo != nil and h.estilo.has("column-span") and h.estilo["column-span"] == "all" and not _oculto(h) and _flota(h) == "" and not _fuera_del_flujo(h) and _val(h.estilo, "display", "inline") != "inline"
+end
+
+# Lo de dentro de una caja con columnas, en x, y, con ancho; lim: su alto, si está fijado (-1: no)
+func _columnas_css(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, lim: Int, lim_max: Int) -> Int
+    e = n.estilo
+    pide_n = 0
+    if _val(e, "column-count", "auto") != "auto"
+        pide_n = _mayor_de(str_to_int(e["column-count"], 1), 1)
+    end
+    pide_w = -1
+    if _val(e, "column-width", "auto") != "auto"
+        pide_w = _mayor_de(_px(e, "column-width", 0), 1)
+    end
+    hueco = estilo_px(e["font-size"], 0, 0)
+    if _val(e, "column-gap", "normal") != "normal"
+        hueco = _mayor_de(_px(e, "column-gap", ancho), 0)
+    end
+    if _midiendo > 0 and (ancho <= 1 or ancho > 3000)
+        # lo más estrecho o lo más ancho: el de una, por las que se piden
+        i0 = m.pagina.dibujos.length
+        _col_de = n
+        alto = _contenido(m, n, x, y, ancho)
+        w = _col_derecha(m, i0, x)
+        if pide_w > 0
+            # (con column-width, una columna mide eso; y lo que va a todo el ancho, lo suyo)
+            w = pide_w
+            for h in _hijos(n)
+                if _col_a_todo(h)
+                    w = _mayor_de(w, _ancho_flotante(m, h, ancho))
+                end
+            end
+        end
+        if pide_n > 0
+            w = w * pide_n + hueco * (pide_n - 1)
+        end
+        marca = _dibujo(D_MARCA, x, y, w, 0, 0)
+        marca.nodo = n
+        m.pagina.dibujos.push(marca)
+        return alto
+    end
+    cuantas = pide_n
+    if pide_w > 0
+        caben = _mayor_de((ancho + hueco) / (pide_w + hueco), 1)
+        if cuantas == 0 or caben < cuantas
+            cuantas = caben
+        end
+    end
+    w = _mayor_de((ancho - (cuantas - 1) * hueco) / cuantas, 1)
+    paso = w + hueco
+    cx = x
+    if _val(e, "direction", "ltr") == "rtl"
+        cx = x + ancho - w
+        paso = -paso
+    end
+    regla = -1
+    regla_color = 0
+    regla_borde = 0
+    rs = _val(e, "column-rule-style", "none")
+    if rs != "none" and rs != "hidden"
+        rw = _val(e, "column-rule-width", "medium")
+        regla = 3
+        if rw == "thin"
+            regla = 1
+        elif rw == "thick"
+            regla = 5
+        elif rw != "medium"
+            regla = _px(e, "column-rule-width", 0)
+        end
+        rc = _val(e, "column-rule-color", "currentcolor")
+        if str_lower(rc) == "currentcolor"
+            rc = e["color"]
+        end
+        regla_color = css_color(rc)
+        if regla <= 0 or regla_color < 0 or css_alfa(rc) == 0
+            regla = -1
+        elif rs == "dashed"
+            regla_borde = BORDE_RAYAS + BORDE_VERTICAL
+        elif rs == "dotted"
+            regla_borde = BORDE_PUNTOS + BORDE_VERTICAL
+        end
+    end
+    iguala = _val(e, "column-fill", "balance") != "auto"
+    if lim < 0 or (lim_max >= 0 and lim_max < lim)
+        lim = lim_max
+    end
+    cy = y
+    var lista: [Nodo] = []
+    var solo: [Nodo] = []
+    hijos = _hijos(n)
+    for h in hijos
+        if _col_a_todo(h)
+            # (lo de antes de uno que ocupa todas se iguala siempre; los seguidos, juntos: sus márgenes se juntan)
+            if lista.length > 0
+                queda = lim
+                if lim >= 0
+                    queda = _mayor_de(lim - (cy - y), 0)
+                end
+                cy = cy + _col_tramo(m, n, lista, cx, cy, w, cuantas, paso, queda, true, regla, regla_color, regla_borde)
+                lista.clear()
+            end
+            solo.push(h)
+        elif solo.length > 0 and (h.tipo == DOM_COMENTARIO or (h.tipo == DOM_TEXTO and str_trim(h.texto) == ""))
+            continue
+        else
+            if solo.length > 0
+                cy = cy + _col_de_lado(m, n, solo, x, cy, ancho)
+                solo.clear()
+            end
+            lista.push(h)
+        end
+    end
+    if solo.length > 0
+        cy = cy + _col_de_lado(m, n, solo, x, cy, ancho)
+    end
+    if lista.length > 0
+        queda = lim
+        if lim >= 0
+            queda = _mayor_de(lim - (cy - y), 0)
+        end
+        cy = cy + _col_tramo(m, n, lista, cx, cy, w, cuantas, paso, queda, iguala, regla, regla_color, regla_borde)
+    end
+    return cy - y
+end
+
 func _contenido(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int) -> Int
+    # (las líneas de lo que va entero en su columna no se apuntan)
+    lineas_col = _col_lineas
+    if _col_de == n
+        var sin_col: Nodo = nil
+        _col_de = sin_col
+    elif lineas_col != nil and (_col_entera(n) or n.padre != nil and n.padre.tipo == DOM_ELEMENTO and _en_flex_o_grid(n))
+        var sin_lineas: [Int] = nil
+        _col_lineas = sin_lineas
+    end
+    r = _contenido_ya(m, n, x, y, ancho)
+    _col_lineas = lineas_col
+    return r
+end
+
+func _contenido_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int) -> Int
     ancho_previo = m.ancho_linea
     m.ancho_linea = ancho
-    if n.pz_idx > 0 and _enlace_bloque == "" and _midiendo == 0
+    if n.pz_idx > 0 and _enlace_bloque == "" and _midiendo == 0 and _col_lista == nil
         ya = _celda_guardadas(n)
         if ya != nil
             # una celda de solo texto, medida en esta maqueta: sus palabras ya están
@@ -9150,6 +9776,11 @@ func _contenido(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int) -> Int
     # sus hijos van aquí como si fueran de n, con el enlace del <a> y su estilo para el texto suelto
     enlace_base = _enlace_bloque
     lista = _hijos(n)
+    if _col_lista != nil
+        lista = _col_lista
+        var ya_lista: [Nodo] = nil
+        _col_lista = ya_lista
+    end
     if _leyenda_puesta != nil
         # (la leyenda de un <fieldset> ya está en su sitio)
         var sin_ley: [Nodo] = []
@@ -9939,7 +10570,10 @@ func _junta_hijos_mirar(n: Nodo) -> Bool
     if (d != "block" and d != "list-item") or _flota(n) != "" or _fuera_del_flujo(n) or _reemplazado(n) or dom_es_video(n)
         return false
     end
-    if n.nombre == "button" or n.nombre == "fieldset"
+    if n.nombre == "button" or n.nombre == "fieldset" or _es_columnas(e)
+        return false
+    end
+    if e.has("column-span") and e["column-span"] == "all"
         return false
     end
     dp = _val(n.padre.estilo, "display", "block")
@@ -11875,6 +12509,10 @@ func _media_natural(n: Nodo, e: {String: String}, ancho: Int) -> [Int]
         end
         return [w, h, 0]
     end
+    # (con un alto en el CSS y sin ancho, el ancho sale de la proporción: la suya, sin redondear a un ancho de nada)
+    if _alto_puesto(e) and _val(e, "width", "auto") == "auto"
+        return [w, h, 0]
+    end
     # un SVG con proporción y sin ancho propio: el que haya (CSS 2.1 10.3.2). Al medir una caja que encoge, 300
     lleno = 300
     if _midiendo == 0 and ancho > 0 and ancho < FLEX_GRANDE
@@ -11885,7 +12523,7 @@ func _media_natural(n: Nodo, e: {String: String}, ancho: Int) -> [Int]
         end
     end
     if lleno > 0
-        h = h * lleno / w
+        h = _mayor_de(h * lleno / w, 1)
         w = lleno
     end
     return [w, h, 0]
@@ -11953,6 +12591,9 @@ func _img_medida(m: Maquetador, e: {String: String}, w0: Int, h0: Int, suelta: B
             suelta = false
         end
     end
+    # (un SVG muy ancho en una caja de nada mide 0 de alto)
+    w = _mayor_de(w, 1)
+    h = _mayor_de(h, 1)
     cw = 0
     ch = 0
     con_cw = false
@@ -12832,6 +13473,7 @@ func _cuantas_lineas(piezas: [Pieza], ancho: Int, sangria: Int) -> Int
     # (lo que llevan desde la última pieza no pegada: pasan juntas a la siguiente)
     grupo = 0
     solo = true
+    var previa: Pieza = nil
     for p in piezas
         if p.salto
             n = n + 1
@@ -12845,17 +13487,19 @@ func _cuantas_lineas(piezas: [Pieza], ancho: Int, sangria: Int) -> Int
         if vacia
             hueco = 0
         end
-        if not p.pegada
+        pega = p.pegada or (previa != nil and _sin_corte_entre(previa, p))
+        previa = p
+        if not pega
             solo = vacia
             grupo = 0
         end
-        if ocupado + hueco + p.ancho > ancho and ocupado + hueco + p.ancho - _cuelga(p) > ancho and not _sin_corte_antes(p)
+        if ocupado + hueco + p.ancho > ancho and ocupado + hueco + p.ancho - _cuelga(p) > ancho
             if solo
                 return 1000
             end
             n = n + 1
             ocupado = grupo
-            if p.pegada
+            if pega
                 ocupado = ocupado + hueco
             end
             solo = true
@@ -12872,7 +13516,35 @@ func _cuantas_lineas(piezas: [Pieza], ancho: Int, sangria: Int) -> Int
     return n
 end
 
+# (las líneas de un párrafo que no se pueden separar: orphans y widows)
+func _col_parrafo(desde: Int)
+    k = (_col_lineas.length - desde) / 2
+    if k < 2 or (_col_huerfanas <= 1 and _col_viudas <= 1)
+        return
+    end
+    fin = _col_lineas.length
+    if k < _col_huerfanas + _col_viudas
+        _col_lineas.push(_col_lineas[desde])
+        _col_lineas.push(_col_lineas[fin - 1])
+    else
+        _col_lineas.push(_col_lineas[desde])
+        _col_lineas.push(_col_lineas[desde + _col_huerfanas * 2 - 1])
+        _col_lineas.push(_col_lineas[fin - _col_viudas * 2])
+        _col_lineas.push(_col_lineas[fin - 1])
+    end
+end
+
 func _lineas(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {String: String}) -> Int
+    if _col_lineas == nil or _lineas_ensayo or _midiendo != _col_mide
+        return _lineas_ya(m, todas, x, y, ancho, e)
+    end
+    desde = _col_lineas.length
+    r = _lineas_ya(m, todas, x, y, ancho, e)
+    _col_parrafo(desde)
+    return r
+end
+
+func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {String: String}) -> Int
     cy = y
     var linea: [Pieza] = []
     ocupado = 0
@@ -12914,8 +13586,10 @@ func _lineas(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {Stri
     # (sin nada aún, o solo huecos de margen, borde o relleno de elementos en línea: el blanco de delante del primer
     # texto no cuenta, como al principio de la línea; WPT block-in-inline-nested-002)
     vacia = true
+    presa = false           # (la línea no se puede cortar por ningún sitio: no se mira otra vez en cada palabra)
     for p in piezas
         if p.salto
+            presa = false
             _linea_ultima = true
             cy = cy + _poner_linea(m, linea, x + lx + sangria, cy, lw - sangria, e, p.alto)
             _linea_ultima = false
@@ -12950,17 +13624,33 @@ func _lineas(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {Stri
                 bajo = _hbajo
             end
         end
-        if linea.length > 0 and (de_una or (ocupado + hueco + p.ancho > lw - sangria - menos and ocupado + hueco + p.ancho - _cuelga(p) > lw - sangria - menos and not _sin_corte_antes(p)))
+        if linea.length > 0 and (de_una or (ocupado + hueco + p.ancho > lw - sangria - menos and ocupado + hueco + p.ancho - _cuelga(p) > lw - sangria - menos))
             # (el blanco del final de una palabra cuelga fuera de la línea: no cuenta para ver si cabe)
             # se corta antes de la última pieza no pegada: las pegadas pasan juntas a la siguiente
             k = linea.length
-            if p.pegada
-                k = linea.length - 1
-                while k > 0 and linea[k].pegada
+            if p.pegada or (not de_una and _sin_corte_entre(linea[k - 1], p))
+                if presa
+                    k = 0
+                else
                     k = k - 1
+                    while k > 0 and (linea[k].pegada or (not de_una and _sin_corte_entre(linea[k - 1], linea[k])))
+                        k = k - 1
+                    end
+                    if not p.pegada or _sin_corte_antes(p)
+                        # (con solo huecos delante no se corta: saldría una línea vacía)
+                        j = 0
+                        while j < k and _solo_hueco(linea[j])
+                            j = j + 1
+                        end
+                        if j == k
+                            k = 0
+                        end
+                    end
+                    presa = k == 0
                 end
             end
             if k > 0
+                presa = false
                 if _midiendo > 0 and x + lx + lw == _corte_borde
                     # (una línea que llega al borde de lo que se mide y no cabe: no encoge; _ancho_flotante_medir)
                     _hubo_corte = true
@@ -13057,20 +13747,49 @@ end
 # elemento; para lo que va entero en la línea (un inline-block, una imagen, un control), su padre. Antes solo el texto
 # lo miraba. (Un inline-block con width o con bloques dentro aún va flotando a la izquierda y baja de fila: así la fila
 # de vídeos de un canal de YouTube; meterlo en la línea estrechaba la columna entera al medir)
-func _sin_corte_antes(p: Pieza) -> Bool
-    var n: Nodo = nil
+func _nodo_de_pieza(p: Pieza) -> Nodo
     if p.caja != nil
-        n = p.caja.padre
+        return p.caja.padre
     elif p.nodo != nil and (p.imagen or p.control or p.icono or p.video)
-        n = p.nodo.padre
-    else
-        n = p.nodo
+        return p.nodo.padre
     end
+    return p.nodo
+end
+
+func _sin_corte_antes(p: Pieza) -> Bool
+    n = _nodo_de_pieza(p)
     if n == nil or n.tipo != DOM_ELEMENTO or n.estilo == nil
         return false
     end
     w = _val(n.estilo, "white-space", "normal")
     return w == "nowrap" or w == "pre"
+end
+
+# Si entre q y p, que van seguidas, no se puede cortar: manda el white-space del elemento más cercano que tiene dentro a las
+# dos (CSS Text 3, 5.1). "Retrieved <span nowrap>30 November</span>" se corta delante del <span>
+func _sin_corte_entre(q: Pieza, p: Pieza) -> Bool
+    if p.pegada
+        return true
+    end
+    if not _sin_corte_antes(p)
+        return false
+    end
+    a = _nodo_de_pieza(q)
+    b = _nodo_de_pieza(p)
+    if a == nil or a == b
+        return true
+    end
+    while b != nil and b.tipo == DOM_ELEMENTO and b.estilo != nil
+        w = _val(b.estilo, "white-space", "normal")
+        if w != "nowrap" and w != "pre"
+            return false
+        end
+        if _dentro_de(a, b)
+            return true
+        end
+        b = b.padre
+    end
+    return false
 end
 
 # Las piezas con las palabras de texto más anchas que la línea partidas en trozos que caben
@@ -13620,6 +14339,10 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
     end
     if xs != nil
         _fondos_linea(m, linea, xs, inicio, y + base + uno)
+    end
+    if _col_lineas != nil and alto > 0 and not _lineas_ensayo and _midiendo == _col_mide
+        _col_lineas.push(y)
+        _col_lineas.push(y + alto)
     end
     return alto
 end
@@ -16801,7 +17524,8 @@ func _celda_anonima(fila: Nodo, suelta: [Nodo], celdas: [Nodo])
     antes = celdas.length
     _tramo_anonimo(fila, suelta, celdas)
     if celdas.length > antes
-        celdas[antes].estilo["display"] = "table-cell"
+        suya = celdas[antes].estilo
+        suya["display"] = "table-cell"
     end
 end
 
