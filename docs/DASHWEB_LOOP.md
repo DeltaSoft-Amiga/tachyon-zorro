@@ -10972,3 +10972,20 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - `tools/amiga/clicar.dash`: "c X Y" cuenta desde la ventana activa; para pulsar en otra ventana abierta encima, "l X Y X Y".
 - Probado: abrir, cambiar, guardar y volver a abrir en Linux (en español) y en el Amiga emulado con MUI 3.8 y MUI 5 (en inglés). Test:
   `test_ajustes`, en Linux y en el Amiga. Batería de Linux: 342 de 362, los 20 de siempre. Sin probar: Windows, ARM64, los demás idiomas en el Amiga y elegir el cajón con su botón.
+
+### 2026-12-27 — Tarea 82g: marcadores con carpetas, importar y exportar
+
+- `tachyon:marcadores`: cada carpeta en un `<details>` con su cuenta (cerrados si hay más de 40 marcadores), y enlaces para cambiar uno
+  (título, dirección, carpeta de las que hay o una nueva), quitarlo, cambiar el nombre de una carpeta (vacío: lo suyo queda fuera), importar
+  y exportar. Se atienden en `marcadores_atender` (src/dashweb.dash); una web no puede pedirlos (`tachyon_sin_accion`).
+- El fichero es el de antes, con un tercer campo opcional: `dirección<TAB>título<TAB>carpeta`. Una carpeta existe mientras tenga algo. Las
+  que vienen una dentro de otra quedan como "una / otra".
+- Importar y exportar: el HTML de Netscape, el de Chrome y Firefox. Entran http, https, ftp, file, gemini y gopher; lo ya guardado se salta.
+- `lib/marcadores.dash` (leer, escribir, cambiar, sumar) y `lib/marcadores_pagina.dash` (la página y el HTML). Textos nuevos, 598-615.
+- Arreglo de paso: en una página sin JavaScript, un `<details>` no se abría ni se cerraba al pulsarlo (cambiaba, pero `_documento_al_dia`
+  no maquetaba con js == 0). Ahora `clic` avisa del cambio.
+- Queda para el motor: `:checked ~ .menu` no abre el menú al marcar la casilla, con JavaScript o sin él; solo si viene marcada.
+- En el Amiga emulado, 300 marcadores en 12 carpetas: la página, en 1,2 s; 60 en 3 carpetas, en 0,4-1 s.
+- Probado: en Linux, importar, cambiar de carpeta, exportar y abrir una carpeta cerrada; en el Amiga, la página, abrir una carpeta y el
+  formulario con MUI 3.8, y la página y el diálogo de importar con MUI 5. Tests: `test_marcadores` y `test_marcadores_carpetas`, en Linux y
+  en el Amiga. Batería de Linux: 343 de 363, los 20 de siempre. Sin probar: Windows, ARM64 y los demás idiomas en el Amiga.
