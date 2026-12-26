@@ -70,6 +70,10 @@ In `third_party/quickjs/quickjs.c` (second commit of the repo, to see the diff):
    about half of all days came out 49 days late (when turning `Date.now()` into text, for instance). `f64_a_i64`
    converts in 16-bit pieces. The bug is in the runtime (reported to Dash on 2026-11-18); any other
    `(int64_t)double` in C linked by dashc has it too.
+11. `JS_SetModuleAskFunc` (`quickjs.h`, `quickjs.c`; 2026-12-26): before loading the first of the modules another one imports,
+    QuickJS gives the name of every one still missing (`js_module_ask`), and also when `import()` is called. That way they are
+    requested at the same time (`jsdom_modulo_pedir`, lib/jsdom.dash); the loader is the same as before, one by one, each
+    waiting for its own. Without the function set, nothing changes.
 
 ## Problems found
 

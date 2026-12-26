@@ -144,10 +144,9 @@ Acordado el 2026-10-15 por mensaje entre sesiones (escribirle con SendMessage si
 Se hacen cuando una tarea de dashweb las pide ("necesita D<n>"). Los nombres concretos se deciden en cada
 tarea, con el estilo de Dash.
 
-- [ ] D89. **La red de fondo, sin siestas de 20 ms en Linux y Windows** (2026-12-26, encargada a la sesión "jefe-dash").
-      El hilo de `net_bg_*` hace `Delay(1)` cada vez que no llega nada, y el programa solo puede esperarlo con otro
-      `time_delay(1)`: 20 ms por paso de cada conexión. Que el hilo espere en sus sockets, y un builtin `net_bg_wait(ms)` que
-      despierte al programa en cuanto se mueva algo. Al llegar: `red_siesta()` (lib/red.dash) pasa a usarlo.
+- [x] D89. **La red de fondo, sin siestas de 20 ms en Linux y Windows** (hecha por la sesión "jefe-dash", 7d914d5e, PR 326;
+      2026-12-26). La tarea de `net_bg_*` espera en sus sockets, y `net_bg_wait(ms)` despierta al programa en cuanto se mueve algo
+      (en el Amiga mira cada tic, como antes). Lo usan `red_siesta()` (lib/red.dash) y el XMLHttpRequest síncrono.
 - [x] D1. **Errores encontrados.** `lista + [x]` transpila pero da C inválido (error de gcc); `String < String`
       compara punteros (debe comparar el texto o dar error). Test de cada uno.
 - [x] D2. **Texto.** Código de un carácter y carácter desde código; buscar un texto (desde una posición);
@@ -10698,3 +10697,29 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - La 0.14.2-beta publicada se actualiza sola desde el GitHub de verdad (Amiga emulado, MUI 3.8): el programa queda idéntico, arranca y
   recupera sus pestañas. Con el PC muy cargado tarda más de 60 s en bajar: la prueba necesita unos 150 s.
 - Sin probar en un Amiga ni en un ARM64 de verdad. Pendiente: Aminet (la última subida fue el 24-12; una por semana).
+
+### 2026-12-26 — Hojas y módulos, a la vez; medido Tachyon contra Chrome en Linux
+
+- Medido en el mismo PC y con las páginas en local: lo que más frenaba a Tachyon en GitHub era esperar, no calcular. Cada hoja que mete
+  el JavaScript y cada módulo se pedían de uno en uno, con conexión nueva, y cada paso de la red espera hasta 20 ms dos veces (el hilo
+  de `net_bg_*` de Dash y el programa).
+- Las hojas http(s) que faltan se piden juntas antes de leerlas (`_estilo_traer`, lib/estilo.dash, con `recursos_esperar`), también las
+  `@import` de los `<style>`. En el repositorio de GitHub, 14 hojas: de 843 a 41 ms.
+- QuickJS avisa de los módulos que va a cargar (`JS_SetModuleAskFunc`) y `jsdom_modulo_pedir` los baja a la vez; igual con `import()`.
+- Los `<link rel=modulepreload>` sin importar al acabar los scripts se guardan (`_jsdom_mod_guardar`, tope de 4 MB): se bajaban y se
+  tiraban, y GitHub volvía a pedir 14 (1,13 MB).
+- En Linux, Windows y macOS ya no se suelta la CPU mientras se decodifican imágenes (`ceder_hace_falta`); en el Amiga, sí.
+- Las siestas de 20 ms, quitadas en Linux y Windows con la D89 (hace falta Dash 7d914d5e o posterior para compilar).
+- Hasta "entera", páginas en local, mediana de 3, de 7c401e6 a esto: repositorio 5,1 -> 1,7 s; portada de GitHub 5,3 -> 2,7;
+  Wikipedia 0,68 -> 0,41; Menéame, igual (1,48: espera a sus propios scripts de fuera). Windows (Wine), repositorio, de la
+  0.14.3-beta a esto: 5,0 -> 1,9 s (dos veces cada uno).
+- Con la web de verdad, por HTTPS (dos veces cada uno): repositorio, 13,4 s y otra que no acabó en 14 -> 4,8 y 3,2; Wikipedia, 2,0 ->
+  1,5 y 1,3.
+- "entera en" a veces no se escribe (Aminet, también antes de esto): si las últimas imágenes llegan entre dos vueltas de `tic`, el
+  estado no llega a decir cuántas quedan y la línea depende de él.
+- `TACHYON_EMU_CONFIG` sin el `\n` del final: `test_documento_hojas_*` da "no hay memoria para prepararlo".
+- Tests: `test_documento_hojas_juntas` y `test_jsdom_modulos_juntos` (cuentan cuántas peticiones coinciden en el servidor; con el código
+  de antes, 1). Linux, 321 de 341: los 20 que fallan ya fallaban (acentos en ISO-8859, IFF, memoria del Amiga...); aparte, 20
+  saltados. Amiga con JIT, solo lo tocado (red, http, hojas, módulos, recursos, imágenes, test_js_*): pasa todo. Acid3, 100/100 en
+  Linux (servida por tests/servers/http.py: con `python -m http.server` da 99, por los tipos). Sin medir la velocidad en el Amiga, ni
+  probar la batería entera allí ni un Windows de verdad.
