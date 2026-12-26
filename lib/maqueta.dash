@@ -12176,7 +12176,7 @@ func _campo_de_pagina(n: Nodo) -> Bool
     if formulario_es_fichero(n)
         return true
     end
-    if not (n.nombre == "select" or n.nombre == "textarea" or _campo_de_texto(n))
+    if not (n.nombre == "select" or n.nombre == "textarea" or _campo_de_texto(n) or formulario_barra(n) > 0)
         return false
     end
     e = n.estilo
@@ -12226,6 +12226,8 @@ var _algo_estirado: Bool = false
 func _lados_control(n: Nodo, e: {String: String}) -> Int
     if _val(e, "box-sizing", "content-box") == "border-box"
         return 0
+    elif formulario_barra(n) > 0
+        return _borde(e, "left") + _borde(e, "right") + _px(e, "padding-left", 0) + _px(e, "padding-right", 0)
     elif n.nombre == "textarea" and not e.has("border-left-style")
         return _lados_campo(e) - 2
     end
@@ -12236,6 +12238,9 @@ end
 # 2 y 1)
 func _altos_campo(n: Nodo, e: {String: String}) -> Int
     r = 0
+    if formulario_barra(n) > 0
+        return _borde(e, "top") + _borde(e, "bottom") + _px(e, "padding-top", 0) + _px(e, "padding-bottom", 0)
+    end
     for l in ["top", "bottom"]
         if e.has("padding-" + l)
             r = r + _px(e, "padding-" + l, 0)
@@ -12280,7 +12285,7 @@ func _es_control(n: Nodo) -> Bool
     if n.nombre == "input"
         return not dom_es_imagen(n)
     end
-    return n.nombre == "select" or n.nombre == "textarea" or (n.nombre == "button" and not _boton_propio(n))
+    return n.nombre == "select" or n.nombre == "textarea" or (n.nombre == "button" and not _boton_propio(n)) or n.nombre == "progress" or n.nombre == "meter"
 end
 
 func _es_boton(n: Nodo) -> Bool
@@ -12387,6 +12392,14 @@ func _control_dibujar(m: Maquetador, n: Nodo, fuente: Int, enlace: String, x: In
             ctl.espaciado = ctl.espaciado + 3
         end
     end
+    if formulario_barra(n) > 0
+        # (con su caja puesta por la página, 1)
+        ctl.estilo = 4
+        ctl.espaciado = 0
+        if campo
+            ctl.espaciado = 1
+        end
+    end
     # (con opacity: 0 o visibility: hidden, velado: la casilla invisible que abre los menús de Wikipedia salía
     # como un recuadro junto a sus iconos; tarea 42g)
     if _invisible(n)
@@ -12403,10 +12416,84 @@ func _padre_grid(n: Nodo) -> Bool
     return d == "grid" or d == "inline-grid"
 end
 
+# Lo que se dibuja como una barra: 1, <input type=range>; 2, <progress>; 3, <meter>; 0, nada de eso
+func formulario_barra(n: Nodo) -> Int
+    if n.nombre == "progress"
+        return 2
+    elif n.nombre == "meter"
+        return 3
+    elif n.nombre == "input" and str_lower(dom_atributo(n, "type")) == "range"
+        return 1
+    end
+    return 0
+end
+
+# Un atributo que es un número, o defecto si no lo es
+func formulario_numero(v: String, defecto: Double) -> Double
+    x = str_trim(v)
+    i = 0
+    if x != "" and (str_code(x, 0) == 45 or str_code(x, 0) == 43)
+        i = 1
+    end
+    if i < x.length and str_code(x, i) == 46
+        i = i + 1
+    end
+    if i >= x.length or str_code(x, i) < 48 or str_code(x, i) > 57
+        return defecto
+    end
+    return str_to_double(x)
+end
+
+# Sus límites y su valor, dentro de ellos: [mínimo, máximo, valor]
+func formulario_barra_limites(n: Nodo) -> [Double]
+    k = formulario_barra(n)
+    a = Double(0)
+    b = Double(1)
+    if k == 1
+        b = Double(100)
+    end
+    if k != 2
+        a = formulario_numero(dom_atributo(n, "min"), a)
+    end
+    b = formulario_numero(dom_atributo(n, "max"), b)
+    if k == 2 and b <= Double(0)
+        b = Double(1)
+    end
+    if b < a
+        b = a
+    end
+    # (un deslizador sin valor está en medio)
+    v = a
+    if k == 1
+        v = a + (b - a) / Double(2)
+    end
+    v = formulario_numero(dom_valor_campo(n), v)
+    if v > b
+        v = b
+    end
+    if v < a
+        v = a
+    end
+    return [a, b, v]
+end
+
+# Lo que lleva de su recorrido, en milésimas; -1, un <progress> que no lo dice
+func formulario_barra_parte(n: Nodo) -> Int
+    if formulario_barra(n) == 2 and not dom_tiene_atributo(n, "value")
+        return -1
+    end
+    l = formulario_barra_limites(n)
+    if l[1] <= l[0]
+        return 0
+    end
+    return Int((l[2] - l[0]) * Double(1000) / (l[1] - l[0]))
+end
+
 # ¿Un campo que es elemento de un flex en columna y se estira a su ancho? (align-items: stretch, sin márgenes auto)
 func _estira_columna(n: Nodo, e: {String: String}) -> Bool
     p = n.padre
-    if p == nil or p.tipo != DOM_ELEMENTO
+    # (<progress> y <meter> tienen su ancho de fábrica)
+    if p == nil or p.tipo != DOM_ELEMENTO or formulario_barra(n) > 1
         return false
     end
     d = _val(p.estilo, "display", "")
@@ -12446,7 +12533,24 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
     w = 0
     h = alto_texto + 6
     b = 3 + base
-    if n.nombre == "select"
+    # (un deslizador, un <progress> o un <meter>: su barra, sin texto; las dos últimas bajan un poco de la línea)
+    barra = formulario_barra(n)
+    baja = 0
+    if barra == 1
+        w = 129 + _lados_control(n, e)
+        h = 16 + _altos_campo(n, e)
+        b = h
+        alto_letra = 1
+    elif barra > 1
+        w = tam * 10
+        if barra == 3
+            w = tam * 5
+        end
+        h = tam
+        baja = tam / 5
+        b = h - baja
+        alto_letra = 1
+    elif n.nombre == "select"
         for o in formulario_filas(n)
             wo = font_text_width(formulario_fila_texto(o))
             if o.padre != n and o.nombre == "option"
@@ -12550,7 +12654,7 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
     # su width de la página en px (o el que le da un flex: _flex_maquetar lo pone en px), con su relleno y su borde si
     # no es border-box: el campo con flex: 1 del buscador de la página de inicio se quedaba en sus 20 letras (tarea 45f)
     ancho_css = _val(e, "width", "auto")
-    if _forzado != nil and _forzado.hijos.length == 1 and _forzado.hijos[0] == n and tipo != "checkbox" and tipo != "radio" and ancho_css == "auto" and _midiendo == 0 and m.ancho_linea > 1 and m.ancho_linea < FLEX_GRANDE and _padre_grid(n)
+    if _forzado != nil and _forzado.hijos.length == 1 and _forzado.hijos[0] == n and tipo != "checkbox" and tipo != "radio" and ancho_css == "auto" and _midiendo == 0 and m.ancho_linea > 1 and m.ancho_linea < FLEX_GRANDE and barra < 2 and _padre_grid(n)
         # en un grid, el ancho de su columna (con justify-self: center y demás, su caja ya viene de lo suyo)
         w = m.ancho_linea - _px(e, "margin-left", 0) - _px(e, "margin-right", 0)
         _algo_estirado = true
@@ -12584,7 +12688,7 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
     end
     # el alto con el relleno y el borde de arriba y abajo de la página (el campo del buscador de inicio, 8 px de
     # relleno: tan alto como su botón; el texto va centrado; tarea 45f)
-    if (n.nombre == "input" and tipo != "checkbox" and tipo != "radio" and tipo != "submit" and tipo != "reset" and tipo != "button") or n.nombre == "select"
+    if (n.nombre == "input" and barra == 0 and tipo != "checkbox" and tipo != "radio" and tipo != "submit" and tipo != "reset" and tipo != "button") or n.nombre == "select"
         hc = alto_texto + _px(e, "padding-top", 0) + _px(e, "padding-bottom", 0) + _borde(e, "top") + _borde(e, "bottom")
         if n.nombre == "input"
             hc = alto_texto + _altos_campo(n, e)
@@ -12609,8 +12713,8 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
         # (no menos que su letra: el pintor no escribe un texto que se sale)
         if hp >= alto_letra
             b = (hp - alto_texto) / 2 + base
-            if n.nombre == "textarea"
-                b = hp
+            if n.nombre == "textarea" or barra > 0
+                b = hp - baja
             end
             h = hp
         end
@@ -12630,8 +12734,8 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
         hp = alto_caja - _px(e, "margin-top", m.ancho_linea) - _px(e, "margin-bottom", m.ancho_linea)
         if hp >= alto_letra
             b = (hp - alto_texto) / 2 + base
-            if n.nombre == "textarea"
-                b = hp
+            if n.nombre == "textarea" or barra > 0
+                b = hp - baja
             end
             h = hp
         end
@@ -19067,7 +19171,7 @@ end
 # Un elemento que no tiene hijos que maquetar (se pone como una pieza dentro de una caja anónima)
 func _reemplazado(h: Nodo) -> Bool
     n = h.nombre
-    return n == "img" or n == "video" or n == "iframe" or n == "input" or n == "select" or n == "textarea" or n == "button" or n == "svg" or n == "canvas" or n == "object" or n == "embed" or dom_es_video(h)
+    return n == "img" or n == "video" or n == "iframe" or n == "input" or n == "select" or n == "textarea" or n == "button" or n == "svg" or n == "canvas" or n == "object" or n == "embed" or n == "progress" or n == "meter" or dom_es_video(h)
 end
 
 # Una caja anónima con lo que hereda de n (el texto suelto de un contenedor flex)

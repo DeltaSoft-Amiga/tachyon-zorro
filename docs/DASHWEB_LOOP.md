@@ -10818,3 +10818,14 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - Un `<br>` suelto en un flex salta de línea en su texto, y lo absoluto parte el texto suelto en dos.
 - WPT (dibujos): css-flexbox entero por primera vez, 704 a 721 de 886; CSS2/tables 297 a 299 de 306. JavaScript:
   css-flexbox 1630/1787. Test: `test_maqueta_flex_campos`.
+
+### 2026-12-26 — Deslizadores, `<progress>` y `<meter>`
+
+- `<input type=range>` se dibujaba como un campo de texto, y `<progress>` y `<meter>`, como el texto que llevan dentro. Son
+  controles con su barra (`formulario_barra`, lib/maqueta.dash; `_barra_pintar`, lib/pintor.dash), con el color de
+  `accent-color`. Si la página pone el fondo o el borde, esa caja es el carril.
+- El deslizador se mueve con el ratón (clic y arrastre) y con las flechas, Inicio, Fin y las páginas; va al paso de `step`
+  y manda `input` y `change`. El formulario envía su valor aunque no se haya tocado (el de en medio).
+- Test: `test_formularios_barras`. Páginas de prueba comparadas con Chrome: medidas iguales.
+- Queda: `change` solo al soltar (en Linux la ventana no avisa de que se suelta el botón), deslizadores en vertical,
+  `::-webkit-slider-thumb` y los demás trozos con estilo propio.
