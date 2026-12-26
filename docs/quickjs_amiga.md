@@ -117,6 +117,10 @@ vídeo. Nunca llama al JavaScript ni toca el DOM o la maqueta. Los clics, las te
 la ventana sin mirarse durante ese script son 0,54-0,57 s; el script tarda 4,6-5,1 s, porque el vídeo tiene su parte de
 la CPU. La traza (`TRAZA`) dice cuántas veces se miró la ventana y el hueco más largo.
 
+Al abrir una página pasa lo mismo al leer sus hojas de estilo (`css_leer`), al hacer su índice (`_estilo_indexar`) y
+entre los pasos que van de los scripts a la primera maqueta (`ceder_ventana_ya`). La hoja de YouTube son 3,8 MB; la
+ventana estaba ahí 1,7-1,85 s sin mirarse, y ahora 0,34-0,42 s.
+
 ## Problemas encontrados
 
 - Las matemáticas de doble precisión de la ROM (`mathieeedoubbas`, las que usa `-lm` de libnix) dan

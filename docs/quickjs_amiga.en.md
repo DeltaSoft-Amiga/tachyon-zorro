@@ -98,6 +98,10 @@ With 420 KB of stack or less left, or in another process, it does nothing. The l
 window during that script is now 0.54-0.57 s; the script takes 4.6-5.1 s, as the video has its share of the CPU.
 The trace (`TRAZA`) says how many times the window was looked at and the longest gap.
 
+Opening a page has the same: reading its style sheets (`css_leer`), indexing them (`_estilo_indexar`) and the steps
+between the scripts and the first layout (`ceder_ventana_ya`). YouTube's sheet is 3.8 MB; the window was not looked at
+for 1.7-1.85 s there, and now for 0.34-0.42 s.
+
 ## Problems found
 
 - The ROM's double-precision maths libraries (`mathieeedoubbas`, the ones libnix's `-lm` uses) give
