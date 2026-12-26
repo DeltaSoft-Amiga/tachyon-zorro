@@ -938,6 +938,9 @@ typedef int JSInterruptHandler(JSRuntime *rt, void *opaque);
 void JS_SetInterruptHandler(JSRuntime *rt, JSInterruptHandler *cb, void *opaque);
 /* AmigaOS (tachyon): the next interrupt is a catchable exception (catch and finally run) */
 void JS_SetInterruptCatchable(JSRuntime *rt, int catchable);
+/* AmigaOS: called now and then while a script is compiled (every 32 functions), to keep the window of the browser alive.
+   It must not touch the JavaScript. A compilation in another process calls it too */
+extern void (*JS_CompilePoll)(void);
 #ifdef JS_PERFIL
 void JS_PerfilVolcar(JSContext *ctx, int cuantas); /* dashweb: the sampling profile (-DJS_PERFIL) */
 void JS_PerfilMuestra(JSRuntime *rt);             /* one sample (from an interrupt) */

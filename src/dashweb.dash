@@ -711,7 +711,12 @@ func pinta_en(k: Int, x: Int, y: Int, ancho: Int, alto: Int)
     if k >= dw_ventanas.length
         return
     end
-    w = dw_ventanas[k]
+    dw_pintando = dw_pintando + 1
+    pinta_ventana(dw_ventanas[k], x, y, ancho, alto)
+    dw_pintando = dw_pintando - 1
+end
+
+func pinta_ventana(w: Ventana, x: Int, y: Int, ancho: Int, alto: Int)
     if w.actual == nil
         gfx_pen(color_pen(255, 255, 255))
         gfx_rect(x, y, x + ancho - 1, y + alto - 1)
@@ -719,15 +724,27 @@ func pinta_en(k: Int, x: Int, y: Int, ancho: Int, alto: Int)
     end
     # (vh: el alto de donde se ve la página; con otro alto, otra maqueta: un fijo con top: 0 y bottom: 0, como el aviso
     # de cookies de xataka.com, se quedaba del alto de antes y no tapaba la página de abajo)
-    estilo_vh = alto
-    if w.actual.pagina == nil or w.actual.ancho != ancho or w.actual.vh != alto or w.actual.zoom_texto != estilo_zoom_texto
+    if dw_en_js
+        # (en medio de un script: ni se maqueta ni se le cambia lo que ve; con otro tamaño, la maqueta de antes)
+        if w.actual.pagina == nil or w.actual.ancho != ancho or w.actual.vh != alto
+            dw_repintar = true
+        end
+        if w.actual.pagina == nil
+            gfx_pen(color_pen(255, 255, 255))
+            gfx_rect(x, y, x + ancho - 1, y + alto - 1)
+            return
+        end
+    else
+        estilo_vh = alto
+    end
+    if not dw_en_js and (w.actual.pagina == nil or w.actual.ancho != ancho or w.actual.vh != alto or w.actual.zoom_texto != estilo_zoom_texto)
         w.actual.vh = alto
         documento_maquetar(w.actual, ancho)
         mui_timer(1, ID_RANGO)
     end
     imagenes_hasta(w.actual.im, w.desde, alto)
     # lo que se ve, para el JavaScript (innerWidth/innerHeight, scrollY, getBoundingClientRect)
-    if w.actual.js != 0 and w.actual.pagina != nil
+    if w.actual.js != 0 and w.actual.pagina != nil and not dw_en_js
         documento_vista(w.actual, ancho, alto, w.desde)
     end
     pintor_foco = w.foco
@@ -1915,6 +1932,33 @@ func avisar_desplazamiento(w: Ventana)
     desplazamiento_del_js(w)
 end
 
+# La parte del vídeo de un tic, con unas cuantas imágenes seguidas como mucho
+func videos_tic(w: Ventana, seguidas: Int)
+    if w.actual != nil and w.actual.videos != nil
+        # cada vuelta por el bucle de eventos cuesta unos 27 ms en la máquina RTG emulada: si la imagen
+        # siguiente ya toca, se enseña aquí mismo (hasta 4 seguidas: la ventana sigue respondiendo)
+        vueltas = 0
+        while vueltas < seguidas
+            if videos_avanzar(w.actual.videos)
+                mui_canvas_update(w.v.pagina)
+                if dw_completa != nil and dw_completa_de == w
+                    mui_canvas_update(dw_completa_lienzo)
+                end
+            end
+            if videos_adelantar(w.actual.videos)
+                mui_canvas_update(w.v.pagina)
+                if dw_completa != nil and dw_completa_de == w
+                    mui_canvas_update(dw_completa_lienzo)
+                end
+            end
+            vueltas = vueltas + 1
+            if videos_espera(w.actual.videos) != 1
+                break
+            end
+        end
+    end
+end
+
 # Un tic: cargas, imágenes y temporizadores de una ventana
 # El ratón se movió sobre la página (o salió de ella): :hover y los sucesos del ratón del JavaScript (tarea 37f3)
 func raton(w: Ventana)
@@ -2083,29 +2127,7 @@ func tic(w: Ventana)
             w.js_cuando = time_ms() + 50
         end
     end
-    if w.actual != nil and w.actual.videos != nil
-        # cada vuelta por el bucle de eventos cuesta unos 27 ms en la máquina RTG emulada: si la imagen
-        # siguiente ya toca, se enseña aquí mismo (hasta 4 seguidas: la ventana sigue respondiendo)
-        vueltas = 0
-        while vueltas < 4
-            if videos_avanzar(w.actual.videos)
-                mui_canvas_update(w.v.pagina)
-                if dw_completa != nil and dw_completa_de == w
-                    mui_canvas_update(dw_completa_lienzo)
-                end
-            end
-            if videos_adelantar(w.actual.videos)
-                mui_canvas_update(w.v.pagina)
-                if dw_completa != nil and dw_completa_de == w
-                    mui_canvas_update(dw_completa_lienzo)
-                end
-            end
-            vueltas = vueltas + 1
-            if videos_espera(w.actual.videos) != 1
-                break
-            end
-        end
-    end
+    videos_tic(w, 4)
     if w.actual != nil and w.actual.videos != nil and time_ms() - w.estado_video > 1000
         e = videos_estado(w.actual.videos)
         if e != ""
@@ -2123,7 +2145,10 @@ func clic(w: Ventana)
     if insp_clic_pagina(w)
         return
     end
-    n = maqueta_nodo_en_vista(w.actual.pagina, mui_canvas_mouse_x(w.v.pagina), mui_canvas_mouse_y(w.v.pagina), w.desde)
+    # (dónde fue, antes de que corra ningún script: con la ventana viva mientras tanto, el ratón sigue)
+    mx = mui_canvas_mouse_x(w.v.pagina)
+    my = mui_canvas_mouse_y(w.v.pagina)
+    n = maqueta_nodo_en_vista(w.actual.pagina, mx, my, w.desde)
     if n == nil
         return
     end
@@ -2138,7 +2163,7 @@ func clic(w: Ventana)
         envio_del_js(w)
     end
     # (el vídeo de la página de YouTube va con el reproductor de Tachyon aunque el JavaScript del suyo cancele el clic)
-    de_pagina = documento_video_en(w.actual, mui_canvas_mouse_x(w.v.pagina), mui_canvas_mouse_y(w.v.pagina) + w.desde)
+    de_pagina = documento_video_en(w.actual, mx, my + w.desde)
     if not seguir and de_pagina == nil
         return
     end
@@ -2150,8 +2175,8 @@ func clic(w: Ventana)
     if vid != nil
         dib = documento_video_dibujo(w.actual, vid)
         if dib != nil
-            dx = mui_canvas_mouse_x(w.v.pagina) - dib.x
-            dy = mui_canvas_mouse_y(w.v.pagina) + w.desde - dib.y
+            dx = mx - dib.x
+            dy = my + w.desde - dib.y
             # la barra de controles: reproducir o parar, y saltar en la línea de tiempo (tarea 64f)
             k = videos_en_barra(documento_videos(w.actual), vid, dx, dy, dib.ancho, dib.alto)
             if k >= 2
@@ -2995,6 +3020,153 @@ func desplazar(w: Ventana, n: Int)
     mui_set_value(w.v.barra, mui_get_value(w.v.barra) + n)
 end
 
+# La barra de desplazamiento se movió
+func barra_movida(w: Ventana)
+    if w.desde != mui_get_value(w.v.barra)
+        w.aviso_scroll = true
+        # (lo mueve quien mira: la pestaña que volvía a su sitio se queda donde la deja)
+        w.desde_volver = -1
+    end
+    w.desde = mui_get_value(w.v.barra)
+    mui_canvas_redraw(w.v.pagina)
+    # (las imágenes perezosas que ahora quedan cerca empiezan a bajarse: el tic otra vez)
+    if w.actual != nil
+        imagenes_hasta(w.actual.im, w.desde, mui_height(w.v.pagina))
+        programar()
+    end
+end
+
+# Una tecla de las que desplazan la página (flechas, espacio, Av Pág, Inicio, Fin): si lo es, hecho
+func tecla_desplaza(w: Ventana, tecla: Int) -> Bool
+    if tecla == 0x4D
+        desplazar(w, 20)
+    elif tecla == 0x4C
+        desplazar(w, -20)
+    elif tecla == 0x40 or tecla == 0x49
+        # (espacio o Av Pág, que no tiene el teclado del Amiga pero sí el de un PC o un Mac)
+        desplazar(w, mui_height(w.v.pagina) - 20)
+    elif tecla == 0x41 or tecla == 0x48
+        desplazar(w, 20 - mui_height(w.v.pagina))
+    elif tecla == 0x70
+        # (Inicio y Fin: al principio y al final de la página; la barra no pasa de sus límites)
+        desplazar(w, -mui_get_value(w.v.barra))
+    elif tecla == 0x71 and w.actual != nil and w.actual.pagina != nil
+        desplazar(w, w.actual.pagina.alto)
+    else
+        return false
+    end
+    return true
+end
+
+# Mientras corre un script largo de la página (src_c/bombeo.c, cada 40 ms): el de YouTube tenía la ventana parada 2,5 s,
+# con el vídeo también. Aquí nada llama al JavaScript, ni se cambia el DOM ni la maqueta: se desplaza y se pinta lo que
+# hay y sigue el vídeo. Lo demás (clics, teclas, botones, menús) espera en dw_retenidos a que acabe el script. Lo que se
+# lee del lienzo al atenderlo (dónde fue el clic, qué tecla) es lo último que le llegó: con uno así ya esperando, no se
+# miran más sucesos
+var dw_en_js: Bool = false
+var dw_pintando: Int = 0           # (MUI puede pintar en mitad de otra cosa: ahí no)
+var dw_repintar: Bool = false      # se pintó con una maqueta de otro tamaño: otra vez al acabar
+var dw_retenidos: [Int] = []
+var dw_retenido_ultimo: Bool = false
+var dw_en_js_veces: Int = 0
+var dw_en_js_ms: Int = 0
+var dw_en_js_fin: Int = 0
+var dw_en_js_hueco: Int = 0        # lo más que ha estado sin mirarse, entre dos veces
+
+@export func dw_mientras_js()
+    if dw_pintando > 0 or dw_en_js
+        return
+    end
+    dw_en_js = true
+    t0 = time_ms()
+    if dw_en_js_veces > 0 and t0 - dw_en_js_fin > dw_en_js_hueco
+        dw_en_js_hueco = t0 - dw_en_js_fin
+        if dw_en_js_hueco > 150
+            traza("la ventana llevaba " + dw_en_js_hueco + " ms sin mirarse")
+        end
+    end
+    vueltas = 0
+    while vueltas < 8 and not dw_retenido_ultimo
+        vueltas = vueltas + 1
+        ev = mui_poll_event()
+        if ev == 0
+            break
+        end
+        w = activa()
+        if w != nil and ev == ID_SCROLL
+            barra_movida(w)
+        elif w == nil or ev != ID_PAGINA or not pagina_se_desplaza(w)
+            retener(ev)
+        end
+    end
+    for t in dw_ventanas
+        if t.abierta
+            videos_tic(t, 2)
+        end
+    end
+    dw_en_js_veces = dw_en_js_veces + 1
+    dw_en_js_fin = time_ms()
+    dw_en_js_ms = dw_en_js_ms + dw_en_js_fin - t0
+    dw_en_js = false
+end
+
+# La rueda o una tecla de desplazar sobre la página: hecho. Lo demás de la página, no
+func pagina_se_desplaza(w: Ventana) -> Bool
+    rueda = mui_canvas_wheel(w.v.pagina)
+    if rueda != 0
+        desplazar(w, 0 - rueda * 30)
+        return true
+    end
+    tecla = mui_canvas_key(w.v.pagina)
+    if tecla < 0 or w.foco != nil or (mui_canvas_qualifiers(w.v.pagina) & 10) != 0
+        return false
+    end
+    return tecla_desplaza(w, tecla)
+end
+
+# Un suceso que espera a que acabe el script (el reloj y el ratón que se mueve, una vez)
+func retener(ev: Int)
+    if ev == ID_TIC or ev == ID_RANGO or (ev >= ID_RATON and ev < ID_RATON + MAX_VENTANAS)
+        for x in dw_retenidos
+            if x == ev
+                return
+            end
+        end
+    elif ev == -1 or ev == ID_PAGINA or ev == ID_COMPLETA
+        dw_retenido_ultimo = true
+    end
+    dw_retenidos.push(ev)
+end
+
+# El siguiente suceso: los que esperaron a un script, y luego los de MUI
+func suceso() -> Int
+    if dw_en_js_veces > 0
+        traza("la ventana, atendida " + dw_en_js_veces + " veces mientras corría un script (" + dw_en_js_ms + " ms, lo más sin mirarla " + dw_en_js_hueco + " ms, " + (time_ms() - dw_en_js_fin) + " desde la última); esperan " + dw_retenidos.length + " sucesos")
+        dw_en_js_veces = 0
+        dw_en_js_ms = 0
+        dw_en_js_hueco = 0
+    end
+    if dw_repintar
+        dw_repintar = false
+        for t in dw_ventanas
+            if t.abierta
+                mui_canvas_redraw(t.v.pagina)
+            end
+        end
+    end
+    if dw_retenidos.length > 0
+        ev = dw_retenidos[0]
+        dw_retenidos.remove(0)
+        if dw_retenidos.length == 0
+            dw_retenido_ultimo = false
+        end
+        return ev
+    end
+    # también despierta con la señal de las tareas: la de la red (lib/red.dash) avisa al recibir algo, y las
+    # que decodifican imágenes al acabar (0: una de ellas)
+    return mui_wait_event_signals(task_signal() | rexx_signal())
+end
+
 # La versión, en "Acerca de..." (menú Proyecto) con la fecha en que se compiló; y para el comando Version del Amiga,
 # la cadena $VER del ejecutable (@version, con la fecha en que se compila: las dos versiones van juntas)
 const DASHWEB_VERSION = "0.13.15-alfa"
@@ -3662,10 +3834,9 @@ Main
             catalogo_propio()
         end
         acerca_abierta = false
+        js_bombeo(1)
         while abiertas() > 0
-            # también despierta con la señal de las tareas: la de la red (lib/red.dash) avisa al recibir algo, y las
-            # que decodifican imágenes al acabar (0: una de ellas)
-            ev = mui_wait_event_signals(task_signal() | rexx_signal())
+            ev = suceso()
             # (las órdenes de ARexx, que despiertan el bucle por su señal (D84): la que pide un botón va en lugar del
             # tic o de nada, o en la vuelta siguiente)
             arexx_atender()
@@ -3912,18 +4083,7 @@ Main
                 end
             end
             if ev == ID_SCROLL
-                if w.desde != mui_get_value(w.v.barra)
-                    w.aviso_scroll = true
-                    # (lo mueve quien mira: la pestaña que volvía a su sitio se queda donde la deja)
-                    w.desde_volver = -1
-                end
-                w.desde = mui_get_value(w.v.barra)
-                mui_canvas_redraw(w.v.pagina)
-                # (las imágenes perezosas que ahora quedan cerca empiezan a bajarse: el tic otra vez)
-                if w.actual != nil
-                    imagenes_hasta(w.actual.im, w.desde, mui_height(w.v.pagina))
-                    programar()
-                end
+                barra_movida(w)
             end
             if ev == ID_PARAR and (w.carga != nil or w.preparando != nil)
                 parar_carga(w)
@@ -3981,20 +4141,9 @@ Main
                         mui_canvas_redraw(w.v.pagina)
                         programar()
                     end
-                elif tecla == 0x4D
-                    desplazar(w, 20)
-                elif tecla == 0x4C
-                    desplazar(w, -20)
-                elif tecla == 0x40 or tecla == 0x49
-                    # (espacio o Av Pág, que no tiene el teclado del Amiga pero sí el de un PC o un Mac)
-                    desplazar(w, mui_height(w.v.pagina) - 20)
-                elif tecla == 0x41 or tecla == 0x48
-                    desplazar(w, 20 - mui_height(w.v.pagina))
-                elif tecla == 0x70
-                    # (Inicio y Fin: al principio y al final de la página; la barra no pasa de sus límites)
-                    desplazar(w, -mui_get_value(w.v.barra))
-                elif tecla == 0x71 and w.actual != nil
-                    desplazar(w, w.actual.pagina.alto)
+                elif tecla_desplaza(w, tecla)
+                    # (hecho)
+                    dw_debe_recorte = true
                 elif mui_canvas_button(w.v.pagina) == 1
                     clic(w)
                 end

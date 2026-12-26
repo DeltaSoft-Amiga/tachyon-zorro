@@ -201,8 +201,37 @@ static int _js_es_utf8 = 0;
    time, saw each thumbnail 300 s late (alone, 0.8 s; letting go like this, 2.3 s while busy) */
 static int _js_ceder = 0;
 static ULONG _js_cedido = 0;
+/* What the browser does meanwhile (src_c/bombeo.c), or nothing: from 100 ms of script on, 40 ms after the last time ended.
+   With the stack that the video decoder needs (lib/video.dash) still free */
+void (*_js_bombeo)(void) = NULL;
+static int _js_bombeando = 0;
+static ULONG _js_bombeado = 0;
+#define JS_BOMBEO_PILA 420000UL
+struct Task *_js_bombeo_tarea = NULL;       /* (only in the task of the window: scripts are compiled in others too) */
+static int _js_hay_pila(void) {
+#ifdef __amigaos__
+    struct Task *yo = FindTask(NULL);
+    return yo == _js_bombeo_tarea && (ULONG)__builtin_frame_address(0) - (ULONG)yo->tc_SPLower > JS_BOMBEO_PILA;
+#else
+    return 1;
+#endif
+}
+static void _js_bombear(ULONG desde) {
+    ULONG t;
+    if (!_js_bombeo || !_js_hay_pila() || _js_bombeando) return;
+    t = _js_ms();
+    if (t - desde < 100UL || t - _js_bombeado < 40UL) return;
+    _js_bombeando = 1;
+    _js_bombeo();
+    _js_bombeando = 0;
+    _js_bombeado = _js_ms();
+}
+/* The same for what takes long in Dash (the style of a big page: lib/ceder.dash), which began at desde (time_ms) */
+void _js_bombear_compilando(void) { _js_bombear(_js_desde); }
+void js_pausa(LONG llevo) { _js_bombear(_js_ms() - (ULONG)llevo); }
 static int _js_interrumpir(JSRuntime *rt, void *o) {
     ULONG t;
+    _js_bombear(_js_desde);
     if (_js_ceder) {
         t = _js_ms();
         if (t - _js_cedido >= 100UL) {

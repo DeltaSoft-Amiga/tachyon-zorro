@@ -32,6 +32,7 @@ CF="-noixemul -O2 -fno-branch-count-reg -fomit-frame-pointer -fbbb=abcfhilmnpz0 
     -I$H/libhubbub/include -I$H/libparserutils/include $DASH_CFLAGS"
 . "$R/tools/emu68_cf.sh"
 $GCC $CF -c "$R/src_c/tachyon.c" -o "$B/tachyon.o"
+$GCC $CF -c "$R/src_c/bombeo.c" -o "$B/bombeo.o"
 rm -f "$B/libpegamento.a"
-${AR:-/opt/amiga/bin/m68k-amigaos-ar} rcs "$B/libpegamento.a" "$B/tachyon.o"
+${AR:-/opt/amiga/bin/m68k-amigaos-ar} rcs "$B/libpegamento.a" "$B/tachyon.o" "$B/bombeo.o"
 echo "$LINEA" > "$B/linea"

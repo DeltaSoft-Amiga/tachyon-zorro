@@ -35341,6 +35341,13 @@ static int jump_cut_addr(const JumpCut *cuts, int count, int addr)
 #endif
 
 /* peephole optimizations and resolve goto/labels */
+void (*JS_CompilePoll)(void) = NULL;
+static unsigned js_compile_polls;
+#define js_compile_poll() do { \
+        if (JS_CompilePoll && (++js_compile_polls & 31) == 0) \
+            JS_CompilePoll(); \
+    } while (0)
+
 static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
 {
     int pos, pos_next, bc_len, op, op1, len, i, line_num;
@@ -36603,6 +36610,7 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
     int closure_var_offset, vardefs_offset;
     BOOL strip_var_debug;
     
+    js_compile_poll();
     /* recompute scope linkage */
     for (scope = 0; scope < fd->scope_count; scope++) {
         fd->scopes[scope].first = -1;
@@ -37085,6 +37093,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
     BOOL has_opt_arg;
     BOOL create_func_var = FALSE;
 
+    js_compile_poll();
     is_expr = (func_type != JS_PARSE_FUNC_STATEMENT &&
                func_type != JS_PARSE_FUNC_VAR);
 
