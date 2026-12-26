@@ -11051,3 +11051,13 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - WPT: innerText, de 383 a 1394 de 1406; clipboard-apis, de 30 a 103 de 172 (lo que falta, casi todo leer).
 - Test: `test_jsdom_seleccion`.
 - Falta: `::selection`, seleccionar dentro de un `<iframe>` desde un script, `modify` por líneas con flex o grid, `::first-line` y `::first-letter` en `innerText`.
+
+### 2026-12-27 — Flex: huecos, última línea base y altos en %
+
+- `visibility: collapse` en un elemento flex: ni se ve ni ocupa en la línea, que conserva su alto (`_flex_plegado`). `last baseline`: por la última línea de cada uno, apoyados en el final (`_flex_ultima`).
+- `space-between` y los márgenes `auto` reparten desde el principio: el último llega al borde (sumando partes redondeadas faltaban uno o dos puntos). `space-around` y `space-evenly` sin sitio empiezan en el principio, no centrados. `row-gap` en % es del alto del contenedor; sin él, cero.
+- Un % de alto dentro de una columna con solo `min-height` o `max-height` no cuenta (`_flex_sin_definir`), salvo que el elemento tenga el alto puesto. Al revés, los % dentro de un flex estirado sí, también a dos niveles.
+- El `overflow` de `<body>` es de la ventana: ya no impide que su margen se junte con el del primer hijo.
+- XHTML: `<div/>` se cierra, y los `<!-- -->` de un `<style>` se quitan (`_xhtml_cerrados` en lib/html5.dash).
+- css-flexbox (dibujos): de 720 a 733 de 886. Test: `test_maqueta_flex_huecos`.
+- Falta: tablas con `caption` como elementos flex, `align-self` que vuelve a encoger al ancho de su línea, elementos en línea en RTL sin invertir, y las de escritura vertical (44).

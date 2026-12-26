@@ -4313,7 +4313,7 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
             _alto_definido = 0
         end
         _alto_definido = _alto_con_topes(e, _alto_definido, bt + bb + pt + pb)
-        if n == _celda_curso and not _celda_curso_pc
+        if (n == _celda_curso and not _celda_curso_pc) or n == _flex_sin_definir
             _alto_definido = -1
         end
     end
@@ -9586,6 +9586,7 @@ end
 var _forzado: Nodo = nil
 var _forzado_w: Int = -1
 var _forzado_h: Int = -1
+var _flex_sin_definir: Nodo = nil   # el elemento de una columna sin alto propio: su alto, repartido, no vale para un %
 
 # El resumen de lo que se acaba de dibujar desde antes (en x, y)
 func _medida_de(m: Maquetador, md: Medida, n: Nodo, alto: Int, antes: Int, x: Int, y: Int)
@@ -10231,6 +10232,9 @@ func _ancho_flex(m: Maquetador, h: Nodo, ancho: Int) -> Int
     end
     for c in _flex_hijos(h)
         w = 0
+        if fila and _flex_plegado(c)
+            continue
+        end
         if fila
             it = FlexHijo(c)
             _flex_base(m, it, true, ancho, alto, cruz >= 0 and _flex_alineacion(c, e) == "stretch", cruz)
@@ -12359,6 +12363,10 @@ func _junta_hijos_mirar(n: Nodo) -> Bool
     dp = _val(n.padre.estilo, "display", "block")
     if dp == "flex" or dp == "inline-flex" or dp == "grid" or dp == "inline-grid"
         return false
+    end
+    # (el overflow de <body> es de la ventana, si <html> no lleva el suyo: CSS Overflow 3.3)
+    if n.nombre == "body" and n.padre.nombre == "html" and not _desborde_recorta(n.padre)
+        return true
     end
     for k in ["overflow", "overflow-x", "overflow-y"]
         # (clip recorta sin hacer un contexto aparte: CSS Overflow 3)
@@ -20950,6 +20958,7 @@ struct FlexHijo
     llena: Bool = false      # estirado al ancho de su columna o de su celda
     img_c: Int = -1          # una imagen: su tamaño cruzado, si está fijado
     base_l: Int = 0          # con align baseline: su línea base, desde su borde exterior de arriba
+    ultima: Bool = false     # con last baseline: la de su última línea, y se apoya en el final
 end
 
 struct FlexLinea
@@ -20957,6 +20966,8 @@ struct FlexLinea
     fin: Int                 # (sin incluir)
     sube: Int = 0            # lo más que sube y baja lo alineado por su línea base
     baja: Int = 0
+    sube_u: Int = 0          # y por la de su última línea
+    baja_u: Int = 0
     cruz: Int = 0
     pos: Int = 0
 end
@@ -21727,12 +21738,22 @@ func _flex_alineacion(n: Nodo, contenedor: {String: String}) -> String
     return a
 end
 
-# La línea base de un elemento flex, desde su borde exterior de arriba: la de su primer texto; sin él, su borde de abajo
+# ¿Se alinea por la línea base de su última línea? (align-self o align-items: last baseline)
+func _flex_ultima(n: Nodo, contenedor: {String: String}) -> Bool
+    a = _val(n.estilo, "align-self", "auto")
+    if a == "auto"
+        a = _val(contenedor, "align-items", "")
+    end
+    return a == "last baseline"
+end
+
+# La línea base de un elemento flex, desde su borde exterior de arriba: la de su primer texto (o la del último, con
+# it.ultima); sin él, su borde de abajo
 func _flex_linea_base(m: Maquetador, it: FlexHijo, ancho: Int) -> Int
     arriba = -1
     base = 0
     for d in it.dibujos
-        if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and (arriba < 0 or d.y < arriba) and not _fuera_de_flujo(d.nodo, it.nodo)
+        if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and (arriba < 0 or (d.y < arriba) != it.ultima) and not _fuera_de_flujo(d.nodo, it.nodo)
             font_use(d.fuente)
             arriba = d.y
             base = d.y + font_baseline()
@@ -21961,6 +21982,12 @@ func maqueta_margen(e: {String: String}, lado: String, ancho: Int) -> Int
     return _px(e, "margin-" + lado, ancho)
 end
 
+# visibility: collapse en un elemento flex: ni se ve ni ocupa en el eje principal (ni su hueco), pero la línea conserva lo
+# que él mediría en el otro (CSS Flexbox 4.4)
+func _flex_plegado(n: Nodo) -> Bool
+    return n.estilo.has("visibility") and n.estilo["visibility"] == "collapse"
+end
+
 func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, alto_min: Int, alto_max: Int) -> Int
     e = n.estilo
     _flex_ejes(e)
@@ -21975,7 +22002,8 @@ func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
     gap_fila = 0
     gap_col = 0
     if _val(e, "row-gap", "normal") != "normal"
-        gap_fila = _px(e, "row-gap", ancho)
+        # (un % es del alto, y sin él no cuenta: CSS Box Alignment 8.3)
+        gap_fila = _px(e, "row-gap", _mayor_de(alto_fijo, 0))
     end
     if _val(e, "column-gap", "normal") != "normal"
         gap_col = _px(e, "column-gap", ancho)
@@ -22002,8 +22030,18 @@ func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
             cruz_def = alto_fijo
         end
     end
+    var plegados: [FlexHijo] = nil
     for h in _flex_hijos(n)
         it = FlexHijo(h)
+        if _flex_plegado(h)
+            if plegados == nil
+                plegados = []
+            end
+            # (detrás de cuántos va: para saber en qué línea cae)
+            it.pos = items.length
+            plegados.push(it)
+            continue
+        end
         _flex_base(m, it, fila, ancho, alto_fijo, not envolver and _flex_alineacion(h, e) == "stretch", cruz_def)
         # (para partir las líneas, y sin sitio que repartir, el mínimo automático ya)
         if it.minimo == -2 and it.fijo and (envolver or principal < 0)
@@ -22077,10 +22115,17 @@ func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
             if it.ancho_usado == 0
                 it.ancho_usado = _flex_ancho_columna(m, it, ancho, not envolver and _flex_alineacion(it.nodo, e) == "stretch")
             end
-            if it.medido != it.meta or (principal >= 0 and _flex_pide_alto(it.nodo))
+            # (los % de dentro son de su alto solo si el de la columna está puesto, o el suyo: con min-height o max-height,
+            # no; CSS Flexbox 9.8)
+            indefinido = _flex_sin_definir
+            if alto_fijo < 0 and (it.del_contenido or it.crecer > 0)
+                _flex_sin_definir = it.nodo
+            end
+            if it.medido != it.meta or (alto_fijo >= 0 and _flex_pide_alto(it.nodo))
                 _flex_maquetar(m, it, it.ancho_usado, ancho, -1, it.meta)
                 it.medido = it.meta
             end
+            _flex_sin_definir = indefinido
             it.cruz = it.ancho_usado
         end
     end
@@ -22096,7 +22141,16 @@ func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
         c = 0
         for i in (l.ini..l.fin - 1)
             it = items[i]
-            if fila and not it.auto_ci and not it.auto_cf and _flex_alineacion(it.nodo, e) == "baseline"
+            if fila and not it.auto_ci and not it.auto_cf and _flex_ultima(it.nodo, e)
+                it.ultima = true
+                it.base_l = _flex_linea_base(m, it, ancho)
+                if it.base_l > l.sube_u
+                    l.sube_u = it.base_l
+                end
+                if it.cruz - it.base_l > l.baja_u
+                    l.baja_u = it.cruz - it.base_l
+                end
+            elif fila and not it.auto_ci and not it.auto_cf and _flex_alineacion(it.nodo, e) == "baseline"
                 it.base_l = _flex_linea_base(m, it, ancho)
                 if it.base_l > l.sube
                     l.sube = it.base_l
@@ -22111,6 +22165,25 @@ func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
         end
         if l.sube + l.baja > c
             c = l.sube + l.baja
+        end
+        if l.sube_u + l.baja_u > c
+            c = l.sube_u + l.baja_u
+        end
+        if plegados != nil
+            for it in plegados
+                if (it.pos >= l.ini and it.pos < l.fin) or (it.pos == items.length and l.fin == items.length)
+                    _flex_base(m, it, fila, ancho, alto_fijo, false, -1)
+                    w = 0
+                    if not fila
+                        w = _flex_ancho_columna(m, it, ancho, false)
+                    elif not _es_media(it.nodo)
+                        w = _flex_maquetar(m, it, it.hip + it.bp + it.mi + it.mf, ancho, it.hip, -1)
+                    end
+                    if w > c
+                        c = w
+                    end
+                end
+            end
         end
         if not envolver and cruz_fija >= 0
             c = cruz_fija
@@ -22196,7 +22269,12 @@ func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
         else
             if _val(ne, "width", "auto") == "auto" and _val(ne, "margin-left", "0") != "auto" and _val(ne, "margin-right", "0") != "auto" and it.ancho_usado != l.cruz
                 it.ancho_usado = l.cruz
+                indefinido = _flex_sin_definir
+                if alto_fijo < 0 and (it.del_contenido or it.crecer > 0)
+                    _flex_sin_definir = it.nodo
+                end
                 _flex_maquetar(m, it, it.ancho_usado, ancho, -1, it.meta)
+                _flex_sin_definir = indefinido
                 it.cruz = it.ancho_usado
             end
         end
@@ -22231,13 +22309,15 @@ func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
             end
         end
         libre = tam_principal - u
-        por_auto = 0
+        # (cada hueco se cuenta desde el principio: sumando partes redondeadas, el último no llegaba al borde)
+        libre_auto = 0
         if autos > 0 and libre > 0
-            por_auto = libre / autos
+            libre_auto = libre
             libre = 0
         end
         inicio = 0
         entre = gap
+        partes = 0
         jc = _alineacion_libre(jc0, libre)
         # (start, end, left y right, del sentido del texto; flex-start y flex-end, del de la fila)
         if jc == "left" or jc == "right"
@@ -22260,35 +22340,36 @@ func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
             inicio = libre / 2
         elif jc == "space-between"
             if libre > 0 and cuantos > 1
-                entre = gap + libre / (cuantos - 1)
+                partes = cuantos - 1
             end
         elif jc == "space-around"
             if libre > 0
                 inicio = libre / (cuantos * 2)
                 entre = gap + libre / cuantos
-            else
-                inicio = libre / 2
             end
         elif jc == "space-evenly"
             if libre > 0
                 inicio = libre / (cuantos + 1)
                 entre = gap + libre / (cuantos + 1)
-            else
-                inicio = libre / 2
             end
         end
         p = inicio
+        van = 0
         for i in (l.ini..l.fin - 1)
             it = items[i]
             if it.auto_i
-                p = p + por_auto
+                van = van + 1
             end
             it.pos = p
-            p = p + it.meta + it.bp + it.mi + it.mf
-            if it.auto_f
-                p = p + por_auto
+            if partes > 0
+                it.pos = p + libre * (i - l.ini) / partes
+            elif autos > 0
+                it.pos = p + libre_auto * van / autos
             end
-            p = p + entre
+            p = p + it.meta + it.bp + it.mi + it.mf + entre
+            if it.auto_f
+                van = van + 1
+            end
             if inverso
                 it.pos = tam_principal - it.pos - (it.meta + it.bp + it.mi + it.mf)
             end
@@ -22323,6 +22404,12 @@ func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
                     elif it.auto_ci != al_reves
                         it.pos_cruz = l.pos + sobra
                     end
+                end
+            elif it.ultima
+                if al_reves
+                    it.pos_cruz = l.pos + l.cruz - l.sube_u - (it.cruz - it.base_l)
+                else
+                    it.pos_cruz = l.pos + l.cruz - l.baja_u - it.base_l
                 end
             elif a == "baseline" and fila
                 if al_reves
@@ -22370,8 +22457,14 @@ end
 # ¿Algo de dentro mide un % de su alto? (estirado o repartido, el alto del elemento es definido, CSS Flexbox 9.8: aunque
 # salga el mismo que sin fijar, hay que maquetarlo con él fijado)
 func _flex_pide_alto(n: Nodo) -> Bool
+    # (los elementos de un flex estirado también tienen el alto definido: lo que mida un % dentro de ellos)
+    df = _val(n.estilo, "display", "")
+    es_flex = df == "flex" or df == "inline-flex"
     for h in _hijos(n)
         if h.tipo == DOM_ELEMENTO and not _oculto(h)
+            if es_flex and _val(h.estilo, "height", "auto") == "auto" and _flex_pide_alto(h)
+                return true
+            end
             for k in ["height", "min-height", "max-height", "top", "bottom"]
                 if str_ends(_val(h.estilo, k, ""), "%")
                     return true
