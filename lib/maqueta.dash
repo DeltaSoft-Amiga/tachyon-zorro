@@ -103,6 +103,17 @@ struct Giro
     mascaras: [Dibujo] = nil
     trazo: Dibujo = nil     # clip-path: url(#id): un D_RECT en la caja, con "#id" en texto
     filtros: [Int] = nil    # los de filter, antes del recorte: de seis en seis (_filtros_de)
+    # skew, perspective y lo demás que no es girar: su matriz de 4x4 en la página, mientras alguno de fuera pueda cambiarla
+    # (perspective o preserve-3d), dónde estaba el dibujo y el grupo al calcularla, y la vuelta (3x3) para pintar
+    m4: [Double] = nil
+    de: Nodo = nil          # de quién es el plano: el siguiente que puede cambiarla es su padre
+    ax: Int = 0
+    ay: Int = 0
+    gx: Int = 0
+    gy: Int = 0
+    vuelta: [Double] = nil
+    clave0: String = ""
+    oculto: Bool = false    # (de canto o detrás del que mira: ni él ni sus dibujos se ven)
 end
 
 struct Dibujo
@@ -1509,6 +1520,7 @@ func _k(n: Nodo)
         end
     end
     n.k_caja = _con_transform(e)
+    n.k_ctx = (n.k_caja or _con_contexto(e)) and n.nombre != "html" and n.nombre != "body"
     n.k_opaca = 1000
     if e.has("opacity") and e["opacity"] != "1"
         n.k_opaca = _opacidad(e["opacity"])
@@ -1547,8 +1559,24 @@ func _con_algo(e: {String: String}, k: String) -> Bool
     return e.has(k) and e[k] != "none" and e[k] != ""
 end
 
+# Lo que crea un contexto de apilado, además de lo que hace de caja de los fixed: se pinta como un posicionado con z-index: 0
+# (CSS Transforms 1, 2; CSS Color 4, 3.3)
+func _con_contexto(e: {String: String}) -> Bool
+    if e.has("opacity") and e["opacity"] != "1" and e["opacity"] != "1.0"
+        return true
+    end
+    if e.has("isolation") and e["isolation"] == "isolate"
+        return true
+    end
+    return _con_algo(e, "clip-path") or _con_algo(e, "mask-image") or (e.has("mix-blend-mode") and e["mix-blend-mode"] != "normal")
+end
+
 func _con_transform(e: {String: String}) -> Bool
-    if _con_algo(e, "transform") or _con_algo(e, "filter") or _con_algo(e, "perspective") or _con_algo(e, "translate") or _con_algo(e, "scale") or _con_algo(e, "rotate") or _con_algo(e, "backdrop-filter")
+    if e.has("transform-style") and e["transform-style"] == "preserve-3d"
+        return true
+    end
+    # (con un valor que no vale, como sin transform)
+    if (_con_algo(e, "transform") and str_find(e["transform"], "(") > 0) or _con_algo(e, "filter") or _con_algo(e, "perspective") or _con_algo(e, "translate") or _con_algo(e, "scale") or _con_algo(e, "rotate") or _con_algo(e, "backdrop-filter")
         return true
     end
     if e.has("will-change")
@@ -1560,6 +1588,24 @@ func _con_transform(e: {String: String}) -> Bool
     if e.has("contain")
         v = e["contain"]
         return str_find(v, "paint") >= 0 or str_find(v, "layout") >= 0 or v == "strict" or v == "content"
+    end
+    return false
+end
+
+# ¿n o algo de fuera lleva transform? (un fondo con background-attachment: fixed va entonces como scroll: CSS Transforms 1, 3)
+func maqueta_en_transform(n: Nodo) -> Bool
+    p = n
+    while p != nil and p.tipo == DOM_ELEMENTO
+        if p.estilo != nil
+            _k(p)
+            if p.k_caja or p.nombre == "html"
+                e = p.estilo
+                if _con_algo(e, "transform") or _con_algo(e, "translate") or _con_algo(e, "scale") or _con_algo(e, "rotate") or _con_algo(e, "perspective") or (e.has("will-change") and str_find(e["will-change"], "transform") >= 0)
+                    return true
+                end
+            end
+        end
+        p = p.padre
     end
     return false
 end
@@ -1679,6 +1725,7 @@ func maquetar(doc: Nodo, ancho: Int) -> Pagina
         _maqueta_epoca = _maqueta_epoca + 1
     end
     maqueta_conservar = false
+    _sueltos.clear()
     _cuantos_contornos = 0
     maqueta_bloques = 0
     maqueta_medidas = 0
@@ -3611,7 +3658,7 @@ func _bloque_de_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedo
     # posicionado: lo suyo (que no sea de otro posicionado de dentro) va con su orden en el árbol
     # (z-index vale también en los elementos de un flex o un grid sin posicionar, como si fueran relative: CSS Flexbox 5.4)
     con_z = n.k_pos != KP_STATIC or _z_de_caja(n)
-    if con_z and n.orden > 0
+    if (con_z or n.k_ctx) and n.orden > 0
         i = antes
         while i < m.pagina.dibujos.length
             if m.pagina.dibujos[i].pos == 0
@@ -3621,10 +3668,10 @@ func _bloque_de_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedo
         end
     end
     # z-index en un elemento posicionado: un contexto de apilado con todo lo suyo (el de fuera manda)
-    # (o con isolation: isolate, como con z-index: 0)
-    if con_z and ((n.estilo.has("z-index") and n.estilo["z-index"] != "auto") or (n.estilo.has("isolation") and n.estilo["isolation"] == "isolate"))
+    # (o con transform, opacity, isolation: isolate..., como con z-index: 0)
+    if (con_z and n.estilo.has("z-index") and n.estilo["z-index"] != "auto") or n.k_ctx
         z = 0
-        if n.estilo.has("z-index") and n.estilo["z-index"] != "auto"
+        if con_z and n.estilo.has("z-index") and n.estilo["z-index"] != "auto"
             z = Int(n.estilo["z-index"])
         end
         _apilar(m.pagina, n, antes)
@@ -6091,7 +6138,724 @@ func _girar_caja(m: Maquetador, n: Nodo, t: String, antes: Int)
     end
     if t != ""
         maqueta_hay_transform = true
+    end
+    if (_sueltos.length > 0 or t != "") and antes < m.pagina.dibujos.length
+        if _planos(m, n, t, antes)
+            return
+        end
+    end
+    if t != ""
         _transformar(m, n, t, antes)
+    end
+end
+
+# === Planos: skew, perspective y preserve-3d (CSS Transforms 2) ===
+# Un elemento cuyo transform no es mover, escalar o girar visto de frente va en un grupo (D_GIRADO) con una matriz de 4x4. El de
+# fuera, al acabar, le pone su perspective y, con preserve-3d, su propio transform; al final queda una homografía, que pinta
+# capa_plano (src_c/capas.c)
+var _sueltos: [Dibujo] = []         # los planos que alguno de fuera aún puede cambiar
+var _solo_mover: Bool = false       # _transformar, sin girar el grupo: lo de un plano, que ya está copiado
+
+func _m4_id() -> [Double]
+    var r: [Double] = []
+    for i in (0..15)
+        if i % 5 == 0
+            r.push(1.0)
+        else
+            r.push(0.0)
+        end
+    end
+    return r
+end
+
+func _m4_por(a: [Double], b: [Double]) -> [Double]
+    var r: [Double] = []
+    for i in (0..3)
+        for j in (0..3)
+            r.push(a[i * 4] * b[j] + a[i * 4 + 1] * b[4 + j] + a[i * 4 + 2] * b[8 + j] + a[i * 4 + 3] * b[12 + j])
+        end
+    end
+    return r
+end
+
+func _m4_mover(x: Double, y: Double, z: Double) -> [Double]
+    r = _m4_id()
+    r[3] = x
+    r[7] = y
+    r[11] = z
+    return r
+end
+
+# Alrededor de un punto
+func _m4_en(a: [Double], x: Double, y: Double, z: Double) -> [Double]
+    return _m4_por(_m4_mover(x, y, z), _m4_por(a, _m4_mover(0.0 - x, 0.0 - y, 0.0 - z)))
+end
+
+func _m4_perspectiva(d: Double) -> [Double]
+    r = _m4_id()
+    var lejos: Double = d
+    if lejos < 1.0
+        lejos = 1.0
+    end
+    r[14] = -1.0 / lejos
+    return r
+end
+
+# Una longitud con sus decimales si va en px
+func _largo_fino(v: String, em: Int, base: Int) -> Double
+    a = str_trim(v)
+    if str_ends(a, "px")
+        return str_to_double(a[:a.length - 2])
+    end
+    return Double(estilo_px(a, em, base))
+end
+
+func _radianes(v: String) -> Double
+    a = str_trim(v)
+    if str_ends(a, "deg")
+        return str_to_double(a[:a.length - 3]) * 0.017453292519943295
+    elif str_ends(a, "grad")
+        return str_to_double(a[:a.length - 4]) * 0.015707963267948967
+    elif str_ends(a, "rad")
+        return str_to_double(a[:a.length - 3])
+    elif str_ends(a, "turn")
+        return str_to_double(a[:a.length - 4]) * 6.283185307179586
+    end
+    return 0.0
+end
+
+func _factor(v: String) -> Double
+    a = str_trim(v)
+    if str_ends(a, "%")
+        return str_to_double(a[:a.length - 1]) / 100.0
+    end
+    return str_to_double(a)
+end
+
+func _m4_giro(x: Double, y: Double, z: Double, ang: Double) -> [Double]
+    r = _m4_id()
+    var l: Double = sqrt(x * x + y * y + z * z)
+    if l <= 0.0
+        return r
+    end
+    var a: Double = x / l
+    var b: Double = y / l
+    var c: Double = z / l
+    var co: Double = cos(ang)
+    var se: Double = sin(ang)
+    var k: Double = 1.0 - co
+    r[0] = a * a * k + co
+    r[1] = a * b * k - c * se
+    r[2] = a * c * k + b * se
+    r[4] = a * b * k + c * se
+    r[5] = b * b * k + co
+    r[6] = b * c * k - a * se
+    r[8] = a * c * k - b * se
+    r[9] = b * c * k + a * se
+    r[10] = c * c * k + co
+    return r
+end
+
+# La matriz de un transform, sin su origen
+func _m4_de(t: String, em: Int, w: Int, h: Int) -> [Double]
+    r = _m4_id()
+    resto = str_lower(t)
+    while true
+        p = str_find(resto, "(")
+        if p < 0
+            break
+        end
+        c = _cierre(resto, p)
+        if c < 0
+            break
+        end
+        f = str_trim(resto[:p])
+        args = _transform_args(resto[p + 1:c])
+        resto = resto[c + 1:]
+        if args.length == 0
+            continue
+        end
+        una = _m4_id()
+        if f == "translatex"
+            una[3] = _largo_fino(args[0], em, w)
+        elif f == "translatey"
+            una[7] = _largo_fino(args[0], em, h)
+        elif f == "translatez"
+            una[11] = _largo_fino(args[0], em, 0)
+        elif f == "translate" or f == "translate3d"
+            una[3] = _largo_fino(args[0], em, w)
+            if args.length > 1
+                una[7] = _largo_fino(args[1], em, h)
+            end
+            if args.length > 2
+                una[11] = _largo_fino(args[2], em, 0)
+            end
+        elif f == "scale" or f == "scale3d"
+            una[0] = _factor(args[0])
+            una[5] = una[0]
+            if args.length > 1
+                una[5] = _factor(args[1])
+            end
+            if args.length > 2
+                una[10] = _factor(args[2])
+            end
+        elif f == "scalex"
+            una[0] = _factor(args[0])
+        elif f == "scaley"
+            una[5] = _factor(args[0])
+        elif f == "scalez"
+            una[10] = _factor(args[0])
+        elif f == "rotate" or f == "rotatez"
+            una = _m4_giro(0.0, 0.0, 1.0, _radianes(args[0]))
+        elif f == "rotatex"
+            una = _m4_giro(1.0, 0.0, 0.0, _radianes(args[0]))
+        elif f == "rotatey"
+            una = _m4_giro(0.0, 1.0, 0.0, _radianes(args[0]))
+        elif f == "rotate3d" and args.length > 3
+            una = _m4_giro(str_to_double(args[0]), str_to_double(args[1]), str_to_double(args[2]), _radianes(args[3]))
+        elif f == "skew" or f == "skewx" or f == "skewy"
+            var ax: Double = _radianes(args[0])
+            var ay: Double = 0.0
+            if f == "skewy"
+                ay = ax
+                ax = 0.0
+            elif f == "skew" and args.length > 1
+                ay = _radianes(args[1])
+            end
+            una[1] = sin(ax) / cos(ax)
+            una[4] = sin(ay) / cos(ay)
+        elif f == "matrix" and args.length > 5
+            una[0] = str_to_double(args[0])
+            una[4] = str_to_double(args[1])
+            una[1] = str_to_double(args[2])
+            una[5] = str_to_double(args[3])
+            una[3] = str_to_double(args[4])
+            una[7] = str_to_double(args[5])
+        elif f == "matrix3d" and args.length > 15
+            for i in (0..15)
+                una[(i % 4) * 4 + i / 4] = str_to_double(args[i])
+            end
+        elif f == "perspective" and args[0] != "none"
+            una = _m4_perspectiva(_largo_fino(args[0], em, 0))
+        end
+        r = _m4_por(r, una)
+    end
+    return r
+end
+
+func _casi(a: Double, b: Double) -> Bool
+    return a - b < 0.000001 and b - a < 0.000001
+end
+
+# ¿Tiene algo de fondo (z) o de perspectiva?
+func _m4_honda(a: [Double]) -> Bool
+    for i in [2, 6, 8, 9, 11, 12, 13, 14]
+        if not _casi(a[i], 0.0)
+            return true
+        end
+    end
+    return false
+end
+
+# ¿Lo que se ve de frente no es escalar ni girar sin deformar? (los ejes dejan de ser perpendiculares)
+func _m4_torcida(a: [Double]) -> Bool
+    if _casi(a[1], 0.0) and _casi(a[4], 0.0)
+        return false
+    end
+    # (un giro de verdad, con la misma escala en los dos ejes: _girar_grupo)
+    return not (_casi(a[0], a[5]) and _casi(a[1], 0.0 - a[4]))
+end
+
+func _tres_d(e: {String: String}) -> Bool
+    if _val(e, "transform-style", _val(e, "-webkit-transform-style", "flat")) != "preserve-3d"
+        return false
+    end
+    # (lo que obliga a aplanar: css-transforms-2, "grouping property values")
+    if _recorta(e) or _con_algo(e, "filter") or _con_algo(e, "clip-path") or _con_algo(e, "mask-image")
+        return false
+    end
+    return _val(e, "opacity", "1") == "1" and _val(e, "mix-blend-mode", "normal") == "normal" and _val(e, "isolation", "auto") != "isolate"
+end
+
+func _perspectiva_de(e: {String: String}) -> String
+    v = str_lower(_val(e, "perspective", _val(e, "-webkit-perspective", "none")))
+    if v == "none" or v == "auto" or v == ""
+        return ""
+    end
+    return v
+end
+
+# La caja de n para su transform: x, y, ancho y alto (la del bloque o, si no se sabe, lo que abarca lo dibujado)
+func _caja_de_transform(m: Maquetador, n: Nodo, antes: Int) -> [Int]
+    if _tc_nodo == n
+        return [_tc[0], _tc[1], _tc[2], _tc[3]]
+    end
+    x1 = 1000000
+    y1 = 1000000
+    x2 = -1000000
+    y2 = -1000000
+    i = antes
+    while i < m.pagina.dibujos.length
+        d = m.pagina.dibujos[i]
+        if not d.sombra
+            x1 = _el_menor(x1, d.x)
+            y1 = _el_menor(y1, d.y)
+            x2 = _el_mayor(x2, d.x + d.ancho)
+            y2 = _el_mayor(y2, d.y + d.alto)
+        end
+        i = i + 1
+    end
+    if x2 < x1
+        return [0, 0, 0, 0]
+    end
+    return [x1, y1, x2 - x1, y2 - y1]
+end
+
+# transform-origin o perspective-origin en una caja: x, y y z
+func _origen_fino(v: String, caja: [Int], em: Int) -> [Double]
+    var ox: Double = Double(caja[0]) + Double(caja[2]) / 2.0
+    var oy: Double = Double(caja[1]) + Double(caja[3]) / 2.0
+    var oz: Double = 0.0
+    partes = _transform_args(str_lower(v))
+    if partes.length > 0
+        a = partes[0]
+        b = "center"
+        if partes.length > 1
+            b = partes[1]
+        end
+        if a == "top" or a == "bottom" or b == "left" or b == "right"
+            cambio = a
+            a = b
+            b = cambio
+        end
+        ox = Double(caja[0]) + _origen_uno(a, caja[2], em)
+        oy = Double(caja[1]) + _origen_uno(b, caja[3], em)
+        if partes.length > 2
+            oz = _largo_fino(partes[2], em, 0)
+        end
+    end
+    return [ox, oy, oz]
+end
+
+func _origen_uno(v: String, tam: Int, em: Int) -> Double
+    if v == "center"
+        return Double(tam) / 2.0
+    elif v == "left" or v == "top"
+        return 0.0
+    elif v == "right" or v == "bottom"
+        return Double(tam)
+    elif str_ends(v, "%")
+        return Double(tam) * str_to_double(v[:v.length - 1]) / 100.0
+    end
+    return _largo_fino(v, em, tam)
+end
+
+# El transform t de n con planos: true si ya está hecho todo; false, lo de siempre (_transformar) con lo que haya desde antes
+func _planos(m: Maquetador, n: Nodo, t: String, antes: Int) -> Bool
+    if antes >= m.pagina.dibujos.length
+        # (sin nada dibujado; los rangos de abajo contarían hacia atrás)
+        return false
+    end
+    e = n.estilo
+    suyos = false
+    for d in _sueltos
+        # (sin giro: ya va dentro de otro grupo)
+        if d.giro != nil and d.giro.m4 != nil and _dentro_de(d.giro.de, n)
+            suyos = true
+            break
+        end
+    end
+    padre = n.padre
+    en_3d = false
+    if padre != nil and padre.tipo == DOM_ELEMENTO and padre.estilo != nil
+        en_3d = _tres_d(padre.estilo)
+        en_3d = en_3d or _perspectiva_de(padre.estilo) != ""
+    end
+    if not suyos and t == ""
+        return false
+    end
+    animado = e.has("animation") or e.has("animation-name") or e.has("-webkit-animation")
+    em = estilo_px(_val(e, "font-size", "16px"), 0, 0)
+    caja = _caja_de_transform(m, n, antes)
+    if suyos
+        # la perspective de n a los planos de sus hijos
+        persp = _perspectiva_de(e)
+        if persp != ""
+            o = _origen_fino(_val(e, "perspective-origin", _val(e, "-webkit-perspective-origin", "50% 50%")), caja, em)
+            mp = _m4_en(_m4_perspectiva(_largo_fino(persp, em, 0)), o[0], o[1], 0.0)
+            for i in (antes..m.pagina.dibujos.length - 1)
+                d = m.pagina.dibujos[i]
+                if d.tipo == D_GIRADO and d.giro.m4 != nil
+                    _plano_por(d, mp)
+                end
+            end
+        end
+    end
+    propia = false
+    var mt: [Double] = nil
+    if t != ""
+        mt = _m4_de(t, em, caja[2], caja[3])
+        propia = _m4_torcida(mt) or (_m4_honda(mt) and (en_3d or str_find(str_lower(t), "perspective") >= 0 or not _casi(mt[12], 0.0) or not _casi(mt[13], 0.0) or not _casi(mt[14], 0.0)))
+        o = _origen_fino(_val(e, "transform-origin", _val(e, "-webkit-transform-origin", "50% 50%")), caja, em)
+        mt = _m4_en(mt, o[0], o[1], o[2])
+    end
+    if t != "" and not propia and not (_casi(mt[0], 1.0) and _casi(mt[5], 1.0))
+        # (escalar un grupo ya hecho: con él dentro de otro)
+        for i in (antes..m.pagina.dibujos.length - 1)
+            if m.pagina.dibujos[i].tipo == D_GIRADO
+                propia = true
+                break
+            end
+        end
+    end
+    if t != "" and not propia and (mt[0] < 0.0 or mt[5] < 0.0) and _casi(mt[1], 0.0) and _casi(mt[4], 0.0)
+        # (del revés)
+        propia = true
+    end
+    raiz = true
+    if en_3d
+        raiz = not _tres_d(padre.estilo)
+    end
+    junta = suyos and _tres_d(e)
+    if suyos and not junta
+        # (aquí se aplanan: ya son dibujos como los demás)
+        for i in (antes..m.pagina.dibujos.length - 1)
+            d = m.pagina.dibujos[i]
+            if d.tipo == D_GIRADO
+                var nada: [Double] = nil
+                d.giro.m4 = nada
+            end
+        end
+        var quedan: [Dibujo] = []
+        for d in _sueltos
+            if d.giro != nil and d.giro.m4 != nil
+                quedan.push(d)
+            end
+        end
+        _sueltos = quedan
+    end
+    if junta and t != ""
+        # preserve-3d: los planos de dentro siguen sueltos, con su transform también
+        var planos: [Dibujo] = []
+        for i in (antes..m.pagina.dibujos.length - 1)
+            d = m.pagina.dibujos[i]
+            if d.tipo == D_GIRADO and d.giro.m4 != nil
+                planos.push(d)
+            end
+        end
+        if not animado
+            _plano_nuevo(m, n, antes, mt, t)
+        else
+            return false
+        end
+        for d in planos
+            _plano_por(d, mt)
+        end
+        if raiz
+            _planos_ordenar(m, n, antes)
+        end
+        return true
+    end
+    if junta
+        if raiz
+            _planos_ordenar(m, n, antes)
+        end
+        return true
+    end
+    if t == ""
+        return true
+    end
+    if not propia or animado
+        return false
+    end
+    return _plano_nuevo(m, n, antes, mt, t)
+end
+
+# Lo dibujado desde antes (menos los planos sueltos), en un plano nuevo con esa matriz; false si no se puede
+func _plano_nuevo(m: Maquetador, n: Nodo, antes: Int, mt: [Double], t: String) -> Bool
+    x1 = 1000000
+    y1 = 1000000
+    x2 = -1000000
+    y2 = -1000000
+    for i in (antes..m.pagina.dibujos.length - 1)
+        d = m.pagina.dibujos[i]
+        if _en_grupo(d) or (d.tipo == D_GIRADO and d.giro.m4 != nil) or (d.sombra and not _sombra_girable(d))
+            continue
+        end
+        if not d.sombra and not _componible(d) and not _girable(d)
+            return false
+        end
+        vuelo = 0
+        if d.sombra
+            vuelo = d.difuso + 1
+        end
+        so = _sobra_de(d)
+        x1 = _el_menor(x1, d.x - vuelo - so[3])
+        y1 = _el_menor(y1, d.y - vuelo - so[0])
+        x2 = _el_mayor(x2, d.x + d.ancho + vuelo + so[1])
+        y2 = _el_mayor(y2, d.y + d.alto + vuelo + so[2])
+    end
+    w = x2 - x1
+    h = y2 - y1
+    if w < 1 or h < 1 or w > 4000 or h > 4000 or w * h > 1000000
+        return false
+    end
+    var lista: [Dibujo] = []
+    g = Giro(lista, w, h, 0, 0, 0, 0, 0, w, h)
+    clave = "p" + w + " " + h
+    var ultimo: Dibujo = nil
+    var primero: Dibujo = nil
+    for i in (antes..m.pagina.dibujos.length - 1)
+        d = m.pagina.dibujos[i]
+        if (d.tipo == D_GIRADO and d.giro.m4 != nil) or (d.sombra and not _sombra_girable(d))
+            continue
+        end
+        clave = clave + _al_grupo(g, d, x1, y1)
+        ultimo = d
+        if primero == nil
+            primero = d
+        end
+    end
+    g.clave0 = clave
+    g.m4 = mt
+    g.de = n
+    g.gx = x1
+    g.gy = y1
+    g.ax = x1
+    g.ay = y1
+    # (los originales, escondidos, donde los pondría el transform sin deformar: para los clics y las medidas)
+    var planos: [Dibujo] = []
+    var donde: [Int] = []
+    for i in (antes..m.pagina.dibujos.length - 1)
+        d = m.pagina.dibujos[i]
+        if d.tipo == D_GIRADO and d.giro.m4 != nil
+            planos.push(d)
+            donde.push(d.x)
+            donde.push(d.y)
+            donde.push(d.ancho)
+            donde.push(d.alto)
+        end
+    end
+    _solo_mover = true
+    _transformar(m, n, t, antes)
+    _solo_mover = false
+    i = 0
+    while i < planos.length
+        planos[i].x = donde[i * 4]
+        planos[i].y = donde[i * 4 + 1]
+        planos[i].ancho = donde[i * 4 + 2]
+        planos[i].alto = donde[i * 4 + 3]
+        i = i + 1
+    end
+    r = _dibujo(D_GIRADO, x1, y1, w, h, 0)
+    if planos.length > 0
+        ultimo = primero
+    end
+    r.capa = ultimo.capa
+    r.pos = ultimo.pos
+    r.cat = ultimo.cat
+    r.fijo = ultimo.fijo
+    r.giro = g
+    _plano_poner(r)
+    if planos.length > 0 and antes < m.pagina.dibujos.length
+        m.pagina.dibujos.insert(antes, r)
+    else
+        m.pagina.dibujos.push(r)
+    end
+    _sueltos.push(r)
+    return true
+end
+
+# Otra matriz por fuera de la de un plano (que pudo moverse desde que se calculó)
+func _plano_por(d: Dibujo, a: [Double])
+    g = d.giro
+    dx = d.x - g.ax
+    dy = d.y - g.ay
+    if dx != 0 or dy != 0
+        g.m4 = _m4_por(_m4_mover(Double(dx), Double(dy), 0.0), _m4_por(g.m4, _m4_mover(Double(0 - dx), Double(0 - dy), 0.0)))
+        g.gx = g.gx + dx
+        g.gy = g.gy + dy
+    end
+    g.m4 = _m4_por(a, g.m4)
+    _plano_poner(d)
+end
+
+# Dónde queda un plano en la página, y la vuelta para pintarlo
+func _plano_poner(d: Dibujo)
+    g = d.giro
+    q = g.m4
+    # de un punto del grupo a la página: x, y y w (la z no se ve)
+    var hh: [Double] = [q[0], q[1], q[0] * Double(g.gx) + q[1] * Double(g.gy) + q[3], q[4], q[5], q[4] * Double(g.gx) + q[5] * Double(g.gy) + q[7], q[12], q[13], q[12] * Double(g.gx) + q[13] * Double(g.gy) + q[15]]
+    # las esquinas, cortadas por donde w deja de ser positiva
+    var ex: [Double] = [0.0, Double(g.w), Double(g.w), 0.0]
+    var ey: [Double] = [0.0, 0.0, Double(g.h), Double(g.h)]
+    var x1: Double = Double(1.0e9)
+    var y1: Double = Double(1.0e9)
+    var x2: Double = Double(-1.0e9)
+    var y2: Double = Double(-1.0e9)
+    for k in (0..3)
+        s = (k + 1) % 4
+        var wa: Double = hh[6] * ex[k] + hh[7] * ey[k] + hh[8]
+        var wb: Double = hh[6] * ex[s] + hh[7] * ey[s] + hh[8]
+        for v in (0..1)
+            var px: Double = ex[k]
+            var py: Double = ey[k]
+            var ww: Double = wa
+            if v == 1
+                # (el corte del lado con w = 0.001, si lo hay)
+                if (wa > 0.001) == (wb > 0.001)
+                    continue
+                end
+                var u: Double = (0.001 - wa) / (wb - wa)
+                px = ex[k] + (ex[s] - ex[k]) * u
+                py = ey[k] + (ey[s] - ey[k]) * u
+                ww = 0.001
+            elif wa <= 0.001
+                continue
+            end
+            var qx: Double = (hh[0] * px + hh[1] * py + hh[2]) / ww
+            var qy: Double = (hh[3] * px + hh[4] * py + hh[5]) / ww
+            if qx < x1
+                x1 = qx
+            end
+            if qx > x2
+                x2 = qx
+            end
+            if qy < y1
+                y1 = qy
+            end
+            if qy > y2
+                y2 = qy
+            end
+        end
+    end
+    var nada: [Double] = nil
+    g.vuelta = nada
+    g.clave = ""
+    g.oculto = false
+    # (lo que cae lejos no se ve; el resto, en su sitio)
+    var tope: Double = 4000.0
+    if x1 < Double(g.gx) - tope
+        x1 = Double(g.gx) - tope
+    end
+    if y1 < Double(g.gy) - tope
+        y1 = Double(g.gy) - tope
+    end
+    if x2 > Double(g.gx + g.w) + tope
+        x2 = Double(g.gx + g.w) + tope
+    end
+    if y2 > Double(g.gy + g.h) + tope
+        y2 = Double(g.gy + g.h) + tope
+    end
+    # la inversa de hh
+    var c0: Double = hh[4] * hh[8] - hh[5] * hh[7]
+    var c1: Double = hh[5] * hh[6] - hh[3] * hh[8]
+    var c2: Double = hh[3] * hh[7] - hh[4] * hh[6]
+    var det: Double = hh[0] * c0 + hh[1] * c1 + hh[2] * c2
+    nx = Int(floor(x1 + 0.0001))
+    ny = Int(floor(y1 + 0.0001))
+    nw = 0 - Int(floor(0.0001 - x2)) - nx
+    nh = 0 - Int(floor(0.0001 - y2)) - ny
+    if x2 <= x1 or y2 <= y1 or (det < 0.000000001 and det > -0.000000001) or nw <= 0 or nh <= 0 or nw > 8000 or nh > 8000 or nw * nh > 2000000
+        # (de canto, detrás del que mira o demasiado grande: no se ve)
+        d.x = g.gx
+        d.y = g.gy
+        d.ancho = 0
+        d.alto = 0
+        g.dw = 0
+        g.dh = 0
+        g.oculto = true
+        g.ax = d.x
+        g.ay = d.y
+        return
+    end
+    var vu: [Double] = [c0 / det, (hh[2] * hh[7] - hh[1] * hh[8]) / det, (hh[1] * hh[5] - hh[2] * hh[4]) / det, c1 / det, (hh[0] * hh[8] - hh[2] * hh[6]) / det, (hh[2] * hh[3] - hh[0] * hh[5]) / det, c2 / det, (hh[1] * hh[6] - hh[0] * hh[7]) / det, (hh[0] * hh[4] - hh[1] * hh[3]) / det]
+    # (desde la esquina de lo pintado)
+    vu[2] = vu[0] * Double(nx) + vu[1] * Double(ny) + vu[2]
+    vu[5] = vu[3] * Double(nx) + vu[4] * Double(ny) + vu[5]
+    vu[8] = vu[6] * Double(nx) + vu[7] * Double(ny) + vu[8]
+    g.vuelta = vu
+    d.x = nx
+    d.y = ny
+    d.ancho = nw
+    d.alto = nh
+    g.dw = nw
+    g.dh = nh
+    g.ax = nx
+    g.ay = ny
+    clave = g.clave0 + "/" + nw + " " + nh
+    for v in vu
+        clave = clave + " " + str_from_double(v, 7)
+    end
+    g.clave = clave
+end
+
+# Los planos de un contexto 3D, de atrás adelante (por el centro de cada uno); lo que no es un plano, en z = 0
+func _planos_ordenar(m: Maquetador, n: Nodo, antes: Int)
+    total = m.pagina.dibujos.length
+    var l: [Dibujo] = []
+    i = antes
+    while i < total
+        l.push(m.pagina.dibujos[i])
+        i = i + 1
+    end
+    l = _por_clave(l)
+    var zs: [Double] = []
+    cambia = false
+    for d in l
+        var z: Double = 0.0
+        if d.tipo == D_GIRADO and d.giro.m4 != nil
+            q = d.giro.m4
+            var cx: Double = Double(d.giro.gx) + Double(d.giro.w) / 2.0
+            var cy: Double = Double(d.giro.gy) + Double(d.giro.h) / 2.0
+            z = q[8] * cx + q[9] * cy + q[11]
+            if _casi(z, 0.0)
+                z = 0.0
+            end
+        end
+        if zs.length > 0 and z < zs[zs.length - 1]
+            cambia = true
+        end
+        zs.push(z)
+    end
+    if not cambia
+        return
+    end
+    # (pocos: por inserción, sin cambiar los de la misma z)
+    i = 1
+    while i < l.length
+        j = i
+        while j > 0 and zs[j - 1] > zs[j]
+            var za: Double = zs[j]
+            zs[j] = zs[j - 1]
+            zs[j - 1] = za
+            da = l[j]
+            l[j] = l[j - 1]
+            l[j - 1] = da
+            j = j - 1
+        end
+        i = i + 1
+    end
+    # todo con la misma clave: la del elemento
+    capa = 0
+    pos = 0
+    for d in l
+        if d.nodo == n
+            capa = d.capa
+            pos = d.pos
+            break
+        end
+    end
+    if pos == 0
+        pos = n.orden
+    end
+    i = 0
+    while i < l.length
+        l[i].capa = capa
+        l[i].pos = pos
+        l[i].cat = 2
+        m.pagina.dibujos[antes + i] = l[i]
+        i = i + 1
     end
 end
 
@@ -6347,6 +7111,9 @@ func _transformar(m: Maquetador, n: Nodo, t: String, antes: Int)
             dy = dy + ty
         end
     end
+    if _solo_mover and (sx == 0 or sy == 0)
+        return
+    end
     if sx == 0 or sy == 0
         # scale(0): no se ve
         while m.pagina.dibujos.length > antes
@@ -6450,7 +7217,7 @@ func _transformar(m: Maquetador, n: Nodo, t: String, antes: Int)
         end
         i = i + 1
     end
-    if fino != 0
+    if fino != 0 and not _solo_mover
         _girar_grupo(m, n, antes, fino, ox + dx, oy + dy)
     end
 end
@@ -8109,6 +8876,7 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
         vd = _dibujo(D_VIDEO, ax, vy, w, vh, 0)
         vd.texto = video_src(n)
         vd.nodo = n
+        vd.pos = n.orden
         if _val(e, "z-index", "auto") != "auto"
             vd.capa = Int(e["z-index"])
         end
@@ -8478,6 +9246,7 @@ func _absoluto_imagen(m: Maquetador, n: Nodo, cx: Int, cy: Int, cw: Int, ch: Int
     k = antes_textos - 1
     while k < m.pagina.dibujos.length
         m.pagina.dibujos[k].capa = d.capa
+        m.pagina.dibujos[k].pos = n.orden
         # (con visibility: hidden u opacity: 0, velada como las demás cajas: la miniatura negra de 480x360 que el
         # YouTube de móvil esconde sobre su reproductor salía encima de la página)
         if _invisible(n)
@@ -16102,6 +16871,9 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
     if xs != nil
         _fondos_linea(m, linea, xs, ds, inicio, y + base + uno)
     end
+    if _midiendo == 0 and not _lineas_ensayo
+        _apilar_linea(m, e, inicio)
+    end
     if _est_nodos.length > 0 and _midiendo == 0 and not _lineas_ensayo
         _est_linea(linea, x, x + desplaza, y, alto)
     end
@@ -16110,6 +16882,49 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
         _col_lineas.push(y + alto)
     end
     return alto
+end
+
+# Lo de una línea que es de un elemento en línea posicionado (o con opacity, transform...), o una imagen que lo es: con su orden
+# en el árbol y su z-index, como los bloques. e, el estilo del bloque de la línea
+func _apilar_linea(m: Maquetador, e: {String: String}, inicio: Int)
+    var visto: Nodo = nil
+    orden = 0
+    capa_n = 0
+    i = inicio
+    while i < m.pagina.dibujos.length
+        d = m.pagina.dibujos[i]
+        i = i + 1
+        q = d.nodo
+        # (lo que no lleva elemento, como una raya, va con lo de antes)
+        if q != nil and q != visto
+            visto = q
+            orden = 0
+            capa_n = 0
+            if q.tipo != DOM_ELEMENTO
+                q = q.padre
+            end
+            while q != nil and q.tipo == DOM_ELEMENTO and q.estilo != nil and q.estilo != e
+                _k(q)
+                if q.k_bloque
+                    break
+                end
+                if q.k_pos == KP_RELATIVE or q.k_pos == KP_STICKY or q.k_ctx
+                    orden = q.orden
+                    if q.k_pos != KP_STATIC and _val(q.estilo, "z-index", "auto") != "auto"
+                        capa_n = Int(q.estilo["z-index"])
+                    end
+                    break
+                end
+                q = q.padre
+            end
+        end
+        if orden > 0 and d.pos == 0
+            d.pos = orden
+            if d.capa == 0
+                d.capa = capa_n
+            end
+        end
+    end
 end
 
 # Los fondos y bordes de los elementos en línea (CSS 2.1 8.5 y 10.6.1): en cada línea, la caja de cada trozo de un
@@ -23229,10 +24044,19 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     pos_fuera = 0
     a = b.padre
     while a != nil and a.tipo == DOM_ELEMENTO
-        if pos_fuera == 0 and a.orden > 0 and (_val(a.estilo, "position", "static") != "static" or _z_de_caja(a))
+        _k(a)
+        if pos_fuera == 0 and a.orden > 0 and (_val(a.estilo, "position", "static") != "static" or _z_de_caja(a) or a.k_ctx)
             pos_fuera = a.orden
         end
-        if _transformacion(a.estilo) != "" or a.alta != 0
+        if a.k_ctx and not a.estilo.has("z-index")
+            # (un contexto en la capa 0 de lo de fuera)
+            capa = 0
+            con_capa = true
+            if p.apilada
+                return nada
+            end
+        end
+        if _transformacion(a.estilo) != "" or a.alta != 0 or a.estilo.has("perspective") or a.estilo.has("-webkit-perspective") or a.estilo.has("transform-style")
             return nada
         end
         if a.estilo.has("z-index") and a.estilo["z-index"] != "auto" and (_val(a.estilo, "position", "static") != "static" or _z_de_caja(a))

@@ -11003,3 +11003,15 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - En el escritorio un lienzo sale gris y no con el fondo de la ventana (en MUI, sí): de momento, fondo blanco. Pedido a Dash.
 - Probado: Linux, con Wikipedia, Aminet y GitHub; Amiga emulado, con MUI 3.8 y MUI 5, un .ico y un SVG. Test: `test_iconos_web`, en Linux y
   en el Amiga. Batería de Linux: 344 de 364, los 20 de siempre. Sin probar: Windows, ARM64, pantallas de 256 colores o AGA.
+
+### 2026-12-27 — Transformaciones en 3D, espejos y contextos de apilado
+
+- `skew`, `matrix` que deforma, `perspective`, `rotateX/Y`, `rotate3d`, `translateZ` y `matrix3d`: matrices de 4x4 (`_m4_*`, `_planos` en lib/maqueta.dash). Lo del elemento se compone en un grupo (`D_GIRADO`) y se pinta con la homografía inversa (`capa_plano`, `capa_vuelta` en src_c/capas.c), bilineal dentro y con 16 muestras en el borde. Los originales quedan escondidos donde los pondría la transformación sin deformar, para clics y medidas.
+- `transform-style: preserve-3d`: los planos de dentro siguen sueltos (`_sueltos`) hasta el que aplana, y se ordenan por la z de su centro. No se cortan entre ellos. Con `animation`, como antes (sin planos).
+- `scale` negativo: también con un plano; antes la caja cambiaba de lado pero su contenido no se daba la vuelta.
+- Contextos de apilado sin `z-index`: `transform`, `opacity` menor que 1, `filter`, `perspective`, `isolation`, `clip-path`, `mask-image` y `mix-blend-mode` (`Nodo.k_ctx`) se pintan como un posicionado con `z-index: 0`.
+- `<img>`, `<svg>`, `<canvas>` y `<video>` con `position: absolute`, y los elementos en línea con `position: relative`, llevan su orden y su `z-index` (`_apilar_linea`); antes quedaban debajo de cualquier otro posicionado.
+- `background-attachment: fixed` dentro de un `transform` va como `scroll`. Un `transform` que no vale no crea contexto.
+- css-transforms (dibujos): de 182 a 217 de 250. Tests: `test_planos`; cambia el orden de lo dibujado en `test_maqueta_caras`, `_css`, `_girado` y `_transform`.
+- Ojo con `for i in (antes..n - 1)` si puede no haber nada: el rango cuenta hacia atrás.
+- Falta: fondo fijo girado, planos que se cruzan, hijos de SVG con `perspective`, `transform: inherit`.
