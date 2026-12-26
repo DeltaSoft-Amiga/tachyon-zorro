@@ -17,6 +17,7 @@ import "../lib/formularios.dash"
 import "../lib/marcadores.dash"
 import "../lib/marcadores_pagina.dash"
 import "../lib/iconos_web.dash"
+import "../lib/borrar_datos.dash"
 import "../lib/actualizar.dash"
 import "../lib/buscadores.dash"
 import "../lib/ventana_ajustes.dash"
@@ -101,6 +102,8 @@ const ID_AJUSTES_GUARDAR = 84
 const ID_AJUSTES_CANCELAR = 85
 const ID_AJUSTES_ESTA = 86      # "Esta página" como página de inicio
 const ID_AJUSTES_CAJON = 87     # elegir el cajón de las descargas
+const ID_PRIVADA = 88           # menú Proyecto: una ventana privada (tarea 82i)
+const ID_BORRAR = 89            # menú Herramientas: borrar datos (tachyon:borrar)
 const ID_INSPECCIONAR = 35     # menú Herramientas: Inspeccionar la página (Amiga-U; tarea 65; era Amiga-I)
 const ID_TEXTO_MAS = 39        # menú Navegar: el texto más grande (Amiga-+; issue #18, PerspexSphinx)
 const ID_TEXTO_MENOS = 52      # (Amiga--)
@@ -610,6 +613,108 @@ func marcadores_exportar() -> String
     return hueco(tr(164, "Can't save %1"), ruta)
 end
 
+# === La ventana privada y borrar datos (tarea 82i) ===
+#
+# La ventana privada es otro Tachyon (el argumento PRIVADA): sus cookies y lo que guardan las webs viven en su memoria y se
+# van con ella, y no toca el historial, la sesión, la lista de descargas ni la caché de los scripts. Al ser otro programa,
+# no hay camino por el que lo de una llegue a la otra.
+
+const CAJON_SCRIPTS = "PROGDIR:Tachyon.js"      # los scripts ya compilados (src_c/tachyon.c)
+
+var dw_privada: Bool = false
+var dw_certificados_t: String = ""     # en la privada, los certificados aceptados: una copia en T:
+
+func privada_abrir(w: Ventana)
+    if dw_privada
+        if nueva_ventana("tachyon:privada") == nil
+            dw_estado(w, hueco(tr(124, "At most %1 windows"), "" + MAX_VENTANAS))
+        end
+        return
+    end
+    programa = actualizar_programa()
+    if programa == "" or programa.length > 300 or not run_program("\"" + programa + "\" PRIVADA")
+        dw_estado(w, tr(622, "Couldn't open the private window"))
+    end
+end
+
+# Lo de arrancar, según sea una u otra
+func datos_cargar()
+    for i in (0..arg_count() - 1)
+        if arg(i) == "PRIVADA"
+            dw_privada = true
+        end
+    end
+    if dw_privada
+        js_cache_apagar()
+        dw_certificados_t = temporal_nuevo("cert", "")
+        if file_exists(FICHERO_CERTIFICADOS)
+            file_copy(FICHERO_CERTIFICADOS, dw_certificados_t)
+        end
+        certificados_cargar(dw_certificados_t)
+        return
+    end
+    cookies_cargar(FICHERO_COOKIES)
+    certificados_cargar(FICHERO_CERTIFICADOS)
+    almacen_cargar(FICHERO_ALMACEN)
+    descargas_cargar(FICHERO_DESCARGAS)
+end
+
+func cookies_a_disco()
+    if not dw_privada
+        cookies_guardar(FICHERO_COOKIES)
+    end
+end
+
+func almacen_a_disco()
+    if not dw_privada
+        almacen_guardar(FICHERO_ALMACEN)
+    end
+end
+
+func certificados_donde() -> String
+    if dw_privada
+        return dw_certificados_t
+    end
+    return FICHERO_CERTIFICADOS
+end
+
+func nombre_ventana() -> String
+    if dw_privada
+        return "Tachyon (" + tr(618, "private") + ")"
+    end
+    return "Tachyon"
+end
+
+# tachyon:borrar, después de borrar lo que pida la dirección
+func datos_borrar(direccion: String) -> String
+    aviso = ""
+    if direccion_parametro(direccion, "hacer") == "1"
+        if direccion_parametro(direccion, "historial") == "1"
+            historial_borrar(FICHERO_HISTORIAL)
+            dw_cerradas.clear()
+            iconos_limpiar(CAJON_ICONOS, marcadores_direcciones(FICHERO_MARCADORES))
+        end
+        if direccion_parametro(direccion, "cookies") == "1"
+            cookies_borrar("")
+            cookies_a_disco()
+            almacen_borrar("")
+            almacen_a_disco()
+        end
+        if direccion_parametro(direccion, "descargas") == "1"
+            descargas_olvidar()
+        end
+        if direccion_parametro(direccion, "scripts") == "1"
+            borrar_cajon(CAJON_SCRIPTS)
+        end
+        if direccion_parametro(direccion, "certificados") == "1"
+            certificados_olvidar(certificados_donde(), "")
+            http_cerrar_libres()
+        end
+        aviso = tr(634, "Done: what you chose has been cleared.")
+    end
+    return borrar_html(aviso, historial_cuantas(FICHERO_HISTORIAL), cookies_todas.length, borrar_cajon_kb(CAJON_SCRIPTS))
+end
+
 # === El icono de cada web (lib/iconos_web.dash; tarea 74, idea de Alex Agauser) ===
 #
 # Junto a la dirección (el sitio 8 de cada ventana) y delante de cada pestaña (del 0 al 7). Cada sitio sabe de qué página
@@ -760,7 +865,7 @@ func iconos_tic()
         for w in dw_ventanas
             if w.abierta
                 iconos_al_dia(w)
-                if w.actual != nil and icono_de_marcador(w.actual.direccion)
+                if not dw_privada and w.actual != nil and icono_de_marcador(w.actual.direccion)
                     iconos_guardar(CAJON_ICONOS, w.actual.direccion)
                 end
             end
@@ -1822,7 +1927,7 @@ func abrir(w: Ventana, direccion: String)
                 dominio = direccion[23:]
             end
             cookies_borrar(dominio)
-            cookies_guardar(FICHERO_COOKIES)
+            cookies_a_disco()
             # (y su localStorage: borrar los datos de un sitio es borrarlo todo)
             if dominio == ""
                 almacen_borrar("")
@@ -1830,7 +1935,7 @@ func abrir(w: Ventana, direccion: String)
                 almacen_borrar("https://" + dominio)
                 almacen_borrar("http://" + dominio)
             end
-            almacen_guardar(FICHERO_ALMACEN)
+            almacen_a_disco()
         end
         d = documento_html("tachyon:cookies", cookies_html())
     elif str_starts(direccion, "tachyon:certificados")
@@ -1842,10 +1947,14 @@ func abrir(w: Ventana, direccion: String)
             if h == "todos"
                 h = ""
             end
-            certificados_olvidar(FICHERO_CERTIFICADOS, h)
+            certificados_olvidar(certificados_donde(), h)
             http_cerrar_libres()
         end
-        d = documento_html("tachyon:certificados", certificados_html(FICHERO_CERTIFICADOS))
+        d = documento_html("tachyon:certificados", certificados_html(certificados_donde()))
+    elif str_starts(direccion, "tachyon:borrar")
+        d = documento_html("tachyon:borrar", datos_borrar(direccion))
+    elif direccion == "tachyon:privada"
+        d = documento_html("tachyon:privada", borrar_privada_html())
     elif str_starts(direccion, "tachyon:inspeccionar")
         d = documento_html("tachyon:inspeccionar", inspeccionar_pedido(direccion))
     elif str_starts(direccion, "tachyon:informe")
@@ -2014,7 +2123,7 @@ func accion_certificado(w: Ventana, destino: String) -> Bool
         return false
     end
     direccion = w.actual.direccion
-    if certificados_aceptar(FICHERO_CERTIFICADOS, w.actual.cert_huella, w.actual.cert_host)
+    if certificados_aceptar(certificados_donde(), w.actual.cert_huella, w.actual.cert_host)
         registro_decir("certificate accepted for " + w.actual.cert_host + ": " + certificado_huella_bonita(w.actual.cert_huella))
     else
         dw_estado(w, tr(174, "Couldn't accept the certificate"))
@@ -2802,9 +2911,9 @@ func poner_titulo(w: Ventana)
     end
     w.titulo_puesto = t
     if t != "" and t != "Tachyon"
-        mui_set_text(w.v.window, texto_de_control(t) + " - Tachyon")
+        mui_set_text(w.v.window, texto_de_control(t) + " - " + nombre_ventana())
     else
-        mui_set_text(w.v.window, "Tachyon")
+        mui_set_text(w.v.window, nombre_ventana())
     end
 end
 
@@ -2872,7 +2981,9 @@ func mostrar(w: Ventana, d: Documento, direccion: String)
     descartar_pestanas()
     # al historial (tachyon:historial) lo que llegó bien, no las páginas propias
     if w.actual.error == "" and (str_starts(w.actual.direccion, "http:") or str_starts(w.actual.direccion, "https:"))
-        historial_agregar(FICHERO_HISTORIAL, w.actual.direccion, w.actual.titulo, historial_ahora())
+        if not dw_privada
+            historial_agregar(FICHERO_HISTORIAL, w.actual.direccion, w.actual.titulo, historial_ahora())
+        end
     end
 end
 
@@ -2894,7 +3005,7 @@ var dw_cerradas: [PestanaGuardada] = []
 
 func cookies_tic()
     if cookies_cambiadas and time_ms() - dw_cookies_guardadas >= COOKIES_CADA_MS
-        cookies_guardar(FICHERO_COOKIES)
+        cookies_a_disco()
         cookies_cambiadas = false
         dw_cookies_guardadas = time_ms()
         traza("cookies guardadas")
@@ -4959,6 +5070,10 @@ func sesion_pestanas() -> [PestanaGuardada]
 end
 
 func sesion_guardar(como: String, pestanas: [PestanaGuardada])
+    if dw_privada
+        dw_sesion_cambio = false
+        return
+    end
     if dw_sesion_antes != nil
         # (sin haber salido de la página de inicio, las de la última vez siguen guardadas)
         nuevas = false
@@ -5387,17 +5502,17 @@ Main
     red_ociosa_ms = 60000
     # las maquetas caras por el JavaScript, como mucho un tercio del tiempo (lib/documento.dash)
     documento_aplazar = true
-    cookies_cargar(FICHERO_COOKIES)
-    certificados_cargar(FICHERO_CERTIFICADOS)
-    almacen_cargar(FICHERO_ALMACEN)
-    descargas_cargar(FICHERO_DESCARGAS)
+    datos_cargar()
     # el idioma de Locale para las webs: Accept-Language y navigator.language
     jsdom_idioma = actualizar_idioma_web(actualizar_idioma_preferido())
     http_idiomas = actualizar_idioma_cabecera(jsdom_idioma)
     http_agente = agente_texto(DASHWEB_VERSION)
     # sin requesters de AmigaOS ("Inserte el volumen..."): una dirección que no existe falla sin más (D68)
     dos_requesters(false)
-    rexx_port(PUERTO_AREXX)
+    if not dw_privada
+        # (la privada no: las direcciones de otros programas van a la de siempre)
+        rexx_port(PUERTO_AREXX)
+    end
     if mui_app_begin("Tachyon", "TACHYON") == 0
         Print "Tachyon necesita MUI (3.8 o 5) y un 68020 con FPU"
     else
@@ -5436,7 +5551,7 @@ Main
         # TRAZA: la línea de tiempo de las cargas por la salida (lib/traza.dash)
         paginas = 0
         # (el registro de depuración de red, si se dejó encendido en el menú Herramientas; tarea 67)
-        if preferencia(FICHERO_PREFERENCIAS, "depuracion") == "si"
+        if not dw_privada and preferencia(FICHERO_PREFERENCIAS, "depuracion") == "si"
             depuracion(true)
         end
         for i in (0..arg_count() - 1)
@@ -5459,6 +5574,9 @@ Main
                 video_trampa_probar()
             elif arg(i) == "GCSIEMPRE"
                 js_gc_siempre(true)
+            elif arg(i) == "PRIVADA"
+                # (la ventana privada: datos_cargar ya lo ha visto)
+                dw_privada = true
             elif str_starts(arg(i), "JSMINIMA=")
                 # JSMINIMA=KB: por debajo de esa memoria libre se suelta el JavaScript de la página (para probarlo)
                 dw_js_minima = Int(arg(i)[9:])
@@ -5497,7 +5615,7 @@ Main
         # cerró bien, no (una de ellas pudo ser la culpable): se dice cómo recuperarlas
         s = sesion_leer(FICHERO_SESION)
         recuperadas = false
-        if s.pestanas.length > 0
+        if s.pestanas.length > 0 and not dw_privada
             dw_sesion_antes = s
             if paginas == 0 and s.como != SESION_ABIERTA and (s.como == SESION_REINICIO or preferencia(FICHERO_PREFERENCIAS, "recuperar") == "si")
                 var ninguna: Ventana = nil
@@ -5509,10 +5627,14 @@ Main
             end
         end
         if paginas == 0 and not recuperadas
-            nueva_ventana(preferencia(FICHERO_PREFERENCIAS, "inicio"))
+            if dw_privada
+                nueva_ventana("tachyon:privada")
+            else
+                nueva_ventana(preferencia(FICHERO_PREFERENCIAS, "inicio"))
+            end
         end
         for i in (0..arg_count() - 1)
-            if arg(i) != "TRAZA" and not str_starts(arg(i), "TRAZA=") and arg(i) != "GCSIEMPRE" and not str_starts(arg(i), "DIBUJOS=") and not str_starts(arg(i), "VERSIONES=") and not str_starts(arg(i), "POCAMEMORIA=") and not str_starts(arg(i), "JSMINIMA=") and not str_starts(arg(i), "DESCARGAS=") and not str_starts(arg(i), "CAJAS=") and not str_starts(arg(i), "CAJASEN=") and not str_starts(arg(i), "VIDEOEN=") and not str_starts(arg(i), "JS=") and not str_starts(arg(i), "JSEN=")
+            if arg(i) != "TRAZA" and arg(i) != "PRIVADA" and not str_starts(arg(i), "TRAZA=") and arg(i) != "GCSIEMPRE" and not str_starts(arg(i), "DIBUJOS=") and not str_starts(arg(i), "VERSIONES=") and not str_starts(arg(i), "POCAMEMORIA=") and not str_starts(arg(i), "JSMINIMA=") and not str_starts(arg(i), "DESCARGAS=") and not str_starts(arg(i), "CAJAS=") and not str_starts(arg(i), "CAJASEN=") and not str_starts(arg(i), "VIDEOEN=") and not str_starts(arg(i), "JS=") and not str_starts(arg(i), "JSEN=")
                 nueva_ventana(arg(i))
             end
         end
@@ -5778,6 +5900,12 @@ Main
             end
             if ev == ID_COOKIES
                 navegar(w, "tachyon:cookies")
+            end
+            if ev == ID_BORRAR
+                navegar(w, "tachyon:borrar")
+            end
+            if ev == ID_PRIVADA
+                privada_abrir(w)
             end
             if ev == ID_CERTIFICADOS
                 navegar(w, "tachyon:certificados")
@@ -6060,8 +6188,11 @@ Main
         http_cerrar_libres()
         # la tarea de la red, parada (el programa espera a sus tareas al acabar)
         red_terminar()
-        cookies_guardar(FICHERO_COOKIES)
-        almacen_guardar(FICHERO_ALMACEN)
+        cookies_a_disco()
+        almacen_a_disco()
+        if dw_certificados_t != ""
+            file_delete(dw_certificados_t)
+        end
         letras_cerrar()
         mui_app_end()
         # (la pantalla, cerrada antes de abrir la versión nueva, que querrá la suya con el mismo nombre)

@@ -723,7 +723,7 @@ tarea, con el estilo de Dash.
       sugerencias y atajos de búsqueda en la dirección; d. [x] instalar desde Aminet (bajar, descomprimir y abrir el
       cajón); e. [x] marcar y copiar texto, copiar direcciones y guardar imagen, con el botón derecho (la imagen al portapapeles
       necesita Dash); f. [x] ventana de preferencias; g. [x] marcadores con carpetas, importar y exportar; h. [x]
-      favicon (la 74); i. [ ] pestaña privada y borrar datos; j. [ ] más ARexx y scripts en el menú; k. [ ] lector de
+      favicon (la 74); i. [x] ventana privada y borrar datos; j. [ ] más ARexx y scripts en el menú; k. [ ] lector de
       RSS; l. [ ] JavaScript, imágenes y rastreadores por web (toca el motor); m. [ ] capturar la página entera
       (necesita Dash: dibujar fuera de la pantalla y leer los píxeles); n. [ ] imprimir (la 63 f; printer.device en
       Dash); ñ. [ ] traducir; o. [ ] contraseñas cifradas (la 63 g; AES, derivar la clave y un azar seguro en Dash).
@@ -10984,7 +10984,7 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - `lib/marcadores.dash` (leer, escribir, cambiar, sumar) y `lib/marcadores_pagina.dash` (la página y el HTML). Textos nuevos, 598-615.
 - Arreglo de paso: en una página sin JavaScript, un `<details>` no se abría ni se cerraba al pulsarlo (cambiaba, pero `_documento_al_dia`
   no maquetaba con js == 0). Ahora `clic` avisa del cambio.
-- Queda para el motor: `:checked ~ .menu` no abre el menú al marcar la casilla, con JavaScript o sin él; solo si viene marcada.
+- `:checked ~ .menu` no abría el menú al marcar la casilla, con JavaScript o sin él: arreglado en el motor (bbd9765).
 - En el Amiga emulado, 300 marcadores en 12 carpetas: la página, en 1,2 s; 60 en 3 carpetas, en 0,4-1 s.
 - Probado: en Linux, importar, cambiar de carpeta, exportar y abrir una carpeta cerrada; en el Amiga, la página, abrir una carpeta y el
   formulario con MUI 3.8, y la página y el diálogo de importar con MUI 5. Tests: `test_marcadores` y `test_marcadores_carpetas`, en Linux y
@@ -11027,3 +11027,18 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - `:checked` no se seguía en los cambios parciales: un menú hecho con `#m:checked ~ .menu` no se abría al marcar la casilla (lo encontró la sesión tachyon-funciones). Los radios y opciones que se desmarcan avisan también. Y dos de `:has()`: lo que depende de una pseudoclase del último (`:has(#r:checked)`) y lo de detrás de un `+` o `~` (`a:has(x) ~ b`). Test nuevo: `test_estilo_checked`; `test_variables`, de las `--x`.
 - Batería de Linux: 347 de 367, los 20 que fallan ya fallaban. Amiga con JIT: pasan las 66 de estilo, variables, jsdom_c*, formularios y maqueta_c*/transform. Acid3 100/100 (Linux).
 - Pendiente: leer las hojas (en el Amiga, 11-13 s las de la portada de GitHub), a falta de `str_find_any` en Dash.
+
+### 2026-12-27 — Tarea 82i: ventana privada y borrar datos
+
+- Proyecto, Nueva ventana privada: otro Tachyon, lanzado con el argumento `PRIVADA`, y no una pestaña. Las cookies y lo que guardan las
+  webs son de todo el programa; con otro proceso no hay camino por el que lo de una llegue a la otra. En el Amiga gasta su memoria aparte.
+- La privada no lee ni escribe cookies, almacén, historial, sesión ni la lista de descargas, ni la caché de scripts (`js_cache_apagar`,
+  src_c/tachyon.c), ni guarda iconos de webs. Los certificados que se acepten van a una copia en T: que se borra al salir. No abre el puerto
+  ARexx: las direcciones de otros programas van a la de siempre. Se quedan los ficheros bajados y los marcadores que se añadan.
+- Herramientas, Borrar datos (`tachyon:borrar`, `lib/borrar_datos.dash`): historial, cookies y almacén, lista de descargas, caché de scripts y,
+  si se marca, certificados. Con el historial se van las pestañas cerradas y los iconos que ya no son de ningún marcador.
+- Textos nuevos, 616-634. ID 88 y 89.
+- Probado: en Linux, la privada no deja ningún fichero, no ve las cookies de la normal y deja los suyos igual (md5); borrar deja a cero
+  historial, cookies, almacén y caché. En el Amiga emulado, abrirla desde el menú con MUI 3.8 y MUI 5. Test: `test_borrar_datos`, en Linux y
+  en el Amiga. Sin probar: Windows, ARM64, y la privada con poca memoria o con Tachyon en su propia pantalla (ahí sale en el Workbench).
+

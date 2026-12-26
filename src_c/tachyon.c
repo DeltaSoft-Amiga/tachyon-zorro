@@ -998,6 +998,8 @@ static ULONG _js_bc_compilacion(void);
 static int _jsc_estado = -1;   /* -1: sin mirar; 0: apagada o sin carpeta; 1: lista */
 static LONG _js_cache_js_leidos = 0;   /* scripts leídos de la caché (para las pruebas) */
 LONG js_cache_leidos(void) { return _js_cache_js_leidos; }
+/* Ni leerla ni escribirla (la ventana privada, tarea 82i: sus ficheros dicen qué webs se vieron) */
+void js_cache_apagar(void) { _jsc_estado = 0; }
 /* (por palabras de 32 bits, no por bytes: el texto de YouTube son 1,8 MB y en un 68020 cada vuelta cuenta) */
 static ULONG _jsc_suma(const char *t, size_t n)
 {
