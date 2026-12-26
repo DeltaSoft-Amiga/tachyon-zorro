@@ -841,6 +841,78 @@ func _css_pseudo_del_arbol(p: String) -> Bool
 end
 
 # Un selector completo (sin comas); nil si no se entiende
+# An+B (CSS Syntax 3): odd, even, un entero o an+b, sin blancos de más; "" si no vale ("n 5", "+ n", "2n + -1")
+func _css_anb(texto: String) -> String
+    t = str_lower(_css_recortar(texto))
+    if t == "odd" or t == "even"
+        return t
+    end
+    r = ""
+    n = t.length
+    i = 0
+    if i < n and (str_code(t, 0) == 43 or str_code(t, 0) == 45)
+        r = t[:1]
+        i = 1
+    end
+    cifras = 0
+    con_n = false
+    # 0: lo de antes de la n; 1: su signo; 2: el número de después
+    paso = 0
+    while i < n
+        c = str_code(t, i)
+        blanco = c == 32 or c == 9 or c == 10 or c == 13 or c == 12
+        if c >= 48 and c <= 57 and paso != 1
+            cifras = cifras + 1
+            if paso == 2 and blanco
+                return ""
+            end
+            r = r + t[i:i + 1]
+        elif paso == 0 and c == 110
+            con_n = true
+            paso = 1
+            cifras = 0
+            r = r + "n"
+        elif paso == 1 and (c == 43 or c == 45)
+            paso = 2
+            r = r + t[i:i + 1]
+        elif not blanco or paso == 0 or cifras > 0
+            return ""
+        end
+        i = i + 1
+    end
+    if cifras == 0 and paso != 1
+        return ""
+    end
+    return r
+end
+
+# El argumento de :nth-child() y las demás: An+B, y en las dos primeras quizá "of" y una lista de selectores (Selectors 4);
+# "" si no vale
+func _css_enesimo(arg: String, con_of: Bool) -> String
+    baja = str_lower(arg)
+    n = arg.length
+    q = str_find(baja, "of")
+    while q > 0
+        a = str_code(baja, q - 1)
+        if (a == 32 or a == 9 or a == 10 or a == 13 or a == 12) and (q + 2 >= n or not _css_nombre(str_code(baja, q + 2)))
+            anb = _css_anb(arg[:q])
+            lista = _css_recortar(arg[q + 2:])
+            if anb == "" or lista == "" or not con_of
+                return ""
+            end
+            for parte in css_partir(lista, 44)
+                sel = css_selector(parte)
+                if sel == nil or sel.partes[sel.partes.length - 1].simple.pseudo_elemento != ""
+                    return ""
+                end
+            end
+            return anb + " of " + lista
+        end
+        q = str_find_from(baja, "of", q + 2)
+    end
+    return _css_anb(arg)
+end
+
 func css_selector(texto: String) -> Selector
     s = _css_recortar(texto)
     n = s.length
@@ -982,7 +1054,21 @@ func css_selector(texto: String) -> Selector
                 if fin < 0
                     fin = n - 1
                 end
-                nombre = nombre + s[j:fin + 1]
+                if str_starts(nombre, "nth-") and not doble
+                    # (sin cerrar, al final del texto, vale igual)
+                    dentro_n = s[j + 1:fin]
+                    if fin == n - 1 and str_code(s, fin) != 41
+                        dentro_n = s[j + 1:]
+                    end
+                    dentro_n = _css_enesimo(dentro_n, nombre == "nth-child" or nombre == "nth-last-child")
+                    if dentro_n == ""
+                        var no_nth: Selector = nil
+                        return no_nth
+                    end
+                    nombre = nombre + "(" + dentro_n + ")"
+                else
+                    nombre = nombre + s[j:fin + 1]
+                end
                 j = fin + 1
             end
             # los pseudo-elementos de CSS2 se escriben también con un solo ":"
@@ -1034,9 +1120,13 @@ func css_selector(texto: String) -> Selector
                 # :where() no cuenta; :is(), :not(), :has() cuentan lo de su argumento más específico (Selectors 4)
                 if str_starts(nombre, "where(")
                     clases = clases
-                elif str_starts(nombre, "is(") or str_starts(nombre, "not(") or str_starts(nombre, "has(") or str_starts(nombre, "matches(") or str_starts(nombre, "-webkit-any(")
+                elif str_starts(nombre, "is(") or str_starts(nombre, "not(") or str_starts(nombre, "has(") or str_starts(nombre, "matches(") or str_starts(nombre, "-webkit-any(") or (str_starts(nombre, "nth-") and str_find(nombre, " of ") >= 0)
                     mayor = 0
                     q = str_find(nombre, "(")
+                    if str_starts(nombre, "nth-")
+                        q = str_find(nombre, " of ") + 3
+                        clases = clases + 1
+                    end
                     for arg in css_partir(nombre[q + 1:nombre.length - 1], 44)
                         a = str_trim(arg)
                         while a != "" and (str_starts(a, ">") or str_starts(a, "+") or str_starts(a, "~"))

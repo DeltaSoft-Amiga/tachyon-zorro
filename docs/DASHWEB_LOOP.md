@@ -10620,3 +10620,15 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - `getClientRects` da un `DOMRectList` (con `item()`, sin los métodos de un array, como en los navegadores); `x`, `y`,
   `pageX`, `pageY`, `offsetX` y `offsetY` de un `MouseEvent` creado por la página, e `img.x`, `img.y`.
 - css/cssom-view 1030 → 1326/2133. Test: `tests/test_jsdom_vista_letras.dash`.
+
+### 2026-12-26 — :nth-child(An+B of lista)
+
+- `:nth-child(2 of .clase)` y `:nth-last-child(... of ...)` (Selectors 4): `_nth_de` cuenta solo los hermanos que cumplen la
+  lista; pesa la pseudoclase más lo más específico de la lista, y un cambio de clase rehace a los hermanos
+  (`_estilo_usos`). El argumento queda en una sola forma al leer el selector (`_css_enesimo`).
+- Un An+B mal escrito ("n 5", "+ n", "2n + -1") hace que la regla no valga (`_css_anb`).
+- `:required` no mira los `<input>` en que `required` no dice nada (botones, hidden, range, color).
+- `unicode-range` se valida y se escribe como en los navegadores.
+- Dibujos de css/selectors 49 → 78/86; css/css-syntax 253 → 357/423. Test: `tests/test_estilo_nth_de.dash`.
+- Lo que queda en esos dibujos: `:first-child` en la raíz (manda Acid3), `:visited`, espacios de nombres propios en
+  `:nth-of-type`, y rehacer `:required` y `:dir()` cuando cambian `type` o un texto.
