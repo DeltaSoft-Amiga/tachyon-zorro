@@ -48,6 +48,9 @@ indicador de actividad; imágenes, hojas y scripts a la vez); enlaces, anclas, f
 - Imágenes: JPEG, PNG, GIF, BMP, WebP y SVG con decodificadores propios en otro proceso (la ventana no se para),
   con transparencia; ILBM y lo demás por datatypes. SVG dentro de la página (iconos y sprites con `<use>`).
 - Vídeo: `<video>` y los vídeos de YouTube (MintVID), que empiezan a verse mientras bajan, a pantalla completa.
+- Páginas ligeras: YouTube se ve como una página sencilla hecha con los datos de su propio HTML (vídeo, descripción,
+  relacionados, búsqueda, canales), sin sus 14 MB de JavaScript; las demás cuyo HTML ya trae el texto se abren sin sus
+  scripts. "Página entera" (o el menú Navegar) da la completa y se recuerda para ese sitio; el menú Herramientas las apaga.
 - JavaScript con QuickJS (ES2023+, con FPU) y `Math.*` de fdlibm: DOM (`getElementById`, `querySelector(All)`,
   `innerHTML`, crear y mover nodos, scripts que se añaden...), eventos (también del ratón), `setTimeout`/
   `setInterval`, `fetch` y `XMLHttpRequest`, `TextEncoder`/`TextDecoder`, `crypto` (SHA-256, `randomUUID`),

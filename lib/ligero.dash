@@ -1,0 +1,255 @@
+# Páginas ligeras (lo pidió el usuario el 2026-12-26): lo que una página dice, sin el JavaScript que la llena. La de un
+# vídeo de YouTube ejecuta 14 MB de JavaScript, tarda dos minutos en acabar y se lleva 240 MB; la ligera, 12 MB.
+# Tres pasos, del más hecho al más general (lib/documento.dash documento_empezar y documento_avanzar):
+# 1. la receta de un sitio (lib/ligero_youtube.js): de los datos que trae su HTML, una página nuestra;
+# 2. las demás: si su HTML ya trae el texto (ligero_estatica), tal cual, con sus hojas y sin sus scripts;
+# 3. si así no se ve casi nada (ligero_letras_vistas), o el HTML llega vacío, la página entera, como siempre.
+# Un sitio pedido entero (el menú Navegar, o un enlace acabado en LIGERO_ENTERA) se queda así: ligero_enteros.
+
+import "js.dash"
+import "dom.dash"
+import "url.dash"
+import "idioma.dash"
+import "html5.dash"
+import "ligero_youtube.dash"
+
+const LIGERO_ENTERA = "#tachyon-full"
+# letras que tiene que traer el HTML, y que tienen que verse luego, para dejar una página sin su JavaScript
+const LIGERO_LETRAS = 1200
+const LIGERO_VISTAS = 600
+
+# (apagado de serie: lo enciende el navegador; los programas de prueba, con todo su JavaScript)
+var ligero_activo: Bool = false
+var ligero_enteros: {String: Int} = {}
+
+# "https://www.youtube.com/x" -> "youtube.com"
+func ligero_sitio(direccion: String) -> String
+    h = str_lower(url_parse(direccion).host)
+    for p in ["www.", "m."]
+        if str_starts(h, p)
+            h = h[p.length:]
+        end
+    end
+    return h
+end
+
+func ligero_vale(direccion: String) -> Bool
+    if not ligero_activo or not (str_starts(direccion, "http://") or str_starts(direccion, "https://"))
+        return false
+    end
+    return not ligero_enteros.has(ligero_sitio(direccion))
+end
+
+# Los sitios enteros, de las preferencias y a ellas ("a.org b.com")
+func ligero_leer(t: String)
+    var e: {String: Int} = {}
+    for h in str_split(t, " ")
+        if h != ""
+            e[h] = 1
+        end
+    end
+    ligero_enteros = e
+end
+
+func ligero_texto() -> String
+    t = ""
+    for h in ligero_enteros.keys()
+        if t != ""
+            t = t + " "
+        end
+        t = t + h
+    end
+    return t
+end
+
+# El sitio de esa dirección, entero o ligero otra vez
+func ligero_poner_entero(direccion: String, si: Bool)
+    h = ligero_sitio(direccion)
+    var e: {String: Int} = {}
+    for k in ligero_enteros.keys()
+        if k != h
+            e[k] = 1
+        end
+    end
+    if si and h != ""
+        e[h] = 1
+    end
+    ligero_enteros = e
+end
+
+# === 1. Recetas ===
+
+# La página que da la receta del sitio con el HTML que llegó (en UTF-8); "" si no hay receta o no supo
+func ligero_html(direccion: String, cuerpo: String) -> String
+    if ligero_sitio(direccion) != "youtube.com"
+        return ""
+    end
+    # los datos: {"responseContext":...} dentro de un <script> (var ytInitialData = ...; en los canales, un script de
+    # JSON). El de ytInitialPlayerResponse, con las direcciones del vídeo, no
+    i = str_find(cuerpo, "{\"responseContext\":")
+    while i >= 0
+        antes = i - 60
+        if antes < 0
+            antes = 0
+        end
+        fin = str_find_from(cuerpo, "</script>", i)
+        if fin < 0
+            return ""
+        end
+        if str_find(cuerpo[antes:i], "PlayerResponse") < 0
+            while fin > i and str_code(cuerpo, fin - 1) != 125
+                fin = fin - 1
+            end
+            return _ligero_receta(LIGERO_YOUTUBE, direccion, cuerpo, i, fin)
+        end
+        i = str_find_from(cuerpo, "{\"responseContext\":", fin)
+    end
+    return ""
+end
+
+func _ligero_comillas(t: String) -> String
+    return "\"" + str_replace(str_replace(str_replace(str_replace(t, "\\", "\\\\"), "\"", "\\\""), "\n", " "), "\r", " ") + "\""
+end
+
+# (en un motor suyo, sin página ni red, que se cierra al acabar)
+func _ligero_receta(receta: String, direccion: String, cuerpo: String, desde: Int, fin: Int) -> String
+    js = js_nuevo()
+    if js == 0
+        return ""
+    end
+    h = ""
+    if js_json(js, "__datos", cuerpo, desde, fin)
+        textos = "{search:" + _ligero_comillas(tr(560, "Search")) + ",full:" + _ligero_comillas(tr(561, "Full page")) + ",videos:" + _ligero_comillas(tr(562, "Videos")) + ",playlists:" + _ligero_comillas(tr(563, "Playlists")) + "}"
+        h = js_evaluar(js, str_trim(receta) + "(__datos, " + _ligero_comillas(direccion) + ", " + textos + ")", "ligero")
+        if js_error(js) != ""
+            Print "tachyon: ligero: " + js_error(js)
+            h = ""
+        end
+    end
+    js_liberar(js)
+    if not str_starts(h, "<!DOCTYPE")
+        return ""
+    end
+    return h
+end
+
+# === 2. Las demás ===
+
+# ¿Trae el HTML el texto, y nada que solo ande con JavaScript (un canvas, entrar con contraseña)?
+func ligero_estatica(doc: Nodo) -> Bool
+    if dom_buscar(doc, "script") == nil or dom_buscar(doc, "canvas") != nil or _ligero_contrasena(doc)
+        return false
+    end
+    return _ligero_letras(doc, false, LIGERO_LETRAS) >= LIGERO_LETRAS
+end
+
+func _ligero_contrasena(n: Nodo) -> Bool
+    if n.nombre == "input" and str_lower(dom_atributo(n, "type")) == "password"
+        return true
+    end
+    for h in n.hijos
+        if _ligero_contrasena(h)
+            return true
+        end
+    end
+    return false
+end
+
+# Las letras de n que se ven con su estilo
+func ligero_letras_vistas(doc: Nodo) -> Int
+    return _ligero_letras(doc, true, LIGERO_VISTAS)
+end
+
+# (hasta tope: basta saber que llega)
+func _ligero_letras(n: Nodo, vistas: Bool, tope: Int) -> Int
+    if n.tipo == DOM_TEXTO
+        return str_trim(n.texto).length
+    end
+    if n.tipo == DOM_ELEMENTO
+        if n.nombre == "script" or n.nombre == "style" or n.nombre == "noscript" or n.nombre == "template" or n.nombre == "head" or n.nombre == "svg"
+            return 0
+        end
+        if vistas and n.estilo != nil
+            if n.estilo["display"] == "none" or n.estilo["visibility"] == "hidden" or n.estilo["opacity"] == "0"
+                return 0
+            end
+        end
+    end
+    s = 0
+    for h in n.hijos
+        s = s + _ligero_letras(h, vistas, tope - s)
+        if s >= tope
+            return s
+        end
+    end
+    return s
+end
+
+func _ligero_src(n: Nodo, v: String)
+    for at in n.atributos
+        if at.nombre == "src"
+            at.valor = v
+            return
+        end
+    end
+    n.atributos.push(Atributo("src", v))
+end
+
+# Lo de dentro de los <noscript>, en su sitio: lo que la página da a quien no ejecuta su JavaScript (imágenes, estilos).
+# Sin los avisos de que hace falta JavaScript ni las imágenes de un punto de las estadísticas
+func ligero_noscript(n: Nodo)
+    i = 0
+    while i < n.hijos.length
+        h = n.hijos[i]
+        if h.tipo == DOM_ELEMENTO and h.nombre == "noscript"
+            t = dom_texto(h)
+            b = str_lower(t)
+            visible = str_find(b, "<style") >= 0 or str_find(b, "<link") >= 0 or str_find(b, "<img") >= 0
+            aviso = str_find(b, "javascript") >= 0 and str_find(b, "<style") < 0 and str_find(b, "<link") < 0
+            punto = str_find(b, "width=\"1\"") >= 0 or str_find(b, "height=\"1\"") >= 0 or str_find(b, "display:none") >= 0 or str_find(b, "<iframe") >= 0
+            if visible and not aviso and not punto
+                trozo = dom_desde_html5(t)
+                var dentro: [Nodo] = []
+                for parte in ["head", "body"]
+                    p = dom_buscar(trozo, parte)
+                    if p != nil
+                        for c in p.hijos
+                            dentro.push(c)
+                        end
+                        var vacio: [Nodo] = []
+                        p.hijos = vacio
+                    end
+                end
+                n.hijos.remove(i)
+                for c in dentro
+                    c.padre = n
+                    n.hijos.insert(i, c)
+                    i = i + 1
+                end
+                continue
+            end
+        elif h.tipo == DOM_ELEMENTO
+            ligero_noscript(h)
+        end
+        i = i + 1
+    end
+end
+
+# Las imágenes que esperaban a su JavaScript (data-src y parecidos), con su dirección
+func ligero_imagenes(n: Nodo)
+    if n.tipo == DOM_ELEMENTO and n.nombre == "img"
+        s = str_trim(dom_atributo(n, "src"))
+        if s == "" or str_starts(s, "data:")
+            for a in ["data-src", "data-lazy-src", "data-original"]
+                v = str_trim(dom_atributo(n, a))
+                if v != "" and not str_starts(v, "data:")
+                    _ligero_src(n, v)
+                    break
+                end
+            end
+        end
+    end
+    for h in n.hijos
+        ligero_imagenes(h)
+    end
+end

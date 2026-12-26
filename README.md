@@ -48,6 +48,9 @@ stylesheets and scripts in parallel); links, anchors, forms (GET and POST). Plan
 - Images: JPEG, PNG, GIF, BMP, WebP and SVG with its own decoders in a separate process (the window doesn't stall),
   with transparency; ILBM and the rest via datatypes. Inline SVG in the page (icons and sprites with `<use>`).
 - Video: `<video>` and YouTube videos (MintVID), which start playing while they download, full screen.
+- Light pages: YouTube is shown as a plain page made from the data in its own HTML (video, description, related, search,
+  channels), without its 14 MB of JavaScript; other pages whose HTML already brings the text open without their scripts.
+  "Full page" (or the Navigate menu) gives the whole one and is remembered for that site; the Tools menu turns it off.
 - JavaScript with QuickJS (ES2023+, with FPU) and `Math.*` from fdlibm: DOM (`getElementById`, `querySelector(All)`,
   `innerHTML`, creating and moving nodes, added scripts...), events (mouse events too), `setTimeout`/
   `setInterval`, `fetch` and `XMLHttpRequest`, `TextEncoder`/`TextDecoder`, `crypto` (SHA-256, `randomUUID`),

@@ -4428,6 +4428,27 @@ void jsdom_raton(LONG js, struct _Dash_Nodo * nuevo, struct _Dash_Nodo * viejo, 
 }
 /* The garbage of a page's JavaScript, now (a video needs the memory: src/dashweb.dash memoria_para_video) */
 void js_recoger(LONG js) { _JsMotor *m = (_JsMotor *)js; if (m && m->rt) JS_RunGC(m->rt); }
+/* The JSON in t[desde:fin] (UTF-8), as the global "nombre" of that engine (lib/ligero.dash). JS_ParseJSON wants a zero
+   at the end, so it gets a copy */
+LONG js_json(LONG js, STRPTR nombre, STRPTR t, LONG desde, LONG fin)
+{
+    _JsMotor *m = (_JsMotor *)js;
+    JSValue v, g;
+    char *c;
+    if (!m || !t || desde < 0 || fin <= desde || (size_t)fin > strlen((const char *)t)) return 0;
+    c = (char *)malloc((size_t)(fin - desde) + 1);
+    if (!c) return 0;
+    memcpy(c, (const char *)t + desde, (size_t)(fin - desde));
+    c[fin - desde] = 0;
+    _js_empieza();
+    v = JS_ParseJSON(m->ctx, c, (size_t)(fin - desde), "<json>");
+    free(c);
+    if (JS_IsException(v)) { JS_FreeValue(m->ctx, JS_GetException(m->ctx)); return 0; }
+    g = JS_GetGlobalObject(m->ctx);
+    JS_SetPropertyStr(m->ctx, g, (const char *)nombre, v);
+    JS_FreeValue(m->ctx, g);
+    return 1;
+}
 #ifndef JS_LOTE_MS
 #define JS_LOTE_MS 1000UL
 #endif

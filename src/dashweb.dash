@@ -76,6 +76,8 @@ const ID_CERRAR_PESTANA = 50   # (Amiga-W)
 const ID_PANTALLA = 51         # menú Herramientas: en su propia pantalla (la próxima vez que se abra)
 const ID_ENLACE_PESTANA = 66   # el del botón derecho: el enlace donde se pulsó, en una pestaña nueva (tarea 81c)
 const ID_EXTERNAS_PESTANA = 67 # menú Herramientas: las direcciones de otros programas (ARexx OPEN), en pestaña nueva
+const ID_LIGERAS = 68          # menú Herramientas: páginas ligeras (lib/ligero.dash)
+const ID_ENTERA = 69           # menú Navegar: el sitio de esta página, entero o ligero otra vez
 const ID_INSPECCIONAR = 35     # menú Herramientas: Inspeccionar la página (Amiga-U; tarea 65; era Amiga-I)
 const ID_TEXTO_MAS = 39        # menú Navegar: el texto más grande (Amiga-+; issue #18, PerspexSphinx)
 const ID_TEXTO_MENOS = 52      # (Amiga--)
@@ -1570,6 +1572,8 @@ func mostrar(w: Ventana, d: Documento, direccion: String)
     if w.actual.error != ""
         dw_estado(w, hueco(tr(115, "Error: %1"), w.actual.error))
         registro_anotar("error " + informe_sin_parametros(w.actual.direccion) + ": " + w.actual.error)
+    elif w.actual.ligera == 2
+        dw_estado(w, dw_lista(w))
     else
         dw_estado(w, hueco2(tr(116, "Ready: %1 bytes in %2 ms"), "" + w.actual.bytes, "" + w.actual.ms))
     end
@@ -2049,6 +2053,19 @@ func cajas_a_su_hora(w: Ventana)
     end
 end
 
+# (para la traza)
+var dw_traza_memoria: Int = 0
+func _traza_nodos(n: Nodo) -> Int
+    if n == nil
+        return 0
+    end
+    t = 1
+    for h in n.hijos
+        t = t + _traza_nodos(h)
+    end
+    return t
+end
+
 # Los bloques pequeños de Dash que se han quedado libres, de vuelta al sistema cada 2 s (D80): sin esto se quedaban en
 # charcos repartidos por la memoria, y con 128 MB el mayor bloque libre no daba para el script principal de YouTube
 # (10,5 MB seguidos)
@@ -2067,6 +2084,14 @@ func tic(w: Ventana)
     insp_al_dia(w)
     cajas_a_su_hora(w)
     memoria_recortar()
+    if traza_activa and w.actual != nil and time_ms() - dw_traza_memoria >= 10000
+        dw_traza_memoria = time_ms()
+        kb_js = 0
+        if w.actual.js != 0
+            kb_js = js_memoria(w.actual.js) / 1024
+        end
+        traza("memoria: JavaScript " + kb_js + " KB, " + _traza_nodos(w.actual.doc) + " nodos")
+    end
     # (también mientras llegan sus scripts y respuestas, sin temporizadores)
     if w.carga == nil and w.preparando == nil
         js_sin_memoria(w)
@@ -2094,7 +2119,7 @@ func tic(w: Ventana)
     if w.actual != nil and w.carga == nil and imagenes_pendientes(w.actual.im) > 0
         dw_estado(w, hueco(tr(118, "Images: %1 left"), "" + imagenes_pendientes(w.actual.im)))
     elif w.actual != nil and w.carga == nil and str_starts(mui_get_text(w.v.estado), str_split(tr(118, "Images: %1 left"), "%1")[0])
-        dw_estado(w, tr(40, "Ready"))
+        dw_estado(w, dw_lista(w))
         # (en la salida: para medir la página entera, con sus imágenes)
         kb_js = 0
         if w.actual.js != 0
@@ -2298,9 +2323,36 @@ func destino_permitido(w: Ventana, destino: String) -> String
     return tachyon_destino_permitido(actual, destino)
 end
 
+# El sitio de la página que se ve, entero (con su JavaScript) o ligero otra vez, y la página otra vez
+func entera_o_ligera(w: Ventana, entera: Bool)
+    if w.actual == nil or not (str_starts(w.actual.direccion, "http://") or str_starts(w.actual.direccion, "https://"))
+        return
+    end
+    dir = w.actual.direccion
+    if not entera and not ligero_activo
+        dw_estado(w, tr(567, "Light pages are off: Tools menu"))
+        return
+    end
+    ligero_poner_entero(dir, entera)
+    preferencia_poner(FICHERO_PREFERENCIAS, "sitios_enteros", ligero_texto())
+    abrir(w, dir)
+end
+
+# Lo que se dice al acabar: de una página sin sus scripts, que lo es y dónde está la entera
+func dw_lista(w: Ventana) -> String
+    if w.actual != nil and w.actual.ligera == 2
+        return tr(564, "Light page (full: Navigate menu)")
+    end
+    return tr(40, "Ready")
+end
+
 # Ir a una dirección nueva: lo que había delante en el historial se descarta. Un enlace a otra parte
 # de la misma página solo desplaza.
 func navegar(w: Ventana, destino: String)
+    if str_ends(destino, LIGERO_ENTERA) and w.actual != nil and w.actual.ligera == 1
+        entera_o_ligera(w, true)
+        return
+    end
     if accion_certificado(w, destino)
         return
     end
@@ -3485,6 +3537,7 @@ func nueva_ventana(direccion: String) -> Ventana
     end
     mui_set_value(v.propia_pantalla, preferencia(FICHERO_PREFERENCIAS, "pantalla") == "si")
     mui_set_value(v.externas_pestana, preferencia(FICHERO_PREFERENCIAS, "externas_pestana") != "no")
+    mui_set_value(v.paginas_ligeras, ligero_activo)
     mui_set_value(v.depuracion_red, traza_fichero != "")
     w = Ventana(v, k)
     var sin_pasos: [String] = []
@@ -3773,6 +3826,8 @@ Main
         if os_name() != "AmigaOS"
             youtube_hd = 720
         end
+        ligero_activo = preferencia(FICHERO_PREFERENCIAS, "paginas_ligeras") != "no"
+        ligero_leer(preferencia(FICHERO_PREFERENCIAS, "sitios_enteros"))
         z = Int(preferencia(FICHERO_PREFERENCIAS, "zoom_texto"))
         if z >= 30 and z <= 300
             estilo_zoom_texto = z
@@ -4074,6 +4129,9 @@ Main
             if ev == ID_LECTURA
                 leer_pagina(w)
             end
+            if ev == ID_ENTERA and w.actual != nil
+                entera_o_ligera(w, not ligero_enteros.has(ligero_sitio(w.actual.direccion)))
+            end
             if ev == ID_PEGAR
                 pegar(w)
             end
@@ -4256,6 +4314,21 @@ Main
                 for o in dw_ventanas
                     if o.abierta
                         mui_set_value(o.v.externas_pestana, si)
+                    end
+                end
+            end
+            if ev == ID_LIGERAS
+                ligero_activo = mui_get_value(w.v.paginas_ligeras) != 0
+                if ligero_activo
+                    preferencia_poner(FICHERO_PREFERENCIAS, "paginas_ligeras", "si")
+                    dw_estado(w, tr(565, "Light pages: on, from the next page"))
+                else
+                    preferencia_poner(FICHERO_PREFERENCIAS, "paginas_ligeras", "no")
+                    dw_estado(w, tr(566, "Light pages: off, from the next page"))
+                end
+                for o in dw_ventanas
+                    if o.abierta
+                        mui_set_value(o.v.paginas_ligeras, ligero_activo)
                     end
                 end
             end

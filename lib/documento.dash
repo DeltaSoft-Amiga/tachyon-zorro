@@ -18,6 +18,7 @@ import "recursos.dash"
 import "html5.dash"
 import "animacion.dash"
 import "archivos.dash"
+import "ligero.dash"
 
 struct Documento
     direccion: String
@@ -79,6 +80,8 @@ struct Documento
     fuente: String = ""
     # las entradas del historial de la ventana que son de este documento (history.pushState: la primera, la suya, y
     # la última; -1 sin ninguna): atrás y adelante entre ellas van por history.go, sin cargarla otra vez (tarea 64d)
+    # 1: hecha por la receta de su sitio; 2: tal cual, sin sus scripts (lib/ligero.dash); 0: entera
+    ligera: Int = 0
     paso0: Int = -1
     pason: Int = -1
     marcos_rec: Recursos = nil # las hojas de fuera de sus <iframe> que se pintan (documento_marcos)
@@ -491,6 +494,16 @@ func documento_empezar(direccion: String, r: Respuesta) -> Documento
     end
     d.bytes = texto.length
     cuerpo = r.cuerpo
+    puede_ligera = r.error == "" and r.estado == 200 and str_find(str_lower(r.tipo), "html") >= 0 and ligero_vale(r.url)
+    if puede_ligera
+        h = ligero_html(r.url, cuerpo)
+        if h != ""
+            texto = h
+            cuerpo = h
+            d.ligera = 1
+            traza("página ligera, de su receta: " + h.length + " bytes, en " + (time_ms() - t0) + " ms")
+        end
+    end
     if r.error == "" and str_starts(str_lower(str_trim(r.tipo)), "application/xhtml+xml")
         # (XHTML: como lo dejaría el analizador XML; lib/html5.dash)
         cuerpo = xhtml_a_html(cuerpo)
@@ -504,6 +517,13 @@ func documento_empezar(direccion: String, r: Respuesta) -> Documento
     end
     d.t_html = time_ms() - t0
     d.recursos = recursos_nuevos()
+    if puede_ligera and d.ligera == 0 and ligero_estatica(d.doc)
+        d.ligera = 2
+        d.recursos.sin_scripts = true
+        ligero_noscript(d.doc)
+        ligero_imagenes(d.doc)
+        traza("página ligera: sin sus scripts")
+    end
     recursos_del_documento(d.recursos, d.doc, d.direccion)
     d.ms = time_ms() - t0
     d.t_creado = time_ms()
@@ -658,7 +678,7 @@ func documento_avanzar(d: Documento) -> Bool
     d.t_recursos = t0 - d.t_creado
     traza("recursos listos: scripts")
     traidos = d.recursos.traidos
-    if dom_buscar(d.doc, "script") != nil
+    if d.ligera != 2 and dom_buscar(d.doc, "script") != nil
         d.js = js_nuevo()
         _documento_con_js(d)
         jsdom_preparar(d.js, d.doc)
@@ -687,6 +707,15 @@ func documento_avanzar(d: Documento) -> Bool
     d.t_estilo = time_ms() - t1
     traza("estilo hecho")
     ceder_ventana_ya()
+    if d.ligera == 2 and ligero_letras_vistas(d.doc) < LIGERO_VISTAS
+        # (el texto estaba, pero escondido hasta que llegue su JavaScript: entera)
+        traza("página ligera: no se ve casi nada; entera")
+        d.ligera = 0
+        d.recursos.sin_scripts = false
+        recursos_del_documento(d.recursos, d.doc, d.direccion)
+        d.t_creado = time_ms()
+        return false
+    end
     imagenes_pedir_fuentes(d.im, estilo_caras(d.hojas))
     imagenes_pedir(d.im, d.doc, d.direccion)
     ceder_ventana_ya()
