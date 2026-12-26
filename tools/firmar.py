@@ -8,11 +8,12 @@ programa (aviso de seguridad del 31/10/2026: con la cuenta de GitHub robada se p
 La clave privada (semilla en hexadecimal) está en ~/.config/freemem/firma-actualizaciones (no va al repo); la
 pública, en ~/.config/freemem/firma-actualizaciones.pub y en el código (actualizar_clave, lib/actualizar.dash).
 """
+import os
 import sys
 from pathlib import Path
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-CLAVE = Path.home() / ".config" / "freemem" / "firma-actualizaciones"
+CLAVE = Path(os.environ.get("FIRMA_CLAVE") or Path.home() / ".config" / "freemem" / "firma-actualizaciones")
 
 
 def main():
