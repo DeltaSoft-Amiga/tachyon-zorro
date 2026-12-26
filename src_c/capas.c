@@ -40,6 +40,92 @@ LONG capa_trozo(LONG dst, LONG tw, LONG th, LONG src, LONG w, LONG h, LONG k, LO
     return 0;
 }
 
+/* filter (lib/pintor.dash, _filtrar): una matriz de color de 3 x 4 en 1/65536, la opacidad, lo borroso y la sombra */
+static LONG _cap_mat[12];
+LONG capa_matriz_poner(LONG i, LONG v) { if (i >= 0 && i < 12) _cap_mat[i] = v; return 0; }
+
+LONG capa_matriz(LONG b, LONG n)
+{
+    UBYTE *p = (UBYTE *)b; LONG k, v, *m;
+    for (; n > 0; n--, p += 4) {
+        LONG r = p[0], g = p[1], a = p[2];
+        if (p[3] == 0) continue;
+        for (k = 0, m = _cap_mat; k < 3; k++, m += 4) {
+            v = m[0] * r + m[1] * g + m[2] * a + m[3] + 32768;
+            p[k] = (UBYTE)(v <= 0 ? 0 : v >= 0xff0000 ? 255 : v >> 16);
+        }
+    }
+    return 0;
+}
+
+LONG capa_opaca(LONG b, LONG n, LONG v)
+{
+    UBYTE *p = (UBYTE *)b;
+    for (; n > 0; n--, p += 4) p[3] = (UBYTE)((p[3] * v + 127) / 255);
+    return 0;
+}
+
+/* La media de cada punto con sus vecinos, de antes a despues, en una fila de n puntos separados salto octetos */
+static void _cap_media(UBYTE *p, LONG n, LONG salto, LONG antes, LONG despues, UBYTE *lin)
+{
+    ULONG s[4], d = (ULONG)(antes + despues + 1), m = (65536UL + d / 2) / d; LONG i, k; UBYTE *q = p, *l = lin;
+    s[0] = s[1] = s[2] = s[3] = 0;
+    for (i = 0; i < n; i++, q += salto, l += 4) { l[0] = q[0]; l[1] = q[1]; l[2] = q[2]; l[3] = q[3]; }
+    for (i = 0; i < despues && i < n; i++) for (k = 0; k < 4; k++) s[k] += lin[i * 4 + k];
+    for (i = 0; i < n; i++, p += salto) {
+        if (i + despues < n) for (l = lin + (i + despues) * 4, k = 0; k < 4; k++) s[k] += l[k];
+        if (i - antes > 0) for (l = lin + (i - antes - 1) * 4, k = 0; k < 4; k++) s[k] -= l[k];
+        for (k = 0; k < 4; k++) { ULONG v = (s[k] * m + 32768) >> 16; p[k] = (UBYTE)(v > 255 ? 255 : v); }
+    }
+}
+
+/* feGaussianBlur: tres medias seguidas (Filter Effects 1). sigma, en centesimas de punto; lin, para una fila o una columna */
+static void _cap_difumina(UBYTE *b, LONG w, LONG h, UBYTE *lin, LONG sigma)
+{
+    LONG d = (sigma * 188 + 5000) / 10000, r = d / 2, i, v;
+    if (d < 2) return;
+    for (v = 0; v < 2; v++) {
+        LONG n = v ? h : w, salto = v ? w * 4 : 4, otras = v ? w : h, paso = v ? 4 : w * 4;
+        for (i = 0; i < otras; i++) {
+            UBYTE *p = b + i * paso;
+            if (d & 1) {
+                _cap_media(p, n, salto, r, r, lin); _cap_media(p, n, salto, r, r, lin); _cap_media(p, n, salto, r, r, lin);
+            } else {
+                _cap_media(p, n, salto, r, r - 1, lin); _cap_media(p, n, salto, r - 1, r, lin); _cap_media(p, n, salto, r, r, lin);
+            }
+        }
+    }
+}
+
+LONG capa_borrosa(LONG b, LONG w, LONG h, LONG tmp, LONG sigma)
+{
+    UBYTE *p = (UBYTE *)b; LONG n, k;
+    for (n = w * h; n > 0; n--, p += 4) for (k = 0; k < 3; k++) p[k] = (UBYTE)((p[k] * p[3] + 127) / 255);
+    _cap_difumina((UBYTE *)b, w, h, (UBYTE *)tmp, sigma);
+    for (p = (UBYTE *)b, n = w * h; n > 0; n--, p += 4)
+        if (p[3] != 0 && p[3] != 255) for (k = 0; k < 3; k++) { LONG v = (p[k] * 255 + p[3] / 2) / p[3]; p[k] = (UBYTE)(v > 255 ? 255 : v); }
+    return 0;
+}
+
+/* drop-shadow(): la forma de b, movida, borrosa y de un color, debajo de b. tmp, w x h puntos y ademas una fila y una columna */
+LONG capa_proyectar(LONG b, LONG w, LONG h, LONG tmp, LONG dx, LONG dy, LONG sigma, LONG rgb, LONG alfa)
+{
+    UBYTE *p = (UBYTE *)b, *t = (UBYTE *)tmp, *q; LONG i, j;
+    for (q = t, j = 0; j < h; j++) for (i = 0; i < w; i++, q += 4) {
+        LONG x = i - dx, y = j - dy;
+        q[0] = q[1] = q[2] = 0;
+        q[3] = x < 0 || y < 0 || x >= w || y >= h ? 0 : p[(y * w + x) * 4 + 3];
+    }
+    _cap_difumina(t, w, h, t + w * h * 4, sigma);
+    for (q = t, i = w * h; i > 0; i--, p += 4, q += 4) {
+        ULONG a = (q[3] * (ULONG)alfa + 127) / 255; UBYTE r = p[0], g = p[1], z = p[2], c = p[3];
+        if (c == 255) continue;
+        p[0] = (UBYTE)(rgb >> 16); p[1] = (UBYTE)(rgb >> 8); p[2] = (UBYTE)rgb; p[3] = (UBYTE)a;
+        if (c) _cap_sobre(p, r, g, z, c);
+    }
+    return 0;
+}
+
 /* La capa encima de la base */
 LONG capa_juntar(LONG base, LONG capa, LONG n)
 {

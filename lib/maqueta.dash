@@ -100,6 +100,7 @@ struct Giro
     puntos: [Int] = nil
     par: Int = 0
     mascara: Dibujo = nil
+    filtros: [Int] = nil    # los de filter, antes del recorte: de seis en seis (_filtros_de)
 end
 
 struct Dibujo
@@ -3525,7 +3526,11 @@ func _bloque_de_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedo
     if m.cajas != nil
         cajas0 = m.cajas.length
     end
+    # (una imagen que es ella misma un bloque: su transform y su filter se ponen aquí, no también en su línea)
+    media_antes = _media_bloque
+    _media_bloque = n
     r = _bloque_en(m, n, x, y, ancho, contenedor)
+    _media_bloque = media_antes
     # (al medir un ancho, ni transform ni position: relative: no mueven a los demás, y con lo movido la caja que
     # encoge salía 1 px corta y la "e" del logo de Google, con left: -1px, bajaba de línea)
     t = ""
@@ -4773,7 +4778,8 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
         _borde_debajo(m, n, _mayor_de(ini_contenido, inicio), i_borde, x + ml, caja_y, interior + bl + br + pl + pr, alto_caja, bt, br, bb, bl)
     end
     _cat_fondo = false
-    if _midiendo == 0 and (e.has("clip-path") or e.has("mask-image") or e.has("-webkit-mask-image") or e.has("mask") or e.has("-webkit-mask"))
+    con_filtro = _midiendo == 0 and (_con_algo(e, "filter") or _con_algo(e, "-webkit-filter"))
+    if _midiendo == 0 and not con_filtro and (e.has("clip-path") or e.has("mask-image") or e.has("-webkit-mask-image") or e.has("mask") or e.has("-webkit-mask"))
         _dar_forma(m, n, inicio, x + ml, caja_y, interior + bl + br + pl + pr, alto_caja)
     end
     # overflow (hidden, clip, auto, scroll): lo de dentro, recortado a su caja
@@ -4791,6 +4797,10 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
             _recortar_redondo(m, n, inicio, x + ml + bl, caja_y + bt, x + ml + bl + interior + pl + pr - 1, caja_y + alto_caja - bb - 1, _radios_entra(radios_c, bt, br, bb, bl))
         end
         _recortar(m, n, inicio, x + ml, y + mt, x + ml + interior + bl + br + pl + pr - 1, y + mt + alto_caja + cap_a + cap_b - 1)
+    end
+    # (un filtro, con lo de dentro ya recortado: lo borroso y la sombra salen de la caja)
+    if con_filtro
+        _dar_forma(m, n, inicio, x + ml, caja_y, interior + bl + br + pl + pr, alto_caja)
     end
     # su caja para el JavaScript (no al medir: _ancho_flotante maqueta en 0,0 para saber el ancho)
     if _midiendo == 0
@@ -6044,6 +6054,7 @@ end
 # rectángulo alargado) al múltiplo de 45 grados más cercano y, de verdad, lo que son cajas, imágenes y textos (_girar_grupo); skew y los giros 3D no se pintan
 # Una caja en linea se gira despues de saber su linea base, que es la de antes de girar (_pieza_caja)
 var _sin_girar: Nodo = nil
+var _media_bloque: Nodo = nil
 
 # El transform t de n a lo dibujado desde antes; de espaldas y con backface-visibility: hidden, nada
 func _girar_caja(m: Maquetador, n: Nodo, t: String, antes: Int)
@@ -6522,7 +6533,7 @@ func _girar_grupo(m: Maquetador, n: Nodo, antes: Int, grados: Int, ox: Int, oy: 
     y2 = -1000000
     for i in (antes..m.pagina.dibujos.length - 1)
         d = m.pagina.dibujos[i]
-        if d.tipo == D_GIRADO or (d.sombra and not _sombra_girable(d))
+        if _en_grupo(d) or (d.sombra and not _sombra_girable(d))
             continue
         end
         if not d.sombra and not _componible(d) and not _girable(d)
@@ -6597,17 +6608,7 @@ func _girar_grupo(m: Maquetador, n: Nodo, antes: Int, grados: Int, ox: Int, oy: 
             end
             continue
         end
-        if d.tipo == D_GIRADO
-            # (lo de dentro con clip-path: gira sin recortar)
-            var sin: Giro = nil
-            d.giro = sin
-            d.tipo = D_RECT
-            d.ancho = 0
-            d.alto = 0
-            continue
-        end
-        clave = clave + _componer(g, d, x1, y1)
-        d.giro = g
+        clave = clave + _al_grupo(g, d, x1, y1)
         ultimo = d
     end
     g.clave = clave
@@ -6622,10 +6623,10 @@ end
 
 # ¿Se sabe componer en memoria (src_c/capas.c)? Cajas, imágenes, fondos y degradados; no los textos ni los controles
 func _componible(d: Dibujo) -> Bool
-    if d.pega != nil or d.anim != nil or d.velado
+    if d.rueda != nil or d.pega != nil or d.anim != nil or d.velado
         return false
     end
-    if d.tipo == D_REDONDO or d.tipo == D_ELIPSE
+    if d.tipo == D_REDONDO or d.tipo == D_ELIPSE or d.tipo == D_GIRADO
         return true
     elif d.tipo == D_RECT
         return d.borde == 0 and d.difuso == 0
@@ -6641,7 +6642,7 @@ end
 
 # Lo que además se sabe girar: los textos y sus subrayados (capa_texto lee las letras de su fuente)
 func _girable(d: Dibujo) -> Bool
-    if d.pega != nil or d.anim != nil or d.velado or d.relleno != nil
+    if d.rueda != nil or d.pega != nil or d.anim != nil or d.velado or d.relleno != nil
         return false
     end
     return d.tipo == D_LINEA or (d.tipo == D_TEXTO and d.fuente != 0)
@@ -6650,6 +6651,388 @@ end
 # Una box-shadow que gira con su caja (las de una animación, que cambian de tamaño, no)
 func _sombra_girable(d: Dibujo) -> Bool
     return (d.tipo == D_RECT or d.tipo == D_REDONDO) and d.borde >= 0 and d.anim == nil and not d.velado and d.pega == nil
+end
+
+# ¿Ya se pinta dentro de un grupo (D_GIRADO)?
+func _en_grupo(d: Dibujo) -> Bool
+    return d.giro != nil and d.tipo != D_GIRADO
+end
+
+# Mete d en el grupo g. Lo que era de otro grupo pasa a este (se esconde con él) y el dibujo de ese otro grupo va dentro
+func _al_grupo(g: Giro, d: Dibujo, ox: Int, oy: Int) -> String
+    if _en_grupo(d)
+        d.giro = g
+        return ""
+    end
+    clave = _componer(g, d, ox, oy)
+    if d.tipo == D_GIRADO
+        var sin: Giro = nil
+        d.giro = sin
+        d.tipo = D_RECT
+        d.ancho = 0
+        d.alto = 0
+        return clave
+    end
+    d.giro = g
+    return clave
+end
+
+# === filter ===
+# Los de color (F_COLOR para abajo) se hacen en los colores de los dibujos, y las imágenes y los degradados, cada uno en su
+# grupo; con blur(), drop-shadow() u opacity(), el elemento entero va en un grupo (_giro_componer)
+const F_GRIS = 1
+const F_SEPIA = 2
+const F_SATURA = 3
+const F_TONO = 4
+const F_INVERSO = 5
+const F_BRILLO = 6
+const F_CONTRASTE = 7
+const F_COLOR = 7
+const F_OPACO = 8
+const F_BORROSO = 9
+const F_SOMBRA = 10
+
+# De seis en seis: cuál, cuánto (diezmilésimas; el giro del tono, en centésimas de grado; lo borroso, en centésimas de px), y
+# de una sombra, x, y, color y alfa. nil si no hay o algo no se entiende (url(), sin hacer)
+func _filtros_de(e: {String: String}) -> [Int]
+    var nada: [Int] = nil
+    v = "none"
+    if e.has("filter")
+        v = e["filter"]
+    elif e.has("-webkit-filter")
+        v = e["-webkit-filter"]
+    end
+    v = str_trim(v)
+    if v == "" or v == "none"
+        return nada
+    end
+    var r: [Int] = []
+    for uno in css_partir(v, 32)
+        f = str_trim(uno)
+        if f == ""
+            continue
+        end
+        a = str_find(f, "(")
+        if a <= 0 or not str_ends(f, ")")
+            return nada
+        end
+        nombre = str_lower(f[:a])
+        dentro = str_trim(f[a + 1:f.length - 1])
+        if nombre == "drop-shadow"
+            var medidas: [Int] = []
+            color = _val(e, "color", "#000000")
+            for p in css_partir(dentro, 32)
+                if p == ""
+                    continue
+                end
+                z = str_code(p, 0)
+                if (z >= 48 and z <= 57) or z == 45 or z == 46 or z == 43 or str_starts(p, "calc(")
+                    medidas.push(estilo_px(p, _tamano_letra(e), 0))
+                elif str_lower(p) != "currentcolor"
+                    color = p
+                end
+            end
+            if medidas.length < 2 or css_color_opaco(color) < 0
+                return nada
+            end
+            borroso = 0
+            if medidas.length > 2
+                borroso = medidas[2] * 100
+            end
+            r.push(F_SOMBRA)
+            r.push(borroso)
+            r.push(medidas[0])
+            r.push(medidas[1])
+            r.push(css_color_opaco(color))
+            r.push(css_alfa(color))
+            continue
+        end
+        cual = 0
+        cuanto = 10000
+        if nombre == "blur"
+            cual = F_BORROSO
+            cuanto = 0
+            if dentro != ""
+                cuanto = estilo_px(dentro, _tamano_letra(e), 0) * 100
+                if str_ends(dentro, "px") and str_find(dentro, "(") < 0
+                    cuanto = Int(str_to_double(dentro[:dentro.length - 2]) * 100.0)
+                end
+            end
+        elif nombre == "hue-rotate"
+            cual = F_TONO
+            cuanto = _centigrados(dentro)
+        else
+            if nombre == "grayscale"
+                cual = F_GRIS
+            elif nombre == "sepia"
+                cual = F_SEPIA
+            elif nombre == "saturate"
+                cual = F_SATURA
+            elif nombre == "invert"
+                cual = F_INVERSO
+            elif nombre == "brightness"
+                cual = F_BRILLO
+            elif nombre == "contrast"
+                cual = F_CONTRASTE
+            elif nombre == "opacity"
+                cual = F_OPACO
+            else
+                return nada
+            end
+            if str_ends(dentro, "%")
+                cuanto = Int(str_to_double(dentro[:dentro.length - 1]) * 100.0 + 0.5)
+            elif dentro != ""
+                cuanto = Int(str_to_double(dentro) * 10000.0 + 0.5)
+            end
+            if cuanto > 10000 and (cual == F_GRIS or cual == F_SEPIA or cual == F_INVERSO or cual == F_OPACO)
+                cuanto = 10000
+            elif cuanto > 300000
+                cuanto = 300000
+            end
+        end
+        if cuanto < 0 and cual != F_TONO
+            return nada
+        end
+        r.push(cual)
+        r.push(cuanto)
+        for k in (0..3)
+            r.push(0)
+        end
+    end
+    return r
+end
+
+func _centigrados(s: String) -> Int
+    v = str_lower(s)
+    if str_ends(v, "grad")
+        return Int(str_to_double(v[:v.length - 4]) * 90.0)
+    elif str_ends(v, "rad")
+        return Int(str_to_double(v[:v.length - 3]) * 5729.57795)
+    elif str_ends(v, "turn")
+        return Int(str_to_double(v[:v.length - 4]) * 36000.0)
+    elif str_ends(v, "deg")
+        return Int(str_to_double(v[:v.length - 3]) * 100.0)
+    end
+    return 0
+end
+
+func _filtros_de_color(f: [Int]) -> Bool
+    i = 0
+    while i < f.length
+        if f[i] > F_COLOR
+            return false
+        end
+        i = i + 6
+    end
+    return true
+end
+
+# La matriz de un filtro de color (Filter Effects 1): por cada canal, lo que toma de R, G y B y lo que se le suma, en 1/65536
+func filtro_matriz(cual: Int, cuanto: Int) -> [Int]
+    v = Double(cuanto) / 10000.0
+    var m: [Double] = []
+    if cual == F_GRIS or cual == F_SATURA
+        s = v
+        var lr: Double = 0.213
+        var lg: Double = 0.715
+        var lb: Double = 0.072
+        if cual == F_GRIS
+            s = 1.0 - v
+            lr = 0.2126
+            lg = 0.7152
+            lb = 0.0722
+        end
+        q = 1.0 - s
+        m = [lr * q + s, lg * q, lb * q, 0.0, lr * q, lg * q + s, lb * q, 0.0, lr * q, lg * q, lb * q + s, 0.0]
+    elif cual == F_SEPIA
+        s = 1.0 - v
+        m = [0.393 * v + s, 0.769 * v, 0.189 * v, 0.0, 0.349 * v, 0.686 * v + s, 0.168 * v, 0.0, 0.272 * v, 0.534 * v, 0.131 * v + s, 0.0]
+    elif cual == F_TONO
+        a = Double(cuanto) * 3.14159265358979 / 18000.0
+        co = cos(a)
+        se = sin(a)
+        m = [0.213 + co * 0.787 - se * 0.213, 0.715 - co * 0.715 - se * 0.715, 0.072 - co * 0.072 + se * 0.928, 0.0, 0.213 - co * 0.213 + se * 0.143, 0.715 + co * 0.285 + se * 0.140, 0.072 - co * 0.072 - se * 0.283, 0.0, 0.213 - co * 0.213 - se * 0.787, 0.715 - co * 0.715 + se * 0.715, 0.072 + co * 0.928 + se * 0.072, 0.0]
+    else
+        s = v
+        var mas: Double = 0.0
+        if cual == F_INVERSO
+            s = 1.0 - 2.0 * v
+            mas = v * 255.0
+        elif cual == F_CONTRASTE
+            mas = (0.5 - 0.5 * v) * 255.0
+        end
+        m = [s, 0.0, 0.0, mas, 0.0, s, 0.0, mas, 0.0, 0.0, s, mas]
+    end
+    var r: [Int] = []
+    for x in m
+        r.push(Int(x * 65536.0))
+    end
+    return r
+end
+
+func _color_filtrado(color: Int, f: [Int]) -> Int
+    c = color
+    i = 0
+    while i < f.length
+        m = filtro_matriz(f[i], f[i + 1])
+        r = c / 65536
+        g = c / 256 % 256
+        b = c % 256
+        c = 0
+        for k in (0..2)
+            v = m[k * 4] * r + m[k * 4 + 1] * g + m[k * 4 + 2] * b + m[k * 4 + 3] + 32768
+            if v < 0
+                v = 0
+            end
+            v = v / 65536
+            if v > 255
+                v = 255
+            end
+            c = c * 256 + v
+        end
+        i = i + 6
+    end
+    return c
+end
+
+# Para lib/documento.dash: un color nuevo de n, con los filtros de color de sus elementos
+func maqueta_color_con_filtros(n: Nodo, color: Int) -> Int
+    if not _hay_filtros or color < 0
+        return color
+    end
+    c = color
+    p = n
+    while p != nil
+        if p.tipo == DOM_ELEMENTO and p.nombre != "html" and p.estilo != nil and (p.estilo.has("filter") or p.estilo.has("-webkit-filter"))
+            f = _filtros_de(p.estilo)
+            if f != nil and _filtros_de_color(f)
+                c = _color_filtrado(c, f)
+            end
+        end
+        p = p.padre
+    end
+    return c
+end
+
+var _hay_filtros: Bool = false
+
+func _tintar(m: Maquetador, antes: Int, f: [Int])
+    _hay_filtros = true
+    i = antes
+    while i < m.pagina.dibujos.length
+        d = m.pagina.dibujos[i]
+        i = i + 1
+        if d.tipo == D_GIRADO
+            _filtros_mas(d.giro, f)
+        elif d.tipo == D_IMAGEN or d.tipo == D_FONDO or d.tipo == D_DEGRADADO
+            if _en_grupo(d) or not _componible(d)
+                continue
+            end
+            x1 = d.x
+            y1 = d.y
+            x2 = d.x + d.ancho
+            y2 = d.y + d.alto
+            if d.recorte
+                x1 = _el_mayor(x1, d.rx0)
+                y1 = _el_mayor(y1, d.ry0)
+                x2 = _el_menor(x2, d.rx1 + 1)
+                y2 = _el_menor(y2, d.ry1 + 1)
+            end
+            r = _grupo_con_filtros(m, i - 1, i - 1, x1, y1, x2, y2, f)
+            if r != nil
+                m.pagina.dibujos.insert(i, r)
+                i = i + 1
+            end
+        elif d.color >= 0 and (d.tipo == D_RECT or d.tipo == D_REDONDO or d.tipo == D_ELIPSE or d.tipo == D_TEXTO or d.tipo == D_LINEA or d.tipo == D_ICONO or d.tipo == D_TRAZO)
+            d.color = _color_filtrado(d.color, f)
+        end
+    end
+end
+
+func _filtros_mas(g: Giro, f: [Int])
+    var todos: [Int] = []
+    if g.filtros != nil
+        for v in g.filtros
+            todos.push(v)
+        end
+    end
+    for v in f
+        todos.push(v)
+        g.clave = g.clave + "~" + v
+    end
+    g.filtros = todos
+end
+
+# Los dibujos de desde a hasta, en un grupo que mide de x1, y1 a x2, y2; su dibujo, o nil si no se puede
+func _grupo_con_filtros(m: Maquetador, desde: Int, hasta: Int, x1: Int, y1: Int, x2: Int, y2: Int, f: [Int]) -> Dibujo
+    var nada: Dibujo = nil
+    w = x2 - x1
+    h = y2 - y1
+    if w <= 0 or h <= 0 or w > 4000 or h > 4000 or w * h > 1000000
+        return nada
+    end
+    var lista: [Dibujo] = []
+    g = Giro(lista, w, h, 0, 0, 0, 0, 0, w, h)
+    clave = "f" + w + " " + h
+    for i in (desde..hasta)
+        clave = clave + _al_grupo(g, m.pagina.dibujos[i], x1, y1)
+    end
+    g.clave = clave
+    _filtros_mas(g, f)
+    ultimo = m.pagina.dibujos[hasta]
+    r = _dibujo(D_GIRADO, x1, y1, w, h, 0)
+    r.capa = ultimo.capa
+    r.pos = ultimo.pos
+    r.cat = ultimo.cat
+    r.fijo = ultimo.fijo
+    r.nodo = ultimo.nodo
+    r.giro = g
+    return r
+end
+
+func _filtrar_grupo(m: Maquetador, antes: Int, f: [Int])
+    x1 = 1000000
+    y1 = 1000000
+    x2 = -1000000
+    y2 = -1000000
+    for i in (antes..m.pagina.dibujos.length - 1)
+        d = m.pagina.dibujos[i]
+        if _en_grupo(d) or d.ancho <= 0 or d.alto <= 0
+            continue
+        end
+        vuelo = 0
+        if d.sombra
+            if not _sombra_girable(d)
+                return
+            end
+            vuelo = d.difuso + 1
+        elif not _componible(d) and not _girable(d)
+            return
+        end
+        x1 = _el_menor(x1, d.x - vuelo)
+        y1 = _el_menor(y1, d.y - vuelo)
+        x2 = _el_mayor(x2, d.x + d.ancho + vuelo)
+        y2 = _el_mayor(y2, d.y + d.alto + vuelo)
+    end
+    if x2 <= x1 or y2 <= y1
+        return
+    end
+    # (lo que crece con cada filtro)
+    i = 0
+    while i < f.length
+        if f[i] == F_BORROSO or f[i] == F_SOMBRA
+            v = (f[i + 1] * 3 + 99) / 100
+            x1 = _el_menor(x1, x1 + f[i + 2] - v)
+            y1 = _el_menor(y1, y1 + f[i + 3] - v)
+            x2 = _el_mayor(x2, x2 + f[i + 2] + v)
+            y2 = _el_mayor(y2, y2 + f[i + 3] + v)
+        end
+        i = i + 6
+    end
+    r = _grupo_con_filtros(m, antes, m.pagina.dibujos.length - 1, x1, y1, x2, y2, f)
+    if r != nil
+        m.pagina.dibujos.push(r)
+    end
 end
 
 # Mete en g una copia de d, contada desde ox, oy; lo que la distingue, para la clave
@@ -6665,6 +7048,9 @@ func _componer(g: Giro, d: Dibujo, ox: Int, oy: Int) -> String
     c.ry1 = d.ry1 - oy
     c.nodo = d.nodo
     c.paradas = d.paradas
+    if d.tipo == D_GIRADO
+        c.giro = d.giro
+    end
     if d.sombra
         c.sombra = true
         c.difuso = d.difuso
@@ -6679,6 +7065,9 @@ end
 
 func _componer_clave(c: Dibujo) -> String
     r = "|" + c.tipo + " " + c.x + " " + c.y + " " + c.ancho + " " + c.alto + " " + c.color + " " + c.estilo + " " + c.espaciado + " " + c.radio + " " + c.redondeo + " " + c.fuente + " " + c.texto
+    if c.tipo == D_GIRADO
+        r = r + " {" + c.giro.clave + "}"
+    end
     if c.sombra
         r = r + " s" + c.difuso + " " + c.cx + " " + c.cy + " " + c.cw + " " + c.ch
     end
@@ -6712,7 +7101,20 @@ end
 # forma. La caja: x, y, w, h
 func _dar_forma(m: Maquetador, n: Nodo, antes: Int, x: Int, y: Int, w: Int, h: Int)
     e = n.estilo
-    if w <= 0 or h <= 0 or antes >= m.pagina.dibujos.length or e.has("animation") or e.has("animation-name") or e.has("-webkit-animation")
+    if antes >= m.pagina.dibujos.length or e.has("animation") or e.has("animation-name") or e.has("-webkit-animation")
+        return
+    end
+    if n.nombre != "html"
+        filtros = _filtros_de(e)
+        if filtros != nil and filtros.length > 0
+            if _filtros_de_color(filtros)
+                _tintar(m, antes, filtros)
+            else
+                _filtrar_grupo(m, antes, filtros)
+            end
+        end
+    end
+    if w <= 0 or h <= 0
         return
     end
     var puntos: [Int] = nil
@@ -6786,10 +7188,14 @@ func _dar_forma(m: Maquetador, n: Nodo, antes: Int, x: Int, y: Int, w: Int, h: I
         y1 = 1000000
         x2 = -1000000
         y2 = -1000000
-        while j < m.pagina.dibujos.length and m.pagina.dibujos[j].giro == nil and _componible(m.pagina.dibujos[j])
+        while j < m.pagina.dibujos.length and (_en_grupo(m.pagina.dibujos[j]) or _componible(m.pagina.dibujos[j]))
             d = m.pagina.dibujos[j]
             if j > i and (d.capa != m.pagina.dibujos[i].capa or d.pos != m.pagina.dibujos[i].pos or d.cat != m.pagina.dibujos[i].cat)
                 break
+            end
+            if _en_grupo(d)
+                j = j + 1
+                continue
             end
             x1 = _el_menor(x1, d.x)
             y1 = _el_menor(y1, d.y)
@@ -6833,8 +7239,7 @@ func _dar_forma(m: Maquetador, n: Nodo, antes: Int, x: Int, y: Int, w: Int, h: I
         end
         ultimo = m.pagina.dibujos[j - 1]
         for k in (i..j - 1)
-            clave = clave + _componer(g, m.pagina.dibujos[k], x1, y1)
-            m.pagina.dibujos[k].giro = g
+            clave = clave + _al_grupo(g, m.pagina.dibujos[k], x1, y1)
         end
         g.clave = clave
         r = _dibujo(D_GIRADO, x1, y1, g.w, g.h, 0)
@@ -8015,7 +8420,7 @@ func _transformar_media(m: Maquetador, n: Nodo, antes: Int)
         return
     end
     e = n.estilo
-    if (e.has("clip-path") or e.has("mask-image") or e.has("-webkit-mask-image") or e.has("mask") or e.has("-webkit-mask")) and antes < m.pagina.dibujos.length
+    if (e.has("filter") or e.has("-webkit-filter") or e.has("clip-path") or e.has("mask-image") or e.has("-webkit-mask-image") or e.has("mask") or e.has("-webkit-mask")) and antes < m.pagina.dibujos.length
         x1 = 1000000
         y1 = 1000000
         x2 = -1000000
@@ -15508,7 +15913,9 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
             vd.enlace = p.enlace
             vd.nodo = p.nodo
             m.pagina.dibujos.push(vd)
-            _transformar_media(m, p.nodo, i_img)
+            if p.nodo != _media_bloque
+                _transformar_media(m, p.nodo, i_img)
+            end
             actual = nil
         elif p.icono
             ic = _dibujo(D_ICONO, cx, y + base - pbase + uno, p.ancho, p.alto, p.color)
@@ -15547,7 +15954,9 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
             end
             m.pagina.dibujos.push(img)
             _svg_textos(m, img)
-            _transformar_media(m, p.nodo, i_img)
+            if p.nodo != _media_bloque
+                _transformar_media(m, p.nodo, i_img)
+            end
             # (las imágenes de la prueba de reCAPTCHA: una sola de 3x3 fotos, y cada casilla enseña la suya con
             # left: -100% y top: -100%; salían las nueve iguales)
             if _midiendo == 0 and p.nodo != nil and p.nodo.tipo == DOM_ELEMENTO and _val(p.nodo.estilo, "position", "static") == "relative"

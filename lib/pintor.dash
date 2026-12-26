@@ -1599,6 +1599,11 @@ func _fondo_medida(im: Imagenes, d: Dibujo, e: {String: String}, iw: Int, ih: In
 end
 
 # === border-image ===
+@extern("fuente") func capa_matriz_poner(i: Int, v: Int) -> Int
+@extern("fuente") func capa_matriz(b: Int, n: Int) -> Int
+@extern("fuente") func capa_opaca(b: Int, n: Int, v: Int) -> Int
+@extern("fuente") func capa_borrosa(b: Int, w: Int, h: Int, tmp: Int, sigma: Int) -> Int
+@extern("fuente") func capa_proyectar(b: Int, w: Int, h: Int, tmp: Int, dx: Int, dy: Int, sigma: Int, rgb: Int, alfa: Int) -> Int
 @extern("fuente") func capa_trozo(dst: Int, tw: Int, th: Int, src: Int, w: Int, h: Int, k: Int, x: Int, y: Int) -> Int
 
 func _borde_imagen_vale(im: Imagenes, d: Dibujo) -> Bool
@@ -3594,22 +3599,64 @@ func _giro_preparar(im: Imagenes, g: Giro)
         return
     end
     g.listo = false
-    if g.clave == ""
+    if g.clave == "" or not _giro_cargado(im, g)
         return
     end
+    img = 0
+    b = _giro_componer(im, g)
+    if b != 0
+        img = image_from_rgb(b, g.dw, g.dh, true)
+        buffer_free(b)
+    end
+    imagenes_girada_guardar(g.clave, img)
+    g.listo = img != 0
+end
+
+func _giro_cargado(im: Imagenes, g: Giro) -> Bool
     for c in g.dibujos
         if (c.tipo == D_IMAGEN or c.tipo == D_FONDO) and imagenes_cargada(im, c.texto) == 0
-            return
+            return false
+        elif c.tipo == D_GIRADO and not _giro_cargado(im, c.giro)
+            return false
         end
     end
-    if g.mascara != nil and g.mascara.tipo == D_FONDO and imagenes_cargada(im, g.mascara.texto) == 0
-        return
+    return g.mascara == nil or g.mascara.tipo != D_FONDO or imagenes_cargada(im, g.mascara.texto) != 0
+end
+
+# filter sobre un grupo de w x h puntos ya compuesto (lo de cada uno: _filtros_de de lib/maqueta.dash)
+func _filtrar(b: Int, w: Int, h: Int, f: [Int]) -> Bool
+    i = 0
+    while i < f.length
+        if f[i] <= F_COLOR
+            m = filtro_matriz(f[i], f[i + 1])
+            for k in (0..11)
+                capa_matriz_poner(k, m[k])
+            end
+            capa_matriz(b, w * h)
+        elif f[i] == F_OPACO
+            capa_opaca(b, w * h, f[i + 1] * 255 / 10000)
+        elif f[i] == F_SOMBRA or f[i + 1] > 0
+            tmp = buffer_alloc((w * h + w + h) * 4)
+            if tmp == 0
+                return false
+            end
+            if f[i] == F_SOMBRA
+                capa_proyectar(b, w, h, tmp, f[i + 2], f[i + 3], f[i + 1], f[i + 4], f[i + 5])
+            else
+                capa_borrosa(b, w, h, tmp, f[i + 1])
+            end
+            buffer_free(tmp)
+        end
+        i = i + 6
     end
-    dw = 0
-    dh = 0
+    return true
+end
+
+# Un grupo compuesto en memoria, en RGBA de g.dw x g.dh (hay que soltarlo); 0 si no se ha podido
+func _giro_componer(im: Imagenes, g: Giro) -> Int
     derecho = buffer_alloc(g.w * g.h * 4)
     if derecho == 0
-        return
+        return 0
     end
     buffer_fill(derecho, 0, g.w * g.h * 4, 0)
     bien = true
@@ -3648,6 +3695,19 @@ func _giro_preparar(im: Imagenes, g: Giro)
             end
         elif c.tipo == D_DEGRADADO
             _capa_tonos(derecho, g.w, g.h, c)
+        elif c.tipo == D_GIRADO
+            otro = _giro_componer(im, c.giro)
+            if otro == 0
+                bien = false
+            else
+                # (componer el otro cambia el recorte)
+                capa_dentro(0, 0, 0, 0, 0)
+                if c.recorte
+                    capa_dentro(c.rx0, c.ry0, c.rx1 - c.rx0 + 1, c.ry1 - c.ry0 + 1, _radios_capa(c.redondeo, 1))
+                end
+                capa_imagen(derecho, g.w, g.h, c.x, c.y, c.giro.dw, c.giro.dh, otro, c.giro.dw, c.giro.dh, 4, 0)
+                buffer_free(otro)
+            end
         elif c.sombra
             capa_dentro(c.cx, c.cy, c.cw, c.ch, _radios_capa(c.radio, 1))
             capa_sombra(derecho, g.w, g.h, c.x, c.y, c.ancho, c.alto, _radios_capa(c.radio, 0), c.difuso, c.color, _alfa_de(c))
@@ -3668,6 +3728,9 @@ func _giro_preparar(im: Imagenes, g: Giro)
         end
     end
     capa_dentro(0, 0, 0, 0, 0)
+    if g.filtros != nil and not _filtrar(derecho, g.w, g.h, g.filtros)
+        bien = false
+    end
     if g.puntos != nil
         for k in (0..g.puntos.length / 2 - 1)
             capa_punto(g.puntos[k * 2], g.puntos[k * 2 + 1])
@@ -3689,23 +3752,19 @@ func _giro_preparar(im: Imagenes, g: Giro)
             buffer_free(mb)
         end
     end
-    img = 0
-    # (el tamaño, el del dibujo: _girar_grupo lo sacó de las esquinas)
-    dw = g.dw
-    dh = g.dh
-    if bien and g.grados == 0
-        img = image_from_rgb(derecho, g.w, g.h, true)
-    elif bien
-        girado = buffer_alloc(dw * dh * 4)
-        if girado != 0
-            capa_girar(girado, dw, dh, derecho, g.w, g.h, g.grados, g.ox2, g.oy2, g.px2, g.py2)
-            img = image_from_rgb(girado, dw, dh, true)
-            buffer_free(girado)
-        end
+    if not bien
+        buffer_free(derecho)
+        return 0
+    end
+    if g.grados == 0
+        return derecho
+    end
+    girado = buffer_alloc(g.dw * g.dh * 4)
+    if girado != 0
+        capa_girar(girado, g.dw, g.dh, derecho, g.w, g.h, g.grados, g.ox2, g.oy2, g.px2, g.py2)
     end
     buffer_free(derecho)
-    imagenes_girada_guardar(g.clave, img)
-    g.listo = img != 0
+    return girado
 end
 
 # Un texto que el borde de un overflow deja a medias: se pinta aparte, solo lo que se ve de él, y se pone encima

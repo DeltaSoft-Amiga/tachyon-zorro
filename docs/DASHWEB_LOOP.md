@@ -10918,3 +10918,11 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - `scrollWidth` y `scrollHeight` (`_desborde_en`): una caja sin área cuenta solo por su sitio en el flujo, no por donde la lleve `position: relative`; una que queda entera antes del principio en un eje no cuenta en el otro; `overflow: clip` en un eje no corta la cuenta del otro. Reglas comparadas con Chrome.
 - `overflow-clip-margin`, `overflow-inline` y `overflow-block` se conocen y se calculan; `text-overflow` y `-webkit-line-clamp` rechazan lo que no vale.
 - WPT: css/css-overflow 396 → 463 de 645, y css/css-overflow/parsing 198 → 267 de 377. Test nuevo: `test_desborde_reglas`.
+
+### 2026-12-26 — filter
+
+- `filter` se pinta: grayscale, sepia, saturate, hue-rotate, invert, brightness, contrast, opacity, blur y drop-shadow (`_filtros_de` y siguientes en lib/maqueta.dash). Los de color se hacen en los colores de los dibujos, sin memoria aparte, y las imágenes, fondos y degradados, cada uno en su grupo; con blur, drop-shadow u opacity el elemento entero se compone en un grupo (`_filtrar_grupo`, `_filtrar` en lib/pintor.dash) y las cuentas van en C (`capa_matriz`, `capa_borrosa`, `capa_proyectar` en src_c/capas.c: hay que rehacer el pegamento). Un grupo de más de un millón de puntos se queda sin filtro.
+- Los grupos (giro, clip-path, máscara, filtro) pueden ir unos dentro de otros: antes, al girar, el recorte de dentro se perdía.
+- Una imagen `display: block`, flotante o hija de un flex recibía su `transform` dos veces (translate el doble, scale al cuadrado): `_media_bloque`.
+- Sin hacer: `backdrop-filter` (haría falta leer deprisa lo ya pintado), `filter: url(#…)`, filter en elementos en línea y en `<html>`.
+- WPT: css/filter-effects 102 → 105 de 232 en dibujos; pasan de verdad los de `filter`, y dejan de pasar ocho de `backdrop-filter` cuya referencia usa `filter` (antes no se pintaba ninguno de los dos). Test nuevo: `test_filtros`.
