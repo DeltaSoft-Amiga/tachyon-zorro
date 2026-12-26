@@ -29,7 +29,8 @@ En `third_party/quickjs/quickjs.c` (segundo commit del repo, para ver el diff):
    desde una interrupción VBlank, y `JS_PerfilVolcar(ctx, n)` escribe las que más pesan (propio y total,
    fichero:línea:columna del principio de la función). Uso:
    `tools/build_qjs.sh lib -DJS_PERFIL` y `DASH_CFLAGS=-DJS_PERFIL tools/medir_visor.py ...` (dashweb lo escribe
-   al acabar los scripts de la página); luego `tools/build_qjs.sh lib` para volver a la normal. Sin la macro, el
+   al acabar los scripts de la página; también los segundos según las veces que se repite cada
+   función, y lo que es interpretar, propiedades y memoria: docs/JIT_PLAN.md, J0b); luego `tools/build_qjs.sh lib` para volver a la normal. Sin la macro, el
    código ni se compila.
 
 5. `JS_SetInterruptCatchable(rt, 1)` (tarea 42e): el "interrupted" siguiente del manejador de interrupción se puede

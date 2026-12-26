@@ -716,6 +716,9 @@ typedef struct JSFunctionBytecode {
     JSValue *cpool; /* constant pool (self pointer) */
     int cpool_count;
     int closure_var_count;
+#ifdef JS_PERFIL
+    uint32_t perfil_veces;
+#endif
     struct {
         /* debug info, move to separate structure to save memory? */
         JSAtom filename;
@@ -1398,6 +1401,8 @@ static void JS_RunGCInternal(JSRuntime *rt, BOOL remove_weak_objects);
 /* dashweb: what QuickJS is doing, for the profile's samples (JS_PerfilMuestra): 1 parsing, 2 building the function
    from the parse (resolving variables and labels), 3 reading bytecode (the disk cache), 4 the cycle collector */
 static volatile int js_perfil_fase;
+static volatile int js_perfil_sub; /* 0 interpreting, 1 properties, 2 memory, 3 closures */
+static void js_perfil_olvidar(void *b);
 #define PERFIL_FASE(f) int perfil_antes = js_perfil_fase; js_perfil_fase = (f)
 #define PERFIL_FIN() (js_perfil_fase = perfil_antes)
 #else
@@ -1810,19 +1815,32 @@ static void js_trigger_gc(JSRuntime *rt, size_t size)
     }
 }
 
+#ifdef JS_PERFIL
+#define SUB(f) int sub_antes = js_perfil_sub; js_perfil_sub = (f)
+#define SUBFIN() (js_perfil_sub = sub_antes)
+#else
+#define SUB(f)
+#define SUBFIN()
+#endif
 void *js_malloc_rt(JSRuntime *rt, size_t size)
 {
-    return __js_malloc(&rt->malloc_ctx, size);
+    void *r; SUB(2);
+    r = __js_malloc(&rt->malloc_ctx, size);
+    SUBFIN(); return r;
 }
 
 void js_free_rt(JSRuntime *rt, void *ptr)
 {
+    SUB(2);
     __js_free(&rt->malloc_ctx, ptr);
+    SUBFIN();
 }
 
 void *js_realloc_rt(JSRuntime *rt, void *ptr, size_t size)
 {
-    return __js_realloc(&rt->malloc_ctx, ptr, size);
+    void *r; SUB(2);
+    r = __js_realloc(&rt->malloc_ctx, ptr, size);
+    SUBFIN(); return r;
 }
 
 size_t js_malloc_usable_size_rt(JSRuntime *rt, const void *ptr)
@@ -6455,6 +6473,9 @@ static void free_object(JSRuntime *rt, JSObject *p)
     p->shape = NULL;
     p->prop = NULL;
 
+#ifdef JS_PERFIL
+    if (p->class_id == JS_CLASS_C_FUNCTION || p->class_id == JS_CLASS_BOUND_FUNCTION || p->class_id == JS_CLASS_C_FUNCTION_DATA) js_perfil_olvidar(p);
+#endif
     finalizer = rt->class_array[p->class_id].finalizer;
     if (finalizer)
         (*finalizer)(rt, JS_MKPTR(JS_TAG_OBJECT, p));
@@ -7970,15 +7991,18 @@ static const char *get_prop_string(JSContext *ctx, JSValueConst obj, JSAtom prop
 /* dashweb: a sampling profile of the JavaScript (built with -DJS_PERFIL; tools/build_qjs.sh lib -DJS_PERFIL).
    At each sample (JS_PerfilMuestra, 50 a second from a VBlank interrupt) the function on top counts as "propio" and
    every function on the stack, once, as "total". JS_PerfilVolcar writes the heaviest ones. */
-#define JS_PERFIL_N 4096
+#define JS_PERFIL_N 32768
 static struct { void *b; int nativa; unsigned long propio, total, visto; } js_perfil[JS_PERFIL_N];
 static unsigned long js_perfil_muestras, js_perfil_nativas, js_perfil_sin_marco, js_perfil_fases[5];
+static unsigned long js_perfil_subs[4], js_perfil_por_veces[6];
+static int js_perfil_tramo(uint32_t v) { return v < 10 ? 0 : v < 100 ? 1 : v < 1000 ? 2 : v < 10000 ? 3 : 4; }
 
 static int js_perfil_hueco(void *b)
 {
     unsigned i = ((unsigned long)b >> 4) & (JS_PERFIL_N - 1), n;
     for (n = 0; n < JS_PERFIL_N; n++, i = (i + 1) & (JS_PERFIL_N - 1)) {
         if (js_perfil[i].b == b) return i;
+        if (js_perfil[i].b == (void *)1) continue;
         if (!js_perfil[i].b) { js_perfil[i].b = b; return i; }
     }
     return -1;
@@ -8006,7 +8030,10 @@ void JS_PerfilMuestra(JSRuntime *rt)
         i = js_perfil_hueco(clave);
         if (i < 0) continue;
         js_perfil[i].nativa = !js_class_has_bytecode(p->class_id);
-        if (primero) js_perfil[i].propio++;
+        if (primero) {
+            js_perfil[i].propio++;
+            if (!js_perfil[i].nativa && !js_perfil_fase) js_perfil_subs[js_perfil_sub]++;
+        }
         primero = 0;
         if (js_perfil[i].visto != js_perfil_muestras) {
             js_perfil[i].visto = js_perfil_muestras;
@@ -8015,26 +8042,50 @@ void JS_PerfilMuestra(JSRuntime *rt)
     }
 }
 
+/* a function that is freed: its samples to the totals, and its slot stays as a mark */
+static void js_perfil_olvidar(void *b)
+{
+    unsigned i = ((unsigned long)b >> 4) & (JS_PERFIL_N - 1), n;
+    for (n = 0; n < JS_PERFIL_N; n++, i = (i + 1) & (JS_PERFIL_N - 1)) {
+        if (!js_perfil[i].b) return;
+        if (js_perfil[i].b != b) continue;
+        js_perfil_por_veces[js_perfil[i].nativa ? 5 : js_perfil_tramo(((JSFunctionBytecode *)b)->perfil_veces)] += js_perfil[i].propio;
+        js_perfil[i].propio = 0;
+        js_perfil[i].b = (void *)1;
+        return;
+    }
+}
+
+#define P_S(n) (unsigned long)(n) / 50, (unsigned long)(n) % 50 / 5
+#define P_C(n) (n) * 100 / (js_perfil_muestras + !js_perfil_muestras), (n) * 1000 / (js_perfil_muestras + !js_perfil_muestras) % 10
 void JS_PerfilVolcar(JSContext *ctx, int cuantas)
 {
     int k, i, mejor;
     char nombre[64];
     printf("perfil JS: %lu muestras (VBlank), %lu con una funcion nativa arriba, %lu fuera de toda funcion\n",
            js_perfil_muestras, js_perfil_nativas, js_perfil_sin_marco);
-    printf("perfil JS: fases en s: ejecutar %.1f, analizar %.1f, crear funciones %.1f, leer bytecode %.1f, recolector %.1f, fuera del JS %.1f\n",
-           js_perfil_fases[0] / 50.0, js_perfil_fases[1] / 50.0, js_perfil_fases[2] / 50.0, js_perfil_fases[3] / 50.0,
-           js_perfil_fases[4] / 50.0, js_perfil_sin_marco / 50.0);
+    printf("perfil JS: fases en s: ejecutar %lu.%lu, analizar %lu.%lu, crear funciones %lu.%lu, leer bytecode %lu.%lu, recolector %lu.%lu, fuera del JS %lu.%lu\n",
+           P_S(js_perfil_fases[0]), P_S(js_perfil_fases[1]), P_S(js_perfil_fases[2]), P_S(js_perfil_fases[3]),
+           P_S(js_perfil_fases[4]), P_S(js_perfil_sin_marco));
+    for (i = 0; i < JS_PERFIL_N; i++)
+        if ((unsigned long)js_perfil[i].b > 1 && js_perfil[i].propio)
+            js_perfil_por_veces[js_perfil[i].nativa ? 5 : js_perfil_tramo(((JSFunctionBytecode *)js_perfil[i].b)->perfil_veces)] += js_perfil[i].propio;
+    printf("perfil JS: por veces, en s: <10 %lu.%lu, <100 %lu.%lu, <1000 %lu.%lu, <10000 %lu.%lu, mas %lu.%lu, nativas %lu.%lu\n",
+           P_S(js_perfil_por_veces[0]), P_S(js_perfil_por_veces[1]), P_S(js_perfil_por_veces[2]),
+           P_S(js_perfil_por_veces[3]), P_S(js_perfil_por_veces[4]), P_S(js_perfil_por_veces[5]));
+    printf("perfil JS: en el bytecode, en s: interpretar %lu.%lu, propiedades %lu.%lu, memoria %lu.%lu\n",
+           P_S(js_perfil_subs[0]), P_S(js_perfil_subs[1]), P_S(js_perfil_subs[2]));
     for (k = 0; k < cuantas; k++) {
         mejor = -1;
         for (i = 0; i < JS_PERFIL_N; i++)
-            if (js_perfil[i].b && js_perfil[i].visto != (unsigned long)-1 &&
+            if ((unsigned long)js_perfil[i].b > 1 && js_perfil[i].visto != (unsigned long)-1 &&
                 (mejor < 0 || js_perfil[i].propio > js_perfil[mejor].propio)) mejor = i;
         if (mejor < 0 || !js_perfil[mejor].propio) break;
         if (js_perfil[mejor].nativa) {
             const char *nom = get_prop_string(ctx, JS_MKPTR(JS_TAG_OBJECT, js_perfil[mejor].b), JS_ATOM_name);
-            printf("perfil JS: %5.1f%% %5.1f%%  %s  (nativa)\n",
-                   100.0 * js_perfil[mejor].propio / (js_perfil_muestras ? js_perfil_muestras : 1),
-                   100.0 * js_perfil[mejor].total / (js_perfil_muestras ? js_perfil_muestras : 1), nom ? nom : "?");
+            printf("perfil JS: %lu.%lu%% %lu.%lu%%  %s  (nativa)\n",
+                   P_C(js_perfil[mejor].propio),
+                   P_C(js_perfil[mejor].total), nom ? nom : "?");
             if (nom) JS_FreeCString(ctx, nom);
         } else {
             JSFunctionBytecode *b = (JSFunctionBytecode *)js_perfil[mejor].b;
@@ -8044,11 +8095,11 @@ void JS_PerfilVolcar(JSContext *ctx, int cuantas)
                 linea = find_line_num(ctx, b, 0, &col);
                 f = JS_AtomToCString(ctx, b->debug.filename);
             }
-            printf("perfil JS: %5.1f%% %5.1f%%  %s  %s:%d:%d\n",
-                   100.0 * js_perfil[mejor].propio / (js_perfil_muestras ? js_perfil_muestras : 1),
-                   100.0 * js_perfil[mejor].total / (js_perfil_muestras ? js_perfil_muestras : 1),
+            printf("perfil JS: %lu.%lu%% %lu.%lu%%  %s  %s:%d:%d  veces=%u\n",
+                   P_C(js_perfil[mejor].propio),
+                   P_C(js_perfil[mejor].total),
                    JS_AtomGetStr(ctx, nombre, sizeof(nombre), b->func_name),
-                   f ? (strrchr(f, '/') ? strrchr(f, '/') + 1 : f) : "?", linea, col);
+                   f ? (strrchr(f, '/') ? strrchr(f, '/') + 1 : f) : "?", linea, col, (unsigned)b->perfil_veces);
             if (f) JS_FreeCString(ctx, f);
         }
         js_perfil[mejor].visto = (unsigned long)-1;
@@ -8056,6 +8107,8 @@ void JS_PerfilVolcar(JSContext *ctx, int cuantas)
     /* from zero again: each page its own profile */
     memset(js_perfil, 0, sizeof(js_perfil));
     memset(js_perfil_fases, 0, sizeof(js_perfil_fases));
+    memset(js_perfil_subs, 0, sizeof(js_perfil_subs));
+    memset(js_perfil_por_veces, 0, sizeof(js_perfil_por_veces));
     js_perfil_muestras = js_perfil_nativas = js_perfil_sin_marco = 0;
 }
 #endif
@@ -8407,6 +8460,13 @@ static int JS_AutoInitProperty(JSContext *ctx, JSObject *p, JSAtom prop,
     return 0;
 }
 
+#ifdef JS_PERFIL
+static JSValue JS_GetPropertyInternal_r(JSContext *ctx, JSValueConst obj, JSAtom prop, JSValueConst this_obj, BOOL throw_ref_error);
+JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj, JSAtom prop, JSValueConst this_obj, BOOL throw_ref_error)
+{ JSValue r; SUB(1); r = JS_GetPropertyInternal_r(ctx, obj, prop, this_obj, throw_ref_error); SUBFIN(); return r; }
+static
+#define JS_GetPropertyInternal JS_GetPropertyInternal_r
+#endif
 JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj,
                                JSAtom prop, JSValueConst this_obj,
                                BOOL throw_ref_error)
@@ -8562,6 +8622,9 @@ JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj,
         return JS_UNDEFINED;
     }
 }
+#ifdef JS_PERFIL
+#undef JS_GetPropertyInternal
+#endif
 
 static JSValue JS_ThrowTypeErrorPrivateNotFound(JSContext *ctx, JSAtom atom)
 {
@@ -9960,6 +10023,13 @@ static void js_free_desc(JSContext *ctx, JSPropertyDescriptor *desc)
    freed by the function. 'flags' is a bitmask of JS_PROP_THROW and
    JS_PROP_THROW_STRICT. 'this_obj' is the receiver. If obj !=
    this_obj, then obj must be an object (Reflect.set case). */
+#ifdef JS_PERFIL
+static int JS_SetPropertyInternal_r(JSContext *ctx, JSValueConst obj, JSAtom prop, JSValue val, JSValueConst this_obj, int flags);
+int JS_SetPropertyInternal(JSContext *ctx, JSValueConst obj, JSAtom prop, JSValue val, JSValueConst this_obj, int flags)
+{ int r; SUB(1); r = JS_SetPropertyInternal_r(ctx, obj, prop, val, this_obj, flags); SUBFIN(); return r; }
+static
+#define JS_SetPropertyInternal JS_SetPropertyInternal_r
+#endif
 int JS_SetPropertyInternal(JSContext *ctx, JSValueConst obj,
                            JSAtom prop, JSValue val, JSValueConst this_obj, int flags)
 {
@@ -10230,6 +10300,9 @@ int JS_SetPropertyInternal(JSContext *ctx, JSValueConst obj,
         }
     }
 }
+#ifdef JS_PERFIL
+#undef JS_SetPropertyInternal
+#endif
 
 /* return true if an element can be added to a fast array without further tests */
 static force_inline BOOL can_extend_fast_array(JSObject *p)
@@ -18097,7 +18170,17 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     JSValue *local_buf, *stack_buf, *var_buf, *arg_buf, *sp, ret_val, *pval;
     JSVarRef **var_refs;
     size_t alloca_size;
+#ifdef JS_PERFIL
+    int sub_antes = 0;
+#endif
 
+#ifdef JS_PERFIL
+#define PERFIL_SALTO(d) do { if ((d) < 0) b->perfil_veces++; } while (0)
+#define PERFIL_SUB(f) (js_perfil_sub = (f))
+#else
+#define PERFIL_SUB(f)
+#define PERFIL_SALTO(d)
+#endif
 #if !DIRECT_DISPATCH
 #define SWITCH(pc)      switch (opcode = *pc++)
 #define CASE(op)        case op
@@ -18144,6 +18227,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             pc = sf->cur_pc;
             sf->prev_frame = rt->current_stack_frame;
             rt->current_stack_frame = sf;
+#ifdef JS_PERFIL
+            b->perfil_veces++;
+            sub_antes = js_perfil_sub; js_perfil_sub = 0;
+#endif
             if (s->throw_flag)
                 goto exception;
             else
@@ -18209,6 +18296,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     sf->prev_frame = rt->current_stack_frame;
     rt->current_stack_frame = sf;
     ctx = b->realm; /* set the current realm */
+#ifdef JS_PERFIL
+    b->perfil_veces++;
+    sub_antes = js_perfil_sub; js_perfil_sub = 0;
+#endif
 
  restart:
     for(;;) {
@@ -19160,18 +19251,18 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             BREAK;
 
         CASE(OP_goto):
-            pc += (int32_t)get_u32(pc);
+            PERFIL_SALTO((int32_t)get_u32(pc)); pc += (int32_t)get_u32(pc);
             if (unlikely(js_poll_interrupts(ctx)))
                 goto exception;
             BREAK;
 #if SHORT_OPCODES
         CASE(OP_goto16):
-            pc += (int16_t)get_u16(pc);
+            PERFIL_SALTO((int16_t)get_u16(pc)); pc += (int16_t)get_u16(pc);
             if (unlikely(js_poll_interrupts(ctx)))
                 goto exception;
             BREAK;
         CASE(OP_goto8):
-            pc += (int8_t)pc[0];
+            PERFIL_SALTO((int8_t)pc[0]); pc += (int8_t)pc[0];
             if (unlikely(js_poll_interrupts(ctx)))
                 goto exception;
             BREAK;
@@ -19190,7 +19281,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 }
                 sp--;
                 if (res) {
-                    pc += (int32_t)get_u32(pc - 4) - 4;
+                    PERFIL_SALTO((int32_t)get_u32(pc - 4) - 4); pc += (int32_t)get_u32(pc - 4) - 4;
                 }
                 if (unlikely(js_poll_interrupts(ctx)))
                     goto exception;
@@ -19211,7 +19302,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 }
                 sp--;
                 if (!res) {
-                    pc += (int32_t)get_u32(pc - 4) - 4;
+                    PERFIL_SALTO((int32_t)get_u32(pc - 4) - 4); pc += (int32_t)get_u32(pc - 4) - 4;
                 }
                 if (unlikely(js_poll_interrupts(ctx)))
                     goto exception;
@@ -19232,7 +19323,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 }
                 sp--;
                 if (res) {
-                    pc += (int8_t)pc[-1] - 1;
+                    PERFIL_SALTO((int8_t)pc[-1] - 1); pc += (int8_t)pc[-1] - 1;
                 }
                 if (unlikely(js_poll_interrupts(ctx)))
                     goto exception;
@@ -19252,7 +19343,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 }
                 sp--;
                 if (!res) {
-                    pc += (int8_t)pc[-1] - 1;
+                    PERFIL_SALTO((int8_t)pc[-1] - 1); pc += (int8_t)pc[-1] - 1;
                 }
                 if (unlikely(js_poll_interrupts(ctx)))
                     goto exception;
@@ -19460,6 +19551,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 }                                                       \
                                                                         \
                 obj = sp[-1];                                           \
+                PERFIL_SUB(1);                                          \
                 if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {   \
                     p = JS_VALUE_GET_OBJ(obj);                          \
                     for(;;) {                                           \
@@ -19491,6 +19583,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     if (unlikely(JS_IsException(val)))                  \
                         goto exception;                                 \
                 }                                                       \
+                PERFIL_SUB(0);                                          \
                 if (keep) {                                             \
                     *sp++ = val;                                        \
                 } else {                                                \
@@ -20857,6 +20950,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
         }
     }
  exception:
+    PERFIL_SUB(0);
     if (is_backtrace_needed(ctx, rt->current_exception)) {
         /* add the backtrace information now (it is not done
            before if the exception happens in a bytecode
@@ -20926,6 +21020,9 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
         }
     }
     rt->current_stack_frame = sf->prev_frame;
+#ifdef JS_PERFIL
+    js_perfil_sub = sub_antes;
+#endif
     return ret_val;
 }
 
@@ -36654,6 +36751,9 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
 
 static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
 {
+#ifdef JS_PERFIL
+    js_perfil_olvidar(b);
+#endif
     int i;
 
 #if 0
