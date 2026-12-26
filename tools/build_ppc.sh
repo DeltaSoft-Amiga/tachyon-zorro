@@ -63,7 +63,7 @@ for f in $(find "$H/libparserutils/src" "$H/libhubbub/src" -name "*.c" ! -name "
 done
 lib "$B/libimg.a" "$B/o/*.o"
 
-# El vídeo: MintVID en C (sin su ensamblador de 68k), de momento sin sonido (ppc/audio_mudo.c)
+# El vídeo: MintVID en C (sin su ensamblador de 68k); el sonido, por ahi.device (ppc/audio_ahi.c)
 B=$R/build/video-lib/$SIS; mkdir -p "$B/o"
 VCF="-std=gnu99 $PF -DMR_HAVE_H264 -DMR_PL_MPEG_SKIP_AUDIO_TIME=1 -I$M/libavc_port -I$M/libavc/common -I$M/libavc/decoder
     -include $M/libavc_port/compat.h -I$M/core -I$M/audio -I$M/amiga"
@@ -80,7 +80,7 @@ AF="-DARDUINO -DESP8266 -DAAC_ENABLE_DECIM -DDWV_AAC_EN_C -I$A/pub -I$A/real -I$
 for f in "$A"/decoders/aac/*.c "$A"/real/*.c "$A"/mp3dec.c "$A"/mp3tabs.c "$M"/audio/mr_audio_decode.c "$M"/audio/mr_pcm.c; do
     c "$B/o/a_$(basename "$(dirname "$f")")_$(basename "$f" .c).o" "$f" $VCF $AF
 done
-c "$B/o/audio_mudo.o" "$M/ppc/audio_mudo.c" $VCF
+c "$B/o/audio_ahi.o" "$M/ppc/audio_ahi.c" $VCF $PF
 c "$B/o/dashweb_video.o" "$M/dashweb_video.c" $VCF
 lib "$B/libvideo.a" "$B/o/*.o"
 cp "$M/dashweb_video.h" "$B/"
