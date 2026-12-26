@@ -10899,3 +10899,10 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - `ch` dentro de `calc()` y en `text-indent`, con el ancho del 0 de su letra (`_cuenta_sin_ch`).
 - WPT (dibujos): css-overflow 83 → 101 de 196. En css-text/white-space, dos de balance fallan ahora porque con topaz los tres puntos ocupan tres letras y no una.
 - Test nuevo: `test_maqueta_puntos`.
+
+### 2026-12-26 — overflow: clip, y el overflow de <body>
+
+- El `overflow` de `<html>`, y el del primer `<body>` si `<html>` no tiene, es el de la ventana (`_overflow_de_ventana`). Con `body { overflow-x: hidden }`, muy usado, Tachyon cortaba en la caja del cuerpo lo que salía por los lados y por abajo.
+- `overflow: clip` por ejes: con solo uno, el otro queda visible y sin esquinas redondas. `overflow-clip-margin` con su caja y su medida, también negativa. `contain: paint`, `content` y `strict` recortan igual (`_recortar_clip`).
+- Con `overflow: hidden`, lo de dentro se corta en el relleno: con un borde transparente se veía debajo.
+- WPT (dibujos): css-overflow 101 → 123 de 196. Test nuevo: `test_maqueta_clip`.

@@ -2177,8 +2177,29 @@ func maqueta_overflow(e: {String: String}, eje: Int) -> String
             return "auto"
         end
         return "visible"
+    elif v[eje] == "clip" and (otro == "auto" or otro == "scroll" or otro == "hidden" or otro == "overlay")
+        return "hidden"
     end
     return v[eje]
+end
+
+# ¿Su overflow es el de la ventana? El de <html>, y el del primer <body> si <html> no tiene (CSS Overflow 3, 3.5)
+func _overflow_de_ventana(n: Nodo) -> Bool
+    if n.nombre == "html"
+        return n.padre == nil or n.padre.tipo != DOM_ELEMENTO
+    elif n.nombre != "body" or n.padre == nil or n.padre.nombre != "html" or n.padre.estilo == nil
+        return false
+    end
+    h = n.padre.estilo
+    if maqueta_overflow(h, 0) != "visible" or maqueta_overflow(h, 1) != "visible" or _contiene_pintura(h) or _contiene_pintura(n.estilo)
+        return false
+    end
+    for q in n.padre.hijos
+        if q.nombre == "body"
+            return q == n
+        end
+    end
+    return false
 end
 
 # ¿Es un contenedor de los que se desplazan? El overflow de <html>, y el de <body> si <html> no tiene, es el de la ventana
@@ -4702,8 +4723,19 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     if ley_w > 0 and bt > 0
         _borde_abierto(m, i_borde, ley_x, ley_x + ley_w, y + mt + _mayor_de(ley_h, bt))
     end
+    con_recorte = _recorta(e)
+    con_clip = _con_clip(e)
+    de_ventana = con_recorte and _overflow_de_ventana(n)
+    if _midiendo == 0 and not de_ventana
+        if con_clip
+            _recortar_clip(m, n, _mayor_de(ini_contenido, inicio), i_borde, x + ml, caja_y, interior + bl + br + pl + pr, alto_caja, [bt, br, bb, bl], [pt, pr, pb, pl], radios_c)
+        elif con_recorte and bt + br + bb + bl > 0 and i_borde > ini_contenido and ini_contenido >= inicio
+            # (hasta su relleno: con un borde transparente se vería lo de dentro)
+            _recortar_dentro(m, n, ini_contenido, i_borde, x + ml + bl, caja_y + bt, x + ml + interior + bl + pl + pr - 1, caja_y + alto_caja - bb - 1, 0)
+        end
+    end
     # (con overflow, lo de dentro se recorta por fuera del borde y es el borde, encima, el que tapa lo que lo pisa)
-    if _midiendo == 0 and i_borde < m.pagina.dibujos.length and i_borde > ini_contenido and i_borde > inicio and not _recorta(e)
+    if _midiendo == 0 and i_borde < m.pagina.dibujos.length and i_borde > ini_contenido and i_borde > inicio and (not con_recorte or con_clip or de_ventana)
         _borde_debajo(m, n, _mayor_de(ini_contenido, inicio), i_borde, x + ml, caja_y, interior + bl + br + pl + pr, alto_caja, bt, br, bb, bl)
     end
     _cat_fondo = false
@@ -4711,7 +4743,13 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
         _dar_forma(m, n, inicio, x + ml, caja_y, interior + bl + br + pl + pr, alto_caja)
     end
     # overflow (hidden, clip, auto, scroll): lo de dentro, recortado a su caja
-    if _recorta(e)
+    if de_ventana
+        # (el de la ventana no corta en la caja: con hidden en vertical, lo que pase de la ventana y de la caja no se ve)
+        v_y = maqueta_overflow(e, 1)
+        if v_y == "hidden" or v_y == "clip"
+            _recortar(m, n, inicio, -10000000, -10000000, 10000000, _mayor_de(y + mt + alto_caja + cap_a + cap_b, estilo_vh) - 1)
+        end
+    elif con_recorte and not con_clip
         if _midiendo == 0 and m.cajas != nil
             _rodillo(m, n, inicio, cajas_ini, x + ml + bl, caja_y + bt, interior + pl + pr, alto_caja - bt - bb, radios_c, _mayor_de(_mayor_de(bt, bb), _mayor_de(bl, br)))
         end
@@ -4788,6 +4826,85 @@ func _fondo_colocar(d: Dibujo, x: Int, y: Int, w: Int, h: Int, o: [Int], c: [Int
     if dentro or radios != 0
         _recortar_uno(d, x + c[3], y + c[0], x + w - c[1] - 1, y + h - c[2] - 1)
         d.redondeo = _radios_entra(radios, c[0], c[1], c[2], c[3])
+    end
+end
+
+# overflow: clip en algún eje (el otro, clip o visible), o contain: paint
+func _con_clip(e: {String: String}) -> Bool
+    if e.has("overflow") or e.has("overflow-x") or e.has("overflow-y")
+        a = maqueta_overflow(e, 0)
+        b = maqueta_overflow(e, 1)
+        if a == "clip" or b == "clip"
+            return true
+        elif a != "visible" or b != "visible"
+            return false
+        end
+    end
+    return _contiene_pintura(e)
+end
+
+func _contiene_pintura(e: {String: String}) -> Bool
+    if not e.has("contain")
+        return false
+    end
+    v = e["contain"]
+    return v == "strict" or v == "content" or str_find(v, "paint") >= 0
+end
+
+# Lo de dentro de una caja con overflow: clip (los dibujos desde ini hasta fin): solo por los ejes con clip, y hasta la caja
+# que diga overflow-clip-margin más su medida. Las esquinas, solo con los dos (CSS Overflow 3, 3.3)
+func _recortar_clip(m: Maquetador, n: Nodo, ini: Int, fin: Int, x: Int, y: Int, w: Int, h: Int, b: [Int], p: [Int], radios: Int)
+    e = n.estilo
+    var s: [Int] = [b[0], b[1], b[2], b[3]]         # (lo que entra por cada lado desde el borde)
+    if e.has("overflow-clip-margin")
+        px = 0
+        for t in css_partir(str_trim(e["overflow-clip-margin"]), 32)
+            v = str_lower(str_trim(t))
+            if v == "border-box"
+                s = [0, 0, 0, 0]
+            elif v == "content-box"
+                s = [b[0] + p[0], b[1] + p[1], b[2] + p[2], b[3] + p[3]]
+            elif v != "" and v != "padding-box"
+                px = estilo_px(v, estilo_px(_val(e, "font-size", "16px"), 0, 0), 0)
+            end
+        end
+        for k in (0..3)
+            s[k] = s[k] - px
+        end
+    end
+    x0 = x + s[3]
+    y0 = y + s[0]
+    x1 = x + w - s[1] - 1
+    y1 = y + h - s[2] - 1
+    r = radios
+    en_x = maqueta_overflow(e, 0) == "clip"
+    en_y = maqueta_overflow(e, 1) == "clip"
+    if en_x and not en_y
+        y0 = -10000000
+        y1 = 10000000
+        r = 0
+    elif en_y and not en_x
+        x0 = -10000000
+        x1 = 10000000
+        r = 0
+    end
+    _recortar_dentro(m, n, ini, fin, x0, y0, x1, y1, _radios_entra(r, s[0], s[1], s[2], s[3]))
+end
+
+# Los dibujos desde ini hasta fin, menos las cajas de n, con el recorte de una caja (y sus esquinas)
+func _recortar_dentro(m: Maquetador, n: Nodo, ini: Int, fin: Int, x0: Int, y0: Int, x1: Int, y1: Int, r: Int)
+    i = ini
+    while i < fin and i < m.pagina.dibujos.length
+        d = m.pagina.dibujos[i]
+        i = i + 1
+        if d.nodo == n and d.tipo != D_IMAGEN and d.tipo != D_TEXTO and d.tipo != D_LINEA
+            continue
+        end
+        if r != 0
+            _recorte_junto(d, x0, y0, x1, y1, r)
+        else
+            _recortar_uno(d, x0, y0, x1, y1)
+        end
     end
 end
 
@@ -12066,7 +12183,7 @@ func _pieza_caja(m: Maquetador, n: Nodo, piezas: [Pieza], enlace: String)
             end
             i = i + 1
         end
-    elif not _recorta(n.estilo)
+    elif not _recorta(n.estilo) or _con_clip(n.estilo)
         # (con overflow que no sea visible, su línea base es el borde de abajo, no la de su texto: CSS 2.1 10.8.1; los
         # iconos de pouet.net, de 16x16 con line-height: 100px para esconder su texto, hacían cada línea de 60 px)
         i = m.pagina.dibujos.length - 1
