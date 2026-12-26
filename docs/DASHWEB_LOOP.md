@@ -10328,7 +10328,6 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - Tests: `test_color5`; `test_colores4`, con los valores exactos.
 - `overflow: clip` recorta sin hacer un contexto aparte: junta los márgenes con los de dentro y deja pasar los flotantes
   (`margin-collapsing-dynamic`, que fallaba al pintarse ya los `outline`).
-
 ### 2026-12-26 — `<base href>` no cambia de quién es la página
 
 - `jsdom_ejecutar_scripts_con` recibe la dirección de la página aparte de la base. `location`, el origen (cookies del
@@ -10368,3 +10367,66 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - WPT (reftests): css-backgrounds 143 → 254 de 314; css-images 40 → 169 de 287. Falta: colores con nombre en los SVG (los
   de nanosvg), `background-attachment: local`, radios de más de 127 px.
 - Test: `test_fondos_cajas`.
+
+### 2026-12-26 — Los fondos y los degradados, desde el JavaScript
+
+- `el.style`, `getComputedStyle` y `CSS.supports` leen de verdad un degradado (`degCanon`), `image()`, `cross-fade()`, los
+  fondos por capas (`fondoAbrir`, `fondoJuntar`), `border-image`, las sombras (`sombraCanon`) y `object-fit`: lo mal escrito
+  no cambia nada, y lo demás queda en su forma normal (`CSS_CAPA`, `CSS_IMAGEN`, `listaCanon`; lo calculado, `fondoCalc`).
+- `@supports` conoce las sueltas de `border`, `border-image`, `outline`, las de `background`, `columns`... (`CSS_CONOCIDAS`):
+  solo las que se pintan.
+- WPT: css-images/parsing 664 → 2803 de 2836; css-backgrounds/parsing 415 → 816 de 832; css-backgrounds 78 → 97 de 110.
+- Test: `test_jsdom_estilo_fondos`.
+
+### 2026-12-26 — `image()`, las medidas de los degradados y `object-fit` en los vídeos
+
+- `image(color)` es un degradado de un color; las medidas en `em`, `lh`, `calc()` y `sibling-index()` de un degradado se
+  pasan a px con la letra de su elemento (`_imagen_de`, `lib/maqueta.dash`). Antes, 1em eran 16 px.
+- El cartel de un `<video>` sigue `object-fit` y `object-position`; sin nada que reproducir, no lleva botón.
+- Un SVG sin medidas propias, con `object-fit: none` o `scale-down`, cabe entero en su caja.
+- WPT: css-images 169 → 238 de 287. Falta: `object-view-box` (22), `cross-fade` (6), unidades de contenedor (4).
+
+### 2026-12-26 — Los colores de los SVG y los lápices de la pantalla
+
+- nanosvg (`third_party/nanosvg/nanosvg_impl.c`) se compilaba sin `NANOSVG_ALL_COLOR_KEYWORDS`: orange, teal, purple o
+  navy salían grises. Hay que rehacer las bibliotecas de todos los sistemas (`tools/build_img.sh`, `build_anfitrion.sh`).
+- `color_pen` de Dash da ahora el color exacto mientras queden lápices libres. `_lapiz` (`lib/pintor.dash`) pide cada
+  color una vez y, al pintar otra página, devuelve los de la anterior si pasan de 100.
+- WPT: css-backgrounds, dibujos, 255 → 259 de 314.
+
+### 2026-12-26 — En Linux y Windows, la versión nueva ya no se instala encima
+
+- Fallo de siempre en el escritorio (visto en la 0.13.15 y la 0.14.0 publicadas): el actualizador no distinguía sistemas y ponía
+  Tachyon.gz, el programa del Amiga, en lugar del suyo. Tachyon dejaba de arrancar; el bueno quedaba como .old. Reproducido en Linux y
+  en Windows (Wine) contra el GitHub de verdad. No se había visto porque la actualización solo se probaba en el Amiga.
+- Ahora, fuera del Amiga, el icono verde abre la página de descargas en una pestaña (actualizar_pagina), y actualizar_instalar se niega
+  aunque se le pida (actualizar_se_instala). Texto 572 en los nueve catálogos (el 571 es de la página de inicio).
+- Tests: test_actualizar_sistema (los dos sistemas); test_actualizar, que instala, queda solo para el Amiga.
+- Quien siga con una versión de escritorio anterior verá el icono de siempre, y le hará daño: se avisa en las notas de cada versión.
+- Desde ahora, antes de publicar se prueba el icono de actualizar en los cuatro sistemas, desde la versión publicada anterior.
+
+### 2026-12-26 — La 0.14.2-beta, publicada
+
+- Sale de la 0.14.1-beta con dos arreglos (el icono de actualizar en Linux y Windows, y `<base href>`), sin lo demás de dev.
+- Batería: Amiga 328 de 328 (test_acid2 no enlazó en la pasada en siete partes, que rehicieron libpegamento.a a la vez; a solas pasa) y
+  Linux 287 de 307 (20 saltados y los 20 de siempre).
+- Con los ficheros publicados: el icono de actualizar y una descarga en Linux x64, Debian ARM64 y Windows 11 (los dos últimos, en
+  máquina virtual); en el Amiga (FS-UAE, MUI 3.8), la actualización desde la 0.14.1-beta contra el GitHub de verdad, y Aminet por HTTPS.
+- Sin probar: un Amiga y un ARM64 de verdad.
+- Falta para la 1.0: que Linux y Windows se actualicen solos, cada uno con su programa firmado (docs/META_1.0.md).
+
+### 2026-12-26 — getComputedStyle a mitad de una animación
+
+- Un script que lee un estilo mientras algo se mueve recibe el valor de ese momento, no el final: transiciones, @keyframes
+  y `element.animate()` (`animado`, `lib/jsdom_preludio.js`). Mezcla medidas, colores, sombras, transform, filter, rejillas
+  y proporciones, con `composite` y `animation-composition`. No cambia lo que se pinta.
+- Solo se mira si la página tiene transiciones o animaciones (`@hay`, `lib/jsdom.dash`): sin ellas, leer un estilo tarda lo
+  mismo que antes; con ellas, unos 6 microsegundos más por lectura en el PC.
+- Una transición solo se nota si el valor de antes se leyó en la misma tarea. En una animación en pausa vale lo pintado.
+- WPT, animaciones: css-backgrounds 1146 → 4915 de 5129, css-sizing 1261 → 2913 de 3223, css-grid 760 → 1798 de 2092,
+  css-position 267 → 883 de 883, css-flexbox 162 → 786 de 786, css-color 30 → 308 de 332, css-images 24 → 240 de 372.
+- Leer un estilo o una medida (`offsetWidth`) pone al día el valor de partida de todo lo leído antes en la tarea: quitar una
+  clase, medir y volver a ponerla arranca la transición desde el principio. Se siguen hasta 128 lecturas y 100 ms por tarea.
+- `transitionrun` y `transitionend` salen también de las transiciones que se notan al leer el estilo; quien los vigila lee
+  los valores de llegada. Un elemento sin caja no arranca transiciones. WPT css-transitions 203 → 819 de 2474.
+- Falta: `getAnimations()` con las transiciones y las animaciones de las hojas (CSSTransition, CSSAnimation).
