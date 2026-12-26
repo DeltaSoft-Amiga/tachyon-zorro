@@ -10743,3 +10743,16 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - La ventana puede ser más estrecha: el ancho mínimo de la página baja de 500 a 260 (en Linux y Windows, por debajo de 540 la página
   se salía por la izquierda). En el Amiga se abre igual que antes, al 96 % de la pantalla (MUI 3.8 y MUI 5). Por debajo de unos 460 en
   Linux aún se cortan botones de la barra: el campo de la dirección no baja de 200 (es de Dash).
+
+### 2026-12-26 — Los blancos del texto: pre-wrap, break-spaces, tabuladores y text-wrap
+
+- `white-space: pre-wrap` juntaba los blancos seguidos: los trozos de código de muchas webs salían sin sangría. Ahora se
+  quedan todos (`_palabras_y_blancos`, lib/maqueta.dash) y al final de la línea cuelgan; los que no caben no se pintan, para
+  que la caja no pida desplazarse. Con `break-spaces` ocupan y se corta detrás de cada uno (van como espacios duros).
+- Los tabuladores iban siempre a ocho espacios; van a la columna que toca (`_sin_tab`), con `tab-size`, contando lo que
+  llevan los elementos de antes en la misma línea.
+- `text-wrap` (nowrap, wrap), `text-wrap-mode` y `white-space-collapse` no hacían nada: `_envolver` (lib/estilo.dash) los
+  junta en `white-space` según quién gana en la cascada, y `getComputedStyle` da las dos mitades desde ahí.
+- WPT (dibujos) css-text/white-space 93 -> 154 de 355, overflow-wrap 21 -> 29 de 49. Falta: los blancos del final que sí
+  cuentan al alinear (los de delante de un salto), el espacio ideográfico, balance junto a un flotante. Test:
+  test_maqueta_blancos.

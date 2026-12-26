@@ -2776,7 +2776,7 @@ func maqueta_letras(p: Pagina, n: Nodo) -> String
             r = r + d.x + " " + d.y + " " + d.alto
             for i in (0..d.texto.length - 1)
                 r = r + " "
-                if str_code(d.texto, i) == 32
+                if str_code(d.texto, i) == 32 or (str_code(d.texto, i) == 160 and _val(n.estilo, "white-space", "") == "break-spaces")
                     r = r + "s"
                 end
                 r = r + (font_text_width(d.texto[i:i + 1]) + d.espaciado)
@@ -12914,6 +12914,172 @@ func _trozos_pre(cruda: String, f: Int, tam: Int, estilo: Int, transformar: Stri
     end
 end
 
+# Cuántas letras lleva la línea que se está llenando (para los tabuladores)
+func _pre_columna(piezas: [Pieza]) -> Int
+    r = 0
+    i = piezas.length - 1
+    while i >= 0 and not piezas[i].salto
+        r = r + piezas[i].texto.length
+        i = i - 1
+    end
+    return r
+end
+
+# tab-size, en espacios
+func _tab_ancho(e: {String: String}, espacio: Int) -> Int
+    if not e.has("tab-size")
+        return 8
+    end
+    v = e["tab-size"]
+    c = str_code(v, v.length - 1)
+    if c >= 48 and c <= 57
+        return str_to_int(v, 8)
+    end
+    px = estilo_px(v, _tamano_letra(e), 0)
+    if px <= 0 or espacio <= 0
+        return 0
+    end
+    return (px + espacio / 2) / espacio
+end
+
+# Una línea con sus tabuladores en espacios, hasta la siguiente columna de n; col, las letras que ya lleva (los bytes que
+# siguen a otro en UTF-8 no cuentan)
+func _sin_tab(linea: String, col: Int, n: Int) -> String
+    r = ""
+    desde = 0
+    for i in (0..linea.length - 1)
+        c = str_code(linea, i)
+        if c == 9
+            r = r + linea[desde:i]
+            if n > 0
+                quedan = n - col % n
+                col = col + quedan
+                while quedan > 0
+                    r = r + " "
+                    quedan = quedan - 1
+                end
+            end
+            desde = i + 1
+        else
+            col = col + 1
+        end
+    end
+    return r + linea[desde:]
+end
+
+func _pieza_igual(p: Pieza, texto: String) -> Pieza
+    r = Pieza(texto, 0, p.alto, p.base, p.fuente, p.estilo, p.color, p.tachado, p.enlace, 0, false, false)
+    font_use(p.fuente)
+    r.ancho = (font_text_width(" ") + p.espaciado) * texto.length
+    r.nodo = p.nodo
+    r.espaciado = p.espaciado
+    r.lh = p.lh
+    r.sub_color = p.sub_color
+    r.sub_grosor = p.sub_grosor
+    r.sub_sep = p.sub_sep
+    r.sub_raya = p.sub_raya
+    r.sub_de = p.sub_de
+    return r
+end
+
+# Los blancos de detrás de una palabra: con pre-wrap van con ella y al final de la línea cuelgan; con break-spaces ocupan y
+# se puede cortar detrás de cada uno (un espacio duro, que no cuelga)
+func _pon_blancos(piezas: [Pieza], donde: Int, molde: Pieza, cuantos: Int, sueltos: Bool, tras: Bool) -> Int
+    if cuantos <= 0
+        return 0
+    end
+    if sueltos
+        for k in (1..cuantos)
+            pz = _pieza_igual(molde, str_char(160))
+            pz.pegada = k == 1 and tras
+            piezas.insert(donde + k - 1, pz)
+        end
+        return cuantos
+    end
+    t = ""
+    for k in (1..cuantos)
+        t = t + " "
+    end
+    if tras
+        d = piezas[donde - 1]
+        d.texto = d.texto + t
+        font_use(d.fuente)
+        font_style(d.estilo)
+        d.ancho = d.ancho + (font_text_width(" ") + d.espaciado) * cuantos
+        return 0
+    end
+    piezas.insert(donde, _pieza_igual(molde, t))
+    return 1
+end
+
+# Una línea de texto con todos sus blancos (pre-wrap y break-spaces): las piezas del texto normal y, entre ellas, los que hay
+func _palabras_y_blancos(m: Maquetador, texto: String, e: {String: String}, piezas: [Pieza], enlace: String, elemento: Nodo, nodo: Nodo, sueltos: Bool)
+    if str_find(texto, "\t") >= 0
+        font_use(_fuente_ancha(m, e["font-family"], estilo_px(e["font-size"], 0, 0), _cara_de(e)))
+        font_style(0)
+        texto = _sin_tab(texto, _pre_columna(piezas), _tab_ancho(e, font_text_width(" ")))
+    end
+    # cuántos blancos hay delante de cada palabra, y al final
+    var van: [Int] = []
+    n = texto.length
+    i = 0
+    while i < n
+        j = i
+        while j < n and (str_code(texto, j) == 32 or str_code(texto, j) == 13 or str_code(texto, j) == 12)
+            j = j + 1
+        end
+        van.push(j - i)
+        i = j
+        while i < n and str_code(texto, i) != 32 and str_code(texto, i) != 13 and str_code(texto, i) != 12
+            i = i + 1
+        end
+        if j >= n
+            break
+        end
+        if i >= n
+            van.push(0)
+        end
+    end
+    p0 = piezas.length
+    m.blanco = 0
+    if van.length < 2
+        # (solo blancos)
+        _palabras_texto(m, "x", e, piezas, enlace, elemento, nodo)
+        molde = piezas.pop()
+        if van.length == 1
+            _pon_blancos(piezas, p0, molde, van[0], sueltos, false)
+        end
+        m.blanco = 0
+        return
+    end
+    _palabras_texto(m, str_trim(texto), e, piezas, enlace, elemento, nodo)
+    m.blanco = 0
+    if piezas.length <= p0
+        return
+    end
+    # (de atrás adelante: las de después no se mueven)
+    _pon_blancos(piezas, piezas.length, piezas[piezas.length - 1], van[van.length - 1], sueltos, true)
+    v = van.length - 2
+    k = piezas.length - 1
+    while k > p0
+        if k < piezas.length and piezas[k].espacio > 0 and v > 0
+            piezas[k].espacio = 0
+            piezas[k].pegada = false
+            _pon_blancos(piezas, k, piezas[k - 1], van[v], sueltos, true)
+            v = v - 1
+        end
+        k = k - 1
+    end
+    if van[0] > 0
+        piezas[p0].espacio = 0
+        piezas[p0].pegada = false
+        _pon_blancos(piezas, p0, piezas[p0], van[0], sueltos, false)
+        if sueltos and p0 > 0 and not piezas[p0 - 1].salto
+            piezas[p0].pegada = true
+        end
+    end
+end
+
 func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piezas: [Pieza], enlace: String, elemento: Nodo, nodo_texto: Nodo)
     # (lo de dentro de un <iframe> no se pinta nunca: es el texto de reserva de los navegadores sin marcos; el "FAIL" de
     # los iframes de Acid3, tarea 41c)
@@ -13065,9 +13231,10 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
         # pre-wrap (y pre-line, break-spaces): los saltos de línea cortan, pero una línea larga se parte en los blancos
         # como el texto normal. Antes pre-wrap iba como pre, sin partir: los títulos de los vídeos de YouTube
         # (yt-core-attributed-string, pre-wrap) eran una sola palabra y break-word los cortaba por cualquier letra.
-        # Sin salto, el texto normal tal cual; con saltos, cada trozo así y un salto entre ellos (los blancos
-        # seguidos se juntan en uno: lo de pre-wrap que no se respeta)
-        if str_find(texto_dom, "\n") < 0
+        # Sin salto, el texto normal tal cual; con saltos, cada trozo así y un salto entre ellos. Los blancos seguidos,
+        # menos con pre-line, se quedan todos (_palabras_y_blancos)
+        guarda = ws != "pre-line" and (ws == "break-spaces" or str_find(texto_dom, "  ") >= 0 or str_find(texto_dom, "\t") >= 0 or str_find(texto_dom, "\n ") >= 0 or str_starts(texto_dom, " "))
+        if str_find(texto_dom, "\n") < 0 and not guarda
             ws = "normal"
         else
             var e2: {String: String} = {}
@@ -13083,7 +13250,9 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
             inicio = 0
             p = str_find(texto_dom, "\n")
             while p >= 0
-                if p > inicio
+                if p > inicio and guarda
+                    _palabras_y_blancos(m, texto_dom[inicio:p], e2, piezas, enlace, elemento, _nodo_linea(texto_dom[inicio:p], crudas_pw, linea_n), ws == "break-spaces")
+                elif p > inicio
                     _palabras_texto(m, texto_dom[inicio:p], e2, piezas, enlace, elemento, _nodo_linea(texto_dom[inicio:p], crudas_pw, linea_n))
                 end
                 salto = Pieza("", 0, alto, base, f, estilo, color, false, enlace, 0, true, false)
@@ -13093,7 +13262,9 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
                 linea_n = linea_n + 1
                 p = str_find_from(texto_dom, "\n", inicio)
             end
-            if inicio < texto_dom.length
+            if inicio < texto_dom.length and guarda
+                _palabras_y_blancos(m, texto_dom[inicio:], e2, piezas, enlace, elemento, _nodo_linea(texto_dom[inicio:], crudas_pw, linea_n), ws == "break-spaces")
+            elif inicio < texto_dom.length
                 _palabras_texto(m, texto_dom[inicio:], e2, piezas, enlace, elemento, _nodo_linea(texto_dom[inicio:], crudas_pw, linea_n))
             end
             return
@@ -13108,11 +13279,18 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
         lineas = str_split(texto, "\n")
         k = 0
         while k < lineas.length
-            linea = str_replace(lineas[k], "\t", "        ")
+            linea = lineas[k]
+            tab_col = 0
+            if str_find(linea, "\t") >= 0
+                if k == 0
+                    tab_col = _pre_columna(piezas)
+                end
+                linea = _sin_tab(linea, tab_col, _tab_ancho(e, espacio_ancho))
+            end
             var textos: [String] = [linea]
             var suyas: [Int] = [0]
             if crudas_pre != nil and crudas_pre.length == lineas.length and texto_fuera_de_latin1(crudas_pre[k])
-                _trozos_pre(str_replace(crudas_pre[k], "\t", "        "), f, tam, estilo, transformar, textos, suyas)
+                _trozos_pre(_sin_tab(crudas_pre[k], tab_col, _tab_ancho(e, espacio_ancho)), f, tam, estilo, transformar, textos, suyas)
             end
             i = 0
             while i < textos.length
@@ -13616,7 +13794,7 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
         end
         if linea.length == 0
             # lo que no cabe al lado de los flotantes baja hasta donde acaban
-            while p.ancho > lw - sangria and lw < ancho and bajo > cy
+            while p.ancho > lw - sangria and lw < ancho and bajo > cy and (not str_ends(p.texto, "  ") or p.ancho - _cuelga(p) > lw - sangria)
                 cy = bajo
                 _hueco(cy, x, ancho)
                 lx = _hx
@@ -13683,6 +13861,16 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
             end
         end
         p.espacio = hueco
+        if ocupado + hueco + p.ancho > lw - sangria and str_ends(p.texto, "  ")
+            # (los blancos que cuelgan, fuera: no hay que desplazarse para verlos)
+            font_use(p.fuente)
+            font_style(p.estilo)
+            uno = font_text_width(" ") + p.espaciado
+            while str_ends(p.texto, "  ") and ocupado + hueco + p.ancho > lw - sangria and uno > 0
+                p.texto = p.texto[:p.texto.length - 1]
+                p.ancho = p.ancho - uno
+            end
+        end
         linea.push(p)
         vacia = vacia and _solo_hueco(p)
         ocupado = ocupado + hueco + p.ancho
@@ -13732,7 +13920,11 @@ func _cuelga(p: Pieza) -> Int
     end
     font_use(p.fuente)
     font_style(p.estilo)
-    return font_text_width(" ") + p.espaciado
+    k = 1
+    while k < p.texto.length and str_code(p.texto, p.texto.length - 1 - k) == 32
+        k = k + 1
+    end
+    return (font_text_width(" ") + p.espaciado) * k
 end
 
 # overflow-wrap (o word-wrap): break-word o anywhere, o word-break: break-all o break-word: una palabra más
@@ -13796,7 +13988,7 @@ end
 func _palabras_partidas(piezas: [Pieza], ancho: Int) -> [Pieza]
     var r: [Pieza] = []
     for p in piezas
-        if p.ancho <= ancho or ancho <= 0 or p.salto or p.imagen or p.control or p.icono or p.video or p.caja != nil or p.texto.length < 2
+        if p.ancho <= ancho or p.ancho - _cuelga(p) <= ancho or ancho <= 0 or p.salto or p.imagen or p.control or p.icono or p.video or p.caja != nil or p.texto.length < 2
             r.push(p)
             continue
         end
