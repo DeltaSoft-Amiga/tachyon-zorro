@@ -12,6 +12,14 @@ mkdir -p "$2"; B=$(cd "$2" && pwd); T=$B/Tachyon
 [ -e "$T" ] && { echo "$T is there already"; exit 1; }
 mkdir -p "$T/Licencias"
 cp "$P" "$T/Tachyon"
+# the program names its source files in full (for its error messages): not the home folder of who built it
+python3 - "$T/Tachyon" "$HOME" <<X
+import sys
+f, h = sys.argv[1], sys.argv[2].encode()
+b = open(f, "rb").read()
+n = (b"/build/" + b"x" * len(h))[:len(h)]        # as long as it was: nothing moves
+open(f, "wb").write(b.replace(h + b"/", n + b"/"))
+X
 cp -r "$R/iconos" "$T/iconos"
 (cd "$T" && for ct in "$R"/catalogos/*.ct; do PYTHONPATH=$DASH python3 "$DASH/tools/catalogo.py" catalog "$ct" > /dev/null; done)
 { cat <<X
