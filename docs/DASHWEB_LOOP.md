@@ -700,8 +700,8 @@ tarea, con el estilo de Dash.
       caja Amiga de DashOS con AmigaOS 3.2).** (a) Tachyon.cookies, prefs, marcadores, historial y Tachyon.bc van a
       PROGDIR:; si no se puede escribir ahí (un disco del sistema o un paquete), a ENVARC:Tachyon/ (leer de los dos);
       (b) el temporal de las imágenes (T:dashweb_img0) falla sin aviso si no hay T:: decirlo. Nada urgente.
-- [ ] 74. **Favicon (idea de Alex Agauser, grupo Dash Amiga, 2026-11-14: si Tachyon muestra el favicon en algún
-      lado).** No lo muestra. Leer <link rel="icon"> (o /favicon.ico) y ponerlo junto a la dirección, en las pestañas o
+- [x] 74. **Favicon (idea de Alex Agauser, grupo Dash Amiga, 2026-11-14: si Tachyon muestra el favicon en algún
+      lado).** Hecho el 2026-12-27 (82h). No lo mostraba. Leer <link rel="icon"> (o /favicon.ico) y ponerlo junto a la dirección, en las pestañas o
       en los marcadores. Nada urgente.
 - [ ] 77. **Antes de la próxima versión: probar paquete/Instalar lanzado desde un Shell en otra carpeta** (lo vio
       dash-lienzo-2.6: copiaba el directorio actual a SYS:Tachyon; cambiado a pathonly @icon, sin probar). Con
@@ -722,7 +722,7 @@ tarea, con el estilo de Dash.
       a. [x] buscar en la página; b. [x] recuperar las pestañas al arrancar y reabrir la última cerrada; c. [x]
       sugerencias y atajos de búsqueda en la dirección; d. [x] instalar desde Aminet (bajar, descomprimir y abrir el
       cajón); e. [x] marcar y copiar texto, copiar direcciones y guardar imagen, con el botón derecho (la imagen al portapapeles
-      necesita Dash); f. [x] ventana de preferencias; g. [ ] marcadores con carpetas, importar y exportar; h. [ ]
+      necesita Dash); f. [x] ventana de preferencias; g. [x] marcadores con carpetas, importar y exportar; h. [x]
       favicon (la 74); i. [ ] pestaña privada y borrar datos; j. [ ] más ARexx y scripts en el menú; k. [ ] lector de
       RSS; l. [ ] JavaScript, imágenes y rastreadores por web (toca el motor); m. [ ] capturar la página entera
       (necesita Dash: dibujar fuera de la pantalla y leer los píxeles); n. [ ] imprimir (la 63 f; printer.device en
@@ -10989,3 +10989,17 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - Probado: en Linux, importar, cambiar de carpeta, exportar y abrir una carpeta cerrada; en el Amiga, la página, abrir una carpeta y el
   formulario con MUI 3.8, y la página y el diálogo de importar con MUI 5. Tests: `test_marcadores` y `test_marcadores_carpetas`, en Linux y
   en el Amiga. Batería de Linux: 343 de 363, los 20 de siempre. Sin probar: Windows, ARM64 y los demás idiomas en el Amiga.
+
+### 2026-12-27 — Tareas 74 y 82h: el icono de cada web (idea de Alex Agauser)
+
+- Junto a la dirección, delante de cada pestaña y en la página de los marcadores. El del `<link rel="icon">` (16 puntos mejor que 32, y
+  luego lo demás; no los de modo oscuro ni los de Apple) o `/favicon.ico`. PNG, GIF, SVG, WebP y .ico.
+- `lib/iconos_web.dash`: se piden de uno en uno cuando no se está cargando ninguna página, y cada dirección una vez mientras el programa
+  está abierto (hasta 64; con más, se empieza otra vez). Una página de internet no puede pedir el suyo a la red de casa.
+- Los .ico los lee Tachyon: el tamaño que mejor vale, de 1 a 32 bits con su máscara o su alfa, a un BMP de 32 bits; o el PNG de dentro.
+- Los de los marcadores se guardan en `PROGDIR:Tachyon.iconos` al marcar la página o al volver a una web que ya lo está. Al quitar un
+  marcador, su icono se queda (1 KB).
+- Un lienzo no dice cuál es cuando toca pintarlo: cada uno de los 36 (4 ventanas, 8 pestañas y la dirección) lleva su función.
+- En el escritorio un lienzo sale gris y no con el fondo de la ventana (en MUI, sí): de momento, fondo blanco. Pedido a Dash.
+- Probado: Linux, con Wikipedia, Aminet y GitHub; Amiga emulado, con MUI 3.8 y MUI 5, un .ico y un SVG. Test: `test_iconos_web`, en Linux y
+  en el Amiga. Batería de Linux: 344 de 364, los 20 de siempre. Sin probar: Windows, ARM64, pantallas de 256 colores o AGA.
