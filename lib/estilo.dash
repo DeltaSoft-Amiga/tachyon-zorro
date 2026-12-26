@@ -3768,7 +3768,9 @@ func _declarar_entrada(e: Entrada, ganadoras: {String: Candidata})
     # la capa (@layer) pesa más que la especificidad; con !important, al revés: gana la primera capa
     esp_normal = e.sel.especificidad + r.capa * 1000000
     esp_imp = e.sel.especificidad + (1000 - r.capa) * 1000000
+    pos = 0
     for d in r.expandidas
+        pos = pos + 1
         p = d.propiedad
         if _vars_usadas != nil and str_code(p, 0) == 45 and str_starts(p, "--") and not _vars_usadas.has(p)
             continue
@@ -3785,6 +3787,7 @@ func _declarar_entrada(e: Entrada, ganadoras: {String: Candidata})
         c = Candidata(d.valor, d.importante, e.autor, esp, r.orden)
         c.cerca = e.cerca
         c.arbol = e.arbol
+        c.pos = pos
         ganadoras[p] = c
     end
 end
@@ -3800,6 +3803,7 @@ struct Candidata
     orden: Int
     cerca: Int = ESTILO_LEJOS
     arbol: Int = 0                   # (Entrada.arbol)
+    pos: Int = 0                     # su puesto en la regla (_gana_pos)
 end
 
 func _gana(nueva: Candidata, vieja: Candidata) -> Bool
@@ -3827,64 +3831,246 @@ func _gana_con(importante: Bool, autor: Bool, especificidad: Int, orden: Int, ce
     return orden >= vieja.orden
 end
 
-# margin-inline, padding-block, inset-inline-start...: las propiedades físicas a las que van (con -inline y -block, la
-# del primer valor y la del segundo); nil si no es una de ellas
+# === Propiedades lógicas (CSS Logical 1) ===
+
+# Se quedan con su nombre en la cascada y _calcular las pasa a las físicas, que dependen de direction y writing-mode del
+# elemento. El modo es el lado donde empiezan los bloques * 4 + el lado donde empieza la línea (0 arriba, 1 derecha,
+# 2 abajo, 3 izquierda): 3 es lo de siempre
+const LOG_NORMAL = 3
+var _log_mapas: {String: {String: String}} = {}
+# Alguna hoja o algún style usa una (sin ellas, _calcular no mira nada)
+var _log_hay: Bool = false
+# (el mapa del elemento que se calcula ahora, para los atajos con var())
+var _log_mapa_ahora: {String: String} = nil
+var _log_por_clave: {String: Bool} = {}
+var _log_hechas: {String: {String: Candidata}} = {}
+
+func _log_mapa(modo: Int) -> {String: String}
+    clave = "" + modo
+    if _log_mapas.has(clave)
+        return _log_mapas[clave]
+    end
+    var m: {String: String} = {}
+    lados = ["top", "right", "bottom", "left"]
+    b = modo / 4
+    l = modo % 4
+    nombres = ["block-start", "block-end", "inline-start", "inline-end"]
+    var van: [String] = [lados[b], lados[(b + 2) % 4], lados[l], lados[(l + 2) % 4]]
+    for k in (0..3)
+        for pre in ["margin-", "padding-", "scroll-margin-", "scroll-padding-"]
+            m[pre + nombres[k]] = pre + van[k]
+        end
+        m["inset-" + nombres[k]] = van[k]
+        for suf in ["-width", "-style", "-color"]
+            m["border-" + nombres[k] + suf] = "border-" + van[k] + suf
+        end
+    end
+    en_linea = "width"
+    en_bloque = "height"
+    if b % 2 == 1
+        en_linea = "height"
+        en_bloque = "width"
+    end
+    for pre in ["", "min-", "max-"]
+        m[pre + "inline-size"] = pre + en_linea
+        m[pre + "block-size"] = pre + en_bloque
+    end
+    puntas = ["start", "end"]
+    for x in (0..1)
+        for y in (0..1)
+            de_b = van[x]
+            de_l = van[2 + y]
+            esquina = de_b + "-" + de_l
+            if b % 2 == 1
+                esquina = de_l + "-" + de_b
+            end
+            m["border-" + puntas[x] + "-" + puntas[y] + "-radius"] = "border-" + esquina + "-radius"
+        end
+    end
+    _log_mapas[clave] = m
+    return m
+end
+
+func _log_modo_de(g: {String: Candidata}, padre: {String: String}) -> Int
+    d = padre.get("direction", "ltr")
+    if g.has("direction")
+        v = str_lower(str_trim(g["direction"].valor))
+        if v == "rtl" or v == "ltr"
+            d = v
+        elif v == "initial"
+            d = "ltr"
+        end
+    end
+    w = ""
+    if g.has("writing-mode")
+        w = str_lower(str_trim(g["writing-mode"].valor))
+        if w == "inherit" or w == "unset"
+            w = padre.get("writing-mode", "")
+        end
+    end
+    if str_starts(w, "vertical") or str_starts(w, "sideways")
+        b = 3
+        if str_ends(w, "-rl")
+            b = 1
+        end
+        if (d == "rtl") != (w == "sideways-lr")
+            return b * 4 + 2
+        end
+        return b * 4
+    elif d == "rtl"
+        return 1
+    end
+    return LOG_NORMAL
+end
+
+# De dos candidatas de la misma regla (o del mismo style), la escrita después
+func _gana_pos(nueva: Candidata, vieja: Candidata) -> Bool
+    if nueva.orden == vieja.orden and nueva.especificidad == vieja.especificidad and nueva.importante == vieja.importante and nueva.autor == vieja.autor and nueva.cerca == vieja.cerca and nueva.arbol == vieja.arbol
+        return nueva.pos >= vieja.pos
+    end
+    return _gana(nueva, vieja)
+end
+
+# Las ganadoras con las lógicas ya en las físicas (las mismas si no hay ninguna)
+func _log_fisicas(g: {String: Candidata}, mapa: {String: String}) -> {String: Candidata}
+    hay = false
+    for k in g.keys()
+        if mapa.has(k)
+            hay = true
+            break
+        end
+    end
+    if not hay
+        return g
+    end
+    var r: {String: Candidata} = {}
+    for k in g.keys()
+        x = k
+        if mapa.has(k)
+            x = mapa[k]
+        end
+        if not r.has(x) or _gana_pos(g[k], r[x])
+            r[x] = g[k]
+        end
+    end
+    return r
+end
+
+# Las declaraciones de un fotograma, con las lógicas en horizontal
+func _expandir_fisico(decl: [Declaracion]) -> [Declaracion]
+    r = _expandir(decl)
+    if _log_hay
+        m = _log_mapa(LOG_NORMAL)
+        for d in r
+            if m.has(d.propiedad)
+                d.propiedad = m[d.propiedad]
+            end
+        end
+    end
+    return r
+end
+
+# border-top-left-radius y las otras tres con border-radius: queda en border-radius, que es lo que se pinta
+func _radios_juntar(e: {String: String}, padre: {String: String}, g: {String: Candidata})
+    nombres = ["border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius"]
+    if not (g.has(nombres[0]) or g.has(nombres[1]) or g.has(nombres[2]) or g.has(nombres[3]))
+        return
+    end
+    r = estilo_radios(e.get("border-radius", ""))
+    for k in (0..3)
+        p = nombres[k]
+        if g.has(p) and (not g.has("border-radius") or _gana_pos(g[p], g["border-radius"]))
+            v = str_trim(e.get(p, ""))
+            if str_lower(str_trim(g[p].valor)) == "inherit"
+                v = estilo_radios(padre.get("border-radius", ""))[k]
+            end
+            if v == "" or _es_palabra(v) and str_code(v, 0) > 57
+                v = "0px"
+            end
+            r[k] = v
+        end
+    end
+    h = ""
+    w = ""
+    for k in (0..3)
+        e[nombres[k]] = r[k]
+        dos = _palabras(r[k])
+        h = h + " " + dos[0]
+        w = w + " " + dos[dos.length - 1]
+    end
+    if h != w
+        e["border-radius"] = str_trim(h) + " /" + w
+    elif r[0] == r[1] and r[1] == r[2] and r[2] == r[3]
+        e["border-radius"] = r[0]
+    else
+        e["border-radius"] = str_trim(h)
+    end
+end
+
+# Un border-radius en sus cuatro esquinas ("8px", o "8px 4px" si es de elipse)
+func estilo_radios(v: String) -> [String]
+    var r: [String] = ["0px", "0px", "0px", "0px"]
+    if str_trim(v) == ""
+        return r
+    end
+    mitades = css_partir(v, 47)
+    var lados: [String] = []
+    for m in mitades
+        t = _palabras(str_trim(m))
+        if t.length == 0
+            return r
+        end
+        for k in [0, 1, 2, 3]
+            i = k
+            if i >= t.length
+                i = k - 2
+            end
+            if i < 0 or i >= t.length
+                i = 0
+            end
+            lados.push(t[i])
+        end
+    end
+    for k in (0..3)
+        r[k] = lados[k]
+        if lados.length > 4 and lados[4 + k] != lados[k]
+            r[k] = lados[k] + " " + lados[4 + k]
+        end
+    end
+    return r
+end
+
+# margin-inline, border-block-color...: las dos suyas (la del primer valor y la del segundo); nil si no es una de ellas
 func _logica_lados(p: String) -> [String]
     var nada: [String] = nil
-    base = ""
-    resto = ""
-    if str_starts(p, "margin-")
-        base = "margin-"
-        resto = p[7:]
-    elif str_starts(p, "padding-")
-        base = "padding-"
-        resto = p[8:]
-    elif str_starts(p, "inset-")
-        resto = p[6:]
-    else
+    if str_starts(p, "border-inline-") or str_starts(p, "border-block-")
+        i = str_find_from(p, "-", 7)
+        resto = p[i:]
+        if resto == "-width" or resto == "-style" or resto == "-color"
+            return [p[:i] + "-start" + resto, p[:i] + "-end" + resto]
+        end
         return nada
     end
-    if resto == "inline"
-        return [base + "left", base + "right"]
-    elif resto == "block"
-        return [base + "top", base + "bottom"]
-    elif resto == "inline-start"
-        return [base + "left"]
-    elif resto == "inline-end"
-        return [base + "right"]
-    elif resto == "block-start"
-        return [base + "top"]
-    elif resto == "block-end"
-        return [base + "bottom"]
+    if (str_ends(p, "-inline") or str_ends(p, "-block")) and (str_starts(p, "margin-") or str_starts(p, "padding-") or str_starts(p, "inset-") or str_starts(p, "scroll-margin-") or str_starts(p, "scroll-padding-"))
+        return [p + "-start", p + "-end"]
     end
     return nada
 end
 
-# inline-size, block-size y sus min- y max-: width y height (en horizontal; las barras de dash.freemem.space son
-# inline-size: 63%); las demás, tal cual
-func _logica_tamano(p: String) -> String
-    if not str_ends(p, "-size")
-        return p
+# border-inline, border-block-start...: los lados que toca; nil si no es una de ellas
+func _logica_borde(p: String) -> [String]
+    var nada: [String] = nil
+    if p == "border-inline" or p == "border-block"
+        return [p[7:] + "-start", p[7:] + "-end"]
+    elif p == "border-inline-start" or p == "border-inline-end" or p == "border-block-start" or p == "border-block-end"
+        return [p[7:]]
     end
-    if p == "inline-size"
-        return "width"
-    elif p == "block-size"
-        return "height"
-    elif p == "min-inline-size"
-        return "min-width"
-    elif p == "max-inline-size"
-        return "max-width"
-    elif p == "min-block-size"
-        return "min-height"
-    elif p == "max-block-size"
-        return "max-height"
-    end
-    return p
+    return nada
 end
 
 func _es_atajo(p: String) -> Bool
-    if (str_ends(p, "-inline") or str_ends(p, "-block") or str_ends(p, "-start") or str_ends(p, "-end")) and _logica_lados(p) != nil
-        return true
+    if str_find(p, "-inline") > 0 or str_find(p, "-block") > 0
+        return _logica_lados(p) != nil or _logica_borde(p) != nil
     end
     return p == "margin" or p == "padding" or p == "inset" or p == "place-items" or p == "place-content" or p == "place-self" or p == "border" or p == "border-top" or p == "border-right" or p == "border-bottom" or p == "border-left" or p == "border-image" or p == "-webkit-border-image" or p == "border-width" or p == "border-style" or p == "border-color" or p == "background" or p == "mask" or p == "-webkit-mask" or p == "list-style" or p == "outline" or p == "font" or p == "flex" or p == "flex-flow" or p == "gap" or p == "grid-gap" or p == "grid-template" or p == "grid"
 end
@@ -3939,7 +4125,11 @@ func _expandir(decl: [Declaracion]) -> [Declaracion]
     return r
 end
 
+# (el puesto de la declaración de un style que se reparte ahora)
+var _decl_pos: Int = 0
+
 func _proponer(ganadoras: {String: Candidata}, propiedad: String, c: Candidata)
+    c.pos = _decl_pos
     if not ganadoras.has(propiedad) or _gana(c, ganadoras[propiedad])
         ganadoras[propiedad] = c
     end
@@ -3980,8 +4170,11 @@ func _tamano_negativo(v: String) -> Bool
 end
 
 func _declarar(ganadoras: {String: Candidata}, d: Declaracion, autor: Bool, esp: Int, orden: Int)
-    p = _logica_tamano(d.propiedad)
+    p = d.propiedad
     v = d.valor
+    if not _log_hay and (_log_mapa(LOG_NORMAL).has(p) or _logica_lados(p) != nil or _logica_borde(p) != nil)
+        _log_hay = true
+    end
     if p == "all"
         # all: su valor (initial, inherit o unset) en cada propiedad, menos direction, unicode-bidi y las --x. Sin él,
         # el <h1> del nombre de un canal de YouTube (.dynamicTextViewModelH1 { all: unset }) se quedaba con el 2em de
@@ -4012,9 +4205,9 @@ func _declarar(ganadoras: {String: Candidata}, d: Declaracion, autor: Bool, esp:
             de = "1px solid red"
         elif p == "outline"
             de = "1px solid red"
-        elif p == "border-style" or p == "background" or p == "list-style"
+        elif p == "border-style" or p == "background" or p == "list-style" or (str_starts(p, "border-") and str_ends(p, "-style"))
             de = "none"
-        elif p == "border-color"
+        elif p == "border-color" or (str_starts(p, "border-") and str_ends(p, "-color"))
             de = "red"
         elif p == "font"
             de = "italic bold 1px/1px a"
@@ -4033,7 +4226,7 @@ func _declarar(ganadoras: {String: Candidata}, d: Declaracion, autor: Bool, esp:
     end
     lados = _logica_lados(p)
     if lados != nil
-        # propiedades lógicas (Tailwind 4: px-4 es padding-inline): en horizontal y de izquierda a derecha
+        # propiedades lógicas (Tailwind 4: px-4 es padding-inline)
         partes = _palabras(v)
         if partes.length > 0
             _proponer(ganadoras, lados[0], Candidata(partes[0], d.importante, autor, esp, orden))
@@ -4066,9 +4259,11 @@ func _declarar(ganadoras: {String: Candidata}, d: Declaracion, autor: Bool, esp:
         end
     elif p == "border-width" or p == "border-style" or p == "border-color"
         _cuatro(ganadoras, "border-", p[6:], v, d.importante, autor, esp, orden)
-    elif p == "border" or p == "border-top" or p == "border-right" or p == "border-bottom" or p == "border-left"
-        lados = ["top", "right", "bottom", "left"]
-        if p != "border"
+    elif p == "border" or p == "border-top" or p == "border-right" or p == "border-bottom" or p == "border-left" or _logica_borde(p) != nil
+        lados = _logica_borde(p)
+        if p == "border"
+            lados = ["top", "right", "bottom", "left"]
+        elif lados == nil
             lados = [p[7:]]
         end
         ancho = "medium"
@@ -4650,7 +4845,7 @@ end
 
 # Propiedades que solo admiten longitudes (un número suelto, que no sea 0, no vale en ellas)
 func _de_longitud(p: String) -> Bool
-    return p == "width" or p == "height" or p == "min-width" or p == "min-height" or p == "max-width" or p == "max-height" or p == "top" or p == "left" or p == "right" or p == "bottom" or p == "font-size" or p == "text-indent" or p == "letter-spacing" or p == "word-spacing" or str_starts(p, "margin") or str_starts(p, "padding") or (str_starts(p, "border") and str_ends(p, "width") and p != "border-image-width")
+    return p == "width" or p == "height" or p == "min-width" or p == "min-height" or p == "max-width" or p == "max-height" or p == "top" or p == "left" or p == "right" or p == "bottom" or p == "font-size" or p == "text-indent" or p == "letter-spacing" or p == "word-spacing" or str_starts(p, "margin") or str_starts(p, "padding") or str_starts(p, "inset") or str_ends(p, "inline-size") or str_ends(p, "block-size") or (str_starts(p, "border") and str_ends(p, "width") and p != "border-image-width")
 end
 
 # ¿Algún número sin unidad distinto de 0 entre sus palabras? ("200", "10 5px")
@@ -6273,9 +6468,11 @@ func _estilo_propio(n: Nodo, hojas: Hojas, padre: {String: String}, padre_vars: 
         end
         propias_d = css_declaraciones(dom_atributo(n, "style"))
         for d in propias_d
+            _decl_pos = _decl_pos + 1
             _declarar(ganadoras, d, true, 1500000000, 1000000)
             con_revert = con_revert or _es_revert(d.valor)
         end
+        _decl_pos = 0
         if con_revert or dom_tiene_atributo(n, "style") and str_find(dom_atributo(n, "style"), "var(") >= 0
             _rev_pistas = _expandir(pistas)
             _rev_propias = _expandir(propias_d)
@@ -6397,7 +6594,7 @@ func _animacion_pausada(n: Nodo, g: {String: Candidata}, hojas: Hojas, lista: [D
         end
         var tocadas: {String: Int} = {}
         for f in hojas.cuadros[a.nombre]
-            c = Fotograma(f.pos, _expandir(f.decl))
+            c = Fotograma(f.pos, _expandir_fisico(f.decl))
             a.cuadros.push(c)
             for d in c.decl
                 if not str_starts(d.propiedad, "animation")
@@ -7173,17 +7370,46 @@ func estilo_zoom_de(e: {String: String}) -> Int
     return _zoom_entero(e["-zoom"])
 end
 
-func _calcular(ganadoras: {String: Candidata}, padre: {String: String}, padre_vars: {String: String}, display: String) -> {String: String}
+func _calcular(todas: {String: Candidata}, padre: {String: String}, padre_vars: {String: String}, display: String) -> {String: String}
     var prep: PrepGan = nil
     clave = _calc_clave
     var sin: String = nil
     _calc_clave = sin
-    if clave != nil
-        if _prep_gan != _ganadoras_hechas
-            var vacio: {String: PrepGan} = {}
-            _prep_por_clave = vacio
-            _prep_gan = _ganadoras_hechas
+    ganadoras = todas
+    if clave != nil and _prep_gan != _ganadoras_hechas
+        var vacio: {String: PrepGan} = {}
+        _prep_por_clave = vacio
+        _prep_gan = _ganadoras_hechas
+        var sin_l: {String: Bool} = {}
+        _log_por_clave = sin_l
+        var sin_g: {String: {String: Candidata}} = {}
+        _log_hechas = sin_g
+    end
+    if _log_hay and (clave == nil or _log_por_clave.get(clave, true))
+        modo = _log_modo_de(todas, padre)
+        _log_mapa_ahora = _log_mapa(modo)
+        if clave == nil
+            ganadoras = _log_fisicas(todas, _log_mapa_ahora)
+        else
+            # (una vez por juego de ganadoras y modo; el que no tiene ninguna no se vuelve a mirar, salvo con atajos)
+            cm = clave + "/" + modo
+            if _log_hechas.has(cm)
+                ganadoras = _log_hechas[cm]
+            else
+                ganadoras = _log_fisicas(todas, _log_mapa_ahora)
+                _log_hechas[cm] = ganadoras
+                con = false
+                for k in todas.keys()
+                    con = con or _log_mapa_ahora.has(k) or ((str_find(k, "-inline") > 0 or str_find(k, "-block") > 0) and _es_atajo(k))
+                end
+                _log_por_clave[clave] = con
+            end
+            if modo != LOG_NORMAL
+                clave = cm
+            end
         end
+    end
+    if clave != nil
         if _prep_por_clave.has(clave)
             prep = _prep_por_clave[clave]
         else
@@ -7196,6 +7422,7 @@ func _calcular(ganadoras: {String: Candidata}, padre: {String: String}, padre_va
     _calc_toca_her = prep.toca_her
     _calc_lee_padre = prep.lee_padre
     e = _calcular_lento(ganadoras, padre, padre_vars, display)
+    _radios_juntar(e, padre, ganadoras)
     if _hay_zoom and (e.has("-zoom") or e.has("zoom"))
         _zoom_aplicar(e, ganadoras, padre)
     end
@@ -7548,8 +7775,12 @@ func _calcular_lento(ganadoras: {String: Candidata}, padre: {String: String}, pa
                 v = "unset"
             end
             _declarar(partes, Declaracion(p, v, false), true, 0, 0)
-            for k in partes.keys()
-                pv = partes[k].valor
+            for k0 in partes.keys()
+                pv = partes[k0].valor
+                k = k0
+                if _log_hay and _log_mapa_ahora != nil and _log_mapa_ahora.has(k0)
+                    k = _log_mapa_ahora[k0]
+                end
                 if _es_revert(pv)
                     pv = _resolver_var(_revertir_tras(k, pv, ca), vars, 0)
                     if pv == VAR_INVALIDA
@@ -7560,7 +7791,7 @@ func _calcular_lento(ganadoras: {String: Candidata}, padre: {String: String}, pa
                     if not ganadoras.has("font-size") or _gana(ca, ganadoras["font-size"])
                         tam_atajo = pv
                     end
-                elif not de_atajo.has(k) or _gana(ca, de_atajo[k])
+                elif not de_atajo.has(k) or _gana_pos(ca, de_atajo[k])
                     _poner_valor(e, padre, k, pv)
                     de_atajo[k] = ca
                 end
@@ -7571,8 +7802,7 @@ func _calcular_lento(ganadoras: {String: Candidata}, padre: {String: String}, pa
         v = ganadoras[p].valor
         if str_starts(p, "--") or _es_atajo(p)
             continue
-        elif de_atajo.has(p) and not _gana(ganadoras[p], de_atajo[p])
-            # (en la misma regla tienen el mismo orden: entonces gana la suelta, que suele ir detrás)
+        elif de_atajo.has(p) and not _gana_pos(ganadoras[p], de_atajo[p])
             continue
         elif p != "font-size"
             if str_find(v, "var(") >= 0

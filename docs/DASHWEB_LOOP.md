@@ -10543,3 +10543,22 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - Falta: `display: inline list-item`, `@counter-style`, un degradado en `content`, cambiar un elemento entero con
   `content`, y que una marca más alta que su línea la haga crecer.
 - Test: `tests/test_contadores.dash`.
+
+### 2026-12-26 — Propiedades lógicas, esquinas sueltas y `document.write` a trozos
+
+- `border-inline-start`, `border-block`, `border-inline-width`… y `border-start-start-radius` no se pintaban. Las
+  propiedades lógicas se quedan ahora con su nombre en la cascada, y `_calcular` las pasa a las físicas según `direction`
+  y `writing-mode` del elemento (`_log_mapa`, `_log_fisicas`; una vez por juego de reglas y modo). En páginas de derecha a
+  izquierda caían al lado contrario. Las páginas que no usan ninguna no hacen nada de esto.
+- Dos declaraciones de la misma regla o del mismo `style` se ordenan por su puesto (`Candidata.pos`): importa entre una
+  lógica y su física, y entre un atajo con `var()` y la suelta.
+- `border-top-left-radius` y las otras tres, sueltas, no se pintaban: ahora quedan en `border-radius`
+  (`_radios_juntar`). Si dos esquinas no caben en su lado, se encogen todas en proporción; un radio negativo no vale y el
+  que tiene un lado de 0 deja la esquina recta. Las de elipse siguen siendo redondas, con el lado más pequeño.
+- `text-align: start` con `direction: rtl` alinea a la derecha.
+- `document.write`: lo que se abre en un `write` y se cierra en otro se lee junto (una tabla escrita a trozos salía como
+  texto suelto); un `<div>` que sigue abierto al acabar el script se queda con lo que viene detrás, hasta que otro script
+  escribe su cierre; y desde `<head>`, lo que no es de la cabecera va al principio del `<body>` (no salía).
+- WPT: css-logical 165 → 606 de 668; dibujos de css-backgrounds 258 → 260 de 314.
+- Falta: radios de elipse, y el texto vertical con propiedades lógicas en las tablas.
+- Tests: `tests/test_estilo_logicas.dash`, `tests/test_document_write.dash`.
