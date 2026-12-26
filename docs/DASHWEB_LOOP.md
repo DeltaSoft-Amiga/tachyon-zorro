@@ -10629,6 +10629,7 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - Un An+B mal escrito ("n 5", "+ n", "2n + -1") hace que la regla no valga (`_css_anb`).
 - `:required` no mira los `<input>` en que `required` no dice nada (botones, hidden, range, color).
 - `unicode-range` se valida y se escribe como en los navegadores.
+- Un `&` fuera de toda regla vale como `:scope`, sin peso.
 - Dibujos de css/selectors 49 → 78/86; css/css-syntax 253 → 357/423. Test: `tests/test_estilo_nth_de.dash`.
 - Lo que queda en esos dibujos: `:first-child` en la raíz (manda Acid3), `:visited`, espacios de nombres propios en
   `:nth-of-type`, y rehacer `:required` y `:dir()` cuando cambian `type` o un texto.
