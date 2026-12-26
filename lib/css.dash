@@ -38,6 +38,10 @@ struct SelSimple
     pprep: [PseudoPrep] = nil
     # el espacio de nombres que pide ("svg|a"): su dirección, "|" si pide que no tenga ninguno, "" si le vale cualquiera
     espacio: String = ""
+    # "part(a b)" o "slotted(sel)", si acaba así: lo de antes es el anfitrión o el <slot>, y tras, las pseudoclases del
+    # elemento de verdad (::part(a):hover); un ::before o ::after de detrás va en pseudo_elemento
+    raro: String = ""
+    tras: [String] = nil
 end
 
 # Una pseudoclase de un selector, preparada: su código (lib/estilo.dash) y, en :not(), :is()..., su lista ya leída
@@ -185,6 +189,10 @@ struct Registrada
 end
 
 # Un fotograma de un @keyframes: su sitio (0-1000, por mil) y sus declaraciones
+# ¿Ha salido ya alguna transición? (getComputedStyle solo recuerda lo leído si las hay: lib/jsdom_preludio.js)
+var css_hay_transicion: Bool = false
+var css_hay_contadores: Bool = false    # alguna hoja nombra counter-reset, counter-increment o counter()
+
 struct Fotograma
     pos: Int
     decl: [Declaracion]
@@ -342,6 +350,9 @@ func _css_de_palabra(p: String, v: String) -> Bool
 end
 
 # Las declaraciones de un bloque (o del atributo style)
+# Alguna declaración lleva currentcolor o light-dark() dentro de otra función: el estilo los resuelve en cada elemento
+var css_colores_vivos: Bool = false
+
 func css_declaraciones(texto: String) -> [Declaracion]
     var r: [Declaracion] = []
     for trozo in css_partir(texto, 59)
@@ -369,12 +380,29 @@ func css_declaraciones(texto: String) -> [Declaracion]
                     valor = str_trim(valor[:q])
                 end
             end
+            if not css_colores_vivos and (str_find(valor, "(") >= 0 or str_starts(propiedad, "--")) and (str_find(valor, "ight-dark(") >= 0 or str_find(valor, "urrent") >= 0)
+                css_colores_vivos = true
+            end
             # (las palabras clave, en minúsculas: "display: FLEX" o "text-align: CENTER" valen igual)
             if _css_de_palabra(propiedad, valor)
                 valor = str_lower(valor)
             end
             # (una --x en blanco vale: "--nada: ;" es una variable vacía, no una sin valor)
             if propiedad != "" and (valor != "" or propiedad.length > 2 and str_starts(propiedad, "--")) and css_valor_valido(propiedad, valor)
+                if not css_hay_contadores and str_code(propiedad, 0) == 99 and str_code(propiedad, 1) == 111 and str_starts(propiedad, "co") and (str_starts(propiedad, "counter-") or (propiedad == "content" and str_find(valor, "counter") >= 0))
+                    css_hay_contadores = true
+                end
+                if not css_hay_transicion and str_code(propiedad, 0) == 116 and str_starts(propiedad, "transition")
+                    css_hay_transicion = true
+                end
+                # (dos nombres de la misma: en la cascada, una)
+                if propiedad == "-webkit-appearance"
+                    propiedad = "appearance"
+                elif propiedad == "word-wrap"
+                    propiedad = "overflow-wrap"
+                elif str_starts(propiedad, "-webkit-column") and propiedad != "-webkit-column-break-inside"
+                    propiedad = propiedad[8:]
+                end
                 r.push(Declaracion(propiedad, valor, importante))
             end
         end
@@ -469,8 +497,19 @@ func css_valor_valido(propiedad: String, valor: String) -> Bool
             end
         end
     end
+    # (ni un radio)
+    if str_ends(propiedad, "-radius") and str_find(valor, "-") >= 0 and str_find(valor, "(") < 0
+        for t in css_partir(valor, 32)
+            if str_starts(t, "-") and t.length > 1 and str_code(t, 1) >= 46 and str_code(t, 1) <= 57 and str_to_double(t) < 0.0
+                return false
+            end
+        end
+    end
     if propiedad == "background" or propiedad == "background-image"
         return _css_degradados_validos(valor)
+    end
+    if str_starts(propiedad, "column")
+        return _css_columna_vale(propiedad, str_lower(str_trim(valor)))
     end
     if not _css_claves.has(propiedad)
         return true
@@ -500,6 +539,61 @@ func css_valor_valido(propiedad: String, valor: String) -> Bool
     return vs.has(v)
 end
 
+# column-count, column-width, column-gap y columns (CSS Multicol 1): un entero mayor que 0, y largos sin signo
+func _css_columna_vale(p: String, v: String) -> Bool
+    if v == "inherit" or v == "initial" or v == "unset" or v == "revert" or v == "revert-layer" or str_find(v, "(") >= 0
+        return true
+    end
+    if p == "column-count"
+        return v == "auto" or _css_cuenta(v)
+    elif p == "column-width"
+        return v == "auto" or _css_largo(v)
+    elif p == "column-gap"
+        return v == "normal" or _css_largo(v) or (str_ends(v, "%") and not str_starts(v, "-"))
+    elif p == "columns"
+        cuentas = 0
+        largos = 0
+        autos = 0
+        for t in css_partir(v, 32)
+            if t == ""
+                continue
+            elif t == "auto"
+                autos = autos + 1
+            elif _css_cuenta(t)
+                cuentas = cuentas + 1
+            elif _css_largo(t)
+                largos = largos + 1
+            else
+                return false
+            end
+        end
+        return cuentas <= 1 and largos <= 1 and cuentas + largos + autos >= 1 and cuentas + largos + autos <= 2
+    end
+    return true
+end
+
+func _css_cuenta(v: String) -> Bool
+    hay = false
+    for i in (0..v.length - 1)
+        c = str_code(v, i)
+        if c < 48 or c > 57
+            return false
+        end
+        hay = hay or c != 48
+    end
+    return hay
+end
+
+# Un largo sin signo, con su unidad (o un 0)
+func _css_largo(v: String) -> Bool
+    c = str_code(v, 0)
+    if not (c >= 48 and c <= 57 or c == 46) or str_ends(v, "%")
+        return false
+    end
+    c = str_code(v, v.length - 1)
+    return c >= 97 and c <= 122 or str_to_double(v) == 0.0
+end
+
 # Los degradados de un fondo que un navegador no entiende: con prefijo (salvo -webkit-) o sin él con el lado a la antigua
 # ("linear-gradient(bottom, ...)"). La declaración no vale y sigue la de antes: morphos-team.net repite la suya con -ms- y
 # -o- detrás de la buena
@@ -526,7 +620,7 @@ func _css_degradados_validos(valor: String) -> Bool
 end
 
 func _css_sin_negativos(p: String) -> Bool
-    return p == "width" or p == "height" or p == "min-width" or p == "min-height" or p == "max-width" or p == "max-height" or p == "padding-top" or p == "padding-right" or p == "padding-bottom" or p == "padding-left" or p == "padding"
+    return p == "width" or p == "height" or p == "min-width" or p == "min-height" or p == "max-width" or p == "max-height" or p == "padding-top" or p == "padding-right" or p == "padding-bottom" or p == "padding-left" or p == "padding" or str_ends(p, "inline-size") or str_ends(p, "block-size") or str_starts(p, "padding-inline") or str_starts(p, "padding-block")
 end
 
 # Un color que se puede leer (Acid3: "color: hsla(0, 0, 0, 1)" sin % y "color: -acid3-bogus" no valen y se queda el
@@ -567,7 +661,7 @@ func _css_color_valido(v: String) -> Bool
         if str_ends(dentro, ")")
             dentro = dentro[:dentro.length - 1]
         end
-        if str_find(dentro, ",") >= 0 and (f == "hsl" or f == "hsla" or f == "rgb" or f == "rgba")
+        if str_find(dentro, ",") >= 0 and not str_starts(str_lower(str_trim(dentro)), "from ") and (f == "hsl" or f == "hsla" or f == "rgb" or f == "rgba")
             args = css_partir(dentro, 44)
             if args.length != 3 and args.length != 4
                 return false
@@ -765,7 +859,120 @@ func css_desescapar(t: String) -> String
     return r
 end
 
+# part(  a   b ) y slotted( x ) bien escritos; "" si no valen (part: nombres; slotted: un solo compuesto)
+func _css_raro(nombre: String) -> String
+    q = str_find(nombre, "(") + 1
+    dentro = nombre[q:nombre.length - 1]
+    if str_starts(nombre, "slotted(")
+        dentro = str_trim(dentro)
+        sel = css_selector(dentro)
+        if sel == nil or sel.partes.length != 1 or sel.partes[0].simple.pseudo_elemento != ""
+            return ""
+        end
+        return "slotted(" + css_selector_texto(sel) + ")"
+    end
+    r = ""
+    i = 0
+    n = dentro.length
+    while i < n
+        c = str_code(dentro, i)
+        if c == 32 or c == 9 or c == 10 or c == 13
+            i = i + 1
+            continue
+        end
+        j = _css_fin_nombre(dentro, i)
+        if j == i or not _css_identificador(dentro, i, j)
+            return ""
+        end
+        if r != ""
+            r = r + " "
+        end
+        r = r + dentro[i:j]
+        i = j
+    end
+    if r == ""
+        return ""
+    end
+    return "part(" + r + ")"
+end
+
+func _css_pseudo_del_arbol(p: String) -> Bool
+    return p == "root" or p == "empty" or p == "scope" or p == "host" or str_starts(p, "host(") or str_starts(p, "host-context(") or str_starts(p, "has(") or str_starts(p, "not(:first-") or str_starts(p, "not(:last-") or str_starts(p, "not(:nth-") or str_starts(p, "nth-") or str_ends(p, "-child") or str_ends(p, "-of-type")
+end
+
 # Un selector completo (sin comas); nil si no se entiende
+# An+B (CSS Syntax 3): odd, even, un entero o an+b, sin blancos de más; "" si no vale ("n 5", "+ n", "2n + -1")
+func _css_anb(texto: String) -> String
+    t = str_lower(_css_recortar(texto))
+    if t == "odd" or t == "even"
+        return t
+    end
+    r = ""
+    n = t.length
+    i = 0
+    if i < n and (str_code(t, 0) == 43 or str_code(t, 0) == 45)
+        r = t[:1]
+        i = 1
+    end
+    cifras = 0
+    con_n = false
+    # 0: lo de antes de la n; 1: su signo; 2: el número de después
+    paso = 0
+    while i < n
+        c = str_code(t, i)
+        blanco = c == 32 or c == 9 or c == 10 or c == 13 or c == 12
+        if c >= 48 and c <= 57 and paso != 1
+            cifras = cifras + 1
+            if paso == 2 and blanco
+                return ""
+            end
+            r = r + t[i:i + 1]
+        elif paso == 0 and c == 110
+            con_n = true
+            paso = 1
+            cifras = 0
+            r = r + "n"
+        elif paso == 1 and (c == 43 or c == 45)
+            paso = 2
+            r = r + t[i:i + 1]
+        elif not blanco or paso == 0 or cifras > 0
+            return ""
+        end
+        i = i + 1
+    end
+    if cifras == 0 and paso != 1
+        return ""
+    end
+    return r
+end
+
+# El argumento de :nth-child() y las demás: An+B, y en las dos primeras quizá "of" y una lista de selectores (Selectors 4);
+# "" si no vale
+func _css_enesimo(arg: String, con_of: Bool) -> String
+    baja = str_lower(arg)
+    n = arg.length
+    q = str_find(baja, "of")
+    while q > 0
+        a = str_code(baja, q - 1)
+        if (a == 32 or a == 9 or a == 10 or a == 13 or a == 12) and (q + 2 >= n or not _css_nombre(str_code(baja, q + 2)))
+            anb = _css_anb(arg[:q])
+            lista = _css_recortar(arg[q + 2:])
+            if anb == "" or lista == "" or not con_of
+                return ""
+            end
+            for parte in css_partir(lista, 44)
+                sel = css_selector(parte)
+                if sel == nil or sel.partes[sel.partes.length - 1].simple.pseudo_elemento != ""
+                    return ""
+                end
+            end
+            return anb + " of " + lista
+        end
+        q = str_find_from(baja, "of", q + 2)
+    end
+    return _css_anb(arg)
+end
+
 func css_selector(texto: String) -> Selector
     s = _css_recortar(texto)
     n = s.length
@@ -845,6 +1052,9 @@ func css_selector(texto: String) -> Selector
             end
             vacio = false
             i = j
+        elif actual.raro != "" and (c == 35 or c == 46 or c == 91)
+            var no_pegado: Selector = nil
+            return no_pegado
         elif c == 35 or c == 46
             j = _css_fin_nombre(s, i + 1)
             # (sin nombre, o uno que empieza por cifra o por "-" y cifra, no vale: "#", ".", ".5cm", "#1a")
@@ -882,6 +1092,11 @@ func css_selector(texto: String) -> Selector
             clases = clases + 1
             vacio = false
             i = fin + 1
+        elif c == 38
+            # (un & fuera de toda regla: lo mismo que :scope, sin peso; dentro de otra ya se cambió por su selector)
+            actual.pseudo.push("scope")
+            vacio = false
+            i = i + 1
         elif c == 58
             j = i + 1
             doble = j < n and str_code(s, j) == 58
@@ -904,27 +1119,79 @@ func css_selector(texto: String) -> Selector
                 if fin < 0
                     fin = n - 1
                 end
-                nombre = nombre + s[j:fin + 1]
+                if str_starts(nombre, "nth-") and not doble
+                    # (sin cerrar, al final del texto, vale igual)
+                    dentro_n = s[j + 1:fin]
+                    if fin == n - 1 and str_code(s, fin) != 41
+                        dentro_n = s[j + 1:]
+                    end
+                    dentro_n = _css_enesimo(dentro_n, nombre == "nth-child" or nombre == "nth-last-child")
+                    if dentro_n == ""
+                        var no_nth: Selector = nil
+                        return no_nth
+                    end
+                    nombre = nombre + "(" + dentro_n + ")"
+                else
+                    nombre = nombre + s[j:fin + 1]
+                end
                 j = fin + 1
             end
             # los pseudo-elementos de CSS2 se escriben también con un solo ":"
             if doble or nombre == "before" or nombre == "after" or nombre == "first-line" or nombre == "first-letter"
                 # (con uno que no se conoce, o tras un ::-webkit-, la regla entera no vale; los ::-webkit- valen todos:
                 # Selectors 4, 17.3)
-                if str_starts(actual.pseudo_elemento, "-webkit-") or not css_pseudo_elemento_vale(nombre)
+                if str_starts(actual.pseudo_elemento, "-webkit-") or not css_pseudo_elemento_vale(nombre) or nombre == "part" or nombre == "slotted"
                     var no_vale: Selector = nil
                     return no_vale
+                end
+                if str_starts(nombre, "part(") or str_starts(nombre, "slotted(")
+                    dentro = _css_raro(nombre)
+                    if dentro == "" or actual.pseudo_elemento != ""
+                        var no_dentro: Selector = nil
+                        return no_dentro
+                    end
+                    nombre = dentro
+                    actual.raro = nombre
+                    var tras_v: [String] = []
+                    actual.tras = tras_v
+                    if str_starts(nombre, "slotted(")
+                        sd = css_selector(nombre[8:nombre.length - 1])
+                        ids = ids + sd.especificidad / 10000
+                        clases = clases + (sd.especificidad / 100) % 100
+                        tipos = tipos + sd.especificidad % 100
+                    end
                 end
                 actual.pseudo_elemento = nombre
                 tipos = tipos + 1
             else
-                actual.pseudo.push(nombre)
+                # (:host() y :host-context(): un solo compuesto)
+                if str_starts(nombre, "host(") or str_starts(nombre, "host-context(")
+                    sh = css_selector(nombre[str_find(nombre, "(") + 1:nombre.length - 1])
+                    if sh == nil or sh.partes.length != 1
+                        var no_host: Selector = nil
+                        return no_host
+                    end
+                end
+                if actual.raro != ""
+                    # (tras ::part() valen las que no miran el árbol; tras ::slotted(), ninguna)
+                    if (str_starts(actual.raro, "slotted(") and not str_starts(nombre, "is(") and not str_starts(nombre, "where(")) or _css_pseudo_del_arbol(nombre)
+                        var no_tras: Selector = nil
+                        return no_tras
+                    end
+                    actual.tras.push(nombre)
+                else
+                    actual.pseudo.push(nombre)
+                end
                 # :where() no cuenta; :is(), :not(), :has() cuentan lo de su argumento más específico (Selectors 4)
                 if str_starts(nombre, "where(")
                     clases = clases
-                elif str_starts(nombre, "is(") or str_starts(nombre, "not(") or str_starts(nombre, "has(") or str_starts(nombre, "matches(") or str_starts(nombre, "-webkit-any(")
+                elif str_starts(nombre, "is(") or str_starts(nombre, "not(") or str_starts(nombre, "has(") or str_starts(nombre, "matches(") or str_starts(nombre, "-webkit-any(") or (str_starts(nombre, "nth-") and str_find(nombre, " of ") >= 0)
                     mayor = 0
                     q = str_find(nombre, "(")
+                    if str_starts(nombre, "nth-")
+                        q = str_find(nombre, " of ") + 3
+                        clases = clases + 1
+                    end
                     for arg in css_partir(nombre[q + 1:nombre.length - 1], 44)
                         a = str_trim(arg)
                         while a != "" and (str_starts(a, ">") or str_starts(a, "+") or str_starts(a, "~"))
@@ -959,6 +1226,13 @@ func css_selector(texto: String) -> Selector
     if partes.length == 0
         var nada2: Selector = nil
         return nada2
+    end
+    # (nada detrás de un ::part() o un ::slotted())
+    for k in (0..partes.length - 1)
+        if partes[k].simple.raro != "" and k < partes.length - 1
+            var no_ultimo: Selector = nil
+            return no_ultimo
+        end
     end
     return Selector(partes, ids * 10000 + clases * 100 + tipos)
 end
@@ -1385,6 +1659,10 @@ func css_pseudo_elemento_vale(nombre: String) -> Bool
     if q >= 0
         return str_find(CSS_PSEUDO_ELEMENTOS, " " + nombre[:q] + " ") >= 0
     end
+    # (estos, siempre con su paréntesis)
+    if nombre == "part" or nombre == "slotted" or nombre == "highlight" or nombre == "picker" or str_starts(nombre, "view-transition-")
+        return false
+    end
     return str_find(CSS_PSEUDO_ELEMENTOS, " " + nombre + " ") >= 0
 end
 
@@ -1459,7 +1737,7 @@ func _css_soporta_uno(t: String) -> Bool
 end
 
 var _css_conocidas: {String: Int} = nil
-const CSS_CONOCIDAS = "color background background-color background-image background-size background-position background-repeat border border-top border-right border-bottom border-left border-width border-style border-color border-radius border-collapse border-spacing box-shadow box-sizing margin margin-top margin-right margin-bottom margin-left padding padding-top padding-right padding-bottom padding-left width height min-width min-height max-width max-height position top right bottom left inset z-index overflow overflow-x overflow-y float clear visibility opacity flex flex-direction flex-wrap flex-flow flex-grow flex-shrink flex-basis order justify-content align-items align-self align-content place-items place-content gap row-gap column-gap grid grid-template grid-template-columns grid-template-rows grid-template-areas grid-area grid-column grid-row grid-auto-flow grid-auto-rows grid-auto-columns aspect-ratio object-fit transform transform-origin translate rotate scale animation animation-name animation-duration animation-delay animation-timing-function animation-iteration-count animation-direction animation-fill-mode transition font font-family font-size font-weight font-style line-height letter-spacing word-spacing text-align text-decoration text-transform text-indent text-shadow text-overflow white-space overflow-wrap word-wrap word-break vertical-align list-style list-style-type content table-layout caption-side mask mask-image mask-size mask-position mask-repeat -webkit-mask -webkit-mask-image -webkit-mask-size -webkit-mask-position -webkit-mask-repeat"
+const CSS_CONOCIDAS = "border-inline border-inline-width border-inline-style border-inline-color border-inline-start border-inline-start-width border-inline-start-style border-inline-start-color border-inline-end border-inline-end-width border-inline-end-style border-inline-end-color border-block border-block-width border-block-style border-block-color border-block-start border-block-start-width border-block-start-style border-block-start-color border-block-end border-block-end-width border-block-end-style border-block-end-color border-start-start-radius border-start-end-radius border-end-start-radius border-end-end-radius counter-set margin-inline margin-block margin-inline-start margin-inline-end margin-block-start margin-block-end padding-inline padding-block padding-inline-start padding-inline-end padding-block-start padding-block-end inset-inline inset-block inset-inline-start inset-inline-end inset-block-start inset-block-end inline-size block-size min-inline-size max-inline-size min-block-size max-block-size grid-column-gap grid-row-gap grid-gap font-width backface-visibility transform-style color background background-color background-image background-size background-position background-repeat border border-top border-right border-bottom border-left border-width border-style border-color border-radius border-collapse border-spacing box-shadow box-sizing margin margin-top margin-right margin-bottom margin-left padding padding-top padding-right padding-bottom padding-left width height min-width min-height max-width max-height position top right bottom left inset z-index overflow overflow-x overflow-y float clear visibility opacity flex flex-direction flex-wrap flex-flow flex-grow flex-shrink flex-basis order justify-content align-items align-self align-content place-items place-content gap row-gap column-gap grid grid-template grid-template-columns grid-template-rows grid-template-areas grid-area grid-column grid-row grid-auto-flow grid-auto-rows grid-auto-columns aspect-ratio object-fit transform transform-origin translate rotate scale animation animation-name animation-duration animation-delay animation-timing-function animation-iteration-count animation-direction animation-fill-mode transition font font-family font-size font-weight font-style line-height letter-spacing word-spacing text-align text-decoration text-transform text-indent text-shadow text-overflow white-space overflow-wrap word-wrap word-break vertical-align list-style list-style-type content table-layout caption-side mask mask-image mask-size mask-position mask-repeat -webkit-mask -webkit-mask-image -webkit-mask-size -webkit-mask-position -webkit-mask-repeat border-top-color border-top-style border-top-width border-right-color border-right-style border-right-width border-bottom-color border-bottom-style border-bottom-width border-left-color border-left-style border-left-width border-top-left-radius border-top-right-radius border-bottom-left-radius border-bottom-right-radius border-image border-image-source border-image-slice border-image-width border-image-outset border-image-repeat background-attachment background-clip background-origin background-position-x background-position-y object-position outline outline-color outline-style outline-width outline-offset list-style-image list-style-position grid-row-start grid-row-end grid-column-start grid-column-end justify-items justify-self place-self text-align-last text-decoration-color text-decoration-line text-decoration-style text-decoration-thickness text-underline-offset clip clip-path columns column-count column-width counter-increment counter-reset cursor direction empty-cells filter contain isolation pointer-events quotes resize tab-size user-select will-change animation-play-state font-stretch font-variant"
 
 # Hoja de estilo de un texto CSS; orden: número de la primera regla (para la cascada)
 func css_leer(texto: String, orden: Int) -> HojaCSS
@@ -1470,6 +1748,13 @@ end
 
 # Lo mismo, para una hoja que entra con @import en una capa, con unas condiciones o en un @scope
 func css_leer_en(texto: String, orden: Int, capa: String, medios: [String], ambitos: [Ambito]) -> HojaCSS
+    # (en el texto: las declaraciones de una regla no se leen hasta que hacen falta; las de un style=, al leerlas)
+    if not css_hay_contadores and str_find(texto, "counter") >= 0
+        css_hay_contadores = true
+    end
+    if not css_hay_transicion and str_find(texto, "transition") >= 0
+        css_hay_transicion = true
+    end
     var reglas: [Regla] = []
     var importes: [String] = []
     hoja = HojaCSS(reglas, importes)
@@ -2026,10 +2311,8 @@ func _css_fotogramas(hoja: HojaCSS, cabeza: String, cuerpo: String)
     hoja.cuadros[nombre] = todos
 end
 
-# ¿Vale esta lista de medios para la pantalla? Se mira como la página de ahora (css_vista: ancho y alto
-# en px, de la zona de dibujo; 640x480 si nadie lo dice) en color, apaisada y sin preferencias:
-# screen/all, min-/max-width y -height, orientation, prefers-color-scheme: light; print, lo negado
-# con "not" y lo que no se conoce, no.
+# ¿Vale esta lista de medios para la pantalla? Se mira como la página de ahora (css_vista: ancho y alto en px, de la zona
+# de dibujo; 640x480 si nadie lo dice)
 var css_ancho: Int = 640
 var css_alto: Int = 480
 
@@ -2037,6 +2320,12 @@ var css_alto: Int = 480
 var css_vista_puesta: Bool = false
 
 func css_vista(ancho: Int, alto: Int)
+    if ancho != _mq_ancho or alto != _mq_alto
+        var vistas: {String: Bool} = {}
+        _mq_vistas = vistas
+        _mq_ancho = ancho
+        _mq_alto = alto
+    end
     css_ancho = ancho
     css_alto = alto
     css_vista_puesta = true
@@ -2089,224 +2378,489 @@ func css_regla_vale_con(r: Regla, ancho: Int) -> Bool
     return v
 end
 
-# ¿Puede valer con algún ancho? (print, no: esas reglas ni se guardan)
+# ¿Puede valer con algún tamaño de ventana? (print, no: esas reglas ni se guardan)
 func _css_media_posible(medios: String) -> Bool
-    # se prueba con unos anchos típicos y con los que nombra la consulta (y el de al lado): un rango como
-    # (min-width: 768px) and (max-width: 1023px) no contiene ninguno de los típicos
-    var anchos: [Int] = [320, 640, 1024, 1920]
-    i = 0
-    while i < medios.length
-        c = str_code(medios, i)
-        if c >= 48 and c <= 57
-            j = i
-            while j < medios.length and str_code(medios, j) >= 48 and str_code(medios, j) <= 57
-                j = j + 1
-            end
-            v = Int(medios[i:j])
-            if j + 1 < medios.length and str_code(medios, j) == 101 and str_code(medios, j + 1) == 109
-                v = v * 16
-            end
-            anchos.push(v)
-            anchos.push(v + 1)
-            if v > 0
-                anchos.push(v - 1)
-            end
-            i = j
-        else
-            i = i + 1
-        end
-    end
-    antes = css_ancho
-    for ancho in anchos
-        css_ancho = ancho
-        if _css_media_pantalla(medios)
-            css_ancho = antes
-            return true
-        end
-    end
-    css_ancho = antes
-    return false
+    _mq_sin_medidas = true
+    v = _css_media_pantalla(medios)
+    _mq_sin_medidas = false
+    return v
 end
 
-# Lo mismo para quien lo use desde fuera (matchMedia de lib/jsdom.dash)
-@export func css_media_vale(medios: String) -> Bool
+func css_media_vale(medios: String) -> Bool
     return _css_media_pantalla(medios)
 end
 
+# Lo mismo para el JavaScript: 0, si la lista vale (matchMedia), en una ventana de ese ancho y alto o, con -1, en la de la
+# página; 1, si una consulta está bien escrita (lo que no lo está se guarda como "not all")
+@export func css_media_js(medios: String, que: Int, ancho: Int, alto: Int) -> Bool
+    if que == 1
+        v = _mq_consulta(str_lower(str_trim(medios)))
+        return not _mq_mal
+    end
+    aw = css_ancho
+    ah = css_alto
+    if ancho >= 0
+        css_ancho = ancho
+        css_alto = alto
+    end
+    v = _css_media_pantalla(medios)
+    css_ancho = aw
+    css_alto = ah
+    return v
+end
+
+# Lo que mide la pantalla (device-width, device-height); 0, no se sabe, y vale lo de la ventana
+var css_pantalla_ancho: Int = 0
+var css_pantalla_alto: Int = 0
+
+func css_pantalla(ancho: Int, alto: Int)
+    if ancho != css_pantalla_ancho or alto != css_pantalla_alto
+        css_pantalla_ancho = ancho
+        css_pantalla_alto = alto
+        var vistas: {String: Bool} = {}
+        _mq_vistas = vistas
+    end
+end
+
+# (lo ya mirado, con el tamaño de ventana con que se miró)
+var _mq_vistas: {String: Bool} = {}
+var _mq_ancho: Int = -1
+var _mq_alto: Int = -1
+
 func _css_media_pantalla(medios: String) -> Bool
-    m = str_lower(str_trim(medios))
+    m = str_trim(medios)
     if m == ""
         return true
     end
-    for parte in css_partir(m, 44)
-        if _css_media_una(str_trim(parte))
-            return true
+    guarda = not _mq_sin_medidas and css_ancho == _mq_ancho and css_alto == _mq_alto
+    if guarda and _mq_vistas.has(m)
+        return _mq_vistas[m]
+    end
+    v = false
+    for parte in css_partir(str_lower(m), 44)
+        if _mq_consulta(str_trim(parte))
+            v = true
+            break
         end
     end
-    return false
+    if guarda
+        _mq_vistas[m] = v
+    end
+    return v
 end
 
-func _css_media_una(q: String) -> Bool
-    negada = false
-    if str_starts(q, "not ")
-        negada = true
-        q = str_trim(q[4:])
-    elif str_starts(q, "only ")
-        q = str_trim(q[5:])
+# === Media Queries 4 ===
+
+# Cada condición da falso, verdadero o desconocido (un rasgo que no se conoce, que ni con not vale). MQ_MEDIDA es lo que
+# depende del tamaño de la ventana cuando solo se quiere saber si la consulta puede llegar a valer
+const MQ_FALSO = 0
+const MQ_CIERTO = 1
+const MQ_NOSE = 2
+const MQ_MEDIDA = 3
+
+# (la consulta que se lee, por dónde va y si está mal escrita)
+var _mq_t: String = ""
+var _mq_i: Int = 0
+var _mq_mal: Bool = false
+var _mq_sin_medidas: Bool = false
+
+func _mq_blancos()
+    while _mq_i < _mq_t.length and str_code(_mq_t, _mq_i) <= 32
+        _mq_i = _mq_i + 1
     end
-    vale = true
-    for trozo in _css_partir_and(q)
-        c = str_trim(trozo)
-        if str_starts(c, "(")
-            if not _css_media_rasgo(c)
-                vale = false
+end
+
+func _mq_letra(c: Int) -> Bool
+    return (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 45 or c == 95 or c >= 128
+end
+
+func _mq_palabra() -> String
+    i = _mq_i
+    while _mq_i < _mq_t.length and _mq_letra(str_code(_mq_t, _mq_i))
+        _mq_i = _mq_i + 1
+    end
+    return _mq_t[i:_mq_i]
+end
+
+# Tras not, and y or tiene que haber un blanco
+func _mq_aparte()
+    if _mq_i >= _mq_t.length or str_code(_mq_t, _mq_i) > 32
+        _mq_mal = true
+    end
+    _mq_blancos()
+end
+
+func _mq_no(v: Int) -> Int
+    if v == MQ_FALSO
+        return MQ_CIERTO
+    elif v == MQ_CIERTO
+        return MQ_FALSO
+    end
+    return v
+end
+
+func _mq_y(a: Int, b: Int) -> Int
+    if a == MQ_FALSO or b == MQ_FALSO
+        return MQ_FALSO
+    elif a == MQ_NOSE or b == MQ_NOSE
+        return MQ_NOSE
+    elif a == MQ_MEDIDA or b == MQ_MEDIDA
+        return MQ_MEDIDA
+    end
+    return MQ_CIERTO
+end
+
+func _mq_o(a: Int, b: Int) -> Int
+    if a == MQ_CIERTO or b == MQ_CIERTO
+        return MQ_CIERTO
+    elif a == MQ_MEDIDA or b == MQ_MEDIDA
+        return MQ_MEDIDA
+    elif a == MQ_NOSE or b == MQ_NOSE
+        return MQ_NOSE
+    end
+    return MQ_FALSO
+end
+
+# Una de las consultas de la lista; una mal escrita es "not all"
+func _mq_consulta(q: String) -> Bool
+    _mq_t = q
+    _mq_i = 0
+    _mq_mal = false
+    v = MQ_FALSO
+    w = _mq_palabra()
+    niega = w == "not"
+    sigue = _mq_i
+    if niega or w == "only"
+        _mq_aparte()
+    end
+    if niega or w == "only"
+        w = _mq_palabra()
+    end
+    if _mq_i < q.length and str_code(q, _mq_i) == 40
+        # (también una función que no se conoce)
+        _mq_i = 0
+        v = _mq_condicion(true)
+    else
+        if w == "" or w == "and" or w == "or" or w == "not" or w == "only" or w == "layer"
+            _mq_mal = true
+            return false
+        end
+        v = MQ_FALSO
+        if w == "screen" or w == "all"
+            v = MQ_CIERTO
+        end
+        _mq_blancos()
+        if _mq_i < q.length
+            if _mq_palabra() != "and"
+                _mq_mal = true
+                return false
             end
-        elif c != "screen" and c != "all"
-            vale = false
+            _mq_aparte()
+            v = _mq_y(v, _mq_condicion(false))
+        end
+        if niega
+            v = _mq_no(v)
         end
     end
-    return vale != negada
+    _mq_blancos()
+    if _mq_mal or _mq_i < q.length
+        _mq_mal = true
+        return false
+    end
+    return v == MQ_CIERTO or v == MQ_MEDIDA
 end
 
-# "screen and (min-width: 600px)" -> ["screen", "(min-width: 600px)"]
-func _css_partir_and(q: String) -> [String]
-    var r: [String] = []
-    i = 0
-    inicio = 0
-    while i < q.length
-        if i + 5 <= q.length and q[i:i + 5] == " and "
-            r.push(q[inicio:i])
-            i = i + 5
-            inicio = i
+# not (...), o varios paréntesis unidos con and o con or (sin mezclar)
+func _mq_condicion(con_or: Bool) -> Int
+    _mq_blancos()
+    if str_starts(_mq_t[_mq_i:_mq_i + 4], "not") and not _mq_letra(str_code(_mq_t + " ", _mq_i + 3))
+        _mq_i = _mq_i + 3
+        _mq_aparte()
+        return _mq_no(_mq_parentesis())
+    end
+    v = _mq_parentesis()
+    op = ""
+    while not _mq_mal
+        _mq_blancos()
+        if _mq_i >= _mq_t.length or str_code(_mq_t, _mq_i) == 41
+            break
+        end
+        w = _mq_palabra()
+        if (w != "and" and w != "or") or (op != "" and op != w) or (w == "or" and not con_or)
+            _mq_mal = true
+            break
+        end
+        op = w
+        _mq_aparte()
+        x = _mq_parentesis()
+        if w == "and"
+            v = _mq_y(v, x)
         else
-            i = i + 1
+            v = _mq_o(v, x)
         end
     end
-    r.push(q[inicio:])
-    return r
+    return v
 end
 
-# (rasgo: valor)
-func _css_media_rasgo(c: String) -> Bool
-    # (su paréntesis: puede haber un calc() dentro)
-    fin = 1
+func _mq_parentesis() -> Int
+    funcion = _mq_palabra() != ""
+    if _mq_i >= _mq_t.length or str_code(_mq_t, _mq_i) != 40
+        _mq_mal = true
+        return MQ_NOSE
+    end
+    # su pareja (al final de la hoja puede faltar)
+    fin = _mq_i + 1
     prof = 1
-    while fin < c.length
-        x = str_code(c, fin)
-        if x == 40
+    cerrado = false
+    while fin < _mq_t.length
+        c = str_code(_mq_t, fin)
+        if c == 40
             prof = prof + 1
-        elif x == 41
+        elif c == 41
             prof = prof - 1
             if prof == 0
+                cerrado = true
                 break
             end
         end
         fin = fin + 1
     end
-    dentro = c[1:fin]
-    dos = str_find(dentro, ":")
-    if dos < 0
-        if str_find(dentro, "<") >= 0 or str_find(dentro, ">") >= 0
-            return _css_media_rango(dentro)
-        end
-        return str_trim(dentro) == "color" or str_trim(dentro) == "hover" or str_trim(dentro) == "pointer"
+    tras = fin
+    if cerrado
+        tras = fin + 1
     end
-    rasgo = str_trim(dentro[:dos])
-    valor = str_trim(dentro[dos + 1:])
-    if rasgo == "min-width" or rasgo == "min-device-width"
-        return css_ancho >= _css_media_px(valor)
-    elif rasgo == "max-width" or rasgo == "max-device-width"
-        return css_ancho <= _css_media_px(valor)
-    elif rasgo == "min-height" or rasgo == "min-device-height"
-        return css_alto >= _css_media_px(valor)
-    elif rasgo == "max-height" or rasgo == "max-device-height"
-        return css_alto <= _css_media_px(valor)
-    elif rasgo == "width" or rasgo == "device-width"
-        return css_ancho == _css_media_px(valor)
-    elif rasgo == "height" or rasgo == "device-height"
-        return css_alto == _css_media_px(valor)
-    elif rasgo == "orientation"
-        return (valor == "landscape") == (css_ancho >= css_alto)
-    elif rasgo == "color" or rasgo == "min-color" or rasgo == "max-color" or rasgo == "monochrome" or rasgo == "min-monochrome" or rasgo == "max-monochrome"
-        # 8 bits por componente de color, 0 de monocromo (Acid3 46)
-        tiene = 8
-        if str_ends(rasgo, "monochrome")
-            tiene = 0
-        end
-        quiere = Int(valor)
-        if str_starts(rasgo, "min-")
-            return tiene >= quiere
-        elif str_starts(rasgo, "max-")
-            return tiene <= quiere
-        end
-        return tiene == quiere
-    elif rasgo == "prefers-color-scheme"
-        return valor == "light"
-    elif rasgo == "prefers-reduced-motion"
-        return valor == "no-preference"
-    elif rasgo == "hover" or rasgo == "any-hover"
-        # el Amiga tiene ratón: se puede pasar por encima
-        return valor == "hover"
-    elif rasgo == "pointer" or rasgo == "any-pointer"
-        return valor == "fine"
+    if funcion
+        _mq_i = tras
+        return MQ_NOSE
     end
-    return false
+    _mq_i = _mq_i + 1
+    _mq_blancos()
+    dentro = _mq_t[_mq_i:fin]
+    v = MQ_NOSE
+    if str_starts(dentro, "(") or (str_starts(dentro, "not") and dentro.length > 3 and (str_code(dentro, 3) <= 32 or str_code(dentro, 3) == 40))
+        v = _mq_condicion(true)
+        _mq_blancos()
+        if _mq_mal or _mq_i != fin
+            # (algo que no se entiende, pero con sus paréntesis bien)
+            _mq_mal = false
+            v = MQ_NOSE
+        end
+    else
+        v = _mq_rasgo(str_trim(dentro))
+    end
+    _mq_i = tras
+    return v
 end
 
-# La sintaxis de rango (Media Queries 4): "width >= 48rem", "400px < width <= 700px", "height < 30em"
-func _css_media_rango(dentro: String) -> Bool
-    # los trozos: rasgos y valores, y los operadores (< > <= >=), con o sin blancos entre ellos
-    var partes: [String] = []
-    trozo = ""
+# Los rasgos con palabras: lo que valen aquí y, detrás, lo demás que se conoce
+const MQ_PALABRAS = "hover=hover:none any-hover=hover:none pointer=fine:none,coarse any-pointer=fine:none,coarse prefers-color-scheme=light:dark prefers-reduced-motion=no-preference:reduce prefers-reduced-transparency=no-preference:reduce prefers-reduced-data=no-preference:reduce prefers-contrast=no-preference:more,less,custom forced-colors=none:active inverted-colors=none:inverted scripting=enabled:none,initial-only update=fast:none,slow overflow-block=scroll:none,paged overflow-inline=scroll:none color-gamut=srgb:p3,rec2020 dynamic-range=standard:high video-dynamic-range=standard:high display-mode=browser:fullscreen,standalone,minimal-ui,picture-in-picture,window-controls-overlay"
+var _mq_palabras: {String: [String]} = nil
+
+func _mq_de_palabras() -> {String: [String]}
+    if _mq_palabras == nil
+        var d: {String: [String]} = {}
+        for x in str_split(MQ_PALABRAS, " ")
+            i = str_find(x, "=")
+            j = str_find(x, ":")
+            var vs: [String] = [x[i + 1:j]]
+            for v in str_split(x[j + 1:], ",")
+                vs.push(v)
+            end
+            d[x[:i]] = vs
+        end
+        _mq_palabras = d
+    end
+    return _mq_palabras
+end
+
+# De qué son los valores de un rasgo con mínimo y máximo: 1 largos, 2 proporciones, 3 enteros, 4 resoluciones, 5 números;
+# 0 si no es uno de ellos
+func _mq_clase(r: String) -> Int
+    if r == "width" or r == "height" or r == "device-width" or r == "device-height"
+        return 1
+    elif r == "aspect-ratio" or r == "device-aspect-ratio"
+        return 2
+    elif r == "color" or r == "color-index" or r == "monochrome"
+        return 3
+    elif r == "resolution"
+        return 4
+    elif r == "-webkit-device-pixel-ratio"
+        return 5
+    end
+    return 0
+end
+
+func _mq_tiene(r: String) -> Double
+    ancho = css_ancho
+    alto = css_alto
+    if str_starts(r, "device-")
+        if css_pantalla_ancho > ancho
+            ancho = css_pantalla_ancho
+        end
+        if css_pantalla_alto > alto
+            alto = css_pantalla_alto
+        end
+    end
+    if r == "width" or r == "device-width"
+        return Double(ancho)
+    elif r == "height" or r == "device-height"
+        return Double(alto)
+    elif r == "aspect-ratio" or r == "device-aspect-ratio"
+        if alto <= 0
+            return 1000000000.0
+        end
+        return Double(ancho) / Double(alto)
+    elif r == "color"
+        # 8 bits por componente (Acid3 46)
+        return 8.0
+    elif r == "resolution" or r == "-webkit-device-pixel-ratio"
+        return 1.0
+    end
+    return 0.0
+end
+
+# Un valor de esa clase; _mq_valor_mal si no lo es
+var _mq_valor_mal: Bool = false
+
+func _mq_numero(v: String) -> Double
+    # signo, cifras, punto y cifras
     i = 0
-    while i < dentro.length
-        c = str_code(dentro, i)
-        if c == 60 or c == 62
-            if trozo != ""
-                partes.push(trozo)
-                trozo = ""
-            end
-            op = dentro[i:i + 1]
-            if i + 1 < dentro.length and str_code(dentro, i + 1) == 61
-                op = dentro[i:i + 2]
-                i = i + 1
-            end
-            partes.push(op)
-        elif c == 32
-            if trozo != ""
-                partes.push(trozo)
-                trozo = ""
-            end
+    if v.length > 0 and (str_code(v, 0) == 45 or str_code(v, 0) == 43)
+        i = 1
+    end
+    cifras = 0
+    puntos = 0
+    while i < v.length
+        c = str_code(v, i)
+        if c >= 48 and c <= 57
+            cifras = cifras + 1
+        elif c == 46 and puntos == 0 and i + 1 < v.length
+            puntos = 1
         else
-            trozo = trozo + dentro[i:i + 1]
+            _mq_valor_mal = true
+            return 0.0
         end
         i = i + 1
     end
-    if trozo != ""
-        partes.push(trozo)
+    if cifras == 0
+        _mq_valor_mal = true
+        return 0.0
     end
-    # [valor op] rasgo op valor: se mira cada comparación con el rasgo a un lado
-    i = 0
-    while i < partes.length
-        r = partes[i]
-        if r == "width" or r == "height"
-            medida = css_ancho
-            if r == "height"
-                medida = css_alto
-            end
-            if i + 2 < partes.length and not _css_compara(medida, partes[i + 1], _css_media_px(partes[i + 2]))
-                return false
-            end
-            if i >= 2 and not _css_compara(_css_media_px(partes[i - 2]), partes[i - 1], medida)
-                return false
-            end
-        end
-        i = i + 1
-    end
-    return true
+    return str_to_double(v)
 end
 
-func _css_compara(a: Int, op: String, b: Int) -> Bool
+func _mq_valor(texto: String, clase: Int) -> Double
+    v = str_trim(texto)
+    if v == ""
+        _mq_valor_mal = true
+        return 0.0
+    end
+    cuenta_v = str_code(v, v.length - 1) == 41
+    if clase == 2
+        i = str_find(v, "/")
+        if i < 0
+            return _mq_numero(v)
+        end
+        a = _mq_numero(str_trim(v[:i]))
+        b = _mq_numero(str_trim(v[i + 1:]))
+        if a < 0.0 or b < 0.0
+            _mq_valor_mal = true
+        end
+        if b == 0.0
+            return 1000000000.0
+        end
+        return a / b
+    elif clase == 3
+        if str_find(v, ".") >= 0
+            _mq_valor_mal = true
+        end
+        if cuenta_v
+            _mq_valor_mal = false
+            cuentas_medidas(16, 16, 0, css_ancho, css_alto)
+            return Double(cuenta_entera(cuenta(v), 1))
+        end
+        return _mq_numero(v)
+    elif clase == 5
+        return _mq_numero(v)
+    end
+    if cuenta_v
+        if clase == 1
+            cuentas_medidas(16, 16, 0, css_ancho, css_alto)
+            return Double(cuenta_entera(cuenta(v), 1))
+        elif clase == 4 and str_find(v, "dpi") < 0 and str_find(v, "dpcm") < 0
+            return Double(cuenta_entera(cuenta(str_replace(str_replace(v, "dppx", "x"), "x", "px")), 1))
+        end
+        _mq_valor_mal = true
+        return 0.0
+    end
+    # el número y su unidad
+    i = v.length
+    while i > 0 and str_code(v, i - 1) >= 97 and str_code(v, i - 1) <= 122
+        i = i - 1
+    end
+    u = v[i:]
+    if clase == 4
+        if v == "infinite"
+            return 1000000000.0
+        end
+        n = _mq_numero(v[:i])
+        if n < 0.0
+            _mq_valor_mal = true
+        end
+        if u == "dppx" or u == "x"
+            return n
+        elif u == "dpi"
+            return n / 96.0
+        elif u == "dpcm"
+            return n * 2.54 / 96.0
+        end
+        _mq_valor_mal = true
+        return 0.0
+    end
+    n = _mq_numero(v[:i])
+    if u == "px"
+        return n
+    elif u == "em" or u == "rem"
+        return n * 16.0
+    elif u == ""
+        if n != 0.0
+            _mq_valor_mal = true
+        end
+        return n
+    elif u == "ex" or u == "ch"
+        return n * 8.0
+    elif u == "in"
+        return n * 96.0
+    elif u == "cm"
+        return n * 96.0 / 2.54
+    elif u == "mm"
+        return n * 96.0 / 25.4
+    elif u == "q"
+        return n * 96.0 / 101.6
+    elif u == "pt"
+        return n * 96.0 / 72.0
+    elif u == "pc"
+        return n * 16.0
+    end
+    if u.length > 2 and str_code(u, 1) == 118 and (str_code(u, 0) == 115 or str_code(u, 0) == 108 or str_code(u, 0) == 100)
+        # (svw, lvh, dvmin...)
+        u = u[1:]
+    end
+    if u == "vw" or u == "vi"
+        return n * Double(css_ancho) / 100.0
+    elif u == "vh" or u == "vb"
+        return n * Double(css_alto) / 100.0
+    elif u == "vmin" or u == "vmax"
+        if (u == "vmin") == (css_ancho < css_alto)
+            return n * Double(css_ancho) / 100.0
+        end
+        return n * Double(css_alto) / 100.0
+    end
+    _mq_valor_mal = true
+    return 0.0
+end
+
+func _mq_compara(a: Double, op: String, b: Double) -> Bool
     if op == ">="
         return a >= b
     elif op == "<="
@@ -2316,7 +2870,141 @@ func _css_compara(a: Int, op: String, b: Int) -> Bool
     elif op == "<"
         return a < b
     end
-    return false
+    return a == b
+end
+
+func _mq_da(v: Bool, clase: Int) -> Int
+    if _mq_sin_medidas and (clase == 1 or clase == 2)
+        return MQ_MEDIDA
+    elif v
+        return MQ_CIERTO
+    end
+    return MQ_FALSO
+end
+
+# Lo de dentro de un paréntesis: rasgo, rasgo: valor, o rasgo con < > =
+func _mq_rasgo(dentro: String) -> Int
+    dos = str_find(dentro, ":")
+    _mq_valor_mal = false
+    if dos < 0
+        if str_find(dentro, "<") >= 0 or str_find(dentro, ">") >= 0 or str_find(dentro, "=") >= 0
+            return _mq_rango(dentro)
+        end
+        clase = _mq_clase(dentro)
+        if clase != 0
+            return _mq_da(_mq_tiene(dentro) != 0.0, clase)
+        elif dentro == "orientation"
+            return MQ_CIERTO
+        elif dentro == "grid" or dentro == "scan"
+            # (scan es de las televisiones)
+            return MQ_FALSO
+        elif _mq_de_palabras().has(dentro)
+            es = _mq_de_palabras()[dentro][0]
+            return _mq_da(es != "none" and es != "no-preference", 0)
+        end
+        return MQ_NOSE
+    end
+    rasgo = str_trim(dentro[:dos])
+    valor = str_trim(dentro[dos + 1:])
+    op = "="
+    if str_starts(rasgo, "min-")
+        op = ">="
+        rasgo = rasgo[4:]
+    elif str_starts(rasgo, "max-")
+        op = "<="
+        rasgo = rasgo[4:]
+    elif str_starts(rasgo, "-webkit-min-")
+        op = ">="
+        rasgo = "-webkit-" + rasgo[12:]
+    elif str_starts(rasgo, "-webkit-max-")
+        op = "<="
+        rasgo = "-webkit-" + rasgo[12:]
+    end
+    clase = _mq_clase(rasgo)
+    if clase != 0
+        v = _mq_valor(valor, clase)
+        if _mq_valor_mal
+            return MQ_NOSE
+        end
+        return _mq_da(_mq_compara(_mq_tiene(rasgo), op, v), clase)
+    elif op != "="
+        return MQ_NOSE
+    elif rasgo == "orientation"
+        if valor != "landscape" and valor != "portrait"
+            return MQ_NOSE
+        end
+        return _mq_da((valor == "landscape") == (css_ancho > css_alto), 1)
+    elif rasgo == "grid"
+        if valor != "0" and valor != "1"
+            return MQ_NOSE
+        end
+        return _mq_da(valor == "0", 0)
+    elif rasgo == "scan"
+        if valor != "progressive" and valor != "interlace"
+            return MQ_NOSE
+        end
+        return MQ_FALSO
+    elif _mq_de_palabras().has(rasgo)
+        vs = _mq_de_palabras()[rasgo]
+        for v in vs
+            if v == valor
+                return _mq_da(valor == vs[0], 0)
+            end
+        end
+    end
+    return MQ_NOSE
+end
+
+# "width >= 48rem", "400px < width <= 700px", "1/2 < aspect-ratio"
+func _mq_rango(dentro: String) -> Int
+    var partes: [String] = []
+    var ops: [String] = []
+    desde = 0
+    i = 0
+    prof = 0
+    while i < dentro.length
+        c = str_code(dentro, i)
+        if c == 40
+            prof = prof + 1
+        elif c == 41
+            prof = prof - 1
+        elif prof == 0 and (c == 60 or c == 62 or c == 61)
+            partes.push(str_trim(dentro[desde:i]))
+            op = dentro[i:i + 1]
+            if c != 61 and i + 1 < dentro.length and str_code(dentro, i + 1) == 61
+                op = op + "="
+                i = i + 1
+            end
+            ops.push(op)
+            desde = i + 1
+        end
+        i = i + 1
+    end
+    partes.push(str_trim(dentro[desde:]))
+    if ops.length > 2
+        return MQ_NOSE
+    end
+    k = 1
+    if ops.length == 1 and _mq_clase(partes[0]) != 0
+        k = 0
+    end
+    rasgo = partes[k]
+    clase = _mq_clase(rasgo)
+    if clase == 0 or (ops.length == 2 and str_code(ops[0], 0) != str_code(ops[1], 0)) or (ops.length == 2 and ops[0] == "=")
+        return MQ_NOSE
+    end
+    tiene = _mq_tiene(rasgo)
+    v = true
+    if k == 1
+        v = _mq_compara(_mq_valor(partes[0], clase), ops[0], tiene)
+    end
+    if k + 1 < partes.length
+        v = _mq_compara(tiene, ops[k], _mq_valor(partes[k + 1], clase)) and v
+    end
+    if _mq_valor_mal
+        return MQ_NOSE
+    end
+    return _mq_da(v, clase)
 end
 
 # 600px, 37.5em, 30rem -> px (16 px por em)
@@ -2416,6 +3104,17 @@ func _css_url(t: String) -> String
     v = str_trim(t)
     if str_starts(str_lower(v), "url(")
         fin = str_find(v, ")")
+        # (entre comillas puede llevar paréntesis: un SVG con transform='rotate(45)' escrito en la hoja)
+        i = 4
+        while i < v.length and str_code(v, i) <= 32
+            i = i + 1
+        end
+        if i < v.length and (str_code(v, i) == 34 or str_code(v, i) == 39)
+            j = str_find_from(v, v[i:i + 1], i + 1)
+            if j > 0
+                return v[i + 1:j]
+            end
+        end
         if fin < 0
             fin = v.length
         end
@@ -2469,7 +3168,13 @@ func css_selector_texto(sel: Selector) -> String
         for ps in s.pseudo
             r = r + ":" + ps
         end
-        if s.pseudo_elemento != ""
+        if s.raro != ""
+            r = r + "::" + s.raro
+            for ps in s.tras
+                r = r + ":" + ps
+            end
+        end
+        if s.pseudo_elemento != "" and s.pseudo_elemento != s.raro
             r = r + "::" + s.pseudo_elemento
         end
     end

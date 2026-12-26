@@ -11,7 +11,7 @@ It is also Dash's testbed: a large, demanding program that forces the language, 
 performance to grow.
 
 **Download:** beta release
-[v0.14.2-beta](https://github.com/FreeMEM/tachyon/releases/tag/v0.14.2-beta) (`tachyon.lha`). It is in beta:
+[v0.14.3-beta](https://github.com/FreeMEM/tachyon/releases/tag/v0.14.3-beta) (`tachyon.lha`). It is in beta:
 it may freeze on some pages. If something goes wrong, *Project → Send debug report...* sends what Tachyon
 noted down (you see it all first) and gives you a code to put in the
 [issue](https://github.com/FreeMEM/tachyon/issues).
@@ -81,7 +81,7 @@ checked the clock on every iteration of every `while` (fixed in Dash, D34).
 
 ## Expected requirements
 
-- AmigaOS 3.x with a 68030 or better and an FPU (68881/68882 or the built-in one of the 040/060), and plenty of
+- AmigaOS 3.x with a 68020 or better and an FPU (68881/68882 or the built-in one of the 040/060), and plenty of
   Fast RAM. An A500 or an unexpanded A1200 is not the target.
 - MUI 3.8 or 5, AmiSSL 5 (HTTPS), a TCP/IP stack (`bsdsocket.library`). With MUI 3.8, full-screen video leaves
   a grey border a few pixels wide (the window spacing from its preferences).
@@ -89,7 +89,7 @@ checked the clock on every iteration of every `while` (fixed in Dash, D34).
 ## Package
 
 `tools/paquete.sh` produces `build/dashweb.lha` (the browser, the viewer, `LEEME` with the installation instructions
-and the licenses). Requirements on the Amiga: AmigaOS 3.x, 68020 or better, MUI 3.8 or 5, a TCP/IP stack
+and the licenses). Requirements on the Amiga: AmigaOS 3.x, 68020 or better with an FPU, MUI 3.8 or 5, a TCP/IP stack
 (bsdsocket.library) and, for HTTPS, AmiSSL 5.
 
 ## Testing

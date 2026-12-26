@@ -31,17 +31,8 @@ end
 # si no son todos. Un selector que no se entiende no da ninguno.
 @export func jsdom_selector(raiz: Nodo, texto: String, todos: Bool) -> [Nodo]
     var r: [Nodo] = []
-    var sels: [Selector] = []
-    for t in css_partir(texto, 44)
-        if str_trim(t) != ""
-            # (uno que no se entiende no casa con nada: getElementsByClassName("\u212a") llega como ".?" y era un
-            # selector nil que tiraba el programa; WPT dom/nodes/getElementsByClassName-14)
-            sel = css_selector(t)
-            if sel != nil and not _jsdom_con_pseudo_elemento(sel)
-                sels.push(sel)
-            end
-        end
-    end
+    leido = _jsdom_leer(texto)
+    sels = leido.sels
     # (:scope es raiz, si es un elemento; en un documento, su raíz: WPT dom/nodes ParentNode-querySelector-scope)
     var nadie: Nodo = nil
     antes = estilo_ambito(nadie)
@@ -64,7 +55,7 @@ func _jsdom_buscar(n: Nodo, sels: [Selector], todos: Bool, r: [Nodo]) -> Bool
         return false
     end
     for s in sels
-        if estilo_cumple(n, s)
+        if estilo_cumple_dentro(n, s)
             r.push(n)
             if not todos
                 return true
@@ -293,7 +284,53 @@ end
 
 # El foco (document.activeElement): n lo tiene ahora (nil: nadie), viejo lo tenía. ve: también cumple :focus-visible
 # (con el teclado, desde el JavaScript o en un campo donde se escribe)
+# (y para la ventana: dónde se escribe)
+var jsdom_enfocado: Nodo = nil
+var jsdom_foco_cambio: Bool = false
+
+# La capa alta: que -1, dice en cuál está; 0, lo saca; 1 (un <dialog> modal) o 2 (un popover), lo pone encima de los demás
+@export func jsdom_alta(n: Nodo, que: Int) -> Int
+    if que < 0
+        return n.alta
+    end
+    if que == 4 or que == 5
+        # (4: un campo ya tocado; 5: como al principio)
+        if n.usado != (que == 4)
+            n.usado = que == 4
+            dom_apuntar(n, TOQUE_ATRIBUTO, "value", "", "x")
+            dom_tocar(n)
+        end
+        return que
+    end
+    doc = n
+    while doc.padre != nil
+        doc = doc.padre
+    end
+    if doc.altas == nil
+        var l: [Nodo] = []
+        doc.altas = l
+    end
+    i = 0
+    while i < doc.altas.length
+        if doc.altas[i] == n
+            doc.altas.remove(i)
+        else
+            i = i + 1
+        end
+    end
+    n.alta = que
+    if que > 0
+        doc.altas.push(n)
+    end
+    dom_apuntar(n, TOQUE_ATRIBUTO, "open", "", "x")
+    dom_apuntar(n, TOQUE_ATRIBUTO, "popover", "", "x")
+    dom_tocar(n)
+    return que
+end
+
 @export func jsdom_foco(n: Nodo, viejo: Nodo, ve: Bool)
+    jsdom_enfocado = n
+    jsdom_foco_cambio = true
     p = viejo
     while p != nil and p.tipo != DOM_DOCUMENTO
         if p.foco != 0
@@ -346,7 +383,73 @@ end
 
 # checked (input) y selected (option): el estado, no el atributo (tarea 41c)
 @export func jsdom_marcado(n: Nodo) -> Bool
+    if n.nombre == "option"
+        return formulario_elegida(n)
+    end
     return dom_marcado(n)
+end
+
+# Las listas vivas de los formularios (HTMLCollection de src_c/tachyon.c): 5, los campos de un <form> o de un <fieldset>;
+# 6, las <option>; 7, las elegidas; 8, lo que el documento da por su nombre (document.formulario); 9, los campos de n
+# con ese nombre
+@export func jsdom_lista_form(n: Nodo, clase: Int, nombre: String) -> [Nodo]
+    var r: [Nodo] = []
+    if clase == 6
+        return formulario_opciones(n)
+    elif clase == 7
+        if formulario_lista(n) == 0
+            o = formulario_opcion(n)
+            if o != nil
+                r.push(o)
+            end
+            return r
+        end
+        for o in formulario_opciones(n)
+            if dom_marcado(o)
+                r.push(o)
+            end
+        end
+        return r
+    elif clase == 8
+        _jsdom_nombrados(n, nombre, r)
+        return r
+    end
+    for c in formulario_campos(n)
+        if not dom_input_imagen(c) and (clase == 5 or dom_atributo(c, "id") == nombre or dom_atributo(c, "name") == nombre)
+            r.push(c)
+        end
+    end
+    return r
+end
+
+func _jsdom_nombrados(n: Nodo, nombre: String, r: [Nodo])
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO
+            t = h.nombre
+            if t == "form" or t == "img" or t == "embed" or t == "object" or t == "iframe"
+                v = dom_atributo(h, "name")
+                if (v != "" and (nombre == "" or v == nombre)) or (t == "object" and dom_atributo(h, "id") != "" and (nombre == "" or dom_atributo(h, "id") == nombre))
+                    r.push(h)
+                end
+            end
+            _jsdom_nombrados(h, nombre, r)
+        end
+    end
+end
+
+@export func jsdom_form_de(n: Nodo) -> Nodo
+    return formulario_de(n)
+end
+
+@export func jsdom_restablecer(n: Nodo)
+    formulario_restablecer(n)
+    dom_apuntar(n, TOQUE_CONTENIDO, "", "", "")
+end
+
+# selectedIndex = -1
+@export func jsdom_sin_opcion(n: Nodo)
+    formulario_sin_opcion(n)
+    dom_apuntar(n, TOQUE_ATRIBUTO, "checked", "", "")
 end
 
 @export func jsdom_marcar(n: Nodo, si: Bool)
@@ -661,6 +764,16 @@ end
 
 # Un nodo que acaba de entrar en el árbol: él y sus vecinos (por + y :first-child...)
 func _jsdom_entra(n: Nodo)
+    if n.nombre == "option"
+        s = formulario_select_de(n)
+        if s != nil
+            s.marcado = 0
+            if n.marcado == 1 and not dom_tiene_atributo(s, "multiple")
+                # (la que entra ya elegida quita a las demás)
+                formulario_marcar(n, true)
+            end
+        end
+    end
     if n.tipo != DOM_ELEMENTO
         if n.padre != nil
             dom_apuntar(n.padre, TOQUE_CONTENIDO, "#texto", "", "")
@@ -680,6 +793,7 @@ end
     end
     # (con su value y su checked, como en un navegador)
     c.valor = n.valor
+    c.valor_u = n.valor_u
     c.marcado = n.marcado
     c.unicode = n.unicode
     if profundo
@@ -762,40 +876,111 @@ func _jsdom_raiz_de(n: Nodo) -> Nodo
     return p
 end
 
+# Un texto de matches(), closest() o querySelector() ya leído
+struct SelLeido
+    vale: Bool            # se entiende entero (si no, un SyntaxError)
+    sels: [Selector]      # los que pueden casar con un elemento: ni los que no se entienden ni los de pseudo-elemento
+end
+
+# Los ya leídos, por su texto: las webs preguntan lo mismo muchísimas veces (la página de un repositorio de GitHub, cinco
+# millones de matches() con 117 textos distintos) y leerlo era casi todo el gasto. Con tope (1 KB cada uno en el Amiga): al
+# llenarse se empieza de cero. Se sueltan al irse la página (jsdom_selectores_soltar)
+const SEL_LEIDOS_MAX = 256
+const SEL_LEIDO_LARGO = 1000
+var _jsdom_leidos: {String: SelLeido} = nil
+var _jsdom_leidos_n: Int = 0
+
+func _jsdom_leer(texto: String) -> SelLeido
+    if _jsdom_leidos != nil and _jsdom_leidos.has(texto)
+        return _jsdom_leidos[texto]
+    end
+    r = _jsdom_leer_ya(texto)
+    # (los de "svg|a" dependen de los espacios de nombres de la hoja que se esté leyendo: esos no se guardan)
+    if texto.length > SEL_LEIDO_LARGO or str_find(texto, "|") >= 0
+        return r
+    end
+    if _jsdom_leidos == nil or _jsdom_leidos_n >= SEL_LEIDOS_MAX
+        var d: {String: SelLeido} = {}
+        _jsdom_leidos = d
+        _jsdom_leidos_n = 0
+    end
+    _jsdom_leidos[texto] = r
+    _jsdom_leidos_n = _jsdom_leidos_n + 1
+    return r
+end
+
+# Suelta los selectores leídos (al cambiar de página)
+func jsdom_selectores_soltar()
+    var nada: {String: SelLeido} = nil
+    _jsdom_leidos = nada
+    _jsdom_leidos_n = 0
+end
+
+# Cuántos hay guardados (para las pruebas)
+func jsdom_selectores_guardados() -> Int
+    return _jsdom_leidos_n
+end
+
+func _jsdom_leer_ya(texto: String) -> SelLeido
+    var sels: [Selector] = []
+    vale = true
+    for t in css_partir(texto, 44)
+        # (uno que no se entiende no casa con nada: getElementsByClassName("\u212a") llega como ".?" y era un
+        # selector nil que tiraba el programa; WPT dom/nodes/getElementsByClassName-14)
+        var sel: Selector = nil
+        if str_trim(t) != ""
+            sel = css_selector(t)
+        end
+        if sel == nil
+            vale = false
+            continue
+        end
+        if vale
+            vale = _jsdom_selector_conocido(sel)
+        end
+        if not _jsdom_con_pseudo_elemento(sel)
+            sels.push(sel)
+        end
+    end
+    return SelLeido(vale, sels)
+end
+
 # ¿Se entiende el selector? (si no, querySelector y matches dan un SyntaxError, como en los
 # navegadores, y jQuery usa su propio buscador). Con un pseudo-elemento que se conoce (::before, :after...) en el
 # último compuesto vale y no casa con nada (Selectors; WPT dom/nodes)
 @export func jsdom_selector_valido(texto: String) -> Bool
-    hay = false
-    for t in css_partir(texto, 44)
-        if str_trim(t) == ""
+    r = _jsdom_leer(texto)
+    return r.vale
+end
+
+# (sus pseudo-clases y pseudo-elementos, los que se conocen)
+func _jsdom_selector_conocido(sel: Selector) -> Bool
+    ultima = sel.partes.length - 1
+    i = 0
+    for parte in sel.partes
+        pe = parte.simple.pseudo_elemento
+        if pe != "" and (i != ultima or not _jsdom_pseudo_elemento(pe))
             return false
         end
-        sel = css_selector(t)
-        if sel == nil
-            return false
-        end
-        ultima = sel.partes.length - 1
-        i = 0
-        for parte in sel.partes
-            pe = parte.simple.pseudo_elemento
-            if pe != "" and (i != ultima or not _jsdom_pseudo_elemento(pe))
+        for p in parte.simple.pseudo
+            if not css_pseudo_conocida(p)
                 return false
             end
-            for p in parte.simple.pseudo
+        end
+        if parte.simple.tras != nil
+            for p in parte.simple.tras
                 if not css_pseudo_conocida(p)
                     return false
                 end
             end
-            i = i + 1
         end
-        hay = true
+        i = i + 1
     end
-    return hay
+    return true
 end
 
 func _jsdom_pseudo_elemento(pe: String) -> Bool
-    return str_starts(pe, "-webkit-") or pe == "before" or pe == "after" or pe == "first-line" or pe == "first-letter" or pe == "marker" or pe == "placeholder" or pe == "selection" or pe == "backdrop" or pe == "file-selector-button" or pe == "cue" or pe == "grammar-error" or pe == "spelling-error" or str_starts(pe, "part(") or str_starts(pe, "slotted(") or str_starts(pe, "highlight(")
+    return css_pseudo_elemento_vale(pe) and pe != "part" and pe != "slotted"
 end
 
 # ¿Lleva un pseudo-elemento? (no casa con ningún elemento)
@@ -809,10 +994,56 @@ func _jsdom_con_pseudo_elemento(sel: Selector) -> Bool
 end
 
 # matches(): ¿n cumple alguno de los selectores?
-@export func jsdom_cumple(n: Nodo, texto: String) -> Bool
-    for t in css_partir(texto, 44)
-        sel = css_selector(t)
-        if sel != nil and not _jsdom_con_pseudo_elemento(sel) and estilo_cumple(n, sel)
+func jsdom_cumple(n: Nodo, texto: String) -> Bool
+    leido = _jsdom_leer(texto)
+    return _jsdom_casa_alguno(n, leido.sels)
+end
+
+# Lo mismo, diciendo también si el selector no se entiende: 1 sí, 0 no, -1 no vale
+@export func jsdom_casa(n: Nodo, texto: String) -> Int
+    leido = _jsdom_leer(texto)
+    if not leido.vale
+        return -1
+    end
+    if n.tipo != DOM_ELEMENTO
+        return 0
+    end
+    # (:scope es el propio n)
+    antes = estilo_ambito(n)
+    si = _jsdom_casa_alguno(n, leido.sels)
+    estilo_ambito(antes)
+    if si
+        return 1
+    end
+    return 0
+end
+
+# closest(): cuántos padres hay que subir desde n hasta el primero que cumple (0, él mismo), sin salir de su sombra;
+# -1 ninguno, -2 el selector no vale. :scope es n
+@export func jsdom_cerca(n: Nodo, texto: String) -> Int
+    leido = _jsdom_leer(texto)
+    if not leido.vale
+        return -2
+    end
+    antes = estilo_ambito(n)
+    r = -1
+    i = 0
+    p = n
+    while p != nil and p.tipo == DOM_ELEMENTO
+        if _jsdom_casa_alguno(p, leido.sels)
+            r = i
+            break
+        end
+        p = p.padre
+        i = i + 1
+    end
+    estilo_ambito(antes)
+    return r
+end
+
+func _jsdom_casa_alguno(n: Nodo, sels: [Selector]) -> Bool
+    for sel in sels
+        if estilo_cumple_dentro(n, sel)
             return true
         end
     end
@@ -885,6 +1116,18 @@ end
 # El documento de un <iframe> que se pinta (__dashweb_marco)
 @export func jsdom_marco(el: Nodo, doc: Nodo, base: String)
     dom_marco_poner(el, doc, base)
+end
+
+# Lo que se ha bajado dentro de un marco; con y >= 0, lo pone (__dashweb_marco_desde)
+@export func jsdom_marco_desde(el: Nodo, y: Int) -> Int
+    m = dom_marco_de_el(el)
+    if m == nil
+        return 0
+    end
+    if y >= 0
+        marco_desplazar(m, marco_pagina(el), y)
+    end
+    return m.desde
 end
 
 # El estilo de un documento aparte (el de un <iframe> u <object>, el de createHTMLDocument), que no tiene hojas
@@ -1001,6 +1244,16 @@ end
         return jsdom_estilo_calculado(n, propiedad)
     end
     jsdom_estilo_calculado(n, "display")
+    if cual == 3
+        # (::first-letter: 3)
+        if n.letra_pe != nil and n.letra_pe.estilo.has(propiedad)
+            return n.letra_pe.estilo[propiedad]
+        end
+        if estilo_se_hereda(propiedad)
+            return jsdom_estilo_calculado(n, propiedad)
+        end
+        return ""
+    end
     p = n.pseudo_antes
     if cual == 2
         p = n.pseudo_despues
@@ -1017,6 +1270,18 @@ end
 # Un color de CSS como número: su opacidad (0 a 255) por 2^24 y 0xRRGGBB; -1 si no se entiende
 @export func jsdom_color_css(v: String) -> Int
     return css_color_opaco(v)
+end
+
+# El mismo color sin redondear y con su espacio, para getComputedStyle: "lab 50 none 10 0.5"; "" si se escribe como rgb()
+@export func jsdom_color_texto(v: String) -> String
+    if str_find(v, "(") < 0
+        return ""
+    end
+    c = color5_leer(str_lower(v))
+    if c == nil
+        return ""
+    end
+    return color5_texto(c)
 end
 
 @export func jsdom_alfa_css(v: String) -> Int
@@ -1062,6 +1327,52 @@ func _jsdom_de_fabrica(n: Nodo, p: String) -> String
     return ""
 end
 
+# Para las animaciones que lee getComputedStyle: "@hay", si las hojas traen @keyframes (a) o transiciones (t);
+# "@animado", si n tiene ahora alguna animación, y "@cuadros nombre", los fotogramas de unos @keyframes (sitio,
+# propiedad, valor... y el carácter 30 tras cada uno; el 29 delante de todos, que los hay vacíos)
+func _jsdom_animado(n: Nodo, e: {String: String}, que: String) -> String
+    if e == nil and que != "@hay"
+        return ""
+    end
+    r = ""
+    if que == "@animado"
+        for k in ["animation-name", "animation", "-webkit-animation", "-webkit-animation-name"]
+            if e.has(k) and e[k] != "none"
+                return "a"
+            end
+        end
+        return ""
+    end
+    doc = n
+    while doc.padre != nil
+        doc = doc.padre
+    end
+    i = 0
+    while i < _jsdom_docs.length
+        if _jsdom_docs[i] == doc and _jsdom_hojas[i] != nil and estilo_hay_cuadros(_jsdom_hojas[i])
+            if que == "@hay"
+                r = "a"
+            end
+            cuadros = estilo_cuadros(n, _jsdom_hojas[i], que[9:])
+            if cuadros != nil
+                r = str_char(29)
+                for f in cuadros
+                    r = r + f.pos
+                    for d in f.decl
+                        r = r + str_char(31) + d.propiedad + str_char(31) + d.valor
+                    end
+                    r = r + str_char(30)
+                end
+            end
+        end
+        i = i + 1
+    end
+    if que == "@hay" and css_hay_transicion
+        r = r + "t"
+    end
+    return r
+end
+
 @export func jsdom_estilo_calculado(n: Nodo, propiedad: String) -> String
     _jsdom_estilo_aparte(n)
     e = n.estilo
@@ -1082,6 +1393,9 @@ end
             a = a.padre
         end
         return ""
+    end
+    if propiedad[:1] == "@"
+        return _jsdom_animado(n, e, propiedad)
     end
     if e != nil and e.has(propiedad)
         # (lo calculado no lleva el zoom)
@@ -1761,6 +2075,14 @@ func jsdom_sockets_avanzar(js: Int) -> Int
 end
 
 # ¿Tiene n una caja de la última maqueta de doc? (lib/maqueta.dash la pone en sus campos caja_*)
+@export func jsdom_caja_libre(n: Nodo, k: Int) -> Int
+    return maqueta_caja_libre(n, k)
+end
+
+@export func jsdom_girado(n: Nodo) -> Nodo
+    return maqueta_girado(n)
+end
+
 @export func jsdom_caja_valida(n: Nodo, doc: Nodo) -> Bool
     return doc != nil and doc.caja_pase != 0 and n.caja_pase == doc.caja_pase
 end
@@ -2190,7 +2512,8 @@ func jsdom_preparar(js: Int, doc: Nodo)
     if dom_atributo(doc, "modo") == "quirks"
         modo = "BackCompat"
     end
-    js_evaluar(js, "var __dashweb_pantalla = [" + rtg_get_width() + ", " + rtg_get_height() + ", " + rtg_get_depth() + "], __dashweb_idioma = '" + jsdom_idioma + "', __dashweb_agente = '" + http_agente + "', __dashweb_modo = '" + modo + "';", "dashweb")
+    css_pantalla(rtg_get_width(), rtg_get_height())
+    js_evaluar(js, "var __dashweb_pantalla = [" + rtg_get_width() + ", " + rtg_get_height() + ", " + rtg_get_depth() + "], __dashweb_idioma = '" + jsdom_idioma + "', __dashweb_agente = '" + http_agente + "', __dashweb_modo = '" + modo + "', __dashweb_juego = '" + str_replace(str_replace(dom_atributo(doc, "juego"), "'", ""), "\\", "") + "';", "dashweb")
     t1 = time_ms()
     js_preludio(js)
     e = js_error(js)

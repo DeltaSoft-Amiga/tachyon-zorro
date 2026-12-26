@@ -9,7 +9,7 @@
 # espacio, retroceso) desplazan; un clic llega al JavaScript de la página y, si no lo para, sigue el
 # enlace (#ancla: dentro de la página).
 # Hasta 4 ventanas (menú Proyecto: Nueva ventana, Cerrar ventana), cada una con su página.
-# Necesita MUI 3.8 o 5 y un 68020.
+# Necesita MUI 3.8 o 5 y un 68020 con FPU.
 
 import "navegador.dashui"
 import "../lib/documento.dash"
@@ -29,6 +29,7 @@ import "../lib/buscar.dash"
 import "../lib/sesion.dash"
 import "../lib/control.dash"
 import "../lib/sugerencias.dash"
+import "../lib/desplegable.dash"
 
 # desde el icono del Workbench, lo que escribe (console.log de las páginas, «entera en») no abre una consola
 @workbench_output "NIL:"
@@ -113,6 +114,7 @@ const ID_TIC = 11         # el temporizador: las cargas en curso y los setTimeou
 const ID_RANGO = 12       # la barra, después de maquetar en el dibujo (el ancho cambió)
 const ID_CERRADA = 100    # + número de ventana: su botón de cerrar
 const ID_RATON = 120      # + número de ventana: el ratón se movió sobre su página (o salió; D63, tarea 37f3)
+const ID_ARRASTRE = 150   # + número de ventana: el ratón se mueve sobre su página con el botón pulsado, o lo suelta
 const ID_SOLTADO = 130    # + número de ventana: iconos del Workbench soltados en ella (tarea 60, D83)
 const ID_INSP_LIENZO = 140   # el lienzo del panel de Inspeccionar: un clic, la rueda o una tecla (tarea 79)
 const ID_INSP_LADO = 141     # el del lado de Elementos: la rueda o una tecla
@@ -193,6 +195,8 @@ struct Ventana
     # las sugerencias de la barra de la dirección, pintadas encima de la página (nil: cerradas)
     url_puesta: String = ""        # lo último que puso el programa en la barra: lo demás es de quien escribe
     sug: Documento = nil
+    lista: Desplegable = nil       # la lista abierta de un <select>, pintada encima de la página
+    lista_desde: Int = 0           # (y el desplazamiento de la página cuando se abrió: si cambia, se cierra)
     sug_filas: [SugerenciaFila] = nil
     sug_indice: Sugerencias = nil  # los marcadores y lo visto, leídos al empezar a escribir
     sug_solo: Bool = false         # el repintado pedido es solo de la lista
@@ -472,6 +476,7 @@ func dw_inicio() -> String
     h = h + "<a href=\"tachyon:cookies\"><b>Cookies</b>" + tr(145, "What each site stores") + "</a>"
     h = h + "<a href=\"tachyon:historial\"><b>" + tr(146, "History") + "</b>" + tr(147, "What you have seen") + "</a>"
     h = h + "<a href=\"tachyon:buscadores\"><b>" + tr(148, "Search engine") + "</b>" + tr(149, "Which one to search with") + "</a>"
+    h = h + "<a href=\"https://hangar.freemem.space/\"><b>Hangar</b>" + tr(571, "All the Amiga software, ready to install") + "</a>"
     h = h + "<a href=\"https://aminet.net/\"><b>Aminet</b>" + tr(150, "Software for the Amiga") + "</a>"
     h = h + "<a href=\"https://amigaworld.net/\"><b>AmigaWorld.net</b>" + tr(151, "News and forums") + "</a>"
     h = h + "<a href=\"" + tr(158, "https://en.wikipedia.org/") + "\"><b>Wikipedia</b>" + tr(152, "The free encyclopedia") + "</a>"
@@ -802,6 +807,7 @@ func pinta_en(k: Int, x: Int, y: Int, ancho: Int, alto: Int)
             # (lo repintado puede haber tapado lo marcado; marcarlo otra vez encima da lo mismo)
             buscar_pintar(w, x, y, ancho, alto)
         end
+        lista_pintar(w, x, y, ancho)
         sugerencias_pintar(w, x, y, ancho, alto)
         traza("pintada la zona " + d.zx0 + "," + d.zy0 + " " + (d.zx1 - d.zx0) + "x" + (d.zy1 - d.zy0) + " en " + (time_ms() - t0) + " ms")
         return
@@ -812,6 +818,7 @@ func pinta_en(k: Int, x: Int, y: Int, ancho: Int, alto: Int)
             pintar_videos(w.actual.pagina, w.actual.im, w.desde, x, y, ancho, alto)
         end
         w.sug_solo = false
+        lista_pintar(w, x, y, ancho)
         sugerencias_pintar(w, x, y, ancho, alto)
         return
     end
@@ -822,6 +829,7 @@ func pinta_en(k: Int, x: Int, y: Int, ancho: Int, alto: Int)
     if w.insp_abierto
         insp_marcar(w, x, y, ancho, alto)
     end
+    lista_pintar(w, x, y, ancho)
     sugerencias_pintar(w, x, y, ancho, alto)
     traza("pintada en " + (time_ms() - t0) + " ms")
     if w.preparando == nil
@@ -1027,6 +1035,260 @@ func sugerencias_clic(w: Ventana) -> Bool
         navegar(w, direccion)
     end
     return true
+end
+
+# === La lista abierta de un <select> (lib/desplegable.dash) ===
+
+# El dibujo de un control en la página y dónde cae en la vista (_control_x, _control_y); nil si no está
+var _control_x: Int = 0
+var _control_y: Int = 0
+
+func dibujo_de_control(w: Ventana, n: Nodo) -> Dibujo
+    var nada: Dibujo = nil
+    if w.actual == nil or w.actual.pagina == nil
+        return nada
+    end
+    for d in w.actual.pagina.dibujos
+        if d.tipo == D_CONTROL and d.nodo == n
+            _control_x = d.x
+            _control_y = d.y
+            if not d.fijo
+                _control_y = d.y - w.desde
+                if d.pega != nil
+                    _control_y = _control_y + maqueta_pega_dy(d.pega, w.desde)
+                end
+            end
+            return d
+        end
+    end
+    return nada
+end
+
+func lista_abrir(w: Ventana, n: Nodo)
+    d = dibujo_de_control(w, n)
+    if d == nil
+        return
+    end
+    lista_cerrar(w)
+    w.lista = desplegable_abrir(n, d, _control_x, _control_y, mui_width(w.v.pagina), mui_height(w.v.pagina))
+    w.lista_desde = w.desde
+    lista_repintar(w)
+end
+
+# Solo la lista, encima de lo que hay
+func lista_repintar(w: Ventana)
+    if w.insp_abierto
+        mui_canvas_redraw(w.v.pagina)
+        return
+    end
+    w.sug_solo = true
+    mui_canvas_update(w.v.pagina)
+end
+
+# ¿Sigue valiendo? (la página se movió, cambió de ancho o ya no tiene ese campo)
+func lista_vale(w: Ventana) -> Bool
+    return w.lista != nil and w.actual != nil and w.lista_desde == w.desde and nodo_en_documento(w.actual.doc, w.lista.sel)
+end
+
+func lista_cerrar(w: Ventana)
+    l = w.lista
+    if l == nil
+        return
+    end
+    var nada: Desplegable = nil
+    w.lista = nada
+    if w.actual != nil and w.actual.pagina != nil
+        repintar_trozo(w, l.x, l.y, l.x + l.ancho, l.y + l.alto)
+    end
+end
+
+func lista_pintar(w: Ventana, x: Int, y: Int, ancho: Int)
+    if w.lista == nil
+        return
+    end
+    if not lista_vale(w) or w.lista.x + w.lista.ancho > ancho + 20
+        var nada: Desplegable = nil
+        w.lista = nada
+        return
+    end
+    desplegable_pintar(w.lista, x, y)
+end
+
+func lista_elegir(w: Ventana, fila: Int)
+    l = w.lista
+    cambio = desplegable_elegir(l, fila)
+    lista_cerrar(w)
+    if cambio
+        mui_canvas_redraw(w.v.pagina)
+        js_campo(w, l.sel, "campo:elegido")
+    end
+end
+
+# Un clic con la lista abierta; ¿era para ella? (fuera, se cierra y no hace nada más, como en los navegadores)
+func lista_clic(w: Ventana) -> Bool
+    if w.lista == nil
+        return false
+    end
+    if not lista_vale(w)
+        lista_cerrar(w)
+        return false
+    end
+    i = desplegable_fila(w.lista, mui_canvas_mouse_x(w.v.pagina), mui_canvas_mouse_y(w.v.pagina))
+    if i == -2
+        if desplegable_barra(w.lista, mui_canvas_mouse_y(w.v.pagina))
+            lista_repintar(w)
+        end
+    elif i == -1
+        lista_cerrar(w)
+    elif not formulario_fila_apagada(w.lista.filas[i])
+        lista_elegir(w, i)
+    end
+    return true
+end
+
+func lista_tecla(w: Ventana, tecla: Int)
+    r = desplegable_tecla(w.lista, tecla, mui_canvas_char(w.v.pagina))
+    if r == LISTA_PINTAR
+        lista_repintar(w)
+    elif r == LISTA_ELEGIR
+        lista_elegir(w, w.lista.marcada)
+    elif r == LISTA_CERRAR
+        lista_cerrar(w)
+    end
+end
+
+# === El teclado y los campos, para el JavaScript de la página (campoAviso, en lib/jsdom_preludio.js) ===
+
+# Lo que hizo el JavaScript tras un aviso: la página, sus temporizadores, el foco y un envío
+func js_despues(w: Ventana)
+    if documento_al_dia(w.actual)
+        ajustar_barra(w)
+        mui_canvas_redraw(w.v.pagina)
+    end
+    temporizadores(w)
+    foco_al_dia(w)
+end
+
+# Un aviso en n; false si alguien lo canceló
+func js_campo(w: Ventana, n: Nodo, aviso: String) -> Bool
+    if w.actual == nil or w.actual.js == 0 or w.carga != nil
+        return true
+    end
+    sigue = jsdom_evento(w.actual.js, n, aviso)
+    js_despues(w)
+    return sigue
+end
+
+# La tecla de ahora ("tecla", al pulsarla; "suelta", al soltarla: el lienzo no dice cuándo, va detrás)
+func js_tecla(w: Ventana, que: String, tecla: Int) -> Bool
+    if w.actual == nil or w.actual.js == 0 or w.actual.doc == nil or w.carga != nil
+        return true
+    end
+    letra = mui_canvas_char(w.v.pagina)
+    if letra.length == 1 and str_code(letra, 0) < 32
+        # (con Ctrl, una letra llega como su código de control)
+        letra = str_char(str_code(letra, 0) + 96)
+    end
+    return js_campo(w, w.actual.doc, "campo:" + que + ":" + tecla + ":" + mui_canvas_qualifiers(w.v.pagina) + ":" + latin1_to_utf8(letra))
+end
+
+# El foco que movió el JavaScript (focus(), blur(), un clic en una etiqueta): dónde se escribe
+func foco_al_dia(w: Ventana)
+    if not jsdom_foco_cambio or w.actual == nil
+        return
+    end
+    jsdom_foco_cambio = false
+    n = jsdom_enfocado
+    var nadie: Nodo = nil
+    # (sin retenerlo: con él se quedaría en memoria su página entera)
+    jsdom_enfocado = nadie
+    if n != nil and (not formulario_es_texto(n) or not nodo_en_documento(w.actual.doc, n))
+        n = nadie
+    end
+    if n != w.foco
+        w.foco = n
+        mui_canvas_redraw(w.v.pagina)
+    end
+end
+
+# El primer campo de texto con autofocus que se ve, o nil
+func campo_con_autofocus(n: Nodo) -> Nodo
+    var nada: Nodo = nil
+    if n.tipo == DOM_ELEMENTO
+        if n.estilo != nil and n.estilo.has("display") and n.estilo["display"] == "none"
+            return nada
+        end
+        if dom_tiene_atributo(n, "autofocus") and formulario_es_texto(n)
+            return n
+        end
+    end
+    for h in n.hijos
+        r = campo_con_autofocus(h)
+        if r != nil
+            return r
+        end
+    end
+    return nada
+end
+
+# Tab en una página sin JavaScript: en un ordenador, el preludio lleva el foco (enlaces, botones y campos); en el Amiga,
+# que tardaría en ponerlo en marcha, solo de un campo de texto a otro
+func tab_sin_js(w: Ventana)
+    if documento_exacto
+        antes = w.foco
+        documento_asegurar_js(w.actual)
+        if w.actual.js != 0
+            if antes != nil
+                js_campo(w, antes, "campo:foco")
+            end
+            js_tecla(w, "tecla", 0x42)
+            return
+        end
+    end
+    if w.actual.doc == nil
+        return
+    end
+    var campos: [Nodo] = []
+    campos_de_texto(w.actual.doc, w.actual.doc.caja_pase, campos)
+    if campos.length == 0
+        return
+    end
+    i = 0
+    while i < campos.length and campos[i] != w.foco
+        i = i + 1
+    end
+    if i == campos.length
+        i = 0
+    elif mui_canvas_qualifiers(w.v.pagina) & 1 != 0
+        i = (i + campos.length - 1) % campos.length
+    else
+        i = (i + 1) % campos.length
+    end
+    n = campos[i]
+    w.foco = n
+    if not n.caja_fija and (n.caja_y < w.desde or n.caja_y + n.caja_h > w.desde + mui_height(w.v.pagina))
+        mui_set_value(w.v.barra, n.caja_y - mui_height(w.v.pagina) / 3)
+    end
+    mui_canvas_redraw(w.v.pagina)
+end
+
+func campos_de_texto(n: Nodo, pase: Int, l: [Nodo])
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO
+            if formulario_es_texto(h) and h.caja_pase == pase and not dom_tiene_atributo(h, "disabled")
+                l.push(h)
+            end
+            campos_de_texto(h, pase, l)
+        end
+    end
+end
+
+# ¿Una tecla que mueve la página aunque se esté escribiendo? (las flechas, en un campo de una línea)
+func tecla_de_pagina(campo: Nodo, tecla: Int) -> Bool
+    if tecla == 0x48 or tecla == 0x49
+        return true
+    end
+    return campo.nombre != "textarea" and (tecla == 0x4C or tecla == 0x4D)
 end
 
 # === Buscar en la página (lib/buscar.dash): una barra encima de la de estado, con el texto, atrás, adelante y cuántas ===
@@ -1325,7 +1587,7 @@ func abrir(w: Ventana, direccion: String)
             if dw_informe == ""
                 dw_informe = informe_texto(DASHWEB_VERSION, http_idiomas, dw_ultima_pagina)
             end
-            abrir_post(w, INFORME_DIRECCION, "informe=" + url_codificar(dw_informe))
+            abrir_post(w, INFORME_DIRECCION, "informe=" + url_codificar(dw_informe), "")
             return
         end
         dw_informe = informe_texto(DASHWEB_VERSION, http_idiomas, dw_ultima_pagina)
@@ -1337,12 +1599,13 @@ func abrir(w: Ventana, direccion: String)
 end
 
 # POST: como abrir, pero la carga manda el cuerpo
-func abrir_post(w: Ventana, direccion: String, cuerpo: String)
+# (con tipo, el del cuerpo, que viene del JavaScript y puede llevar cualquier byte: http_con_binario)
+func abrir_post(w: Ventana, direccion: String, cuerpo: String, tipo: String)
     parar_carga(w)
     dw_estado(w, hueco(tr(106, "Sending to %1..."), direccion))
     mui_set_value(w.v.progreso, 5)
     url_poner(w, direccion_de_control(direccion))
-    w.carga = http_empezar_post(direccion, cuerpo, "", 20000)
+    w.carga = http_con_binario(http_empezar_post(direccion, cuerpo, tipo, 20000), tipo != "")
     w.carga_dir = direccion
     modo_carga(w, true)
     actualizar_giro(w)
@@ -2055,6 +2318,10 @@ func mostrar(w: Ventana, d: Documento, direccion: String)
     end
     var nadie: Nodo = nil
     w.foco = nadie
+    if w.actual.js == 0 and w.actual.doc != nil
+        # (con JavaScript, lo lleva el preludio)
+        w.foco = campo_con_autofocus(w.actual.doc)
+    end
     poner_titulo(w)
     ajustar_barra(w)
     if w.actual.error != ""
@@ -2247,9 +2514,15 @@ func lienzos_al_dia(w: Ventana)
             end
         end
     end
-    if x1 < 0
-        return
+    if x1 >= 0
+        repintar_trozo(w, x0, y0, x1, y1)
     end
+end
+
+# Un rectángulo de la vista, otra vez
+func repintar_trozo(w: Ventana, x0: Int, y0: Int, x1: Int, y1: Int)
+    d = w.actual
+    alto = mui_height(w.v.pagina)
     # (la zona del documento, la de un momento: la de los cambios del DOM se queda como estaba)
     zona = d.zona
     zx0 = d.zx0
@@ -2342,6 +2615,7 @@ func temporizadores(w: Ventana)
         if w.actual.aplazada >= 0 and (w.js_cuando < 0 or w.actual.aplazada < w.js_cuando)
             w.js_cuando = w.actual.aplazada
         end
+        foco_al_dia(w)
         envio_del_js(w)
         desplazamiento_del_js(w)
         intersecciones(w, false)
@@ -2445,6 +2719,18 @@ func raton(w: Ventana)
     end
     if w.insp_eligiendo
         insp_raton(w)
+        return
+    end
+    if dw_marco_tirado != nil or maqueta_rodillo_tirando()
+        # (en Linux y Windows no llega ID_ARRASTRE, pero mui_canvas_mouse_x/y sí siguen al ratón con el botón pulsado)
+        arrastrar(w)
+    end
+    if w.lista != nil and lista_vale(w)
+        i = desplegable_fila(w.lista, mui_canvas_pointer_x(w.v.pagina), mui_canvas_pointer_y(w.v.pagina))
+        if i >= 0 and i != w.lista.marcada and not formulario_fila_apagada(w.lista.filas[i])
+            w.lista.marcada = i
+            lista_repintar(w)
+        end
         return
     end
     if mui_canvas_pointer_inside(w.v.pagina)
@@ -2642,7 +2928,30 @@ func clic(w: Ventana)
     if insp_clic_pagina(w)
         return
     end
+    arrastre_fin()
+    if marco_barra_clic(w, mui_canvas_mouse_x(w.v.pagina), mui_canvas_mouse_y(w.v.pagina))
+        return
+    end
+    rod = maqueta_rodillo_barra(w.actual.pagina, w.actual.doc, mui_canvas_mouse_x(w.v.pagina), mui_canvas_mouse_y(w.v.pagina), w.desde)
+    if rod != nil
+        if maqueta_rodado
+            rodado(w, rod)
+        end
+        return
+    end
     n = maqueta_nodo_bajo(w.actual.doc, w.actual.pagina, mui_canvas_mouse_x(w.v.pagina), mui_canvas_mouse_y(w.v.pagina), w.desde)
+    while n != nil and str_starts(n.nombre, "::")
+        n = n.padre
+    end
+    dw_pulsado = n
+    if n == nil
+        # (donde no hay nada, el clic es de <html>: una página cierra así lo que tiene abierto)
+        for h in w.actual.doc.hijos
+            if h.tipo == DOM_ELEMENTO
+                n = h
+            end
+        end
+    end
     if n == nil
         return
     end
@@ -2654,6 +2963,7 @@ func clic(w: Ventana)
             mui_canvas_redraw(w.v.pagina)
         end
         temporizadores(w)
+        foco_al_dia(w)
         envio_del_js(w)
     end
     # (el vídeo de la página de YouTube va con el reproductor de Tachyon aunque el JavaScript del suyo cancele el clic)
@@ -2689,6 +2999,14 @@ func clic(w: Ventana)
         return
     end
     # el formulario: foco, marcar, elegir, enviar
+    c = formulario_control_de(n)
+    if c != nil
+        n = c
+    end
+    if n.nombre == "select" and not dom_tiene_atributo(n, "disabled")
+        clic_select(w, n)
+        return
+    end
     r = formulario_clic(n)
     var nadie: Nodo = nil
     foco = nadie
@@ -2700,6 +3018,9 @@ func clic(w: Ventana)
         mui_canvas_redraw(w.v.pagina)
     end
     if r == FORM_CAMBIO
+        if documento_al_dia(w.actual)
+            ajustar_barra(w)
+        end
         mui_canvas_redraw(w.v.pagina)
     elif r == FORM_ENVIAR
         enviar(w, n)
@@ -2716,6 +3037,27 @@ func clic(w: Ventana)
     end
 end
 
+# Un <select>: su lista abierta, o la fila pulsada si está a la vista
+func clic_select(w: Ventana, n: Nodo)
+    if formulario_lista(n) == 0
+        lista_abrir(w, n)
+        return
+    end
+    d = dibujo_de_control(w, n)
+    if d == nil
+        return
+    end
+    x = mui_canvas_mouse_x(w.v.pagina) - _control_x
+    y = mui_canvas_mouse_y(w.v.pagina) - _control_y
+    r = formulario_lista_clic(n, y, d.alto, x > d.ancho - 15, (mui_canvas_qualifiers(w.v.pagina) & 11) != 0)
+    if r != FORM_NADA
+        mui_canvas_redraw(w.v.pagina)
+    end
+    if r == FORM_CAMBIO
+        js_campo(w, n, "campo:elegido")
+    end
+end
+
 # Envía el formulario de desde (un botón, el campo donde se pulsó Return o el form de form.submit()):
 # antes el evento submit (onsubmit puede pararlo), después GET o POST según su method
 func enviar(w: Ventana, desde: Nodo)
@@ -2723,7 +3065,14 @@ func enviar(w: Ventana, desde: Nodo)
     if form == nil
         return
     end
-    if w.actual.js != 0 and not jsdom_evento(w.actual.js, form, "submit")
+    if w.actual.js != 0
+        # (con JavaScript lo prepara él: los eventos submit y formdata, lo que falta por rellenar, el botón y el marco)
+        jsdom_evento(w.actual.js, desde, "enviar")
+        falta = js_evaluar(w.actual.js, "__dashweb_envio_dato(4)", "dashweb")
+        if falta != ""
+            dw_estado(w, falta)
+        end
+        envio_del_js(w)
         return
     end
     enviar_formulario(w, desde)
@@ -2732,7 +3081,7 @@ end
 func enviar_formulario(w: Ventana, desde: Nodo)
     e = formulario_envio(desde, w.actual.direccion)
     if e.metodo == "POST"
-        abrir_post(w, e.direccion, e.cuerpo)
+        abrir_post(w, e.direccion, e.cuerpo, "")
         apuntar(w, e.direccion)
     elif e.direccion != ""
         navegar(w, e.direccion)
@@ -2744,9 +3093,16 @@ func envio_del_js(w: Ventana)
     if w.actual == nil or w.actual.js == 0
         return
     end
-    f = jsdom_envio(w.actual.js)
-    if f != nil
-        enviar_formulario(w, f)
+    js = w.actual.js
+    if jsdom_envio(js) == nil
+        return
+    end
+    direccion = js_evaluar(js, "__dashweb_envio_dato(1)", "dashweb")
+    if js_evaluar(js, "__dashweb_envio_dato(0)", "dashweb") == "POST"
+        abrir_post(w, direccion, js_evaluar(js, "__dashweb_envio_dato(3)", "dashweb"), js_evaluar(js, "__dashweb_envio_dato(2)", "dashweb"))
+        apuntar(w, direccion)
+    elif direccion != ""
+        navegar(w, direccion)
     end
 end
 
@@ -3398,6 +3754,13 @@ func nodo_en_documento(doc: Nodo, n: Nodo) -> Bool
         if m == doc
             return true
         end
+        # (lo de dentro de un marco de la página también está en ella)
+        if m.padre == nil and dom_marcos.length > 0
+            marco = dom_marco_de_doc(m)
+            if marco != nil
+                m = marco.el
+            end
+        end
         m = m.padre
     end
     return false
@@ -3511,14 +3874,170 @@ func botones(w: Ventana)
 end
 
 # Desplaza la página n píxeles (la barra avisa con ID_SCROLL y se repinta)
+# Lo pulsado por última vez: las teclas mueven la caja que se desplaza donde está, si puede, y si no, la página
+var dw_pulsado: Nodo = nil
+
+func desplazar_tecla(w: Ventana, n: Int)
+    if dw_pulsado != nil and w.actual != nil and w.actual.pagina != nil and dom_raiz_pagina(dw_pulsado) == w.actual.doc
+        r = maqueta_rodillo_bajo(w.actual.pagina, w.actual.doc, dw_pulsado, 0, n)
+        if r != nil and maqueta_rodar(w.actual.pagina, w.actual.doc, r, r.x, r.y + n)
+            rodado(w, r)
+            return
+        end
+    end
+    desplazar(w, n)
+end
+
 func desplazar(w: Ventana, n: Int)
+    if w.actual != nil and w.actual.pagina != nil and dom_marcos.length > 0 and w.actual.pagina.alto <= mui_height(w.v.pagina)
+        # (una página de marcos no se mueve: baja el mayor)
+        en = maqueta_marco_mayor(w.actual.doc)
+        if en != nil
+            marco_mover(w, en, en.marco.desde + n)
+            return
+        end
+    end
+    if w.actual != nil and w.actual.pagina != nil and w.actual.pagina.alto <= mui_height(w.v.pagina)
+        # (si la página cabe entera, la caja más grande de las que se desplazan por dentro)
+        r = maqueta_rodillo_mayor(w.actual.pagina)
+        if r != nil
+            if maqueta_rodar(w.actual.pagina, w.actual.doc, r, r.x, r.y + n)
+                rodado(w, r)
+            end
+            return
+        end
+    end
     mui_set_value(w.v.barra, mui_get_value(w.v.barra) + n)
+end
+
+func marco_mover(w: Ventana, en: MarcoEn, y: Int) -> Bool
+    if not marco_desplazar(en.marco, en.pagina, y)
+        return false
+    end
+    en.marco.movido = false
+    if w.actual.js != 0
+        jsdom_evento(w.actual.js, en.marco.el, "marco:desplazado")
+        temporizadores(w)
+    end
+    mui_canvas_redraw(w.v.pagina)
+    return true
+end
+
+# r se ha movido: su scroll al JavaScript, y a pintar
+func rodado(w: Ventana, r: Rodillo)
+    maqueta_rodado = false
+    if w.actual.js != 0
+        jsdom_evento(w.actual.js, r.nodo, "rodado")
+        intersecciones(w, true)
+        if documento_al_dia(w.actual)
+            ajustar_barra(w)
+        end
+        temporizadores(w)
+    end
+    mui_canvas_redraw(w.v.pagina)
+end
+
+# El ratón con el botón pulsado: el tirador de una caja que se desplaza por dentro, o el de un marco, va con él
+var dw_marco_tirado: MarcoEn = nil
+var dw_marco_cogido: Int = 0
+
+func arrastre(w: Ventana)
+    if w.actual == nil or w.actual.pagina == nil or mui_canvas_drag(w.v.pagina) != 1
+        arrastre_fin()
+        return
+    end
+    arrastrar(w)
+end
+
+func arrastre_fin()
+    var nada: MarcoEn = nil
+    maqueta_rodillo_suelta()
+    dw_marco_tirado = nada
+end
+
+func arrastrar(w: Ventana)
+    x = mui_canvas_mouse_x(w.v.pagina)
+    y = mui_canvas_mouse_y(w.v.pagina)
+    if dw_marco_tirado != nil
+        en = dw_marco_tirado
+        t = marco_tirador(en.marco, en.pagina)
+        hueco = en.marco.alto - t[1]
+        if hueco > 0
+            marco_mover(w, en, (y - en.y - dw_marco_cogido) * (en.pagina.alto - en.marco.alto) / hueco)
+        end
+        return
+    end
+    r = maqueta_rodillo_tira(w.actual.pagina, w.actual.doc, x, y)
+    if r != nil and maqueta_rodado
+        rodado(w, r)
+    end
+end
+
+# La rueda sobre una caja que se desplaza por dentro (overflow: auto o scroll) la mueve a ella, hasta su tope
+func rodillo_rueda(w: Ventana, n: Int) -> Bool
+    if w.actual == nil or w.actual.pagina == nil or not mui_canvas_pointer_inside(w.v.pagina)
+        return false
+    end
+    bajo = maqueta_nodo_bajo(w.actual.doc, w.actual.pagina, mui_canvas_pointer_x(w.v.pagina), mui_canvas_pointer_y(w.v.pagina), w.desde)
+    if bajo == nil
+        return false
+    end
+    p = w.actual.pagina
+    doc = dom_raiz_pagina(bajo)
+    marco = dom_marco_de_doc(doc)
+    if marco != nil
+        p = marco_pagina(marco.el)
+    else
+        doc = w.actual.doc
+    end
+    r = maqueta_rodillo_bajo(p, doc, bajo, 0, n)
+    if r == nil or not maqueta_rodar(p, doc, r, r.x, r.y + n)
+        return false
+    end
+    rodado(w, r)
+    return true
+end
+
+# La rueda sobre un marco que no cabe lo mueve a él; false: a la página
+func marco_rueda(w: Ventana, n: Int) -> Bool
+    if w.actual == nil or w.actual.pagina == nil or dom_marcos.length == 0 or not mui_canvas_pointer_inside(w.v.pagina)
+        return false
+    end
+    en = maqueta_marco_en(w.actual.pagina, mui_canvas_pointer_x(w.v.pagina), mui_canvas_pointer_y(w.v.pagina), w.desde)
+    if en == nil
+        return false
+    end
+    return marco_mover(w, en, en.marco.desde + n) or en.marco.el.nombre == "frame"
+end
+
+# Un clic en la barra de un marco: el tirador va allí
+func marco_barra_clic(w: Ventana, x: Int, y: Int) -> Bool
+    if dom_marcos.length == 0
+        return false
+    end
+    en = maqueta_marco_en(w.actual.pagina, x, y, w.desde)
+    if en == nil or x < en.x + en.marco.ancho - MARCO_BARRA
+        return false
+    end
+    t = marco_tirador(en.marco, en.pagina)
+    hueco = en.marco.alto - t[1]
+    if hueco > 0
+        dw_marco_tirado = en
+        dw_marco_cogido = t[1] / 2
+        if y >= en.y + t[0] and y < en.y + t[0] + t[1]
+            # (sobre el tirador: se coge por ahí, sin saltar)
+            dw_marco_cogido = y - en.y - t[0]
+            return true
+        end
+        marco_mover(w, en, (y - en.y - t[1] / 2) * (en.pagina.alto - en.marco.alto) / hueco)
+    end
+    return true
 end
 
 # La versión, en "Acerca de..." (menú Proyecto) con la fecha en que se compiló; y para el comando Version del Amiga,
 # la cadena $VER del ejecutable (@version, con la fecha en que se compila: las dos versiones van juntas)
-const DASHWEB_VERSION = "0.14.2-beta"
-@version "Tachyon 0.14.2-beta"
+const DASHWEB_VERSION = "0.14.3-beta"
+@version "Tachyon 0.14.3-beta"
 
 func texto_version(v: String) -> String
     esc = str_char(27)
@@ -4037,7 +4556,9 @@ func ventana_vacia() -> Ventana
     mui_canvas_on_input(v.insp_estilos, ID_INSP_LADO)
     mui_canvas_buffered(v.insp_estilos, true)
     mui_canvas_on_input(v.pagina, ID_PAGINA)
+    mui_canvas_take_tab(v.pagina, 1)
     mui_canvas_on_move(v.pagina, ID_RATON + k)
+    mui_canvas_on_drag(v.pagina, ID_ARRASTRE + k)
     # la página se pinta aparte y llega a la ventana de una vez: no se ve redibujarse
     mui_canvas_buffered(v.pagina, true)
     mui_on_close(v.window, ID_CERRADA + k)
@@ -4292,7 +4813,7 @@ Main
     dos_requesters(false)
     rexx_port(PUERTO_AREXX)
     if mui_app_begin("Tachyon", "TACHYON") == 0
-        Print "Tachyon necesita MUI (3.8 o 5) y un 68020"
+        Print "Tachyon necesita MUI (3.8 o 5) y un 68020 con FPU"
     else
         # en su propia pantalla (preferencia): antes de abrir ninguna ventana. No pasa a ser la pública por defecto:
         # un navegador no lanza programas que deban salir en ella (Forja sí)
@@ -4304,6 +4825,7 @@ Main
             youtube_hd = 720
             # y las medidas que pide el JavaScript, exactas y al momento (lib/documento.dash)
             documento_exacto = true
+            estilo_anillo = true
             estilo_vars_todas = true
         else
             http_aplazar = true
@@ -4502,6 +5024,10 @@ Main
             end
             if ev >= ID_CERRADA and ev < ID_CERRADA + MAX_VENTANAS
                 cerrar_ventana(dw_ventanas[ev - ID_CERRADA])
+                continue
+            end
+            if ev >= ID_ARRASTRE and ev < ID_ARRASTRE + MAX_VENTANAS
+                arrastre(dw_ventanas[ev - ID_ARRASTRE])
                 continue
             end
             if ev >= ID_RATON and ev < ID_RATON + MAX_VENTANAS
@@ -4739,15 +5265,31 @@ Main
                     sugerencias_cerrar(w)
                 elif tecla == 0x45 and w.busca != nil
                     buscar_cerrar(w)
+                elif w.lista != nil and lista_vale(w) and rueda != 0
+                    if desplegable_mover(w.lista, 0 - rueda)
+                        lista_repintar(w)
+                    end
+                elif w.lista != nil and lista_vale(w) and tecla >= 0
+                    lista_tecla(w, tecla)
                 elif rueda != 0
-                    desplazar(w, 0 - rueda * 30)
-                elif tecla >= 0 and w.foco != nil
+                    if not rodillo_rueda(w, 0 - rueda * 30) and not marco_rueda(w, 0 - rueda * 30)
+                        desplazar(w, 0 - rueda * 30)
+                    end
+                elif tecla == 0x42 and w.actual != nil and w.actual.js == 0
+                    tab_sin_js(w)
+                elif tecla >= 0 and not js_tecla(w, "tecla", tecla)
+                    # (la canceló el JavaScript de la página)
+                    js_tecla(w, "suelta", tecla)
+                elif tecla >= 0 and w.foco != nil and not tecla_de_pagina(w.foco, tecla)
+                    campo = w.foco
+                    aviso = "insertText:"
                     r = FORM_NADA
                     # Amiga (las dos) o Ctrl con V pega, C copia y X corta (tarea 59): el portapapeles va en UTF-8 y
                     # el DOM en Latin-1
                     atajo = (mui_canvas_qualifiers(w.v.pagina) & 10) != 0 and (tecla == 0x34 or tecla == 0x33 or tecla == 0x32)
                     if atajo and tecla == 0x34
                         r = formulario_pegar(w.foco, utf8_to_latin1(clip_read_text()))
+                        aviso = "insertFromPaste:"
                     elif atajo and tecla == 0x33
                         copia = formulario_copiable(w.foco)
                         if copia != ""
@@ -4759,15 +5301,25 @@ Main
                         if copia != "" and clip_write_text(latin1_to_utf8(copia))
                             formulario_poner_valor(w.foco, "")
                             r = FORM_CAMBIO
+                            aviso = "deleteByCut:"
                         end
                     elif (mui_canvas_qualifiers(w.v.pagina) & 8) == 0
                         # (Amiga con otra tecla no escribe: con el puntero sobre la página llegan aquí los atajos)
                         r = formulario_tecla(w.foco, mui_canvas_char(w.v.pagina), tecla)
+                        if tecla == 0x41
+                            aviso = "deleteContentBackward:"
+                        elif tecla == 0x44 or tecla == 0x43
+                            aviso = "insertLineBreak:"
+                        else
+                            aviso = aviso + latin1_to_utf8(mui_canvas_char(w.v.pagina))
+                        end
                     end
                     if r == FORM_CAMBIO
                         mui_canvas_redraw(w.v.pagina)
-                    elif r == FORM_ENVIAR
-                        enviar(w, w.foco)
+                        js_campo(w, campo, "campo:escrito:" + aviso)
+                        js_tecla(w, "suelta", tecla)
+                    elif r == FORM_ENVIAR and js_campo(w, campo, "campo:entrar") and w.foco == campo
+                        enviar(w, campo)
                     end
                 elif (tecla == 0x4E or tecla == 0x4F) and w.actual != nil and videos_en_marcha(documento_videos(w.actual)) != nil
                     # las flechas de los lados con un vídeo en marcha: 10 s adelante o atrás, como en YouTube (tarea 64d)
@@ -4780,21 +5332,21 @@ Main
                         programar()
                     end
                 elif tecla == 0x4D
-                    desplazar(w, 20)
+                    desplazar_tecla(w, 20)
                 elif tecla == 0x4C
-                    desplazar(w, -20)
+                    desplazar_tecla(w, -20)
                 elif tecla == 0x40 or tecla == 0x49
                     # (espacio o Av Pág, que no tiene el teclado del Amiga pero sí el de un PC o un Mac)
-                    desplazar(w, mui_height(w.v.pagina) - 20)
+                    desplazar_tecla(w, mui_height(w.v.pagina) - 20)
                 elif tecla == 0x41 or tecla == 0x48
-                    desplazar(w, 20 - mui_height(w.v.pagina))
+                    desplazar_tecla(w, 20 - mui_height(w.v.pagina))
                 elif tecla == 0x70
                     # (Inicio y Fin: al principio y al final de la página; la barra no pasa de sus límites)
-                    desplazar(w, -mui_get_value(w.v.barra))
+                    desplazar_tecla(w, -mui_get_value(w.v.barra))
                 elif tecla == 0x71 and w.actual != nil
-                    desplazar(w, w.actual.pagina.alto)
+                    desplazar_tecla(w, w.actual.pagina.alto)
                 elif mui_canvas_button(w.v.pagina) == 1
-                    if not sugerencias_clic(w)
+                    if not lista_clic(w) and not sugerencias_clic(w)
                         clic(w)
                     end
                 end
