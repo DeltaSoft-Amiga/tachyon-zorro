@@ -118,7 +118,7 @@ end
 func _pseudo_elemento_de(sel: Selector) -> String
     ultima = sel.partes[sel.partes.length - 1].simple
     pe = ultima.pseudo_elemento
-    if pe != "before" and pe != "after" and pe != "marker" and pe != "backdrop"
+    if pe != "before" and pe != "after" and pe != "marker" and pe != "backdrop" and pe != "first-letter"
         return ""
     end
     for parte in sel.partes
@@ -204,6 +204,7 @@ struct Hojas
     # pe_todos: hay reglas sin clave, que se prueban en todos)
     pe_claves: {String: Int} = nil
     pe_todos: Bool = false
+    hay_letra: Bool = false     # alguna regla con ::first-letter
     # las propiedades --x que algún var() nombra: las demás no se guardan (Tailwind declara unas 45 en cada
     # elemento y WordPress unas 60 que se heredan; copiarlas en cada nodo era lo que más costaba)
     vars_usadas: {String: Int} = nil
@@ -3188,7 +3189,12 @@ func _estilo_indexar(h: Hojas)
     h.part_entradas = de_part
     var pc: {String: Int} = {}
     h.pe_todos = false
+    h.hay_letra = false
     for k in indice_pe.keys()
+        if str_starts(k, "first-letter ")
+            h.hay_letra = true
+            estilo_hay_letra = true
+        end
         resto = k[str_find(k, " ") + 1:]
         if resto == ""
             h.pe_todos = true
@@ -5240,6 +5246,7 @@ func estilo_calcular_uno(n: Nodo, desde: Nodo, hojas: Hojas) -> {String: String}
     var estilos: [{String: String}] = []
     var varss: [{String: String}] = []
     var antes: [Nodo] = []
+    var letras: [Letra] = []
     var despues: [Nodo] = []
     var hers: [Int] = []
     for c in cadena
@@ -5248,6 +5255,7 @@ func estilo_calcular_uno(n: Nodo, desde: Nodo, hojas: Hojas) -> {String: String}
         hers.push(c.her)
         hers.push(c.vid)
         antes.push(c.pseudo_antes)
+        letras.push(c.letra_pe)
         despues.push(c.pseudo_despues)
     end
     apuntar = estilo_apuntar
@@ -5274,6 +5282,7 @@ func estilo_calcular_uno(n: Nodo, desde: Nodo, hojas: Hojas) -> {String: String}
         c.estilo = estilos[k]
         c.vars = varss[k]
         c.pseudo_antes = antes[k]
+        c.letra_pe = letras[k]
         c.pseudo_despues = despues[k]
         c.her = hers[k * 2]
         c.vid = hers[k * 2 + 1]
@@ -5903,7 +5912,7 @@ end
 # reglas no las declaran (ni un atajo que las lleve): su estilo, una copia con lo nuevo del padre. Sin ::before ni
 # ::after (heredan de él y no se saben sus reglas)
 func _estilo_baja_sencillo(n: Nodo, hojas: Hojas, d: {String: Int}, padre: {String: String}) -> Bool
-    if n.gan_clave == nil or n.gan_ind != hojas.ind_num or not _ganadoras_cache or n.pseudo_antes != nil or n.pseudo_despues != nil or n.estilo == nil
+    if n.gan_clave == nil or n.gan_ind != hojas.ind_num or not _ganadoras_cache or n.letra_pe != nil or n.pseudo_antes != nil or n.pseudo_despues != nil or n.estilo == nil
         return false
     end
     if not hojas.gan_hechas.has(n.gan_clave)
@@ -6628,12 +6637,17 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
         n.pseudo_antes = sin_pseudo
         n.pseudo_despues = sin_pseudo
     end
+    letra_otra = false
+    if estilo_hay_letra and (n.letra_pe != nil or hojas.hay_letra)
+        letra_otra = _letra_estilo(n, hojas, e, vars)
+    end
     if estilo_apuntar or estilo_marcar
-        pseudo = not _pseudo_iguales(antes_a, n.pseudo_antes) or not _pseudo_iguales(antes_d, n.pseudo_despues)
+        pseudo = letra_otra or not _pseudo_iguales(antes_a, n.pseudo_antes) or not _pseudo_iguales(antes_d, n.pseudo_despues)
         if pseudo or not _estilo_iguales(viejo, e)
             if estilo_apuntar
                 ec = EstiloCambio(n, viejo, pseudo)
                 if pseudo
+                    ec.letra = letra_otra
                     ec.p_antes = antes_a
                     ec.p_despues = antes_d
                 end
@@ -6680,6 +6694,7 @@ struct EstiloCambio
     nodo: Nodo
     viejo: {String: String}
     pseudo: Bool
+    letra: Bool = false      # (lo que cambió fue su ::first-letter)
     p_antes: Nodo = nil      # (con pseudo: su ::before y su ::after de antes, los de los dibujos)
     p_despues: Nodo = nil
 end
@@ -8001,6 +8016,86 @@ func _estilo_pseudo(n: Nodo, hojas: Hojas, e: {String: String}, vars: {String: S
         return nada
     end
     return pe
+end
+
+# ¿Hay o ha habido reglas con ::first-letter? (si no, la maqueta no las busca)
+var estilo_hay_letra: Bool = false
+
+# Lo que admite ::first-letter (CSS Pseudo-Elements, 2.2.2); lo demás de sus reglas no cuenta
+func _letra_admite(p: String) -> Bool
+    for q in ["font", "color", "background", "margin", "padding", "border", "text-decoration", "text-transform", "text-shadow", "text-emphasis", "text-justify", "text-underline", "--"]
+        if str_starts(p, q)
+            return not (p == "border-collapse" or p == "border-spacing")
+        end
+    end
+    return p == "float" or p == "line-height" or p == "letter-spacing" or p == "word-spacing" or p == "vertical-align" or p == "opacity" or p == "box-shadow"
+end
+
+# El estilo de un pseudoelemento sin content (::first-letter) de n; nil si ninguna regla se lo da
+func _estilo_pseudo_suelto(n: Nodo, hojas: Hojas, e: {String: String}, vars: {String: String}, cual: String) -> {String: String}
+    var nada: {String: String} = nil
+    var ganadoras: {String: Candidata} = {}
+    if dom_hay_sombras
+        var otras: [Entrada] = []
+        _cumplidas_de_otros(n, cual, otras)
+        for eo in otras
+            _declarar_entrada(eo, ganadoras)
+        end
+    end
+    if hojas.indice_pe != nil
+        var claves: [String] = [cual + " ", cual + " " + n.nombre]
+        if dom_id(n) != ""
+            claves.push(cual + " #" + dom_id(n))
+        end
+        for c in dom_clases(n)
+            claves.push(cual + " ." + c)
+        end
+        _con_pseudo_elemento = true
+        for k in claves
+            if hojas.indice_pe.has(k)
+                _probar(n, hojas.indice_pe[k], ganadoras)
+            end
+        end
+        _con_pseudo_elemento = false
+    end
+    for p in ganadoras.keys()
+        if not _letra_admite(p)
+            ganadoras.remove(p)
+        end
+    end
+    if ganadoras.length == 0
+        return nada
+    end
+    return _calcular(ganadoras, e, vars, "inline")
+end
+
+# El ::first-letter de n (solo en una caja de bloque); true si cambia
+func _letra_estilo(n: Nodo, hojas: Hojas, e: {String: String}, vars: {String: String}) -> Bool
+    var pe: {String: String} = nil
+    d = e["display"]
+    if hojas.hay_letra and (d == "block" or d == "list-item" or d == "inline-block" or d == "flow-root" or d == "table-cell" or d == "table-caption") and _con_pseudo_posible(n, hojas)
+        pe = _estilo_pseudo_suelto(n, hojas, e, vars, "first-letter")
+    end
+    if pe == nil
+        if n.letra_pe == nil
+            return false
+        end
+        if n.letra_pe.en != nil
+            n.letra_pe.en.letra = nil
+        end
+        n.letra_pe = nil
+        return true
+    end
+    if n.letra_pe != nil and _estilo_iguales(n.letra_pe.estilo, pe)
+        return false
+    end
+    antes = n.letra_pe
+    var nadie: Nodo = nil
+    n.letra_pe = Letra(pe, nadie, nadie)
+    if antes != nil
+        n.letra_pe.en = antes.en
+    end
+    return true
 end
 
 # ¿Un ::before o ::after vacío cambia la página sin tener alto? El clearfix de siempre (clear: both, sin nada más: la

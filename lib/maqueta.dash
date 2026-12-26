@@ -266,12 +266,233 @@ func _hex_entero(t: String) -> Int
     return r
 end
 
+# === ::first-letter ===
+# Al maquetar, el primer texto de un bloque con ::first-letter va como dos: la letra (con la puntuación de alrededor), en
+# un elemento "::first-letter" con su estilo, y el resto. El árbol del documento no cambia: solo lo ven _hijos y _vistos.
+
+func _con_letra(n: Nodo, l: [Nodo]) -> [Nodo]
+    if n.letra == nil or n.letra.nodo == nil
+        return l
+    end
+    var r: [Nodo] = []
+    for h in l
+        if h == n.letra.de
+            r.push(n.letra.nodo)
+            r.push(n.letra.resto)
+        else
+            r.push(h)
+        end
+    end
+    return r
+end
+
+# El primer texto de n que se ve, en él o en lo de dentro que vaya en el flujo; nil si antes hay otra cosa (una imagen, un
+# <br>, una caja de otra clase)
+var _letra_sigue: Bool = false
+
+func _letra_texto(n: Nodo) -> Nodo
+    var nada: Nodo = nil
+    _letra_sigue = true
+    for h in _hijos(n)
+        if h.tipo == DOM_TEXTO
+            if str_trim(h.texto) != ""
+                _letra_sigue = false
+                return h
+            end
+            continue
+        end
+        if h.tipo != DOM_ELEMENTO or _oculto(h) or _fuera_del_flujo(h) or _val(h.estilo, "float", "none") != "none"
+            continue
+        end
+        d = _val(h.estilo, "display", "inline")
+        if h.nombre == "br" or _es_media(h) or h.nombre == "input" or h.nombre == "select" or h.nombre == "textarea" or h.nombre == "button" or not (d == "inline" or d == "block" or d == "list-item" or d == "flow-root")
+            _letra_sigue = false
+            return nada
+        end
+        t = _letra_texto(h)
+        if t != nil or not _letra_sigue
+            return t
+        end
+        # (tras un bloque, lo que sigue ya no es la primera línea)
+        if d != "inline"
+            _letra_sigue = false
+            return nada
+        end
+    end
+    return nada
+end
+
+# La puntuación que va con la letra (clases P* de Unicode)
+func _letra_puntuacion(c: Int) -> Bool
+    if c < 128
+        return c > 32 and str_find("!\"#%&'()*,-./:;?@[\\]_{}", str_char(c)) >= 0
+    elif c < 256
+        return c == 161 or c == 167 or c == 171 or c == 182 or c == 183 or c == 187 or c == 191
+    end
+    return (c >= 8208 and c <= 8231) or (c >= 8240 and c <= 8286 and c != 8260 and c != 8274) or (c >= 12289 and c <= 12291) or (c >= 12296 and c <= 12305) or (c >= 12308 and c <= 12319)
+end
+
+# ¿Es la de abrir o un guion? (detrás de la letra no van con ella)
+func _letra_abre(c: Int) -> Bool
+    return c == 40 or c == 91 or c == 123 or c == 45 or (c >= 8208 and c <= 8213) or c == 8218 or c == 8222 or c == 12296 or c == 12298 or c == 12300 or c == 12302 or c == 12304
+end
+
+# ¿Un blanco que no parte (U+00A0) o de ancho fijo? Entre la puntuación de delante y la letra va con ellas
+func _letra_blanco(c: Int) -> Bool
+    return c == 160 or c == 5760 or (c >= 8192 and c <= 8202) or c == 8239 or c == 8287
+end
+
+# Lo que ocupa en t el carácter de i (utf: t va en UTF-8)
+func _letra_largo(t: String, i: Int, utf: Bool) -> Int
+    c = str_code(t, i)
+    if not utf or c < 192
+        return 1
+    elif c < 224
+        return 2
+    elif c < 240
+        return 3
+    end
+    return 4
+end
+
+func _letra_codigo(t: String, i: Int, l: Int) -> Int
+    c = str_code(t, i)
+    if l == 1
+        return c
+    elif l == 2
+        c = c % 32
+    elif l == 3
+        c = c % 16
+    else
+        c = c % 8
+    end
+    for k in (1..l - 1)
+        c = c * 64 + str_code(t, i + k) % 64
+    end
+    return c
+end
+
+func _letra_nodo(padre: Nodo, t: String, utf: Bool) -> Nodo
+    n = dom_nodo(DOM_TEXTO, "", t)
+    if utf
+        n.texto = utf8_a_latin1(t)
+        if texto_fuera_de_latin1(t)
+            n.unicode = t
+        end
+    end
+    n.padre = padre
+    return n
+end
+
+# Parte el primer texto de b, que tiene ::first-letter
+func _letra_poner(b: Nodo)
+    pe = b.letra_pe
+    if pe.en != nil
+        pe.en.letra = nil
+    end
+    var nadie: Nodo = nil
+    pe.en = nadie
+    pe.de = nadie
+    pe.nodo = nadie
+    pe.resto = nadie
+    t = _letra_texto(b)
+    if t == nil or t.padre == nil or str_starts(t.padre.nombre, "::first") or t.padre.tipo != DOM_ELEMENTO
+        return
+    end
+    p = t.padre
+    s = t.texto
+    utf = t.unicode != nil
+    if utf
+        s = t.unicode
+    end
+    i = 0
+    while i < s.length and str_code(s, i) <= 32
+        i = i + 1
+    end
+    ini = i
+    # la puntuación de delante, la letra y la puntuación de detrás
+    while i < s.length
+        l = _letra_largo(s, i, utf)
+        if i + l > s.length
+            break
+        end
+        cl = _letra_codigo(s, i, l)
+        if not _letra_puntuacion(cl) and not (i > ini and _letra_blanco(cl))
+            break
+        end
+        i = i + l
+    end
+    if i < s.length and str_code(s, i) > 32
+        i = i + _letra_largo(s, i, utf)
+        while i < s.length
+            l = _letra_largo(s, i, utf)
+            if i + l > s.length
+                break
+            end
+            cl = _letra_codigo(s, i, l)
+            if not _letra_puntuacion(cl) or _letra_abre(cl)
+                break
+            end
+            i = i + l
+        end
+    end
+    if i > s.length
+        i = s.length
+    end
+    le = dom_nodo(DOM_ELEMENTO, "::first-letter", "")
+    le.estilo = pe.estilo
+    if p != b
+        # (lo que no diga su regla lo hereda de donde está)
+        var e: {String: String} = {}
+        for k in pe.estilo.keys()
+            e[k] = pe.estilo[k]
+            if estilo_se_hereda(k) and b.estilo.get(k, "") == e[k] and p.estilo.has(k)
+                e[k] = p.estilo[k]
+            end
+        end
+        le.estilo = e
+    end
+    le.padre = p
+    le.hijos.push(_letra_nodo(le, s[ini:i], utf))
+    pe.nodo = le
+    pe.resto = _letra_nodo(p, s[i:], utf)
+    pe.en = p
+    pe.de = t
+    p.letra = pe
+end
+
+# Los ::first-letter de lo de dentro de b y de los de fuera (al rehacer solo b)
+func _letras_rehacer(b: Nodo)
+    if not estilo_hay_letra
+        return
+    end
+    a = b.padre
+    while a != nil
+        if a.letra_pe != nil
+            _letra_poner(a)
+        end
+        a = a.padre
+    end
+    _letras_dentro(b)
+end
+
+func _letras_dentro(n: Nodo)
+    if n.letra_pe != nil
+        _letra_poner(n)
+    end
+    for h in _vistos(n)
+        if h.tipo == DOM_ELEMENTO
+            _letras_dentro(h)
+        end
+    end
+end
+
 # Lo que se pinta dentro de n: sus hijos, o con Shadow DOM lo de su sombra y sus <slot> (dom_vistos; tarea 81a)
 func _vistos(n: Nodo) -> [Nodo]
     if dom_hay_sombras
-        return _sin_contents(dom_vistos(n))
+        return _sin_contents(_con_letra(n, dom_vistos(n)))
     end
-    return _sin_contents(n.hijos)
+    return _sin_contents(_con_letra(n, n.hijos))
 end
 
 # Los nodos de l con cada elemento de display: contents cambiado por lo suyo (sus hijos, con su ::before y su
@@ -338,6 +559,9 @@ func _hijos(n: Nodo) -> [Nodo]
     hijos = n.hijos
     if dom_hay_sombras
         hijos = dom_vistos(n)
+    end
+    if n.letra != nil
+        hijos = _con_letra(n, hijos)
     end
     if n.pseudo_antes == nil and n.pseudo_despues == nil
         return _sin_contents(hijos)
@@ -1837,6 +2061,9 @@ var _orden_arbol: Int = 0
 func _numerar(n: Nodo)
     _orden_arbol = _orden_arbol + 1
     n.orden = _orden_arbol
+    if n.letra_pe != nil
+        _letra_poner(n)
+    end
     if n.pseudo_antes != nil
         _orden_arbol = _orden_arbol + 1
         n.pseudo_antes.orden = _orden_arbol
@@ -2963,6 +3190,7 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     ini_contenido = 0
     ini_cajas = 0
     alto_contenido = 0
+    marca_base = -1
     cap_a = 0
     cap_b = 0
     filas_tapadas = false
@@ -3097,7 +3325,18 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
             _alto_definido = alto_ley
             _leyenda_puesta = ley
         end
+        # (la marca de la lista va en la línea base de su primera línea)
+        base_fuera = _primera_base
+        if e["display"] == "list-item"
+            _primera_base = -1
+        end
         alto = _contenido(m, n, cx, cy + ley_mas, interior)
+        if e["display"] == "list-item"
+            marca_base = _primera_base
+            if base_fuera >= 0
+                _primera_base = base_fuera
+            end
+        end
         alto_contenido = alto
     end
     if n == _celda_curso
@@ -3118,7 +3357,11 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
                 alto = _alto_de_linea(m, e)
             end
         elif _val(e, "list-style-position", "outside") != "inside"
-            _marca(m, n, cx, cy, false)
+            if marca_base > cy and marca_base <= cy + alto and _midiendo == 0 and _marca_con_linea(n)
+                _marca(m, n, cx, marca_base, true)
+            else
+                _marca(m, n, cx, cy, false)
+            end
         end
     end
     if _alto_puesto(e)
@@ -11128,6 +11371,16 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
         sub_raya = ld.sub_raya
     else
         tam = estilo_px(e["font-size"], 0, 0)
+        if tam <= 0
+            # (font-size: 0, para esconderlo: ni se ve ni ocupa, pero su línea está)
+            if str_trim(texto_dom) != ""
+                nula = Pieza("", 0, 0, 0, 0, 0, 0, false, enlace, 0, false, false)
+                nula.nodo = elemento
+                piezas.push(nula)
+                m.blanco = 0
+            end
+            return
+        end
         if e.has("text-transform")
             transformar = e["text-transform"]
         end
@@ -12140,6 +12393,18 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
                 end
                 abajo_s = sd
                 base_texto = sa
+            else
+                # (font-size: 0: solo lo que diga su line-height)
+                lh_b = _lh_de(m, e, 0, 0)
+                if lh_b > 0
+                    sa = lh_b / 2
+                    if sa > base
+                        base = sa
+                    end
+                    abajo_s = lh_b - sa
+                    base_texto = sa
+                end
+                con_strut = true
             end
         end
         caja_abajo = false
@@ -12938,6 +13203,30 @@ func _marca_ancho(m: Maquetador, n: Nodo) -> Int
     font_use(_fuente_ancha(m, n.estilo["font-family"], tam, _cara_de(n.estilo)))
     font_style(0)
     return font_text_width(marca_texto(tipo, _marca_numero(n)) + " ")
+end
+
+# ¿Lo primero de un elemento de lista es una línea suya? (no un flotante, una tabla ni otra caja)
+func _marca_con_linea(n: Nodo) -> Bool
+    for h in _hijos(n)
+        if h.tipo == DOM_TEXTO
+            if str_trim(h.texto) != ""
+                return true
+            end
+            continue
+        end
+        if h.tipo != DOM_ELEMENTO or _oculto(h) or _fuera_del_flujo(h)
+            continue
+        end
+        if _val(h.estilo, "float", "none") != "none"
+            return false
+        end
+        d = _val(h.estilo, "display", "inline")
+        if d == "inline"
+            return true
+        end
+        return d == "block" and _marca_con_linea(h)
+    end
+    return false
 end
 
 func _alto_de_linea(m: Maquetador, e: {String: String}) -> Int
@@ -18880,6 +19169,7 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     var nada: [Dibujo] = nil
     maqueta_bloques = 0
     maqueta_corrido_dy = 0
+    _letras_rehacer(b)
     l = _limite_en(p, b)
     if l == nil or l.ref == nil or _en_sombra(b)
         return nada

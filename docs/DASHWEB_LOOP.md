@@ -10505,3 +10505,20 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - `scrollWidth` y `scrollHeight`: cajas de ancho o alto 0, `overflow: clip` sin relleno, `scale`, y lo movido con `position:
   relative` cuenta el relleno desde donde iba.
 - Test: `test_maqueta_transform_caja`. WPT: css-overflow (scrollable) 147 → 219 de 274; dibujos de css-transforms 246 → 252 de 370.
+
+### 2026-12-26 — `::first-letter`, `appearance` y la letra de tamaño cero
+
+- `::first-letter`: el estilo lo calcula `_letra_estilo` (lib/estilo.dash) con las reglas del bloque y solo las
+  propiedades que admite; al maquetar, `_letra_poner` (lib/maqueta.dash) parte el primer texto en dos nodos sueltos, la
+  letra con su puntuación y el resto, que solo ven `_hijos` y `_vistos`: el árbol del documento no cambia. Vale en
+  flotantes (capitulares), dentro de un `<b>`, tras cambiar el texto desde un script y en `getComputedStyle`. No la hay
+  si antes va una imagen, un `<br>` o un bloque vacío. Falta: la "ij" del neerlandés y los grupos de letras del hindi.
+- El texto con `font-size: 0` se pintaba con la letra de reserva. Ahora ni se ve ni ocupa, y su línea mide solo lo que
+  diga `line-height` (la fila oculta de la lista de ficheros de GitHub dejaba 2 px).
+- La marca de una lista (`list-style-position: outside`) va en la línea base de su primera línea, aunque esta sea más
+  alta que la letra del elemento.
+- `appearance` se valida, `-webkit-appearance` es otro nombre de la misma y los controles calculan `auto`. Lo mismo
+  `word-wrap` y `overflow-wrap`.
+- WPT: css-ui 616 → 940 de 1026, css-pseudo 74 → 142 de 445; dibujos de css-pseudo, 59 → 72 de 200 (tres pasaban por no
+  aplicar nada: dos piden una imagen que el corredor no carga y otra, `::first-line`).
+- Test: `tests/test_letra_capital.dash`.
