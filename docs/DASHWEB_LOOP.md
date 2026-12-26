@@ -11042,3 +11042,12 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
   historial, cookies, almacén y caché. En el Amiga emulado, abrirla desde el menú con MUI 3.8 y MUI 5. Test: `test_borrar_datos`, en Linux y
   en el Amiga. Sin probar: Windows, ARM64, y la privada con poca memoria o con Tachyon en su propia pantalla (ahí sale en el Workbench).
 
+### 2026-12-27 — Selección, innerText y copiar desde la página
+
+- `getSelection()` entera (Selection API) y `selectionchange`. Lo que marca el ratón y lo que selecciona un script son lo mismo: `marcado_avisar` lleva lo marcado al JavaScript ("campo:marcado:x0:y0:x1:y1", `seleccion_puntas`) cuando deja de cambiar, y antes de cada clic; `__dashweb_marcar` trae lo del script (`jsdom_marca`, `marcado_de_js`).
+- `innerText`, `outerText` y `Selection.toString()`: el texto como se lee (bloques, celdas, `white-space`, `text-transform`, `visibility`, `user-select: none`), con el estilo calculado (`textoPintado` en lib/jsdom_preludio.js).
+- `document.execCommand('copy' | 'cut' | 'selectAll')`, `navigator.clipboard.writeText` y `write` (solo texto), y el evento `copy` al copiar con el menú o el teclado. Escribir en el portapapeles exige un clic o una tecla de los últimos 5 segundos; leerlo desde una página se rechaza siempre. `navigator.clipboard`, solo en páginas seguras (`isSecureContext`).
+- El JavaScript no sabe su dirección mientras se prepara: `isSecureContext` y `navigator.clipboard` se miran al pedirlos.
+- WPT: innerText, de 383 a 1394 de 1406; clipboard-apis, de 30 a 103 de 172 (lo que falta, casi todo leer).
+- Test: `test_jsdom_seleccion`.
+- Falta: `::selection`, seleccionar dentro de un `<iframe>` desde un script, `modify` por líneas con flex o grid, `::first-line` y `::first-letter` en `innerText`.

@@ -4051,6 +4051,24 @@ static JSValue _jsdom_traza_js(JSContext *ctx, JSValueConst this_val, int argc, 
     return JS_UNDEFINED;
 }
 
+/* __dashweb_marcar(x0, y0, x1, y1): the script's selection, to be marked in the window (-1, none) */
+static JSValue _jsdom_marcar(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    int32_t v[4] = {-1, -1, -1, -1};
+    int i;
+    for (i = 0; i < 4 && i < argc; i++) if (JS_ToInt32(ctx, &v[i], argv[i])) return JS_EXCEPTION;
+    jsdom_seleccionar((LONG)v[0], (LONG)v[1], (LONG)v[2], (LONG)v[3]);
+    return JS_UNDEFINED;
+}
+
+/* __dashweb_copiar(text): text for the clipboard (UTF-8); the window puts it there */
+static JSValue _jsdom_copiar(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    const char *t = argc > 0 ? JS_ToCString(ctx, argv[0]) : NULL;
+    if (!t) return JS_EXCEPTION;
+    jsdom_copiar((STRPTR)t);
+    JS_FreeCString(ctx, t);
+    return JS_UNDEFINED;
+}
+
 /* Calls the global function name with the arguments; the result, or undefined after
    writing the exception in one line */
 static JSValue _jsdom_llamar(JSContext *ctx, const char *name, int argc, JSValueConst *argv) {
@@ -4644,6 +4662,8 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_selector_vale", JS_NewCFunction(m->ctx, _jsdom_selector_vale, "__dashweb_selector_vale", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_marco_desde", JS_NewCFunction(m->ctx, _jsdom_marco_desde, "__dashweb_marco_desde", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_alta", JS_NewCFunction(m->ctx, _jsdom_alta, "__dashweb_alta", 2));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_marcar", JS_NewCFunction(m->ctx, _jsdom_marcar, "__dashweb_marcar", 4));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_copiar", JS_NewCFunction(m->ctx, _jsdom_copiar, "__dashweb_copiar", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_foco", JS_NewCFunction(m->ctx, _jsdom_foco, "__dashweb_foco", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_soporta", JS_NewCFunctionMagic(m->ctx, _jsdom_soporta, "__dashweb_soporta", 1, JS_CFUNC_generic_magic, 0));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_css_vale", JS_NewCFunctionMagic(m->ctx, _jsdom_soporta, "__dashweb_css_vale", 2, JS_CFUNC_generic_magic, 1));
