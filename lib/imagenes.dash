@@ -1383,6 +1383,9 @@ end
 # background-size de una imagen de fondo: auto en un SVG sin ancho ni alto es contain si tiene proporción y, si no, toda
 # la caja (CSS Images 3, 4.3); a sus 300 px de repuesto, un icono de 24 en una caja de 40 solo enseñaba su esquina
 func imagenes_tamano_fondo(src: String, tam: String) -> String
+    if (tam == "cover" or tam == "contain") and imagenes_svg_modo(src) == 2
+        return "100% 100%"
+    end
     if tam != "auto" and tam != "auto auto"
         if _svg_modos != nil and tam != "cover" and tam != "contain" and _svg_modos.has(src) and _svg_modos[src] != 1
             # (sin tamaño ni proporción: el lado que falta, el de la caja)
@@ -1404,6 +1407,38 @@ func imagenes_tamano_fondo(src: String, tam: String) -> String
         return "contain"
     end
     return "100% 100%"
+end
+
+# Lo que miden los SVG que no lo dicen, por su src: ancho * 65536 + alto
+var _svg_natural: {String: Int} = nil
+
+# Los SVG sin medidas ni viewBox, por su fichero: lo de delante y lo de detrás de su width y height. Lo que miden sus formas
+# en % es de la caja donde se ven, así que se dibujan otra vez a cada tamaño (sin viewBox, nanosvg las dejaba a 0)
+var _svg_elasticos: {String: [String]} = nil
+
+func _svg_a_medida(delante: String, detras: String, vista: Bool, w: Int, h: Int) -> String
+    r = delante + "<svg width=\"" + w + "\" height=\"" + h + "\""
+    if vista
+        r = r + " viewBox=\"0 0 " + w + " " + h + "\""
+    end
+    return r + detras
+end
+
+# Un SVG de esos a w x h; 0 si no lo es
+func _svg_elastico(im: Imagenes, src: String, w: Int, h: Int) -> Int
+    if _svg_elasticos == nil or im.svg_ficheros == nil or not im.svg_ficheros.has(src) or w > 2048 or h > 2048 or w < 1 or h < 1
+        return 0
+    end
+    if not _svg_elasticos.has(im.svg_ficheros[src])
+        return 0
+    end
+    partes = _svg_elasticos[im.svg_ficheros[src]]
+    f = temporal_nuevo("img", "")
+    im.ficheros.push(f)
+    if not file_write_text(f, _svg_a_medida(partes[0], partes[1], true, w, h))
+        return 0
+    end
+    return imagen_cargar_a(f, w, h)
 end
 
 # Si fichero es un SVG, se apunta (im.svg_ficheros), y si no dice su tamaño se copia en otro con el que le dan los
@@ -1502,7 +1537,7 @@ func _imagen_svg_medidas(im: Imagenes, src: String, fichero: String) -> String
     if str_ends(h, "%") or h == "auto"
         h = ""
     end
-    if w != "" and h != ""
+    if w != "" and h != "" and (vb != "" or str_find(t, "%") < 0)
         return fichero
     end
     vw = 0
@@ -1521,7 +1556,10 @@ func _imagen_svg_medidas(im: Imagenes, src: String, fichero: String) -> String
     con_vb = vw > 0 and vh > 0 and not sin_proporcion
     nw = 300
     nh = 150
-    if w != ""
+    if w != "" and h != ""
+        nw = estilo_px(w, 16, 0)
+        nh = estilo_px(h, 16, 0)
+    elif w != ""
         nw = estilo_px(w, 16, 0)
         if con_vb
             nh = Int(Float(nw) * Float(vh) / Float(vw) + 0.5)
@@ -1534,7 +1572,7 @@ func _imagen_svg_medidas(im: Imagenes, src: String, fichero: String) -> String
     elif con_vb
         nh = Int(300.0 * Float(vh) / Float(vw) + 0.5)
     end
-    if not con_vb or (w == "" and h == "")
+    if (not con_vb and (w == "" or h == "")) or (w == "" and h == "")
         if _svg_modos == nil
             var s: {String: Int} = {}
             _svg_modos = s
@@ -1550,10 +1588,24 @@ func _imagen_svg_medidas(im: Imagenes, src: String, fichero: String) -> String
     if nh < 1
         nh = 1
     end
+    if nw < 30000 and nh < 30000
+        if _svg_natural == nil
+            var nat: {String: Int} = {}
+            _svg_natural = nat
+        end
+        _svg_natural[src] = nw * 65536 + nh
+    end
     otro = temporal_nuevo("img", "")
     im.ficheros.push(otro)
-    if not file_write_text(otro, t[:a] + "<svg width=\"" + nw + "\" height=\"" + nh + "\"" + resto + t[j:])
+    if not file_write_text(otro, _svg_a_medida(t[:a], resto + t[j:], vb == "", nw, nh))
         return fichero
+    end
+    if vb == "" and w == "" and h == "" and t.length < 20000
+        if _svg_elasticos == nil
+            var el: {String: [String]} = {}
+            _svg_elasticos = el
+        end
+        _svg_elasticos[otro] = [t[:a], resto + t[j:]]
     end
     im.svg_ficheros[src] = otro
     return otro
@@ -1639,11 +1691,27 @@ func _imagen_tamano_de(n: Nodo, rw: Int, rh: Int) -> Bool
     if (w > 0 and h > 0) or (n.nat_w > 0 and n.nat_h > 0)
         return false
     end
+    src = dom_img_src(n)
+    aw = rw
+    ah = rh
+    libre = false
+    if _svg_natural != nil and _svg_natural.has(src)
+        # (la cargada puede ser más pequeña, a como se ve; y sin proporción, lo que falta es lo suyo)
+        aw = _svg_natural[src] / 65536
+        ah = _svg_natural[src] % 65536
+        libre = imagenes_svg_modo(src) == 2
+    end
     if w <= 0 and h <= 0
-        w = rw
-        h = rh
+        w = aw
+        h = ah
     elif w <= 0
-        w = rw * h / rh
+        if libre
+            w = aw
+        else
+            w = rw * h / rh
+        end
+    elif libre
+        h = ah
     else
         h = rh * w / rw
     end
@@ -1702,8 +1770,8 @@ func imagenes_a_tamano(im: Imagenes, src: String, ancho: Int, alto: Int) -> Int
     end
     clave = src + " " + ancho + " " + alto
     if not im.escaladas.has(clave)
-        copia = 0
-        if im.svg_ficheros != nil and im.svg_ficheros.has(src) and (ancho > image_width(img) or alto > image_height(img)) and ancho <= 2048 and alto <= 2048
+        copia = _svg_elastico(im, src, ancho, alto)
+        if copia == 0 and im.svg_ficheros != nil and im.svg_ficheros.has(src) and (ancho > image_width(img) or alto > image_height(img)) and ancho <= 2048 and alto <= 2048
             # (un SVG que se ve mayor: dibujado otra vez a ese tamaño, no estirado)
             copia = imagen_cargar_a(im.svg_ficheros[src], ancho, alto)
             if copia != 0 and (image_width(copia) != ancho or image_height(copia) != alto)

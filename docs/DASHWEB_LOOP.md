@@ -10878,3 +10878,16 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
   lo mismo se recortan las letras que caen en una esquina redonda y la letra que queda a medias en el borde de una caja con
   `overflow`: antes salía entera o no salía.
 - En el Amiga sigue apagado (`pintor_suave` = false).
+
+### 2026-12-26 — Fondos de campos, imágenes y filas, y SVG sin medidas
+
+- Los campos (`<input>`, `<select>`, `<textarea>`), las imágenes y las filas de una tabla pintan todas las capas de su fondo,
+  también los degradados: un botón `<input type=submit>` con `linear-gradient` salía blanco. Una sola función para todas las
+  cajas que ya se saben enteras: `_capas_de_caja` (lib/maqueta.dash).
+- Un SVG sin `width`, `height` ni `viewBox` no se veía: nanosvg toma los % de su viewBox. Se le pone uno y se dibuja otra
+  vez al tamaño de cada caja (`_svg_elastico`, lib/imagenes.dash); sin proporción, lo que falta es 300 o 150.
+- `border-image` en una imagen sin borde.
+- Tablas: el alto que sobra va a las filas sin alto puesto (en proporción, o a partes iguales si están vacías) y el ancho, a
+  las columnas vacías si las demás lo tienen fijado, como Chrome.
+- `<html>` con `display: none` no pinta nada.
+- WPT: dibujos de css-backgrounds 268 → 274 de 314. Test: `test_maqueta_fondos_capas`.
