@@ -722,7 +722,7 @@ tarea, con el estilo de Dash.
       a. [x] buscar en la página; b. [x] recuperar las pestañas al arrancar y reabrir la última cerrada; c. [x]
       sugerencias y atajos de búsqueda en la dirección; d. [x] instalar desde Aminet (bajar, descomprimir y abrir el
       cajón); e. [x] marcar y copiar texto, copiar direcciones y guardar imagen, con el botón derecho (la imagen al portapapeles
-      necesita Dash); f. [ ] ventana de preferencias; g. [ ] marcadores con carpetas, importar y exportar; h. [ ]
+      necesita Dash); f. [x] ventana de preferencias; g. [ ] marcadores con carpetas, importar y exportar; h. [ ]
       favicon (la 74); i. [ ] pestaña privada y borrar datos; j. [ ] más ARexx y scripts en el menú; k. [ ] lector de
       RSS; l. [ ] JavaScript, imágenes y rastreadores por web (toca el motor); m. [ ] capturar la página entera
       (necesita Dash: dibujar fuera de la pantalla y leer los píxeles); n. [ ] imprimir (la 63 f; printer.device en
@@ -10958,3 +10958,17 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 ### 2026-12-26 — Imágenes pedidas en cadena
 
 - Lo que cambia un script en el `load` o el `error` de un `<img>` se recoge en la misma vuelta (`documento_img_recoger`, en el tic de src/dashweb.dash). Antes esperaba a que pasara otra cosa: una cadena de imágenes, cada una pedida al acabar la anterior, se paraba. Nueve imágenes en local: ya no se quedan a la segunda, acaban en unos 0,3 s. Con otras imágenes por llegar, como mucho una vez en el triple de lo que costó la última maqueta. Test nuevo: `test_documento_img_cadena`.
+
+### 2026-12-27 — Tarea 82f: la ventana de preferencias
+
+- Herramientas, Preferencias (Amiga+P): página de inicio, qué abrir al arrancar, buscador, tamaño del texto, cajón de las descargas, avisar
+  de versiones nuevas y, en el Amiga, las direcciones de otros programas en pestaña nueva y la pantalla propia. Nada cambia hasta Guardar.
+- Fuera del menú: Buscador, No avisar de versiones nuevas, y las tres marcas (pantalla propia, pestañas de la última vez, direcciones de
+  otros programas). "Buscar actualizaciones" ya no vuelve a encender el aviso. Textos nuevos, 583-597; retirados: 21, 23, 126, 533, 534,
+  554, 555 y 556 (no reutilizar).
+- `lib/ajustes.dash` lee y guarda (solo escribe lo que cambia, en las mismas claves de Tachyon.prefs); `lib/ventana_ajustes.dash`, la ventana.
+- Falta en Dash, en Linux y Windows: mui_columns_begin, mui_frame_begin, mui_register_begin, mui_combo, mui_slider, mui_window_activate y
+  mui_window_modal. Aquí se evita con filas de proporción fija, calculada con el nombre más largo del idioma.
+- `tools/amiga/clicar.dash`: "c X Y" cuenta desde la ventana activa; para pulsar en otra ventana abierta encima, "l X Y X Y".
+- Probado: abrir, cambiar, guardar y volver a abrir en Linux (en español) y en el Amiga emulado con MUI 3.8 y MUI 5 (en inglés). Test:
+  `test_ajustes`, en Linux y en el Amiga. Batería de Linux: 342 de 362, los 20 de siempre. Sin probar: Windows, ARM64, los demás idiomas en el Amiga y elegir el cajón con su botón.
