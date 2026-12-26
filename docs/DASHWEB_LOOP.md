@@ -10597,7 +10597,7 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - Dibujos de WPT que dejan de coincidir: `overflow-clip-margin-002/005` (la propiedad no existe aquí) y
   `no-scrollable-overflow-vertical-rl*` (no hay escritura vertical): ahora se ve la barra donde antes no había nada.
 - `CSS2/normal-flow/overflow-scroll-paint-order` tampoco coincide ya: la barra va encima del contenido.
-- Falta: teclado en la caja con el foco y desplazar de lado la página entera.
+- Falta: desplazar de lado la página entera.
 - css/cssom-view 905 → 1000/2156. Test: `tests/test_rodillos.dash`.
 
 ### 2026-12-26 — el tirador se arrastra, y CSSOM View desde el JavaScript
@@ -10614,4 +10614,9 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - El `srcdoc` de un `<iframe>` se ve también en una página abierta del disco. Un marco con `src` a otro fichero del disco
   sigue vacío: la página podría leerlo.
 - Sin hacer: `behavior: smooth` (se desplaza de una vez) y `getBoxQuads`.
-- css/cssom-view 1030 → 1179/2133. Test: `tests/test_jsdom_vista_letras.dash`.
+- Las teclas (flechas, espacio, Av Pág, Inicio...) mueven la caja donde se pulsó por última vez (`desplazar_tecla`) y, cuando
+  no da más, la página.
+- Un margen negativo ya no hace crecer `scrollWidth`/`scrollHeight` desde el borde equivocado (`maqueta_rodillo_medir`).
+- `getClientRects` da un `DOMRectList` (con `item()`, sin los métodos de un array, como en los navegadores); `x`, `y`,
+  `pageX`, `pageY`, `offsetX` y `offsetY` de un `MouseEvent` creado por la página, e `img.x`, `img.y`.
+- css/cssom-view 1030 → 1326/2133. Test: `tests/test_jsdom_vista_letras.dash`.
