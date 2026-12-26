@@ -10954,3 +10954,7 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - `scrollWidth`/`scrollHeight`: lo que queda fuera de alcance por el otro eje solo se descarta si la caja se desplaza (`overflow` distinto de `visible`); con `visible` cuenta, como en Chrome. css-position (JS) vuelve a 247/261 y css-overflow sigue en 463/645.
 - En dashc, la variable de un `for` con el nombre de una función del fichero que importa el módulo toma el tipo de la función ("`.texto` aún no está"). En lib/, nombres poco comunes.
 - Un bloque que cambia de alto dentro de un `overflow` con borde (`_correr_puede`): los recortes de fuera son dos, el de dentro del borde y el de la caja entera; solo se alargaba el segundo y lo de abajo quedaba cortado. `test_maqueta_correr` lleva un caso más.
+
+### 2026-12-26 — Imágenes pedidas en cadena
+
+- Lo que cambia un script en el `load` o el `error` de un `<img>` se recoge en la misma vuelta (`documento_img_recoger`, en el tic de src/dashweb.dash). Antes esperaba a que pasara otra cosa: una cadena de imágenes, cada una pedida al acabar la anterior, se paraba. Nueve imágenes en local: ya no se quedan a la segunda, acaban en unos 0,3 s. Con otras imágenes por llegar, como mucho una vez en el triple de lo que costó la última maqueta. Test nuevo: `test_documento_img_cadena`.
