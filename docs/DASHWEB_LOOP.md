@@ -10659,3 +10659,19 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - `dash --check src/dashweb.dash --gcc` vuelve a pasar (color5.dash y maqueta.dash).
 - WPT (dibujos) css-multicol 82 -> 218 de 413; las que más faltan son de columnas anidadas y `column-height`. JavaScript de
   css-multicol, 44 -> 69 de 158. CSS2 normal-flow (493/524) y tables (297/306), igual. Test: test_maqueta_columnas.
+
+### 2026-12-26 — GitHub: cinco millones de preguntas de sobra
+
+- La página de un repositorio de GitHub llamaba cinco millones de veces a `matches()`. No era ella: `ce_todos` (preludio), en cada
+  `customElements.define()`, subía de padre en padre desde cada elemento de la página para ver si estaba en un `<template>`. Sobraba:
+  `querySelectorAll` no entra en ellos (salvo si la raíz es el propio `<template>`, que se mira aparte).
+- `matches()` y `querySelector()` leen cada selector una vez y lo guardan mientras dura la página: tope de 256, 1 KB cada uno en el Amiga;
+  GitHub usa 117. 20.000 `matches()` en el Amiga con JIT, de 22,9 a 1,3 s.
+- `closest()` va en C, y en él y en `matches()` `:scope` es el propio elemento (WPT Element-closest, 29 de 29).
+- Linux, carga: repositorio de 12,9 a 5,4 s; portada, de 10,5 a 6,2 s. Wikipedia, Aminet y tachyon.freemem.space, igual.
+- CoffinOS: el módulo grande de GitHub llegaba al tope de 120 s por script y se cortaba siempre ahí; ya no se corta ninguno y se
+  ejecuta entero. No carga claramente antes (repositorio, 208 s; antes, entre 232 y 371 según la carga del PC; portada, 325 s y 281-321),
+  porque ahora hace todo el trabajo. Lo que más tarda: ese módulo (86 s con el PC cargado) y leer las hojas (25 s).
+- La 0.14.2-beta se cierra en el Amiga al abrir la portada de github.com ("división por cero", el SVG de 1x0 arreglado en 9452af2).
+- Baterías: Linux 319 de 339 (20 saltados, sin fallos nuevos); Amiga 360 de 361, y `test_jsdom_animaciones_css`, que falla con la máquina
+  cargada, pasa a solas.
