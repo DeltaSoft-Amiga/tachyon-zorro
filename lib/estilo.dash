@@ -23,6 +23,12 @@ const ESTILO_ORDEN_HOJA = 100000     # orden de la primera regla de cada hoja (u
 
 const ESTILO_LEJOS = 1000000          # la cercanía de lo que no está en un @scope
 
+# Un selector del que falta mirar qué nombran sus @scope
+struct UsoRegla
+    sel: Selector
+    ambitos: [Ambito]
+end
+
 # Un selector de una regla, en el índice de las hojas
 struct Entrada
     sel: Selector
@@ -44,6 +50,7 @@ struct Entrada
     propio: Selector = nil
     nombres: [String] = nil          # los de part()
     pe: String = ""                  # el ::before o ::after de detrás
+    solo_usos: Bool = false      # en Hojas.pend, solo por lo que nombra (".x::before": su regla ya está en el índice)
 end
 
 # Las entradas de una clave del índice, juntas por algo que piden a los antecesores: si falta, se salta el grupo entero
@@ -411,6 +418,8 @@ struct HasAncla
     hijo: Bool = false           # ":has(> x)", una parte: solo el padre del que cambia
     a_hermanos: Bool = false     # detrás del elemento va + o ~ ("a:has(x) ~ b"): también cambian sus hermanos
     todo: Bool = false           # una parte de dentro no nombra nada de eso (:focus-visible, *): cualquier cambio
+    hoja: Int = 0                # la hoja de la que viene (HojaCSS.num_base)
+    fuera: Bool = false          # (esa hoja ya no está)
     # "body:has(.x)" o "html:has(.x)": solo hay uno, así que se guarda si lo cumplía en el último estilo (1, 0; -1 no se
     # sabe) y solo se rehace lo suyo, que es toda la página, si eso cambia
     unico: String = ""
@@ -425,6 +434,7 @@ struct Hojas
     # (al hacerlas, los textos que se usan como hoja: luego traidas se queda solo con ellos; con todo lo traído, el
     # script de 10,8 MB de YouTube seguía en memoria mientras la página estaba abierta; tarea 38c6)
     traidas_usadas: {String: String} = nil
+    traidas_nombres: {String: Int} = nil
     # las hojas ya leídas, por su dirección (o el texto de un <style> grande): las de las hojas de antes se usan otra
     # vez cuando el JavaScript cambia un <style> o <link> (estilo_hojas_otra_vez)
     leidas: {String: HojaCSS} = nil
@@ -440,6 +450,9 @@ struct Hojas
     # estilo otra vez (documento_maquetar)
     letra_vw: Int = 0
     letra_vh: Int = 0
+    contenedores: [Nodo] = nil         # las cajas con algo apuntado en Nodo.cont
+    cont_otras: [Nodo] = nil           # y las que han cambiado de container-type, de nombre, de display o de letra
+    con_cajas: Bool = false            # alguna regla va en un @container
     indice_ancho: Int = -1             # el ancho de la página con que se hizo (por los @media)
     # los de ::before y ::after, con la clave "before .clase", "after a"... ("before " los universales)
     indice_pe: {String: [Entrada]} = nil
@@ -475,9 +488,13 @@ struct Hojas
     # :nth-*, lo de después de un + o ~...): hk_propio, las últimas ("li:first-child": cambia ese li); hk_arriba, las
     # de antes ("li:first-child a": cambia lo de dentro). Con ellas, un elemento que entra o sale solo rehace a los
     # hermanos que las tienen (antes, al padre con todo lo suyo: en Wikipedia, un <div> al final de <body>, 1,4 s)
+    # El valor dice qué hermanos cuentan: HK_AL_LADO, HK_DE_ANTES, HK_DE_DESPUES (se suman). hk_claves: por cada clave de
+    # hk_arriba, las de lo que hay que rehacer dentro ("a"; "" todo, ">" sus hijos)
     hk_propio: {String: Int} = nil
     hk_arriba: {String: Int} = nil
+    hk_claves: {String: {String: Int}} = nil
     con_empty: Bool = false            # algún selector usa :empty
+    empty_hermanos: Bool = false       # (y con + o ~ detrás: ":empty ~ p")
     # por cada ".clase", "#id" o "[atributo" que sale antes de la última parte de algún selector: las claves (_clave)
     # de esa última parte: si cambia en un elemento, solo pueden cambiar los de debajo que tengan una de ellas
     invalida: {String: {String: Int}} = nil
@@ -491,6 +508,8 @@ struct Hojas
     # sin clave al final era el elemento con todo lo suyo: en Wikipedia, el cuerpo del artículo, 673 elementos)
     invalida_hijos: {String: Int} = nil
     invalida_hermanos: {String: Int} = nil     # los de la parte de justo antes de un + o ~
+    invalida_vecinos: {String: {String: Int}} = nil   # y las claves de los hermanos de después que pueden cambiar
+    estados: {String: Int} = nil                # los rasgos de :hover y :focus (_estilo_rasgos)
     con_hover: Bool = false                     # algún selector nombra :hover (lib/documento.dash lo mira)
     # lo que declaran las reglas que cumple un elemento (_ganadoras_hechas), de este índice (ind_num): se queda
     # entre una vuelta y otra (tarea 76: un elemento que solo hereda algo nuevo no busca sus reglas otra vez)
@@ -499,9 +518,20 @@ struct Hojas
     # las reglas cuyo último elemento lleva una clase, sin preparar: se hace la primera vez que sale un elemento con ella
     # (_pend_sacar). De las 8000 de GitHub, la página usa una de cada diez
     pend: {String: [Entrada]} = nil
-    # las hojas de las que falta mirar qué nombran sus selectores (estilo_usos_listos)
-    usos_pend: [HojaCSS] = nil
-    de: Hojas = nil                    # las de antes, si estas son otra vez las mismas y alguna más (_indice_crecer)
+    # las reglas de las que falta mirar qué nombran sus selectores (estilo_usos_listos). Las de pend no están: mientras no
+    # salga ningún elemento con su clase no cambian nada de nadie (en GitHub, nueve de cada diez). usos_hechos: ya se miró
+    # alguna vez, y las que salen de pend se miran al salir
+    usos_pend: [Selector] = nil
+    usos_amb: [UsoRegla] = nil           # (de esas, las que van en un @scope)
+    usos_hechos: Bool = false
+    de: Hojas = nil                    # las de antes, si estas son casi las mismas (_indice_crecer)
+    seguido: Bool = false              # el índice es el de ellas, con lo que cambió (y no uno hecho entero)
+    # las hojas que entraron, salieron o se movieron, sin aplicar aún (estilo_hojas_seguir): estilo_aplicar_partes rehace
+    # los elementos con los que casa alguna; y lo que declaraban las reglas de cada uno con las de antes
+    cambio: [HojaCSS] = nil
+    gan_viejas: {String: {String: Candidata}} = nil
+    cambio_otras: [HojaCSS] = nil      # (las que se fueron o se movieron hacia el principio)
+    cambio_mueve: [HojaCSS] = nil      # (y las que se movieron, hacia donde fuera)
     # Shadow DOM (tarea 81a): las reglas con :host en su última parte (las prueba el anfitrión, con las de fuera)
     host_entradas: [Entrada] = nil
     # y las de ::slotted(sel): lo de dentro del paréntesis, para los hijos del anfitrión que van en un <slot>
@@ -551,7 +581,7 @@ func _estilo_leer_navegador() -> HojaCSS
     if estilo_anillo
         c = c + ":focus-visible { outline: auto 1px } "
     end
-    c = c + "body { margin: 8px } figure { margin-top: 1em; margin-bottom: 1em } "
+    c = c + "body { margin: 8px } figure { margin: 1em 40px } "
     # (los que acaban en 0em, un cero de más, no cuentan al principio de una celda sin <!DOCTYPE>: lib/maqueta.dash _mt)
     c = c + "dl, blockquote, pre, ul, ol, menu, dir { margin-top: 1.0em; margin-bottom: 1em } p { margin-top: 1.0em; margin-bottom: 1.0em } "
     c = c + "h1 { font-size: 2em; margin: 0.670em 0 0.67em; font-weight: bold } "
@@ -634,15 +664,32 @@ func _estilo_hojas(doc: Nodo, base: String, traidas: {String: String}, antes: Ho
         h.sombras_raiz = antes.sombras_raiz
         h.sombras_firma = antes.sombras_firma
     end
-    var usadas: {String: String} = {}
-    h.traidas_usadas = usadas
+    # (los textos de una primera vez se apuntan aparte, que traidas trae también los scripts; después la lista ya es
+    # suya y se quitan los que sobran: copiarlos todos en cada <style> del JavaScript eran 3 MB en github.com)
+    # (las de una sombra salen de la lista del documento, que no se toca)
+    if antes == nil or antes.traidas == nil or antes.traidas != traidas
+        var usadas: {String: String} = {}
+        h.traidas_usadas = usadas
+    end
+    var nombres: {String: Int} = {}
+    h.traidas_nombres = nombres
     h.base = base
     _estilo_traer(traidas, doc, url_parse(base))
     _estilo_recoger(h, doc, url_parse(base))
     h.previas = nil
-    h.traidas = h.traidas_usadas
-    var nada: {String: String} = nil
-    h.traidas_usadas = nada
+    if h.traidas_usadas != nil
+        h.traidas = h.traidas_usadas
+        var nada: {String: String} = nil
+        h.traidas_usadas = nada
+    else
+        for k in h.traidas.keys()
+            if not h.traidas_nombres.has(k)
+                h.traidas.remove(k)
+            end
+        end
+    end
+    var sin_nombres: {String: Int} = nil
+    h.traidas_nombres = sin_nombres
     return h
 end
 
@@ -737,6 +784,57 @@ func _estilo_ordenar(hoja: HojaCSS, orden: Int)
     end
 end
 
+# Las hojas de la página de antes, si sigue viva (nil: ninguna). Las que la nueva pide iguales (la misma dirección con
+# el mismo texto, o un <style> igual y sin url(), que son relativas a su página) no se leen otra vez y ocupan una vez
+# (las de github.com: 22 MB). Las dos páginas las comparten, así que la que vuelve a verse pasa por estilo_delante. Lo
+# pone lib/documento.dash para cada estilo_hojas_con o estilo_hojas_otra_vez
+var estilo_vecinas: Hojas = nil
+# (cuántas se han aprovechado, para la traza y los tests)
+var estilo_compartidas: Int = 0
+
+func _estilo_de_vecina(h: Hojas, k: String, t: String) -> HojaCSS
+    var ninguna: HojaCSS = nil
+    v = estilo_vecinas
+    if v == nil or k == "" or v.leidas == nil or not v.leidas.has(k)
+        return ninguna
+    end
+    if k[0] == "l"
+        fin = str_find(k, "\n")
+        direccion = k[1:]
+        if fin > 0
+            direccion = k[1:fin]
+        end
+        if v.traidas == nil or v.traidas.get(direccion, "") != t
+            return ninguna
+        end
+    elif str_find(t, "url(") >= 0
+        return ninguna
+    end
+    hoja = v.leidas[k]
+    if hoja.con_raiz
+        return ninguna
+    end
+    _estilo_ordenar(hoja, h.lista.length * ESTILO_ORDEN_HOJA)
+    estilo_compartidas = estilo_compartidas + 1
+    return hoja
+end
+
+# Las hojas de una página guardada, otra vez delante: con el orden y las capas de su sitio en ella (otra página que las
+# comparte pudo ponerlas en otro)
+func estilo_delante(h: Hojas)
+    for k in (0..h.lista.length - 1)
+        hoja = h.lista[k]
+        _estilo_ordenar(hoja, k * ESTILO_ORDEN_HOJA)
+        if hoja.con_capas
+            for regla in hoja.reglas
+                if regla.capa_nombre != ""
+                    regla.capa = _capa_puesto(h, regla.capa_nombre)
+                end
+            end
+        end
+    end
+end
+
 # El padre del <style> o <link> de la hoja que se está poniendo
 var _estilo_due: Nodo = nil
 
@@ -788,6 +886,11 @@ var _estilo_importe: Importe = nil
 
 # La hoja del texto t (de clave k: un <style> grande o una dirección), leída ahora o la de antes
 func _estilo_leer(h: Hojas, clave: String, t: String) -> HojaCSS
+    return _estilo_leer_de(h, clave, t, "")
+end
+
+# (traida: su texto está en h.traidas con esa dirección, y solo se saca de ahí si hay que leerlo)
+func _estilo_leer_de(h: Hojas, clave: String, t: String, traida: String) -> HojaCSS
     k = clave
     imp = _estilo_importe
     if imp != nil and k != "" and (imp.capa != "" or imp.medios != nil or imp.ambitos != nil)
@@ -802,11 +905,23 @@ func _estilo_leer(h: Hojas, clave: String, t: String) -> HojaCSS
             k = ""
         end
     end
+    if k != "" and h.leidas != nil and h.leidas.has(k)
+        otra = _estilo_repetida(h, k)
+        if otra != nil
+            return otra
+        end
+    end
     # (dos hojas con el mismo texto son dos: cada una sigue siendo la suya de antes)
     while k != "" and h.leidas != nil and h.leidas.has(k)
         k = k + "\n+"
     end
     hoja = _estilo_previa(h, k)
+    if hoja == nil
+        if traida != ""
+            t = h.traidas[traida]
+        end
+        hoja = _estilo_de_vecina(h, k, t)
+    end
     if hoja == nil
         if imp != nil
             hoja = css_leer_en(t, h.lista.length * ESTILO_ORDEN_HOJA, imp.capa, imp.medios, imp.ambitos)
@@ -820,10 +935,38 @@ func _estilo_leer(h: Hojas, clave: String, t: String) -> HojaCSS
     return hoja
 end
 
+# Otra vez el mismo texto (cada copia de un componente trae su <style>): manda la última, así que basta con ella en el
+# sitio de esta, y en el suyo queda una vacía. nil si no se puede: con capas cuenta el primer sitio
+func _estilo_repetida(h: Hojas, k: String) -> HojaCSS
+    var no: HojaCSS = nil
+    hoja = h.leidas[k]
+    if hoja.capas != nil or hoja.con_capas or hoja.importes_con != nil or hoja.con_raiz or hoja.importada or _estilo_importe != nil
+        return no
+    end
+    for i in (0..h.lista.length - 1)
+        if h.lista[i] == hoja
+            kv = "-" + k
+            while h.leidas.has(kv)
+                kv = "-" + kv
+            end
+            hueco = _estilo_previa(h, kv)
+            if hueco == nil
+                hueco = css_leer("", 0)
+            end
+            _estilo_ordenar(hueco, i * ESTILO_ORDEN_HOJA)
+            h.leidas[kv] = hueco
+            h.lista[i] = hueco
+            _estilo_ordenar(hoja, h.lista.length * ESTILO_ORDEN_HOJA)
+            return hoja
+        end
+    end
+    return no
+end
+
 # Lo que dice qué hojas tiene la página, para saber sin leerlas si el JavaScript las cambió: de cada <style> lo que
 # mide su texto (y en los pequeños, una suma de sus letras) y de cada <link> de hoja su dirección
 func estilo_firma(doc: Nodo) -> String
-    return _estilo_firma(doc, "")
+    return _estilo_firma(doc)
 end
 
 # Las hojas que el JavaScript adopta en una raíz de sombra (shadowRoot.adoptedStyleSheets): su texto va en este
@@ -872,36 +1015,52 @@ func _estilo_su_texto(n: Nodo) -> String
     return dom_texto(n)
 end
 
-func _estilo_firma(n: Nodo, r: String) -> String
-    if n.tipo == DOM_ELEMENTO and (n.nombre == "style" or n.nombre == "link") and dom_tiene_atributo(n, "disabled")
-        # una hoja apagada desde JavaScript (style.disabled = true) no cuenta (WPT table-anonymous-objects-015)
-        return r + "d;"
-    end
-    if n.tipo == DOM_ELEMENTO and n.nombre == "style"
-        largo = 0
-        suma = 0
-        for t in n.hijos
-            if t.tipo == DOM_TEXTO
-                largo = largo + t.texto.length
-                suma = _estilo_suma(t.texto, suma)
+# (en una lista: con el texto de una llamada a otra, se copiaba en cada elemento de la página)
+var _firma_partes: [String] = nil
+func _estilo_firma(n: Nodo) -> String
+    var l: [String] = []
+    _firma_partes = l
+    _estilo_firma_en(n)
+    var nada: [String] = nil
+    _firma_partes = nada
+    return str_join(l, "")
+end
+
+func _estilo_firma_en(n: Nodo)
+    if n.tipo == DOM_ELEMENTO
+        if n.nombre == "style" or n.nombre == "link"
+            if dom_tiene_atributo(n, "disabled")
+                # una hoja apagada desde JavaScript (style.disabled = true) no cuenta (WPT table-anonymous-objects-015)
+                _firma_partes.push("d;")
+                return
             end
+            if n.nombre == "style"
+                largo = 0
+                suma = 0
+                for t in n.hijos
+                    if t.tipo == DOM_TEXTO
+                        largo = largo + t.texto.length
+                        suma = _estilo_suma(t.texto, suma)
+                    end
+                end
+                _firma_partes.push("s" + largo + "." + suma + "." + dom_atributo(n, "media") + ";")
+                return
+            end
+            if estilo_link_de_hoja(n)
+                _firma_partes.push("l" + dom_atributo(n, "href") + "." + dom_atributo(n, "media") + ";")
+            end
+        elif n.nombre == "template"
+            return
         end
-        return r + "s" + largo + "." + suma + "." + dom_atributo(n, "media") + ";"
-    end
-    if dom_es_sombra(n) and dom_tiene_atributo(n, ESTILO_ADOPTADAS)
+    elif n.tipo == DOM_TEXTO
+        return
+    elif dom_es_sombra(n) and dom_tiene_atributo(n, ESTILO_ADOPTADAS)
         t = dom_atributo(n, ESTILO_ADOPTADAS)
-        r = r + "a" + t.length + "." + _estilo_suma(t, 0) + ";"
-    end
-    if estilo_link_de_hoja(n)
-        r = r + "l" + dom_atributo(n, "href") + "." + dom_atributo(n, "media") + ";"
-    end
-    if n.tipo == DOM_ELEMENTO and n.nombre == "template"
-        return r
+        _firma_partes.push("a" + t.length + "." + _estilo_suma(t, 0) + ";")
     end
     for hijo in n.hijos
-        r = _estilo_firma(hijo, r)
+        _estilo_firma_en(hijo)
     end
-    return r
 end
 
 # El media de un <style> o <link>, como las condiciones de un @import: sus reglas solo valen si se cumple (la hoja
@@ -929,7 +1088,7 @@ func _estilo_recoger(h: Hojas, n: Nodo, base: Url)
     if n.tipo == DOM_ELEMENTO and n.nombre == "style"
         texto = _estilo_su_texto(n)
         # (todos por su texto, también los pequeños: así una hoja que no cambia es la misma de antes y se sabe cuáles
-        # entran nuevas cuando el JavaScript mete un <style>: estilo_afectados; tarea 76c)
+        # entran nuevas cuando el JavaScript mete un <style>: _estilo_hojas_bajar; tarea 76c)
         # (el vacío también: con uno al principio, como en amigatronics.com, todas las de detrás parecían movidas)
         _estilo_importe = _estilo_con_medios(n)
         hoja_n = _estilo_leer(h, "s" + texto, texto)
@@ -1143,10 +1302,11 @@ end
 func _estilo_cargar(h: Hojas, direccion: String, nivel: Int)
     # una hoja dentro de la dirección (data:text/css,...: Acid2; tarea 41a)
     if url_es_data(direccion)
-        coma = str_find(direccion, ",")
+        dentro = temporal_datos(direccion)
+        coma = str_find(dentro, ",")
         if coma > 0
-            datos = url_deshacer(direccion[coma + 1:])
-            if str_ends(str_lower(direccion[:coma]), ";base64")
+            datos = url_deshacer(dentro[coma + 1:])
+            if str_ends(str_lower(dentro[:coma]), ";base64")
                 hoja = temporal_nuevo("hoja", "")
                 if base64_to_file(datos, hoja) < 0
                     return
@@ -1166,8 +1326,10 @@ func _estilo_cargar(h: Hojas, direccion: String, nivel: Int)
     if h.traidas != nil and h.traidas.has(direccion)
         if h.traidas_usadas != nil
             h.traidas_usadas[direccion] = h.traidas[direccion]
+        elif h.traidas_nombres != nil
+            h.traidas_nombres[direccion] = 1
         end
-        _estilo_agregar(h, _estilo_leer(h, "l" + direccion, h.traidas[direccion]), u, nivel)
+        _estilo_agregar(h, _estilo_leer_de(h, "l" + direccion, "", direccion), u, nivel)
         return
     end
     if u.esquema == "http" or u.esquema == "https"
@@ -1186,6 +1348,9 @@ func _estilo_cargar(h: Hojas, direccion: String, nivel: Int)
     end
     if h.traidas_usadas != nil
         h.traidas_usadas[direccion] = texto
+    elif h.traidas_nombres != nil
+        h.traidas_nombres[direccion] = 1
+        h.traidas[direccion] = texto
     end
     _estilo_agregar(h, _estilo_leer(h, "l" + direccion, texto), u, nivel)
 end
@@ -1482,6 +1647,7 @@ func _cumple_pseudo(n: Nodo, p: String) -> Bool
         return false
     elif str_starts(p, "has(")
         if _has_pase != nil and (n.nombre == "body" or n.nombre == "html")
+            # (el árbol no cambia en toda la pasada)
             k = n.nombre + p
             if not _has_pase.has(k)
                 _has_pase[k] = _has_vale(n, p)
@@ -1497,6 +1663,18 @@ end
 # preguntaba, recorriendo la página, por cada .y
 var _has_pase: {String: Int} = nil
 
+# Lo que vale ese :has() en <body> o <html>, una vez en cada pasada
+func _has_vale_ya(n: Nodo, p: String) -> Int
+    if _has_pase == nil
+        return _has_vale(n, p)
+    end
+    k = n.nombre + p
+    if not _has_pase.has(k)
+        _has_pase[k] = _has_vale(n, p)
+    end
+    return _has_pase[k]
+end
+
 func _has_vale(n: Nodo, p: String) -> Int
     for parte in css_partir(p[4:p.length - 1], 44)
         if _tiene(n, str_trim(parte))
@@ -1510,11 +1688,15 @@ end
 func _has_empezar(doc: Nodo, hojas: Hojas)
     var pase: {String: Int} = {}
     _has_pase = pase
-    if hojas.has_anclas == nil
-        return
+    if hojas.has_anclas != nil
+        _has_anotar(doc, hojas, true)
     end
+end
+
+# (todos: también los que ya lo tenían; si no, los de hojas que acaban de entrar)
+func _has_anotar(doc: Nodo, hojas: Hojas, todos: Bool)
     for a in hojas.has_anclas
-        if a.unico != ""
+        if a.unico != "" and (todos or a.valor < 0)
             e = _hijo_elemento(doc, "html")
             if e != nil and a.unico == "body"
                 e = _hijo_elemento(e, "body")
@@ -2233,106 +2415,12 @@ func _ambito_usos(h: Hojas, sel: Selector, ambitos: [Ambito])
                 end
                 junto = Selector(partes, sel.especificidad)
                 _estilo_usos(h, junto)
-                _estilo_anclas(h, junto)
+                _estilo_anclas(h, junto, 0)
                 _estilo_usos(h, s)
-                _estilo_anclas(h, s)
+                _estilo_anclas(h, s, 0)
             end
         end
     end
-end
-
-# Los elementos de doc con los que casa alguna regla de esas hojas (también por su ::before o ::after; los @media no
-# se miran: de más, nunca de menos), hasta tope. Si no hay ninguno, meter esas hojas no cambia ningún estilo de lo que
-# ya está en la página: MediaWiki mete así el CSS de cada módulo (ventanitas, diálogos...) y cada <style> rehacía el
-# estilo y la maqueta enteros (Wikipedia, 3 veces ~7 s en el emulador RTG; tarea 76c)
-func estilo_afectados(doc: Nodo, hojas: [HojaCSS], tope: Int) -> [Nodo]
-    var por_clave: {String: [Selector]} = {}
-    var sueltos: [Selector] = []
-    for hoja in hojas
-        for regla in hoja.reglas
-            if regla.selectores == nil
-                continue
-            end
-            if regla.ambitos != nil
-                # (de un @scope: de más, todos)
-                sueltos.push(css_selector("*"))
-                continue
-            end
-            for sel in regla.selectores
-                if sel.partes == nil or sel.partes.length == 0
-                    continue
-                end
-                si = sel.partes[sel.partes.length - 1].simple
-                k = ""
-                if si.id != ""
-                    k = "#" + si.id
-                elif si.clases != nil and si.clases.length > 0
-                    k = "." + si.clases[0]
-                elif si.etiqueta != "" and si.etiqueta != "*"
-                    k = si.etiqueta
-                end
-                if k == ""
-                    sueltos.push(sel)
-                else
-                    if not por_clave.has(k)
-                        var l: [Selector] = []
-                        por_clave[k] = l
-                    end
-                    por_clave[k].push(sel)
-                end
-            end
-        end
-    end
-    var r: [Nodo] = []
-    antes = _con_pseudo_elemento
-    _con_pseudo_elemento = true
-    _estilo_afectados_en(doc, por_clave, sueltos, r, tope)
-    _con_pseudo_elemento = antes
-    return r
-end
-
-func _estilo_afectados_en(n: Nodo, por_clave: {String: [Selector]}, sueltos: [Selector], r: [Nodo], tope: Int)
-    if r.length >= tope
-        return
-    end
-    if n.tipo == DOM_ELEMENTO and _estilo_casa_alguno(n, por_clave, sueltos)
-        r.push(n)
-    end
-    for h in n.hijos
-        if h.tipo == DOM_ELEMENTO or h.tipo == DOM_DOCUMENTO
-            _estilo_afectados_en(h, por_clave, sueltos, r, tope)
-        end
-    end
-end
-
-func _estilo_casa_alguno(n: Nodo, por_clave: {String: [Selector]}, sueltos: [Selector]) -> Bool
-    for sel in sueltos
-        if estilo_cumple(n, sel)
-            return true
-        end
-    end
-    if por_clave.has(n.nombre) and _estilo_casa_lista(n, por_clave[n.nombre])
-        return true
-    end
-    id = dom_id(n)
-    if id != "" and por_clave.has("#" + id) and _estilo_casa_lista(n, por_clave["#" + id])
-        return true
-    end
-    for c in dom_clases(n)
-        if por_clave.has("." + c) and _estilo_casa_lista(n, por_clave["." + c])
-            return true
-        end
-    end
-    return false
-end
-
-func _estilo_casa_lista(n: Nodo, l: [Selector]) -> Bool
-    for sel in l
-        if estilo_cumple(n, sel)
-            return true
-        end
-    end
-    return false
 end
 
 # === Índice ===
@@ -2383,11 +2471,11 @@ func _entrada_directa(e: Entrada, s: SelSimple, clave: String)
             e.raton = true
         end
     end
-    if clave == "" and e.sel.partes.length == 1 and e.regla.ambitos == nil and s.pseudo.length == 0 and s.atributos.length == 0
+    if clave == "" and e.sel.partes.length == 1 and e.regla.ambitos == nil and e.regla.cajas == nil and s.pseudo.length == 0 and s.atributos.length == 0
         e.segura = true                              # (el universal, "*")
         return
     end
-    if clave == "" or clave == ":root" or e.sel.partes.length != 1 or e.regla.ambitos != nil or s.pseudo.length > 0 or s.atributos.length > 0
+    if clave == "" or clave == ":root" or e.sel.partes.length != 1 or e.regla.ambitos != nil or e.regla.cajas != nil or s.pseudo.length > 0 or s.atributos.length > 0
         return
     end
     cuantas = s.clases.length
@@ -2450,7 +2538,7 @@ func _claves_dentro(s: SelSimple) -> [String]
 end
 
 # Los :has() de un selector, que el estilo entero mira al empezar (_has_empezar), y si nombra :focus (jsdom_foco)
-func _estilo_anclas(h: Hojas, sel: Selector)
+func _estilo_anclas(h: Hojas, sel: Selector, de_hoja: Int)
     ultima = sel.partes.length - 1
     k = 0
     for parte in sel.partes
@@ -2459,13 +2547,28 @@ func _estilo_anclas(h: Hojas, sel: Selector)
                 h.con_has = true
                 ancla = _has_ancla(parte.simple, ps, k == ultima)
                 ancla.a_hermanos = k < ultima and (sel.partes[k + 1].combinador == CSS_ADYACENTE or sel.partes[k + 1].combinador == CSS_HERMANO)
+                ancla.hoja = de_hoja
                 h.has_anclas.push(ancla)
             end
             if str_find(ps, "focus") >= 0
                 estilo_usa_foco = true
+                # (ya, y no al mirar qué nombran las reglas: el primer foco llega antes, y los de arriba se quedaban sin aviso)
+                if str_find(ps, "focus-within") >= 0
+                    estilo_usa_foco_dentro = true
+                end
             end
         end
         k = k + 1
+    end
+end
+
+func _pend_meter(h: Hojas, c: String, e: Entrada)
+    con_ella = h.pend.get(c, nil)
+    if con_ella == nil
+        var np: [Entrada] = [e]
+        h.pend[c] = np
+    else
+        con_ella.push(e)
     end
 end
 
@@ -2473,9 +2576,17 @@ end
 func _pend_sacar(h: Hojas, c: String)
     clave = "." + c
     for e in h.pend[c]
-        _entrada_antes(e, e.sel)
-        _entrada_directa(e, e.sel.partes[e.sel.partes.length - 1].simple, clave)
-        _indice_meter(h.indice, clave, e)
+        if not e.solo_usos and (e.sel.sencillo or estilo_puede_cumplirse(e.sel))
+            _entrada_antes(e, e.sel)
+            _entrada_directa(e, e.sel.partes[e.sel.partes.length - 1].simple, clave)
+            _indice_meter(h.indice, clave, e)
+        end
+        # (los elementos con esa clase la acaban de estrenar, así que se están rehaciendo ellos mismos)
+        if h.usos_hechos
+            _estilo_usos(h, e.sel)
+        elif h.usos_pend != nil
+            h.usos_pend.push(e.sel)
+        end
     end
     h.pend.remove(c)
 end
@@ -2483,33 +2594,81 @@ end
 # Lo que nombran los selectores de las hojas (clases_usadas, invalida...), al día: solo hace falta cuando algo cambia, no
 # para la primera vista
 func estilo_usos_listos(h: Hojas)
-    if h.usos_pend == nil or h.usos_pend.length == 0
+    if h.usos_pend == nil
         return
     end
-    for hoja in h.usos_pend
-        var medios_ult: [String] = nil
-        medios_vale = true
-        for regla in hoja.reglas
-            if regla.medios != medios_ult
-                medios_ult = regla.medios
-                medios_vale = css_regla_vale(regla)
-            end
-            if medios_vale
-                for sel in regla.selectores
-                    _estilo_usos(h, sel)
-                    if regla.ambitos != nil
-                        _ambito_usos(h, sel, regla.ambitos)
-                    end
-                end
+    for sel in h.usos_pend
+        _estilo_usos(h, sel)
+    end
+    for uso in h.usos_amb
+        _ambito_usos(h, uso.sel, uso.ambitos)
+    end
+    h.usos_pend.clear()
+    h.usos_amb.clear()
+    h.usos_hechos = true
+end
+
+# De qué hermanos depende la parte k de un selector: solo de tener o no uno al lado (:first-child, :last-child, "a + b"),
+# de los de antes (:nth-child, ~) o de los de después (:nth-last-child)
+const HK_AL_LADO = 1
+const HK_DE_ANTES = 2
+const HK_DE_DESPUES = 4
+const HK_TODOS = 7
+func _hk_cuales(sel: Selector, k: Int) -> Int
+    r = 0
+    for ps in sel.partes[k].simple.pseudo
+        if ps == "first-child" or ps == "last-child" or ps == "only-child"
+            r = r | HK_AL_LADO
+        elif str_starts(ps, "nth-last-") or ps == "last-of-type"
+            r = r | HK_DE_DESPUES
+        elif (str_starts(ps, "nth-") or ps == "first-of-type") and str_find(ps, " of ") < 0
+            r = r | HK_DE_ANTES
+        elif str_starts(ps, "nth-") or str_ends(ps, "-of-type")
+            r = r | HK_TODOS
+        elif str_find(ps, "(") >= 0
+            if str_find(ps, "+") >= 0 or str_find(ps, "~") >= 0 or str_find(ps, "nth-") >= 0 or str_find(ps, "type") >= 0
+                r = r | HK_TODOS
+            elif str_find(ps, "child") >= 0
+                r = r | HK_AL_LADO
             end
         end
     end
-    h.usos_pend.clear()
+    c = sel.partes[k].combinador
+    if k > 0 and (c == CSS_ADYACENTE or c == CSS_HERMANO)
+        # (si el de delante también depende de los suyos, un cambio lejos llega hasta aquí)
+        for ps in sel.partes[k - 1].simple.pseudo
+            if str_find(ps, "child") >= 0 or str_find(ps, "type") >= 0 or str_find(ps, "empty") >= 0 or str_find(ps, "+") >= 0 or str_find(ps, "~") >= 0
+                r = HK_TODOS
+            end
+        end
+        antes = sel.partes[k - 1].combinador
+        if k > 1 and (antes == CSS_ADYACENTE or antes == CSS_HERMANO)
+            r = r | _hk_cuales(sel, k - 1) | HK_DE_ANTES
+        end
+        if c == CSS_HERMANO
+            r = r | HK_DE_ANTES
+        end
+        r = r | HK_AL_LADO
+    end
+    return r
 end
 
 # Lo que nombra un selector: clases, ids, atributos, combinadores y pseudoclases de hermanos
 func _estilo_usos(h: Hojas, sel: Selector)
     ultima = sel.partes.length - 1
+    if ultima == 0
+        # (una parte sola, sin pseudoclases ni atributos, que son la mitad: solo sus nombres)
+        solo = sel.partes[0].simple
+        if solo.pseudo.length == 0 and solo.atributos.length == 0 and sel.partes[0].combinador != CSS_ADYACENTE and sel.partes[0].combinador != CSS_HERMANO
+            for c in solo.clases
+                h.clases_usadas[c] = 1
+            end
+            if solo.id != ""
+                h.ids_usados[solo.id] = 1
+            end
+            return
+        end
+    end
     clave = _clave(sel.partes[ultima].simple)
     if clave == "*"
         clave = ""
@@ -2545,6 +2704,7 @@ func _estilo_usos(h: Hojas, sel: Selector)
         # cubren las claves de .x (antes, cualquier clase de un selector con + o ~ rehacía al padre con todo lo suyo, y
         # la de <html>, el estilo entero: ".ve-not-available .a + .b" en Wikipedia, 2,4 s; tarea 80c)
         a_hermanos = false
+        dentro_hermanos = false
         if con_hermanos
             if k < ultima and (sel.partes[k + 1].combinador == CSS_ADYACENTE or sel.partes[k + 1].combinador == CSS_HERMANO)
                 a_hermanos = true
@@ -2552,6 +2712,7 @@ func _estilo_usos(h: Hojas, sel: Selector)
             for ps in parte.simple.pseudo
                 if str_find(ps, "(") >= 0 and (str_find(ps, "+") >= 0 or str_find(ps, "~") >= 0 or str_find(ps, " of ") >= 0)
                     a_hermanos = true
+                    dentro_hermanos = true
                 end
             end
         end
@@ -2562,12 +2723,14 @@ func _estilo_usos(h: Hojas, sel: Selector)
                 de_hermanos = true
             elif ps == "empty"
                 h.con_empty = true
+                h.empty_hermanos = h.empty_hermanos or a_hermanos
             elif str_find(ps, "(") >= 0
                 if str_find(ps, "+") >= 0 or str_find(ps, "~") >= 0 or str_find(ps, "nth-") >= 0 or str_find(ps, "child") >= 0 or str_find(ps, "type") >= 0
                     de_hermanos = true
                 end
                 if str_find(ps, "empty") >= 0
                     h.con_empty = true
+                    h.empty_hermanos = h.empty_hermanos or a_hermanos
                 end
             end
         end
@@ -2576,15 +2739,46 @@ func _estilo_usos(h: Hojas, sel: Selector)
             if ck == "*"
                 ck = ""
             end
+            cuales = _hk_cuales(sel, k)
+            if cuales != HK_AL_LADO
+                h.hermanos = 2
+            end
             if k == ultima
-                h.hk_propio[ck] = 1
+                h.hk_propio[ck] = h.hk_propio.get(ck, 0) | cuales
             else
-                h.hk_arriba[ck] = 1
+                h.hk_arriba[ck] = h.hk_arriba.get(ck, 0) | cuales
+                if not h.hk_claves.has(ck)
+                    var claves_h: {String: Int} = {}
+                    h.hk_claves[ck] = claves_h
+                end
+                var claves_hk: {String: Int} = h.hk_claves[ck]
+                dentro_h = clave
+                if clave == "" and k == ultima - 1 and sel.partes[ultima].combinador == CSS_HIJO
+                    dentro_h = ">"
+                end
+                claves_hk[dentro_h] = claves_hk.get(dentro_h, 0) | cuales
             end
         end
         for r in rasgos
+            if str_code(r, 0) == 58
+                h.estados[r] = 1
+            end
             if a_hermanos
                 h.invalida_hermanos[r] = 1
+                # (de qué hermanos se trata: los que tienen la clave de la parte de después; "", cualquiera)
+                if not h.invalida_vecinos.has(r)
+                    var hv: {String: Int} = {}
+                    h.invalida_vecinos[r] = hv
+                end
+                kv = ""
+                if k < ultima and ult_hermano <= k + 1 and not dentro_hermanos
+                    kv = _clave(sel.partes[k + 1].simple)
+                    if kv == "*"
+                        kv = ""
+                    end
+                end
+                var de_v2: {String: Int} = h.invalida_vecinos[r]
+                de_v2[kv] = 1
             end
             if k < ultima
                 if not h.invalida.has(r)
@@ -3009,6 +3203,15 @@ func _has_dentro(a: HasAncla, t: String)
                 j = j + 1
             end
             rp = _rasgo_de_pseudo(t[i + 1:j])
+            if _es_estado(rp) and nivel == 0
+                # (el ratón y el foco, solo si pueden estar en esa parte: "a:hover" es ":hovera"; _estilo_rasgos)
+                for k in ahora.keys()
+                    if str_code(k, 0) != 91
+                        rp = rp + k
+                        break
+                    end
+                end
+            end
             if rp != ""
                 a.rasgos[rp] = 1
             end
@@ -3092,10 +3295,15 @@ var estilo_usa_contorno: Bool = false
 # buscar a quién toca
 var estilo_anillo: Bool = false
 var estilo_usa_foco: Bool = false      # alguna hoja nombra :focus, :focus-within o :focus-visible
+var estilo_usa_foco_dentro: Bool = false   # y alguna, :focus-within: también cambia en los de arriba
 
 func _rasgo_de_pseudo(p: String) -> String
     if p == "hover"
         return ":hover"
+    elif p == "focus-within"
+        estilo_usa_foco = true
+        estilo_usa_foco_dentro = true
+        return ":focus-within"
     elif str_starts(p, "focus")
         estilo_usa_foco = true
         return ":focus"
@@ -3361,8 +3569,15 @@ end
 
 # Las clases, el id y los atributos de una parte de un selector (".c", "#id", "[atr"), también los de dentro de
 # :not(), :is()...
+# El de :hover y el de :focus van con la clave de la parte (":hover.menu" de ".menu:hover a"): el ratón pasa por el elemento
+# y por todos los de fuera, y cada uno mira solo las reglas que lo pueden nombrar (_rasgos_de_estado). Antes todos rehacían
+# lo de todas: mover el ratón por Wikipedia era el estilo de media página una vez por cada nivel (1,4 s en el Amiga)
 func _estilo_rasgos(si: SelSimple) -> [String]
     var r: [String] = []
+    suya = _clave(si)
+    if suya == "*"
+        suya = ""
+    end
     for c in si.clases
         r.push("." + c)
     end
@@ -3374,10 +3589,38 @@ func _estilo_rasgos(si: SelSimple) -> [String]
     end
     for ps in si.pseudo
         rp = _rasgo_de_pseudo(ps)
+        if _es_estado(rp)
+            # (sin clave propia, la de cada alternativa de su :is(): ":is(.a,.b):hover x")
+            var otras: [String] = nil
+            if suya == "" and si.pseudo.length > 1
+                otras = _claves_dentro(si)
+            end
+            if otras != nil
+                for k in otras
+                    if str_code(k, 0) == 91
+                        otras = nil
+                        break
+                    end
+                end
+            end
+            if otras != nil
+                for k in otras
+                    r.push(rp + k)
+                end
+                rp = ""
+            else
+                rp = rp + suya
+            end
+        end
         if rp != ""
             r.push(rp)
         end
         if str_find(ps, "(") >= 0
+            # (dentro de los paréntesis puede ser otro elemento, uno de fuera: ":is(.a:hover .b)")
+            de_dentro = suya
+            if str_find(ps, " ") >= 0 or str_find(ps, ">") >= 0 or str_find(ps, "+") >= 0 or str_find(ps, "~") >= 0
+                de_dentro = ""
+            end
             n = ps.length
             i = 0
             while i < n
@@ -3401,6 +3644,13 @@ func _estilo_rasgos(si: SelSimple) -> [String]
                         j = j + 1
                     end
                     rp2 = _rasgo_de_pseudo(ps[i + 1:j])
+                    if _es_estado(rp2)
+                        ck = _clave_en(ps, i)
+                        if ck == ""
+                            ck = de_dentro
+                        end
+                        rp2 = rp2 + ck
+                    end
                     if rp2 != ""
                         r.push(rp2)
                     end
@@ -3409,6 +3659,100 @@ func _estilo_rasgos(si: SelSimple) -> [String]
                     i = i + 1
                 end
             end
+        end
+    end
+    return r
+end
+
+# La clave de la parte de un selector que lleva lo de la posición i de t, un texto con paréntesis: la primera .clase, #id o
+# etiqueta desde el combinador, la coma o el paréntesis de antes (en "is(.a .b:has(.c):hover,.d)", la de :hover es .b); ""
+# si no tiene
+func _clave_en(t: String, i: Int) -> String
+    nivel = 0
+    j = i - 1
+    while j >= 0
+        c = str_code(t, j)
+        if c == 41 or c == 93
+            nivel = nivel + 1
+        elif c == 40 or c == 91
+            if nivel == 0
+                break
+            end
+            nivel = nivel - 1
+        elif nivel == 0 and (c == 32 or c == 44 or c == 62 or c == 43 or c == 126)
+            break
+        end
+        j = j - 1
+    end
+    j = j + 1
+    primera = true
+    while j < i
+        c = str_code(t, j)
+        if c == 40 or c == 91
+            nivel = nivel + 1
+            j = j + 1
+        elif c == 41 or c == 93
+            nivel = nivel - 1
+            j = j + 1
+        elif nivel == 0 and (c == 46 or c == 35 or (primera and _estilo_letra(c)))
+            k = j + 1
+            while k < i and _estilo_letra(str_code(t, k))
+                k = k + 1
+            end
+            if c != 46 and c != 35
+                return str_lower(t[j:k])
+            end
+            return t[j:k]
+        elif nivel == 0 and c == 58
+            j = j + 1
+            while j < i and (_estilo_letra(str_code(t, j)) or str_code(t, j) == 58)
+                j = j + 1
+            end
+        else
+            j = j + 1
+        end
+        primera = false
+    end
+    return ""
+end
+
+# ¿Un estado que cambia el ratón o el foco? (sus rasgos llevan la clave de su parte)
+func _es_estado(r: String) -> Bool
+    return r == ":hover" or r == ":focus" or r == ":focus-within"
+end
+
+# (para los :has()) el estado en n, con todas las claves que puede llevar
+func _has_estado(n: Nodo, estado: String, rasgos: {String: Int})
+    rasgos[estado] = 1
+    rasgos[estado + n.nombre] = 1
+    if dom_id(n) != ""
+        rasgos[estado + "#" + dom_id(n)] = 1
+    end
+    for c in dom_clases(n)
+        rasgos[estado + "." + c] = 1
+    end
+end
+
+# Los rasgos de un :hover o un :focus en n: el de las partes sin clave y los de las que llevan su etiqueta, su id o una de
+# sus clases, si alguna regla los nombra
+func _rasgos_de_estado(n: Nodo, estado: String, hojas: Hojas) -> [String]
+    var r: [String] = []
+    if hojas.estados == nil
+        return r
+    end
+    if hojas.estados.has(estado)
+        r.push(estado)
+    end
+    if hojas.estados.has(estado + n.nombre)
+        r.push(estado + n.nombre)
+    end
+    id = dom_id(n)
+    if id != "" and hojas.estados.has(estado + "#" + id)
+        r.push(estado + "#" + id)
+    end
+    for c in dom_clases(n)
+        if hojas.estados.has(estado + "." + c)
+            r.push(estado + "." + c)
         end
     end
     return r
@@ -3445,6 +3789,8 @@ func estilo_seguir_indice(nuevas: Hojas, viejas: Hojas) -> Bool
         return false
     end
     nuevas.ind_num = viejas.ind_num
+    nuevas.letra_vw = viejas.letra_vw
+    nuevas.letra_vh = viejas.letra_vh
     # (con --x nuevas, lo que declaran las reglas se guardó sin ellas: de nuevo, en el suyo)
     if nuevas.vars_nuevas == nil
         nuevas.gan_hechas = viejas.gan_hechas
@@ -3474,6 +3820,15 @@ func _estilo_indexar(h: Hojas)
         return
     end
     estilo_indices_enteros = estilo_indices_enteros + 1
+    _indice_vacio(h)
+    _capas_ordenar(h)
+    for k in (0..h.lista.length - 1)
+        _indexar_hoja(h, k)
+    end
+    _indice_acabar(h)
+end
+
+func _indice_vacio(h: Hojas)
     _estilo_ind_num = _estilo_ind_num + 1
     h.ind_num = _estilo_ind_num
     var gh: {String: {String: Candidata}} = {}
@@ -3490,6 +3845,8 @@ func _estilo_indexar(h: Hojas)
     h.hk_propio = hkp
     var hka: {String: Int} = {}
     h.hk_arriba = hka
+    var hkc: {String: {String: Int}} = {}
+    h.hk_claves = hkc
     h.con_empty = false
     h.con_has = false
     var anclas: [HasAncla] = []
@@ -3504,12 +3861,19 @@ func _estilo_indexar(h: Hojas)
     h.via_claves = vc
     var invh: {String: Int} = {}
     h.invalida_hermanos = invh
+    var invv: {String: {String: Int}} = {}
+    h.invalida_vecinos = invv
+    var est: {String: Int} = {}
+    h.estados = est
     var indice: {String: ListaReglas} = {}
     h.indice = indice
     var pend: {String: [Entrada]} = {}
     h.pend = pend
-    var up: [HojaCSS] = []
+    var up: [Selector] = []
     h.usos_pend = up
+    var ua: [UsoRegla] = []
+    h.usos_amb = ua
+    h.usos_hechos = false
     h.universales = _lista_nueva()
     var indice_pe: {String: [Entrada]} = {}
     h.indice_pe = indice_pe
@@ -3523,11 +3887,6 @@ func _estilo_indexar(h: Hojas)
         usadas = vacias
     end
     h.vars_usadas = usadas
-    _capas_ordenar(h)
-    for k in (0..h.lista.length - 1)
-        _indexar_hoja(h, k)
-    end
-    _indice_acabar(h)
 end
 
 # Lo que sale del índice entero, con todas las hojas
@@ -3592,6 +3951,7 @@ func _indice_acabar(h: Hojas)
                 if not puestos.has(nombre) or puestos[nombre] <= puesto
                     puestos[nombre] = puesto
                     cuadros[nombre] = hoja.cuadros[k]
+                    _cuadros_mirar(nombre, hoja.cuadros[k])
                     fotogramas[nombre] = hoja.fotogramas[k]
                     fotogramas[nombre + " 0"] = hoja.fotogramas[k + " 0"]
                 end
@@ -3618,7 +3978,6 @@ func _indexar_hoja(h: Hojas, k: Int)
     end
     numero = hoja_k.num_base
     autor = h.autor[k]
-    h.usos_pend.push(hoja_k)
     # (las reglas de un mismo @media llevan la misma lista: se mira una vez)
     var medios_ult: [String] = nil
     medios_vale = true
@@ -3636,22 +3995,42 @@ func _indexar_hoja(h: Hojas, k: Int)
         end
         for sel in regla.selectores
             numero = numero + 1
+            if regla.cajas != nil
+                h.con_cajas = true
+            end
             if sel.sencillo and regla.ambitos == nil
                 ult = sel.partes[sel.partes.length - 1].simple
                 if ult.id == "" and ult.clases.length > 0
                     ep = Entrada(sel, regla, autor)
                     ep.num = numero
-                    con_ella = h.pend.get(ult.clases[0], nil)
-                    if con_ella == nil
-                        var np: [Entrada] = [ep]
-                        h.pend[ult.clases[0]] = np
-                    else
-                        con_ella.push(ep)
-                    end
+                    _pend_meter(h, ult.clases[0], ep)
                     continue
                 end
             elif not sel.sencillo
-                _estilo_anclas(h, sel)
+                _estilo_anclas(h, sel, hoja_k.num_base)
+                # (".x:hover", ".a:not(.b) > .x": con sus :has() ya apuntados, lo mismo)
+                ult_c = sel.partes[sel.partes.length - 1].simple
+                if regla.ambitos == nil and ult_c.id == "" and ult_c.clases.length > 0 and ult_c.raro == "" and ult_c.pseudo_elemento == ""
+                    ec = Entrada(sel, regla, autor)
+                    ec.num = numero
+                    _pend_meter(h, ult_c.clases[0], ec)
+                    continue
+                end
+            end
+            if h.usos_pend != nil
+                ult_u = sel.partes[sel.partes.length - 1].simple
+                if ult_u.clases.length > 0 and regla.ambitos == nil and ult_u.raro == ""
+                    # (".x::before": lo que nombra tampoco hace falta hasta que salga un .x)
+                    eu = Entrada(sel, regla, autor)
+                    eu.num = numero
+                    eu.solo_usos = true
+                    _pend_meter(h, ult_u.clases[0], eu)
+                else
+                    h.usos_pend.push(sel)
+                    if regla.ambitos != nil
+                        h.usos_amb.push(UsoRegla(sel, regla.ambitos))
+                    end
+                end
             end
             pe = _pseudo_elemento_de(sel)
             ult_raro = sel.partes[sel.partes.length - 1].simple
@@ -3759,11 +4138,11 @@ func _indexar_hoja(h: Hojas, k: Int)
     end
 end
 
-# El índice de h, desde el de las hojas de antes (Hojas.de) si son las mismas, en el mismo orden, y alguna más: solo se
-# añaden las reglas de las nuevas. Cada módulo que mete el JavaScript trae la suya, y rehacerlo entero en el Amiga eran
-# 2 s cada vez en github.com. El índice de antes se queda en h (viejas sigue apuntando a él; ya no se usa). El orden de
-# las reglas en cada lista no importa: gana la de mayor Regla.orden. false: no se puede (otra página de ancho, una hoja
-# que falta o que se movió, una capa que cambia de puesto), y hay que hacerlo entero
+# El índice de h, desde el de las hojas de antes (Hojas.de): se quitan las reglas de las que ya no están y se añaden las
+# de las nuevas. Cada módulo que mete el JavaScript trae la suya, y rehacerlo entero en el Amiga eran 2 s cada vez en
+# github.com. El índice de antes se queda en h (viejas sigue apuntando a él; ya no se usa). El orden de las reglas en
+# cada lista no importa: gana la de mayor Regla.orden, y una hoja que se mueve no toca el índice. false: no se puede
+# (otra página de ancho, una capa que cambia de puesto), y hay que hacerlo entero
 func _indice_crecer(h: Hojas) -> Bool
     v = h.de
     var nadie: Hojas = nil
@@ -3772,16 +4151,20 @@ func _indice_crecer(h: Hojas) -> Bool
         return false
     end
     var nuevas: [Int] = []
-    i = 0
+    var estaban: {Int: Int} = {}
+    for hoja in v.lista
+        if hoja.num_base == 0
+            return false
+        end
+        estaban[hoja.num_base] = 1
+    end
     for k in (0..h.lista.length - 1)
-        if i < v.lista.length and h.lista[k] == v.lista[i] and h.autor[k] == v.autor[i]
-            i = i + 1
+        nb = h.lista[k].num_base
+        if nb != 0 and estaban.has(nb)
+            estaban[nb] = 2
         else
             nuevas.push(k)
         end
-    end
-    if i < v.lista.length
-        return false
     end
     _capas_ordenar(h)
     for k in v.capas_rango.keys()
@@ -3800,7 +4183,9 @@ func _indice_crecer(h: Hojas) -> Bool
     h.hermanos_arriba = v.hermanos_arriba
     h.hk_propio = v.hk_propio
     h.hk_arriba = v.hk_arriba
+    h.hk_claves = v.hk_claves
     h.con_empty = v.con_empty
+    h.empty_hermanos = v.empty_hermanos
     h.con_has = v.con_has
     h.con_hover = v.con_hover
     h.con_atributos = v.con_atributos
@@ -3810,9 +4195,13 @@ func _indice_crecer(h: Hojas) -> Bool
     h.invalida_hijos = v.invalida_hijos
     h.via_claves = v.via_claves
     h.invalida_hermanos = v.invalida_hermanos
+    h.invalida_vecinos = v.invalida_vecinos
+    h.estados = v.estados
     h.indice = v.indice
     h.pend = v.pend
     h.usos_pend = v.usos_pend
+    h.usos_amb = v.usos_amb
+    h.usos_hechos = v.usos_hechos
     h.universales = v.universales
     h.indice_pe = v.indice_pe
     h.host_entradas = v.host_entradas
@@ -3828,11 +4217,761 @@ func _indice_crecer(h: Hojas) -> Bool
         usadas = copia
     end
     h.vars_usadas = usadas
+    for hoja in v.lista
+        if estaban[hoja.num_base] == 1
+            _indice_quitar(h, hoja)
+        end
+    end
     for k in nuevas
         _indexar_hoja(h, k)
     end
     _indice_acabar(h)
+    h.seguido = true
     return true
+end
+
+# Las reglas de una hoja que ya no está, fuera del índice (sus números van seguidos: _indexar_hoja). Lo que nombraban
+# (clases_usadas, invalida...) se queda: de más, algún cambio mira un elemento que ya no hacía falta
+func _indice_quitar(h: Hojas, hoja: HojaCSS)
+    desde = hoja.num_base
+    hasta = _hoja_num_fin(hoja)
+    for k in h.indice.keys()
+        _lista_quitar(h.indice[k], desde, hasta)
+    end
+    _lista_quitar(h.universales, desde, hasta)
+    var sobran: [String] = []
+    for k in h.pend.keys()
+        _entradas_quitar(h.pend[k], desde, hasta)
+        if h.pend[k].length == 0
+            sobran.push(k)
+        end
+    end
+    for k in sobran
+        h.pend.remove(k)
+    end
+    sobran.clear()
+    for k in h.indice_pe.keys()
+        _entradas_quitar(h.indice_pe[k], desde, hasta)
+        if h.indice_pe[k].length == 0
+            sobran.push(k)
+        end
+    end
+    for k in sobran
+        h.indice_pe.remove(k)
+    end
+    _entradas_quitar(h.host_entradas, desde, hasta)
+    _entradas_quitar(h.slotted_entradas, desde, hasta)
+    _entradas_quitar(h.part_entradas, desde, hasta)
+    # (sus :has() y lo que nombraba, con lo que aún no se ha rehecho: un elemento puede dejar de cumplir una regla suya en
+    # el mismo cambio en que se va; _anclas_limpiar)
+    for a in h.has_anclas
+        if a.hoja == desde
+            a.fuera = true
+        end
+    end
+end
+
+# Con el estilo al día, los :has() de las hojas que ya no están sobran
+func _anclas_limpiar(h: Hojas)
+    if h.has_anclas == nil
+        return
+    end
+    k = 0
+    while k < h.has_anclas.length
+        if h.has_anclas[k].fuera
+            h.has_anclas.remove(k)
+        else
+            k = k + 1
+        end
+    end
+end
+
+func _lista_quitar(l: ListaReglas, desde: Int, hasta: Int)
+    _entradas_quitar(l.resto, desde, hasta)
+    if l.grupos != nil
+        for g in l.grupos
+            _entradas_quitar(g, desde, hasta)
+        end
+    end
+end
+
+func _entradas_quitar(l: [Entrada], desde: Int, hasta: Int)
+    if l == nil
+        return
+    end
+    quedan = 0
+    for e in l
+        if e.num <= desde or e.num > hasta
+            quedan = quedan + 1
+        end
+    end
+    if quedan == l.length
+        return
+    end
+    var otra: [Entrada] = []
+    for e in l
+        if e.num <= desde or e.num > hasta
+            otra.push(e)
+        end
+    end
+    l.clear()
+    for e in otra
+        l.push(e)
+    end
+end
+
+# === Hojas que cambian con la página ya hecha ===
+# Lo que el JavaScript mete, quita o mueve de sitio (un <style> de un componente, las hojas de un trozo de React): solo se
+# rehacen los elementos con los que casa alguna de sus reglas, en una pasada (_nv_casa), y de esos, los que ya cumplían
+# las mismas reglas y casan con las mismas nuevas se hacen una vez (_nv_propio). Un reset ("*, ::before { box-sizing:
+# border-box }") casa con todos y no le cambia nada a casi ninguno: antes era el estilo entero y detrás la maqueta
+# entera, 1,9 s en el Amiga en un repositorio de GitHub
+
+# h, las hojas de ahora, siguen a las de antes, v: el índice de v con lo que cambió, y en h.cambio, las hojas que
+# entraron, salieron o se movieron. false: no se puede, y hace falta el estilo entero
+func estilo_hojas_seguir(h: Hojas, v: Hojas) -> Bool
+    if v == nil or v.indice == nil or v.gan_hechas == nil or v.has_anclas == nil or v.lista.length > 300 or h.lista.length > 300
+        return false
+    end
+    var cambio: [HojaCSS] = []
+    movidas = _hojas_cambiadas(h.lista, v.lista, cambio)
+    for hoja in cambio
+        if hoja.registradas != nil and hoja.registradas.length > 0
+            # (una --x con @property: cambia lo que vale sin que ninguna regla la nombre)
+            return false
+        end
+        if dom_hay_sombras
+            # (::part() y ::slotted() casan con lo de dentro de las sombras, que esa pasada no recorre)
+            for regla in hoja.reglas
+                for sel in regla.selectores
+                    if sel.partes[sel.partes.length - 1].simple.raro != ""
+                        return false
+                    end
+                end
+            end
+        end
+    end
+    estilo_indexar(h)
+    if not h.seguido
+        return false
+    end
+    estilo_vars_seguir(h, v)
+    estilo_seguir_indice(h, v)
+    if movidas > 0
+        # (la que se movió manda más o menos que antes: lo que gana entre sus reglas, otra vez; lo de quien no cumple
+        # ninguna suya vale, _nv_casa)
+        var gh: {String: {String: Candidata}} = {}
+        h.gan_hechas = gh
+    end
+    _ganadoras_reordenar(v.gan_hechas, h.lista, v.lista)
+    h.gan_viejas = v.gan_hechas
+    h.cambio = cambio
+    var otras: [HojaCSS] = []
+    var mueve: [HojaCSS] = nil
+    for hoja in cambio
+        estaba = false
+        for x in v.lista
+            estaba = estaba or x == hoja
+        end
+        sigue = false
+        if estaba and movidas > 0
+            for x in h.lista
+                sigue = sigue or x == hoja
+            end
+        end
+        if sigue
+            if mueve == nil
+                var m: [HojaCSS] = []
+                mueve = m
+            end
+            mueve.push(hoja)
+        end
+        # (a la que solo va hacia el final se le puede sumar lo de antes)
+        if estaba and (not sigue or movidas == 2)
+            otras.push(hoja)
+        end
+    end
+    h.cambio_mueve = mueve
+    h.cambio_otras = otras
+    return true
+end
+
+# Una hoja que entra o sale por delante cambia el orden de las que le siguen (_estilo_ordenar): también en las cascadas
+# guardadas, que se van a comparar con reglas nuevas (_nv_sumar). El orden dice de qué hoja es: su sitio en la lista
+var _orden_vuelta: Int = 0
+func _ganadoras_reordenar(hechas: {String: {String: Candidata}}, ahora: [HojaCSS], antes: [HojaCSS])
+    var mueve: [Int] = []
+    alguna = false
+    for i in (0..antes.length - 1)
+        d = 0
+        if i >= ahora.length or ahora[i] != antes[i]
+            for j in (0..ahora.length - 1)
+                if ahora[j] == antes[i]
+                    d = (j - i) * ESTILO_ORDEN_HOJA
+                end
+            end
+        end
+        mueve.push(d)
+        alguna = alguna or d != 0
+    end
+    if not alguna
+        return
+    end
+    _orden_vuelta = _orden_vuelta + 1
+    tope = antes.length * ESTILO_ORDEN_HOJA
+    for k in hechas.keys()
+        g = hechas[k]
+        for p in g.keys()
+            c = g[p]
+            # (la misma puede estar en varias)
+            if c.vuelta != _orden_vuelta
+                c.orden0 = c.orden
+                if c.orden >= 0 and c.orden < tope
+                    c.orden = c.orden + mueve[c.orden / ESTILO_ORDEN_HOJA]
+                end
+                c.vuelta = _orden_vuelta
+            end
+        end
+    end
+end
+
+# Las hojas distintas entre dos listas, a cambio: las que solo están en una y, de las comunes, las menos posibles que
+# hay que mover para pasar de un orden a otro. 0: ninguna se movió; 1: solo hacia el final (sus reglas ganan ahora a las
+# que ya ganaban y quizá a alguna más: _nv_sumar vale con ellas); 2: alguna hacia el principio
+func _hojas_cambiadas(ahora: [HojaCSS], antes: [HojaCSS], cambio: [HojaCSS]) -> Int
+    var puesto: {Int: Int} = {}
+    for i in (0..antes.length - 1)
+        puesto[antes[i].num_base] = i
+    end
+    var comunes: [HojaCSS] = []
+    var en: [Int] = []
+    var siguen: {Int: Int} = {}
+    for hoja in ahora
+        if hoja.num_base != 0 and puesto.has(hoja.num_base)
+            comunes.push(hoja)
+            en.push(puesto[hoja.num_base])
+            siguen[hoja.num_base] = 1
+        else
+            cambio.push(hoja)
+        end
+    end
+    for hoja in antes
+        if not siguen.has(hoja.num_base)
+            cambio.push(hoja)
+        end
+    end
+    en_orden = true
+    for i in (1..en.length - 1)
+        if en[i] < en[i - 1]
+            en_orden = false
+        end
+    end
+    if en_orden
+        return 0
+    end
+    # (las que llegan más lejos que todas las de delante se quedan quietas: las demás van hacia el final)
+    var hacia: [Int] = []
+    lejos = -1
+    for i in (0..en.length - 1)
+        if en[i] > lejos
+            lejos = en[i]
+        else
+            hacia.push(i)
+        end
+    end
+    # (la subsucesión creciente más larga se queda quieta)
+    var largo: [Int] = []
+    var previo: [Int] = []
+    mejor = 0
+    for i in (0..en.length - 1)
+        largo.push(1)
+        previo.push(-1)
+        for j in (0..i - 1)
+            if en[j] < en[i] and largo[j] + 1 > largo[i]
+                largo[i] = largo[j] + 1
+                previo[i] = j
+            end
+        end
+        if largo[i] > largo[mejor]
+            mejor = i
+        end
+    end
+    var quieta: {Int: Int} = {}
+    i = mejor
+    while i >= 0
+        quieta[i] = 1
+        i = previo[i]
+    end
+    if hacia.length <= comunes.length - quieta.length + 3
+        for i in hacia
+            cambio.push(comunes[i])
+        end
+        return 1
+    end
+    for i in (0..comunes.length - 1)
+        if not quieta.has(i)
+            cambio.push(comunes[i])
+        end
+    end
+    return 2
+end
+
+# (nil: no se están mirando hojas nuevas; si no, un índice solo con ellas)
+var _nv_hojas: Hojas = nil
+var _nv_todas: Hojas = nil               # las de la página, con ellas ya puestas
+var _nv_otras: [HojaCSS] = nil           # las que se fueron o se movieron
+var _nv_cuadros: [String] = nil          # los @keyframes de esas hojas
+var _nv_memo: {String: String} = nil     # lo que cumplía antes y las nuevas que cumple -> lo que cumple ahora (gan_clave)
+var _nv_igual: {String: Int} = nil       # (de esas, las que no cambian ninguna declaración)
+# lo último que miró _nv_casa: las nuevas que cumple, si alguna es de un ::before o parecido, y si hay que buscarle todas
+var _nv_casadas: [Entrada] = nil
+var _nv_pseudo: Bool = false
+var _nv_rara: Bool = false
+
+func _nv_preparar(hojas: [HojaCSS], todas: Hojas)
+    _nv_otras = todas.cambio_otras
+    _nv_todas = todas
+    var autor: [Bool] = []
+    var cu: [String] = []
+    _nv_cuadros = cu
+    for hoja in hojas
+        autor.push(true)
+        if hoja.cuadros != nil
+            for k in hoja.cuadros.keys()
+                q = str_find(k, "\n")
+                if q >= 0
+                    k = k[:q]
+                end
+                _nv_cuadros.push(k)
+            end
+        end
+    end
+    h = Hojas(hojas, autor)
+    _indice_vacio(h)
+    var sin_usos: [Selector] = nil
+    h.usos_pend = sin_usos
+    h.capas_rango = todas.capas_rango
+    for k in (0..hojas.length - 1)
+        _indexar_hoja(h, k)
+    end
+    # (los ::before y ::after de un reset, sin nada que los haga salir, no cuentan en quien no los tiene)
+    _nv_hojas = h
+    var me: {String: String} = {}
+    _nv_memo = me
+    var ig: {String: Int} = {}
+    _nv_igual = ig
+end
+
+func _nv_acabar()
+    var a: Hojas = nil
+    _nv_hojas = a
+    _nv_todas = a
+    var b: [Entrada] = nil
+    _nv_casadas = b
+    var c: {String: String} = nil
+    _nv_memo = c
+    var d: {String: Int} = nil
+    _nv_igual = d
+    var e: [String] = nil
+    _nv_cuadros = e
+    var f: [HojaCSS] = nil
+    _nv_otras = f
+end
+
+# ¿Casa n con alguna regla de las hojas que cambian? (con sus antecesores en el filtro)
+func _nv_casa(n: Nodo) -> Bool
+    if _nv_casa_ya(n)
+        return true
+    end
+    # (si no, lo que declaran las suyas sigue valiendo: sin esto, al heredar se buscaban otra vez)
+    if _nv_todas.gan_hechas != _nv_todas.gan_viejas and _nv_todas.gan_viejas != nil and n.gan_clave != nil and n.gan_ind == _nv_todas.ind_num and not _nv_todas.gan_hechas.has(n.gan_clave)
+        g = _nv_todas.gan_viejas.get(n.gan_clave, nil)
+        if g != nil
+            _nv_todas.gan_hechas[n.gan_clave] = g
+        end
+    end
+    return false
+end
+
+func _nv_casa_ya(n: Nodo) -> Bool
+    h = _nv_hojas
+    var casadas: [Entrada] = []
+    _nv_casadas = casadas
+    _entradas_vuelta = _entradas_vuelta + 1
+    _cumplidas_del_indice(n, h, casadas)
+    _nv_rara = false
+    if _nv_cuadros.length > 0 and n.estilo != nil
+        for k in ["animation-name", "animation", "-webkit-animation"]
+            if n.estilo.has(k)
+                for c in _nv_cuadros
+                    if str_find(n.estilo[k], c) >= 0
+                        # (lo que deja puesto al acabar sale de sus fotogramas)
+                        _nv_rara = true
+                    end
+                end
+            end
+        end
+    end
+    _nv_pseudo = false
+    if h.indice_pe.length > 0
+        # (antes_n va con el filtro; _con_pseudo_elemento, para que el selector no falle por su ::before)
+        _con_pseudo_elemento = true
+        for pe in ["before", "after", "first-letter", "marker", "placeholder", "backdrop"]
+            if not _nv_pseudo
+                var suyo: Nodo = nil
+                caja = false
+                if pe == "before"
+                    suyo = n.pseudo_antes
+                    caja = true
+                elif pe == "after"
+                    suyo = n.pseudo_despues
+                    caja = true
+                end
+                _nv_pseudo_probar(n, h.indice_pe, pe + " ", caja, suyo)
+                _nv_pseudo_probar(n, h.indice_pe, pe + " " + n.nombre, caja, suyo)
+                if dom_id(n) != ""
+                    _nv_pseudo_probar(n, h.indice_pe, pe + " #" + dom_id(n), caja, suyo)
+                end
+                for c in dom_clases(n)
+                    _nv_pseudo_probar(n, h.indice_pe, pe + " ." + c, caja, suyo)
+                end
+            end
+        end
+        _con_pseudo_elemento = false
+    end
+    return casadas.length > 0 or _nv_pseudo or _nv_rara
+end
+
+# (caja: es un ::before o un ::after; suyo, el que tiene n)
+func _nv_pseudo_probar(n: Nodo, indice: {String: [Entrada]}, clave: String, caja: Bool, suyo: Nodo)
+    l = indice.get(clave, nil)
+    if l == nil or _nv_pseudo
+        return
+    end
+    for e in l
+        if e.antes_n != nil and not _antepasados_tienen(e.antes_n)
+            continue
+        end
+        if caja and suyo == nil and _nv_inerte(e.regla)
+            continue
+        end
+        # (el box-sizing de un reset repetido, en un ::before que ya lo tiene)
+        if caja and suyo != nil and _nv_ya_dice(e.regla, suyo.estilo) and not (_nv_otras.length > 0 and _nv_de_otras(e.num))
+            continue
+        end
+        if e.regla.ambitos != nil or estilo_cumple(n, e.sel)
+            _nv_pseudo = true
+            return
+        end
+    end
+end
+
+# ¿Tiene ya un estilo, letra por letra, todo lo que declara una regla que entra? (gane o pierda, sale el mismo)
+func _nv_ya_dice(regla: Regla, e: {String: String}) -> Bool
+    if e == nil
+        return false
+    end
+    for d in css_regla_declaraciones(regla)
+        p = d.propiedad
+        if str_starts(p, "--") or p == "all" or p == "content" or _es_atajo(p) or not e.has(p) or e[p] != d.valor
+            return false
+        end
+    end
+    return true
+end
+
+# ¿Una regla de ::before o ::after que no lo hace salir en quien no lo tiene? (la de un reset: sin content ni nada de lo
+# que mira _estilo_pseudo para enseñar uno vacío)
+func _nv_inerte(regla: Regla) -> Bool
+    for d in css_regla_declaraciones(regla)
+        p = d.propiedad
+        if p != "box-sizing" and not str_starts(p, "--") and not str_starts(p, "font") and not str_starts(p, "text-") and not str_starts(p, "transition") and not str_starts(p, "animation") and p != "color" and p != "line-height" and p != "cursor" and p != "letter-spacing"
+            return false
+        end
+    end
+    return true
+end
+
+# El estilo de n, que acaba de pasar por _nv_casa. hereda: también cambió lo que le llega de su padre
+func _nv_propio(n: Nodo, hojas: Hojas, padre: {String: String}, padre_vars: Vars, hereda: Bool)
+    pseudo = _nv_pseudo
+    vieja = n.gan_clave
+    if _nv_rara or vieja == nil or n.gan_ind != hojas.ind_num
+        _estilo_propio(n, hojas, padre, padre_vars)
+        return
+    end
+    # (lo que declaraban sus reglas: en las de ahora si ya se rehizo en esta pasada, con las --x que se nombran ahora)
+    antes = hojas.gan_hechas.get(vieja, nil)
+    # (y con lo que salió su estilo, que es con lo que se compara: el de ahora puede ser ya el de otro como él)
+    tenia = antes
+    if hojas.gan_viejas != nil and hojas.gan_viejas.has(vieja)
+        tenia = hojas.gan_viejas[vieja]
+        if antes == nil
+            antes = tenia
+        end
+    end
+    k = vieja + "+" + _clave_corta(_nv_casadas)
+    var nada: [Declaracion] = nil
+    nueva = _nv_memo.get(k, "")
+    if nueva == "" and antes != nil and not _gan_revert.has(vieja)
+        suma = _nv_sumar(antes)
+        if suma != nil
+            nueva = _clave_nueva()
+            hojas.gan_hechas[nueva] = suma
+            _nv_memo[k] = nueva
+            if _nv_iguales(tenia, suma, _nv_hay_movidas())
+                _nv_igual[k] = 1
+            end
+        end
+    end
+    if nueva != "" and hojas.gan_hechas.has(nueva)
+        n.gan_clave = nueva
+        if hereda or pseudo or not _nv_igual.has(k)
+            _estilo_heredados_n = _estilo_heredados_n + 1
+            _estilo_propio_fin(n, hojas, hojas.gan_hechas[nueva], nada, padre, padre_vars)
+        end
+        return
+    end
+    ganadoras = _estilo_cascada(n, hojas)
+    igual = n.gan_clave != nil and tenia != nil and _cascada_debajo == nil and _nv_iguales(tenia, ganadoras, _nv_hay_movidas())
+    if n.gan_clave != nil
+        _nv_memo[k] = n.gan_clave
+        if igual
+            _nv_igual[k] = 1
+        end
+    end
+    if hereda or pseudo or not igual
+        _estilo_propio_fin(n, hojas, ganadoras, _cascada_debajo, padre, padre_vars)
+    end
+    var sin_e: [Entrada] = nil
+    _rev_cumplidas = sin_e
+end
+
+# La cascada de antes con las reglas nuevas que cumple (_nv_casadas), sin buscar las de siempre. nil si no vale así: una
+# de una hoja que se fue o se movió, un revert, o una animación (lo que deja puesto al acabar)
+func _nv_sumar(antes: {String: Candidata}) -> {String: Candidata}
+    var no: {String: Candidata} = nil
+    for e in _nv_casadas
+        if _nv_otras.length > 0 and _nv_de_otras(e.num)
+            return no
+        end
+        if e.regla.expandidas == nil
+            var x: {String: Candidata} = {}
+            _declarar_entrada(e, x)
+        end
+        if e.regla.con_revert
+            return no
+        end
+    end
+    var r: {String: Candidata} = {}
+    for k in antes.keys()
+        r[k] = antes[k]
+    end
+    for e in _nv_casadas
+        _declarar_entrada(e, r)
+    end
+    if r.has("animation") or r.has("animation-name") or r.has("-webkit-animation")
+        return no
+    end
+    return r
+end
+
+# ¿Es la regla de número num de una hoja que se fue o se movió?
+func _nv_de_otras(num: Int) -> Bool
+    for hoja in _nv_otras
+        if num > hoja.num_base and num <= _hoja_num_fin(hoja)
+            return true
+        end
+    end
+    return false
+end
+
+func _hoja_num_fin(hoja: HojaCSS) -> Int
+    hasta = hoja.num_base
+    for regla in hoja.reglas
+        hasta = hasta + regla.selectores.length
+    end
+    return hasta
+end
+
+# ¿Alguna de las que cumple es de una hoja que se movió? (_ganadoras_reordenar ya cambió el orden en lo guardado)
+func _nv_hay_movidas() -> Bool
+    if _nv_todas.cambio_mueve == nil
+        return false
+    end
+    for e in _nv_casadas
+        for hoja in _nv_todas.cambio_mueve
+            if e.num > hoja.num_base and e.num <= _hoja_num_fin(hoja)
+                return true
+            end
+        end
+    end
+    return false
+end
+
+# ¿Sale de las dos el mismo estilo? Las mismas declaraciones, y si alguna ha cambiado de puesto, que no importe
+func _nv_iguales(a: {String: Candidata}, b: {String: Candidata}, movida: Bool) -> Bool
+    if a.length != b.length
+        return false
+    end
+    cambia = movida
+    for k in b.keys()
+        if not a.has(k)
+            return false
+        end
+        ca = a[k]
+        cb = b[k]
+        if ca != cb
+            if ca.valor != cb.valor or ca.importante != cb.importante
+                return false
+            end
+            if ca.orden != cb.orden or ca.especificidad != cb.especificidad or ca.pos != cb.pos
+                cambia = true
+            end
+        end
+    end
+    if not cambia or not _puesto_importa(b)
+        return true
+    end
+    if movida
+        # (lo guardado ya lleva el orden de ahora: con el que tenía)
+        return _puestos_siguen(_puestos_de_antes(a), b)
+    end
+    return _puestos_siguen(a, b)
+end
+
+func _puestos_de_antes(a: {String: Candidata}) -> {String: Candidata}
+    var r: {String: Candidata} = {}
+    for k in a.keys()
+        c = a[k]
+        if c.vuelta == _orden_vuelta and c.orden0 != c.orden and not str_starts(k, "--")
+            x = Candidata(c.valor, c.importante, c.autor, c.especificidad, c.orden0)
+            x.cerca = c.cerca
+            x.arbol = c.arbol
+            x.pos = c.pos
+            r[k] = x
+        else
+            r[k] = c
+        end
+    end
+    return r
+end
+
+# Con las mismas declaraciones en a y en b y otro puesto alguna: ¿va detrás la misma en cada pareja en que importa? (la
+# misma regla repetida en otra hoja las mueve juntas)
+func _puestos_siguen(a: {String: Candidata}, b: {String: Candidata}) -> Bool
+    var nombres: [String] = []
+    var especial: [Bool] = []
+    var otro: [Bool] = []
+    for k in b.keys()
+        if str_starts(k, "--")
+            continue
+        end
+        nombres.push(k)
+        especial.push(_puesto_especial(k, b[k].valor))
+        ca = a[k]
+        cb = b[k]
+        otro.push(ca != cb and (ca.orden != cb.orden or ca.especificidad != cb.especificidad or ca.pos != cb.pos or ca.cerca != cb.cerca or ca.arbol != cb.arbol))
+    end
+    for i in (0..nombres.length - 1)
+        if not especial[i]
+            continue
+        end
+        k = nombres[i]
+        for j in (0..nombres.length - 1)
+            if i != j and (otro[i] or otro[j]) and not _puesto_ajeno(k, nombres[j])
+                q = nombres[j]
+                if _gana_pos(a[k], a[q]) != _gana_pos(b[k], b[q]) or _gana_pos(a[q], a[k]) != _gana_pos(b[q], b[k])
+                    return false
+                end
+            end
+        end
+    end
+    return true
+end
+
+func _puesto_especial(k: String, valor: String) -> Bool
+    return k == "all" or k == "border-radius" or k == "white-space" or (_log_hay and _log_mapa(LOG_NORMAL).has(k)) or (_es_atajo(k) and str_find(valor, "var(") >= 0)
+end
+
+# ¿No se pisan nunca k (un atajo o una lógica) y q? Los márgenes, rellenos, bordes y fondos, solo con los suyos
+func _puesto_ajeno(k: String, q: String) -> Bool
+    if q == "all" or str_starts(q, "-webkit-")
+        return false
+    end
+    for f in ["margin", "padding", "border", "background"]
+        if str_starts(k, f)
+            return not str_starts(q, f)
+        end
+    end
+    return false
+end
+
+# ¿Hay dos propiedades de las que gana la que va detrás? margin-top y margin-block-start, las esquinas y border-radius,
+# white-space y sus mitades, all y lo demás, y un atajo con var() y sus partes
+func _puesto_importa(g: {String: Candidata}) -> Bool
+    esquinas = false
+    for k in g.keys()
+        if k == "all" or (_log_hay and _log_mapa(LOG_NORMAL).has(k)) or (_es_atajo(k) and str_find(g[k].valor, "var(") >= 0)
+            return true
+        end
+        esquinas = esquinas or (str_starts(k, "border-") and str_ends(k, "-radius") and k != "border-radius")
+    end
+    return (esquinas and g.has("border-radius")) or (g.has("white-space") and (g.has("white-space-collapse") or g.has("text-wrap-mode")))
+end
+
+# Los elementos con los que casan las hojas que cambian (hojas.cambio), al día. false: el estilo entero
+func _estilo_hojas_bajar(doc: Nodo, hojas: Hojas) -> Bool
+    cambio = hojas.cambio
+    if cambio == nil
+        return true
+    end
+    var ya: [HojaCSS] = nil
+    hojas.cambio = ya
+    if cambio.length > 0
+        t0 = time_ms()
+        propios0 = _estilo_propios_n
+        heredan0 = _estilo_heredados_n
+        _nv_preparar(cambio, hojas)
+        for h in doc.hijos
+            if h.tipo == DOM_ELEMENTO and h.nombre == "html"
+                _nv_html(h, hojas)
+            end
+        end
+        _nv_acabar()
+        _anclas_limpiar(hojas)
+        # (los :has() de las hojas nuevas, para saber en adelante si cambian)
+        _has_anotar(doc, hojas, false)
+        if traza_activa
+            traza("estilo de lo que casa con " + cambio.length + " hojas que entran, salen o se mueven: " + (_estilo_propios_n - propios0) + " con sus reglas y " + (_estilo_heredados_n - heredan0) + " con las de otro igual, en " + (time_ms() - t0) + " ms")
+        end
+    end
+    var sin_gan: {String: {String: Candidata}} = nil
+    hojas.gan_viejas = sin_gan
+    return true
+end
+
+func _nv_html(html: Nodo, hojas: Hojas)
+    var sin_claves: {String: Int} = {}
+    if _nv_casa(html)
+        viejo = html.estilo
+        viejas = html.vars
+        sin_vars = vars_nuevas()
+        _estilo_propio(html, hojas, _estilo_raiz(), sin_vars)
+        var d: {String: Int} = nil
+        if _vars_mismas(viejas, html.vars)
+            d = _estilo_dif_heredado(viejo, html.estilo)
+        end
+        if d == nil or d.length > 0
+            _antepasados_cambiar(html, 1)
+            for h in html.hijos
+                _estilo_hereda_nodo(h, hojas, html.estilo, _estilo_vars_de(html), sin_claves, d)
+            end
+            _antepasados_cambiar(html, -1)
+            return
+        end
+    end
+    _estilo_invalidar(html, hojas, sin_claves)
 end
 
 # ¿Cambia el estilo si la página pasa a medir ancho? (algún @media cambia de lado)
@@ -4069,6 +5208,40 @@ func _partes_exportadas(a: Nodo, nombres: [String]) -> [String]
     return r
 end
 
+# Los @keyframes que tocan algo de lo que lib/animacion.dash mueve en lo ya maquetado (de cualquier página)
+var _cuadros_mueven: {String: Bool} = {}
+
+func _cuadros_mirar(nombre: String, cuadros: [Fotograma])
+    for f in cuadros
+        for d in f.decl
+            if str_find(" transform -webkit-transform translate rotate scale opacity color background background-color box-shadow ", " " + d.propiedad + " ") >= 0
+                _cuadros_mueven[nombre] = true
+                return
+            end
+        end
+    end
+end
+
+# ¿Tiene e una animación que mueva o cambie lo dibujado? Una que solo toca otras cosas (background-position) lo deja
+# quieto, y entonces se maqueta y se compone como si no la llevara
+func estilo_se_anima(e: {String: String}) -> Bool
+    if not (e.has("animation-name") or e.has("animation") or e.has("-webkit-animation")) or _cuadros_mueven.length == 0
+        return false
+    end
+    for p in ["animation-name", "animation", "-webkit-animation"]
+        if e.has(p)
+            for item in css_partir(e[p], 44)
+                for t in _palabras(item)
+                    if _cuadros_mueven.has(t)
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
 # Los fotogramas de @keyframes nombre para n (hojas: las del documento): los de su árbol, los de los de fuera y, por si
 # la animación la pone un :host o un ::slotted(), los de su sombra y los de su <slot>; nil si no hay
 func estilo_cuadros(n: Nodo, hojas: Hojas, nombre: String) -> [Fotograma]
@@ -4167,10 +5340,10 @@ func _cumplidas(n: Nodo, entradas: [Entrada], cumplidas: [Entrada])
         end
         if e.regla.ambitos != nil
             cerca = _ambito_cerca(n, e.sel, e.regla.ambitos)
-            if cerca >= 0
+            if cerca >= 0 and (e.regla.cajas == nil or _cajas_valen(n, e.regla.cajas))
                 cumplidas.push(_entrada_cerca(e, cerca))
             end
-        elif estilo_cumple(n, e.sel)
+        elif estilo_cumple(n, e.sel) and (e.regla.cajas == nil or _cajas_valen(n, e.regla.cajas))
             cumplidas.push(e)
         end
     end
@@ -4340,10 +5513,10 @@ func _probar(n: Nodo, entradas: [Entrada], ganadoras: {String: Candidata})
         end
         if e.regla.ambitos != nil
             cerca = _ambito_cerca(n, e.sel, e.regla.ambitos)
-            if cerca >= 0
+            if cerca >= 0 and (e.regla.cajas == nil or _cajas_valen(n, e.regla.cajas))
                 _declarar_entrada(_entrada_cerca(e, cerca), ganadoras)
             end
-        elif estilo_cumple(n, e.sel)
+        elif estilo_cumple(n, e.sel) and (e.regla.cajas == nil or _cajas_valen(n, e.regla.cajas))
             _declarar_entrada(e, ganadoras)
         end
     end
@@ -4398,6 +5571,8 @@ struct Candidata
     cerca: Int = ESTILO_LEJOS
     arbol: Int = 0                   # (Entrada.arbol)
     pos: Int = 0                     # su puesto en la regla (_gana_pos)
+    vuelta: Int = 0                  # (_ganadoras_reordenar)
+    orden0: Int = 0                  # (el que tenía antes de esa vuelta)
 end
 
 func _gana(nueva: Candidata, vieja: Candidata) -> Bool
@@ -4673,7 +5848,7 @@ func _es_atajo(p: String) -> Bool
     if str_find(p, "-inline") > 0 or str_find(p, "-block") > 0
         return _logica_lados(p) != nil or _logica_borde(p) != nil
     end
-    return p == "columns" or p == "column-rule" or p == "text-wrap" or p == "margin" or p == "padding" or p == "inset" or p == "place-items" or p == "place-content" or p == "place-self" or p == "border" or p == "border-top" or p == "border-right" or p == "border-bottom" or p == "border-left" or p == "border-image" or p == "-webkit-border-image" or p == "border-width" or p == "border-style" or p == "border-color" or p == "background" or p == "mask" or p == "list-style" or p == "outline" or p == "text-decoration" or p == "font" or p == "flex" or p == "flex-flow" or p == "gap" or p == "grid-gap" or p == "grid-template" or p == "grid"
+    return p == "columns" or p == "column-rule" or p == "text-wrap" or p == "margin" or p == "padding" or p == "inset" or p == "place-items" or p == "place-content" or p == "place-self" or p == "border" or p == "border-top" or p == "border-right" or p == "border-bottom" or p == "border-left" or p == "border-image" or p == "-webkit-border-image" or p == "border-width" or p == "border-style" or p == "border-color" or p == "background" or p == "mask" or p == "list-style" or p == "outline" or p == "text-decoration" or p == "font" or p == "flex" or p == "flex-flow" or p == "gap" or p == "grid-gap" or p == "grid-template" or p == "grid" or p == "container"
 end
 
 # Las declaraciones de una regla con los atajos partidos (margin en margin-top..., border, background,
@@ -5152,6 +6327,17 @@ func _declarar(ganadoras: {String: Candidata}, d: Declaracion, autor: Bool, esp:
                 _proponer(ganadoras, "flex-wrap", Candidata(t, d.importante, autor, esp, orden))
             end
         end
+    elif p == "container"
+        # (nombre / tipo)
+        q = str_find(v, "/")
+        nombre_c = str_trim(v)
+        tipo_c = "normal"
+        if q >= 0
+            nombre_c = str_trim(v[:q])
+            tipo_c = str_lower(str_trim(v[q + 1:]))
+        end
+        _proponer(ganadoras, "container-name", Candidata(nombre_c, d.importante, autor, esp, orden))
+        _proponer(ganadoras, "container-type", Candidata(tipo_c, d.importante, autor, esp, orden))
     elif p == "grid-template" or p == "grid"
         _grid_atajo(ganadoras, v, d.importante, autor, esp, orden)
     elif p == "gap" or p == "grid-gap"
@@ -5205,7 +6391,10 @@ func _grid_atajo(g: {String: Candidata}, v: String, imp: Bool, autor: Bool, esp:
                     end
                     nombres = nombres + " " + t
                     sin_alto = true
-                elif c != 91
+                else
+                    if c == 91 and sin_alto
+                        altos = altos + " auto"
+                    end
                     altos = altos + " " + t
                     sin_alto = false
                 end
@@ -5517,7 +6706,19 @@ func _es_longitud(t: String) -> Bool
         return true
     end
     c = str_code(t, 0)
-    return (c >= 48 and c <= 57) or c == 46 or c == 45
+    if c == 45 or c == 43
+        # (el signo de un número, no -webkit-focus-ring-color)
+        c = str_code(t, 1)
+    end
+    if (c >= 48 and c <= 57) or c == 46
+        return true
+    end
+    # (una cuenta: border: max(1px, .0625rem) solid, la de github.com, salía de 3 px)
+    return (c == 99 or c == 109 or c == 67 or c == 77) and str_ends(t, ")") and _es_cuenta(str_lower(t))
+end
+
+func _es_cuenta(t: String) -> Bool
+    return str_starts(t, "calc(") or str_starts(t, "max(") or str_starts(t, "min(") or str_starts(t, "clamp(")
 end
 
 func _es_color(t: String) -> Bool
@@ -5597,7 +6798,7 @@ var _heredables_todas: {String: Int} = nil      # y las de las tablas (estilo_he
 func _se_hereda(p: String) -> Bool
     if _heredables == nil
         var h: {String: Int} = {}
-        for k in ["color", "color-scheme", "font-family", "font-size", "font-weight", "font-stretch", "font-style", "line-height", "text-align", "white-space", "list-style-type", "list-style-image", "list-style-position", "visibility", "text-indent", "letter-spacing", "word-spacing", "text-transform", "text-shadow", "overflow-wrap", "word-wrap", "word-break", "-webkit-text-fill-color", "direction", "text-align-last", "text-wrap", "tab-size", "font-variant", "-zoom", "-letra-fija"]
+        for k in ["color", "color-scheme", "font-family", "font-size", "font-weight", "font-stretch", "font-variation-settings", "font-style", "line-height", "text-align", "white-space", "list-style-type", "list-style-image", "list-style-position", "visibility", "text-indent", "letter-spacing", "word-spacing", "text-transform", "text-shadow", "overflow-wrap", "word-wrap", "word-break", "-webkit-text-fill-color", "direction", "text-align-last", "text-wrap", "tab-size", "font-variant", "-zoom", "-letra-fija"]
             h[k] = 1
         end
         _heredables = h
@@ -5690,9 +6891,19 @@ func estilo_aplicar(doc: Nodo, hojas: Hojas)
     end
     # (también las --x que nombra solo un atributo style: el de GitHub pone --pane-width-size:var(--pane-width-large)
     # y la hoja da --pane-width-large a un antepasado)
+    eran = hojas.vars_usadas.length
     _vars_inline(doc, hojas.vars_usadas)
+    if hojas.vars_usadas.length != eran
+        # (lo que declaran las reglas se guardó sin ellas)
+        var gh: {String: {String: Candidata}} = {}
+        hojas.gan_hechas = gh
+    end
     var sin_nuevas: [String] = nil
     hojas.vars_nuevas = sin_nuevas
+    var sin_cambio: [HojaCSS] = nil
+    hojas.cambio = sin_cambio
+    var sin_gan: {String: {String: Candidata}} = nil
+    hojas.gan_viejas = sin_gan
     var sin_sel: [Selector] = nil
     hojas.vars_nuevas_sel = sin_sel
     hojas.vars_nuevas_todo = false
@@ -5710,6 +6921,7 @@ func estilo_aplicar(doc: Nodo, hojas: Hojas)
     _hojas_doc = hojas
     hojas.letra_vw = 0
     hojas.letra_vh = 0
+    _anclas_limpiar(hojas)
     _has_empezar(doc, hojas)
     for h in doc.hijos
         _estilo_nodo(h, hojas, raiz, sin_vars)
@@ -5770,7 +6982,7 @@ func _sombra_hojas(r: Nodo, hojas: Hojas) -> Hojas
     end
     # (la primera sombra de la página puede nacer con su estilo ya hecho: attachShadow desde el JavaScript)
     _sombras_listas(hojas)
-    firma = _estilo_firma(r, "")
+    firma = _estilo_firma(r)
     i = r.sombra_i - 1
     if i >= 0 and i < hojas.sombras.length and hojas.sombras_raiz[i] == r
         if hojas.sombras_firma[i] == firma and hojas.sombras[i].indice != nil and hojas.sombras[i].indice_ancho == css_vista_ancho()
@@ -5883,6 +7095,18 @@ end
 #   con ~ o :nth-child, todo el padre.
 # false si no se puede (:has() en las hojas, demasiados cambios, o hay que rehacer <html> entero): estilo_aplicar.
 func estilo_aplicar_partes(doc: Nodo, hojas: Hojas, toques: [Toque]) -> Bool
+    # (lo que cumplen <body> y <html> de los :has(), una vez en toda la pasada: "body:has(.x) .y" recorría la página por
+    # cada .y, y cada elemento que entraba, por cada uno de esos :has())
+    var pase: {String: Int} = {}
+    _has_pase = pase
+    bien = _estilo_aplicar_partes_ya(doc, hojas, toques)
+    var fuera: {String: Int} = nil
+    _has_pase = fuera
+    return bien
+end
+
+func _estilo_aplicar_partes_ya(doc: Nodo, hojas: Hojas, toques: [Toque]) -> Bool
+    t0_partes = time_ms()
     estilo_modo_de(doc)
     _memo_olvidar()
     if hojas.indice == nil or hojas.indice_ancho != css_vista_ancho() or hojas.invalida == nil or hojas.has_anclas == nil
@@ -5937,6 +7161,9 @@ func estilo_aplicar_partes(doc: Nodo, hojas: Hojas, toques: [Toque]) -> Bool
             orden.push(t)
         end
     end
+    if hojas.hermanos == 2
+        _hermanos_marcar(toques)
+    end
     for t in orden
         n = t.nodo
         arriba = n
@@ -5981,6 +7208,9 @@ func estilo_aplicar_partes(doc: Nodo, hojas: Hojas, toques: [Toque]) -> Bool
             return false
         end
         t0_toque = time_ms()
+        if traza_activa and orden[0] == t and t0_toque - t0_partes > 20
+            traza("  " + (t0_toque - t0_partes) + " ms preparando el estilo por partes")
+        end
         propios0 = _estilo_propios_n
         heredados0 = _estilo_heredados_n
         _entero_por = ""
@@ -5996,7 +7226,7 @@ func estilo_aplicar_partes(doc: Nodo, hojas: Hojas, toques: [Toque]) -> Bool
             end
             return false
         end
-        if traza_activa and time_ms() - t0_toque > 100
+        if traza_activa and time_ms() - t0_toque > 20
             traza("  " + (time_ms() - t0_toque) + " ms (:has " + (time_ms() - t1_toque) + "): " + t.tipo + " " + t.nombre + " en " + n.nombre + "." + dom_atributo(n, "class") + " (" + (_estilo_propios_n - propios0) + " con sus reglas, " + (_estilo_heredados_n - heredados0) + " solo heredan)")
         end
     end
@@ -6017,6 +7247,9 @@ func estilo_aplicar_partes(doc: Nodo, hojas: Hojas, toques: [Toque]) -> Bool
         if traza_activa and time_ms() - t0_html > 100
             traza("  " + (time_ms() - t0_html) + " ms: los de las clases de <html> (" + (_estilo_propios_n - propios0) + " con sus reglas)")
         end
+    end
+    if not _estilo_hojas_bajar(doc, hojas)
+        return false
     end
     if traza_activa
         traza("estilo de " + _partes_cuantas + " partes (" + toques.length + " cambios; " + _partes_heredados + " solo heredan)")
@@ -6176,6 +7409,11 @@ func estilo_propios_cuantos() -> Int
     return _estilo_propios_n
 end
 
+# (y los que se han vuelto a calcular con lo que ganaba en otro igual)
+func estilo_heredados_cuantos() -> Int
+    return _estilo_heredados_n
+end
+
 func estilo_partes_cuantas() -> Int
     return _partes_cuantas
 end
@@ -6194,10 +7432,10 @@ func _estilo_toque(t: Toque, hojas: Hojas) -> Bool
     end
     if t.tipo == TOQUE_ATRIBUTO
         var rasgos: [String] = []
-        propio = t.nombre == "style" or str_find(" align background bgcolor border cellspacing cellpadding height text valign width hidden ", " " + t.nombre + " ") >= 0
+        propio = t.nombre == "style" or str_find(" align background bgcolor border cellspacing cellpadding height text valign width hidden ", " " + t.nombre + " ") >= 0 or _pseudo_dice(n.pseudo_antes, t.nombre) or _pseudo_dice(n.pseudo_despues, t.nombre)
         if t.nombre == "class"
             for c in _estilo_clases_distintas(t.antes, t.despues)
-                if hojas.clases_usadas.has(c)
+                if hojas.clases_usadas.has(c) or hojas.pend.has(c)
                     rasgos.push("." + c)
                 end
             end
@@ -6214,9 +7452,16 @@ func _estilo_toque(t: Toque, hojas: Hojas) -> Bool
             if n.nombre == "html"
                 return true
             end
-            rasgos.push(":hover")
-        elif t.nombre == ":focus"
-            rasgos.push(t.nombre)
+            rasgos = _rasgos_de_estado(n, t.nombre, hojas)
+        elif t.nombre == ":focus" or t.nombre == ":focus-within"
+            # (en el que tiene el foco cambian los dos; en los de arriba, solo :focus-within: "a:focus + b" rehacía
+            # entera la página de github.com con cada clic en un enlace)
+            rasgos = _rasgos_de_estado(n, ":focus-within", hojas)
+            if t.nombre == ":focus"
+                for r in _rasgos_de_estado(n, ":focus", hojas)
+                    rasgos.push(r)
+                end
+            end
         elif hojas.atributos_usados.has(t.nombre)
             rasgos.push("[" + t.nombre)
         end
@@ -6225,12 +7470,29 @@ func _estilo_toque(t: Toque, hojas: Hojas) -> Bool
         end
         for r in rasgos
             if hojas.invalida_hermanos.has(r)
-                # (los hermanos de <body> o <head>: solo el otro, que no tiene nada que ver; con <html>, todo)
-                if n.padre != nil and n.padre.nombre == "html"
-                    return _estilo_subarbol(n, hojas)
+                var vecinos: {String: Int} = hojas.invalida_vecinos[r]
+                if vecinos.has("")
+                    # (los hermanos de <body> o <head>: solo el otro, que no tiene nada que ver; con <html>, todo)
+                    if n.padre != nil and n.padre.nombre == "html"
+                        return _estilo_subarbol(n, hojas)
+                    end
+                    _entero_por = r + " con + o ~"
+                    return _estilo_subarbol(n.padre, hojas)
                 end
-                _entero_por = r + " con + o ~"
-                return _estilo_subarbol(n.padre, hojas)
+                # (solo los hermanos de después que puede nombrar la regla, con todo lo suyo. Antes, el padre con todo lo suyo:
+                # ":hover + .x" en las hojas de GitHub rehacía la página una vez por cada elemento que lleva el ratón encima)
+                if n.padre != nil
+                    pasado = false
+                    for h in n.padre.hijos
+                        if h == n
+                            pasado = true
+                        elif pasado and h.tipo == DOM_ELEMENTO and _estilo_tiene_clave(h, vecinos)
+                            if not _estilo_subarbol(h, hojas)
+                                return false
+                            end
+                        end
+                    end
+                end
             end
         end
         solo = _estilo_solo(n, hojas)
@@ -6279,7 +7541,7 @@ func _estilo_toque(t: Toque, hojas: Hojas) -> Bool
         end
         if solo
             if traza_activa and n.nombre == "html"
-                _entero_por = "su estilo cambia:" + _estilo_dif_texto(_solo_viejo, n.estilo)
+                _entero_por = "su estilo cambia:" + estilo_dif_texto(_solo_viejo, n.estilo)
             end
             # (su estilo cambió: los de dentro heredan otra cosa, pero solo buscan sus reglas otra vez los que tienen
             # una de las claves; html5test enseña su columna de resultados con un visibility que llega a 3600)
@@ -6309,7 +7571,11 @@ func _estilo_toque(t: Toque, hojas: Hojas) -> Bool
             if t.tipo == TOQUE_SALE
                 return _estilo_hermanos(n, hojas)
             end
-            return _estilo_subarbol(n, hojas)
+            if t.nombre == "#texto" and (not hojas.con_empty or not _quiza_vacio(n))
+                # (un texto no cambia los hermanos de nadie)
+                return true
+            end
+            return _estilo_empty(n, hojas)
         end
         return true
     end
@@ -6323,7 +7589,7 @@ func _estilo_toque(t: Toque, hojas: Hojas) -> Bool
         if hojas.hermanos == 2 and not en_html
             return _estilo_hermanos(n.padre, hojas)
         end
-        return _estilo_hermano_uno(n, hojas)
+        return _estilo_hermano_uno(n, hojas, HK_TODOS)
     end
     # TOQUE_ENTRA: él con todo lo suyo, y de sus hermanos, los que dependen de ellos
     if hojas.hermanos == 2 and not en_html
@@ -6342,7 +7608,8 @@ func _estilo_hermanos(p: Nodo, hojas: Hojas) -> Bool
     if p == nil or p.tipo != DOM_ELEMENTO
         return true
     end
-    if p.hh_pase == _partes_pase
+    if p.hh_pase == _partes_pase or p.hh_pase == -_partes_pase - HH_ENTRA
+        # (ya mirado, o acaba de entrar: se rehace con todo lo suyo)
         return true
     end
     p.hh_pase = _partes_pase
@@ -6353,21 +7620,97 @@ func _estilo_hermanos(p: Nodo, hojas: Hojas) -> Bool
         end
         q = q.padre
     end
-    if hojas.con_empty and p.hijos.length <= 1
-        return _estilo_subarbol(p, hojas)
+    if hojas.con_empty and _quiza_vacio(p) and not _estilo_empty(p, hojas)
+        return false
     end
+    # los que tienen un cambio al lado (_hermanos_marcar): los de después del primero han cambiado de hermanos de antes, y
+    # los de antes del último, de hermanos de después
+    primero = -1
+    ultimo = -1
+    i = 0
     for h in p.hijos
-        if h.tipo == DOM_ELEMENTO and not _estilo_hermano_uno(h, hojas)
+        if _hermano_marcado(h)
+            if primero < 0
+                primero = i
+            end
+            ultimo = i
+        end
+        i = i + 1
+    end
+    i = 0
+    for h in p.hijos
+        if h.tipo == DOM_ELEMENTO
+            cuales = 0
+            if primero < 0 or _hermano_marcado(h)
+                cuales = HK_TODOS
+            else
+                if i > primero
+                    cuales = HK_DE_ANTES
+                end
+                if i < ultimo
+                    cuales = cuales | HK_DE_DESPUES
+                end
+            end
+            if not _estilo_hermano_uno(h, hojas, cuales)
+                return false
+            end
+        end
+        i = i + 1
+    end
+    return true
+end
+
+# Los que tienen al lado uno que entró o salió (TOQUE_VECINO), y los que entraron
+const HH_ENTRA = 500000000
+func _hermanos_marcar(toques: [Toque])
+    for t in toques
+        if t.tipo == TOQUE_VECINO and t.nodo != nil
+            t.nodo.hh_pase = -_partes_pase
+        end
+    end
+    for t in toques
+        if t.tipo == TOQUE_ENTRA and t.nodo != nil
+            t.nodo.hh_pase = -_partes_pase - HH_ENTRA
+        end
+    end
+end
+
+func _hermano_marcado(n: Nodo) -> Bool
+    return n.hh_pase == -_partes_pase or n.hh_pase == _partes_pase or n.hh_pase == -_partes_pase - HH_ENTRA
+end
+
+# ¿Puede estar vacío n, o haberlo estado antes de estos cambios? (no, si tiene algún elemento de antes)
+func _quiza_vacio(n: Nodo) -> Bool
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO and h.hh_pase != -_partes_pase - HH_ENTRA
             return false
         end
     end
     return true
 end
 
-# Un elemento al que le han cambiado los hermanos: con todo lo suyo si tiene una clave de hk_arriba ("li:first-child
-# a"); él solo si la tiene de hk_propio ("li:first-child"), y si su estilo cambia, lo que hereda lo de dentro; si no
-# tiene ninguna, nada
-func _estilo_hermano_uno(n: Nodo, hojas: Hojas) -> Bool
+# n ha podido pasar a :empty o dejar de serlo: él con lo suyo, y los que van detrás si alguna regla lo mira
+func _estilo_empty(n: Nodo, hojas: Hojas) -> Bool
+    if not _estilo_subarbol(n, hojas)
+        return false
+    end
+    if hojas.empty_hermanos and n.padre != nil
+        detras = false
+        for h in n.padre.hijos
+            if h == n
+                detras = true
+            elif detras and h.tipo == DOM_ELEMENTO and not _estilo_hermano_uno(h, hojas, HK_TODOS)
+                return false
+            end
+        end
+    end
+    return true
+end
+
+# Un elemento al que le han cambiado los hermanos (cuales: HK_...): él solo si tiene una clave de hk_propio
+# ("li:first-child"), y si su estilo cambia, lo que hereda lo de dentro; y de lo de dentro, lo que nombran las reglas que
+# siguen a una de hk_arriba ("li:first-child a"). Si no tiene ninguna, nada
+func _estilo_hermano_uno(n: Nodo, hojas: Hojas, cuales: Int) -> Bool
     if n == nil or n.tipo != DOM_ELEMENTO or n.padre == nil or n.padre.tipo != DOM_ELEMENTO
         return true
     end
@@ -6378,16 +7721,71 @@ func _estilo_hermano_uno(n: Nodo, hojas: Hojas) -> Bool
         end
         q = q.padre
     end
-    if hojas.hk_arriba.has("") or _estilo_tiene_clave(n, hojas.hk_arriba)
-        return _estilo_subarbol(n, hojas)
-    end
-    if hojas.hk_propio.has("") or _estilo_tiene_clave(n, hojas.hk_propio)
-        if _estilo_solo(n, hojas)
-            var sin_claves: {String: Int} = {}
-            return _estilo_subarbol_hereda(n, hojas, sin_claves)
+    var claves: {String: Int} = {}
+    if hojas.hk_arriba.length > 0
+        _hk_de(n, hojas, cuales, claves)
+        if claves.has("")
+            return _estilo_subarbol(n, hojas)
         end
     end
-    return true
+    var sin_vias: {String: {String: Int}} = nil
+    _inv_vias = sin_vias
+    hijos_de = claves.has(">")
+    if hijos_de
+        _inv_hijos_de = n
+    end
+    bien = true
+    if (_hk_vale(n, hojas.hk_propio) & cuales) != 0 and _estilo_solo(n, hojas)
+        bien = _estilo_subarbol_hereda(n, hojas, claves)
+    elif claves.length > 0
+        _estilo_cadena(n.padre, 1)
+        _estilo_invalidar(n, hojas, claves)
+        _estilo_cadena(n.padre, -1)
+    end
+    var sin_nodo: Nodo = nil
+    _inv_hijos_de = sin_nodo
+    return bien
+end
+
+# Lo que dicen de n las claves de un diccionario de hermanos
+func _hk_vale(n: Nodo, hk: {String: Int}) -> Int
+    if hk.length == 0
+        return 0
+    end
+    r = hk.get("", 0) | hk.get(n.nombre, 0)
+    id = dom_id(n)
+    if id != ""
+        r = r | hk.get("#" + id, 0)
+    end
+    for c in dom_clases(n)
+        r = r | hk.get("." + c, 0)
+    end
+    return r
+end
+
+# Las claves de lo de dentro de n que pueden cambiar porque a n le cambiaron esos hermanos, a claves
+func _hk_de(n: Nodo, hojas: Hojas, cuales: Int, claves: {String: Int})
+    _hk_sumar(hojas, "", cuales, claves)
+    _hk_sumar(hojas, n.nombre, cuales, claves)
+    id = dom_id(n)
+    if id != ""
+        _hk_sumar(hojas, "#" + id, cuales, claves)
+    end
+    for c in dom_clases(n)
+        _hk_sumar(hojas, "." + c, cuales, claves)
+    end
+end
+
+func _hk_sumar(hojas: Hojas, ck: String, cuales: Int, claves: {String: Int})
+    if (hojas.hk_arriba.get(ck, 0) & cuales) == 0
+        return
+    end
+    var de: {String: Int} = hojas.hk_claves[ck]
+    for k in de.keys()
+        if (de[k] & cuales) != 0
+            claves[k] = 1
+        end
+    end
 end
 
 # Los :has() que puede cambiar t (tarea 38c7): el cambio en un elemento lo ven los de arriba (y, con + o ~ dentro,
@@ -6409,10 +7807,11 @@ func _estilo_has(t: Toque, hojas: Hojas) -> Bool
         elif t.nombre == "id"
             rasgos["#" + t.antes] = 1
             rasgos["#" + t.despues] = 1
-        elif t.nombre == ":hover"
-            rasgos[":hover"] = 1
+        elif t.nombre == ":hover" or t.nombre == ":focus-within"
+            _has_estado(n, t.nombre, rasgos)
         elif t.nombre == ":focus"
-            rasgos[t.nombre] = 1
+            _has_estado(n, ":focus", rasgos)
+            _has_estado(n, ":focus-within", rasgos)
         else
             rasgos["[" + t.nombre] = 1
         end
@@ -6592,7 +7991,7 @@ func _has_uno(e: Nodo, a: HasAncla, hojas: Hojas) -> Bool
         if e.nombre != a.unico
             return true
         end
-        ahora = _has_vale(e, a.texto)
+        ahora = _has_vale_ya(e, a.texto)
         if ahora == a.valor
             return true
         end
@@ -6652,7 +8051,7 @@ func _estilo_subarbol_hereda(n: Nodo, hojas: Hojas, claves: {String: Int}) -> Bo
     if n != nil and n.tipo == DOM_ELEMENTO and n.nombre == "html" and n.padre != nil and n.padre.tipo == DOM_DOCUMENTO
         if not vars_iguales(_solo_viejas, n.vars)
             if traza_activa
-                _entero_por = _entero_por + "; sus --x cambian:" + _estilo_dif_texto(vars_planas(_solo_viejas), vars_planas(n.vars))
+                _entero_por = _entero_por + "; sus --x cambian:" + estilo_dif_texto(vars_planas(_solo_viejas), vars_planas(n.vars))
             end
             return false
         end
@@ -6723,7 +8122,11 @@ func _estilo_hereda_nodo(n: Nodo, hojas: Hojas, padre: {String: String}, padre_v
         # (con sus reglas otra vez; lo de dentro sigue igual que con los demás: los que tengan una clave, con las
         # suyas, y el resto con lo que hereda)
         _partes_cuantas = _partes_cuantas + 1
-        _estilo_propio(n, hojas, padre, padre_vars)
+        if _nv_hojas != nil
+            _nv_propio(n, hojas, padre, padre_vars, true)
+        else
+            _estilo_propio(n, hojas, padre, padre_vars)
+        end
     elif d != nil and _estilo_baja_sencillo(n, hojas, d, padre)
         _partes_heredados = _partes_heredados + 1
     elif _estilo_heredar(n, hojas, padre, padre_vars)
@@ -6732,7 +8135,7 @@ func _estilo_hereda_nodo(n: Nodo, hojas: Hojas, padre: {String: String}, padre_v
         _estilo_propio(n, hojas, padre, padre_vars)
     end
     var dn: {String: Int} = nil
-    if vars_iguales(viejas, n.vars)
+    if _vars_mismas(viejas, n.vars)
         dn = _estilo_dif_heredado(viejo, n.estilo)
     end
     if dn != nil and dn.length == 0
@@ -6754,7 +8157,7 @@ func _estilo_hereda_nodo(n: Nodo, hojas: Hojas, padre: {String: String}, padre_v
 end
 
 # Para la traza: las propiedades distintas de a a b, con sus valores
-func _estilo_dif_texto(a: {String: String}, b: {String: String}) -> String
+func estilo_dif_texto(a: {String: String}, b: {String: String}) -> String
     if a == nil or b == nil
         return " (sin estilo)"
     end
@@ -6783,6 +8186,9 @@ func _estilo_dif_heredado(a: {String: String}, b: {String: String}) -> {String: 
     if a == nil or b == nil
         var nada: {String: Int} = nil
         return nada
+    end
+    if a == b
+        return r
     end
     for k in a.keys()
         if _se_hereda(k) and (not b.has(k) or b[k] != a[k])
@@ -6815,6 +8221,10 @@ func _estilo_baja_sencillo(n: Nodo, hojas: Hojas, d: {String: Int}, padre: {Stri
         if k == "font-size" or k == "-letra-fija" or g.has(k) or (css_colores_vivos and (k == "color" or k == "color-scheme"))
             return false
         end
+        if k == "white-space" and (g.has("white-space-collapse") or g.has("text-wrap-mode"))
+            # (las dos mitades se juntan en él: _envolver)
+            return false
+        end
         # (un fondo currentColor ya es el color de antes en su estilo: _calcular)
         if k == "color" and g.has("background-color") and str_lower(g["background-color"].valor) == "currentcolor"
             return false
@@ -6834,6 +8244,9 @@ func _estilo_baja_sencillo(n: Nodo, hojas: Hojas, d: {String: Int}, padre: {Stri
     end
     n.estilo = e
     n.her = _her_de(e)      # (lo heredable cambió: su número también)
+    if estilo_con_contadores and _ct_otro(viejo, e)
+        dom_cuentas = dom_cuentas + 1
+    end
     if (estilo_apuntar or estilo_marcar) and not _estilo_iguales(viejo, e)
         if estilo_apuntar
             estilo_cambios.push(EstiloCambio(n, viejo, false))
@@ -6843,6 +8256,23 @@ func _estilo_baja_sencillo(n: Nodo, hojas: Hojas, d: {String: Int}, padre: {Stri
         end
     end
     return true
+end
+
+# ¿Las mismas --x? Lo ya mirado en esta pasada, por sus números: las de un tema de GitHub son más de mil, y las llevan
+# muchos elementos
+var _vars_pares: {String: Bool} = {}
+func _vars_mismas(a: Vars, b: Vars) -> Bool
+    if a == b
+        return true
+    end
+    if a == nil or b == nil or a.num == 0 or b.num == 0
+        return vars_iguales(a, b)
+    end
+    k = "" + a.num + "=" + b.num
+    if not _vars_pares.has(k)
+        _vars_pares[k] = vars_iguales(a, b)
+    end
+    return _vars_pares[k]
 end
 
 func _estilo_vars_de(n: Nodo) -> Vars
@@ -6880,8 +8310,11 @@ func _estilo_solo(n: Nodo, hojas: Hojas) -> Bool
         _estilo_propio(n, hojas, q.estilo, _estilo_vars_de(q))
         _estilo_cadena(n.padre, -1)
     end
-    if not vars_iguales(viejas, n.vars)
+    if not _vars_mismas(viejas, n.vars)
         return true
+    end
+    if viejo == n.estilo
+        return false
     end
     # lo que cambia y no llega a los de dentro (view-transition-name de React, transform y opacity de GSAP): solo él
     # (tarea 37e3; _estilo_propio ya lo apuntó en estilo_cambios)
@@ -6933,7 +8366,7 @@ end
 
 # Debajo de n (ya en el filtro de antecesores con los suyos): los que tienen alguna de las claves, con todo lo suyo
 func _estilo_invalidar(n: Nodo, hojas: Hojas, claves: {String: Int})
-    if claves.length == 0 and (_inv_vias == nil or _inv_vias.length == 0) and _inv_hijos_de != n
+    if claves.length == 0 and (_inv_vias == nil or _inv_vias.length == 0) and _inv_hijos_de != n and _nv_hojas == nil
         return
     end
     _antepasados_cambiar(n, 1)
@@ -6960,9 +8393,13 @@ func _estilo_invalidar(n: Nodo, hojas: Hojas, claves: {String: Int})
                 viejo = h.estilo
                 viejas = h.vars
                 q = _estilo_de_quien(h)
-                _estilo_propio(h, hojas, q.estilo, _estilo_vars_de(q))
+                if _nv_hojas != nil
+                    _nv_propio(h, hojas, q.estilo, _estilo_vars_de(q), false)
+                else
+                    _estilo_propio(h, hojas, q.estilo, _estilo_vars_de(q))
+                end
                 var dh: {String: Int} = nil
-                if vars_iguales(viejas, h.vars)
+                if _vars_mismas(viejas, h.vars)
                     dh = _estilo_dif_heredado(viejo, h.estilo)
                 end
                 if dh != nil and dh.length == 0
@@ -6990,6 +8427,10 @@ func _estilo_invalidar(n: Nodo, hojas: Hojas, claves: {String: Int})
 end
 
 func _estilo_tiene_clave(n: Nodo, claves: {String: Int}) -> Bool
+    if _nv_hojas != nil
+        # (en la pasada de las hojas que cambian: los que casan con ellas)
+        return _nv_casa(n)
+    end
     if claves.has(n.nombre)
         return true
     end
@@ -7178,6 +8619,10 @@ func _cumplidas_del_indice(n: Nodo, hojas: Hojas, cumplidas: [Entrada])
         if hojas.pend.has(c)
             _pend_sacar(hojas, c)
         end
+        # (mirando solo hojas nuevas: las reglas que traen para c también esperan en las de la página)
+        if _nv_todas != nil and hojas == _nv_hojas and _nv_todas.pend.has(c)
+            _pend_sacar(_nv_todas, c)
+        end
         suya = hojas.indice.get("." + c, nil)
         if suya != nil
             _lista_cumplidas(n, suya, cumplidas)
@@ -7186,6 +8631,16 @@ func _cumplidas_del_indice(n: Nodo, hojas: Hojas, cumplidas: [Entrada])
 end
 
 func _estilo_propio(n: Nodo, hojas: Hojas, padre: {String: String}, padre_vars: Vars)
+    ganadoras = _estilo_cascada(n, hojas)
+    _estilo_propio_fin(n, hojas, ganadoras, _cascada_debajo, padre, padre_vars)
+    var sin_e: [Entrada] = nil
+    _rev_cumplidas = sin_e
+end
+
+# Lo que declaran las reglas que cumple n (y su style y sus atributos), con quién gana ya resuelto; en _cascada_debajo, lo
+# que tapa el final de una animación
+var _cascada_debajo: [Declaracion] = nil
+func _estilo_cascada(n: Nodo, hojas: Hojas) -> {String: Candidata}
     _estilo_propios_n = _estilo_propios_n + 1
     _entradas_vuelta = _entradas_vuelta + 1
     var cumplidas: [Entrada] = []
@@ -7237,6 +8692,7 @@ func _estilo_propio(n: Nodo, hojas: Hojas, padre: {String: String}, padre_vars: 
             _declarar(ganadoras, d, true, -1, -1)
         end
         propias_d = css_declaraciones(dom_atributo(n, "style"))
+        css_mirar_cq(dom_atributo(n, "style"))
         for d in propias_d
             _decl_pos = _decl_pos + 1
             _declarar(ganadoras, d, true, 1500000000, 1000000)
@@ -7266,6 +8722,7 @@ func _estilo_propio(n: Nodo, hojas: Hojas, padre: {String: String}, padre_vars: 
             var nuevas: {String: Candidata} = {}
             ganadoras = nuevas
             if _declarar_todas(cumplidas, ganadoras)
+                _gan_revert[clave] = 1
                 var sin_d: [Declaracion] = nil
                 _revertir(cumplidas, sin_d, sin_d, ganadoras)
             end
@@ -7297,9 +8754,8 @@ func _estilo_propio(n: Nodo, hojas: Hojas, padre: {String: String}, padre_vars: 
             n.gan_clave = sin_clave
         end
     end
-    _estilo_propio_fin(n, hojas, ganadoras, debajo, padre, padre_vars)
-    var sin_e: [Entrada] = nil
-    _rev_cumplidas = sin_e
+    _cascada_debajo = debajo
+    return ganadoras
 end
 
 # Las reglas que cumple un elemento, en texto (los números de sus entradas en el índice)
@@ -7318,6 +8774,8 @@ var _claves_cubos: [[ClaveCorta]] = nil
 var _claves_textos: {String: String} = {}
 var _claves_n: Int = 0
 var _claves_sig: Int = 0
+# las claves de las cascadas con un revert resuelto: no se les puede sumar una regla (_nv_sumar)
+var _gan_revert: {String: Int} = {}
 
 func _claves_olvidar()
     var cubos: [[ClaveCorta]] = []
@@ -7485,6 +8943,7 @@ struct MemoEstilo
     vars: Vars
     her: Int
     vid: Int
+    cq: Bool = false     # lleva alguna medida en cqw, cqh...
 end
 
 var _memo: {String: MemoEstilo} = {}
@@ -7499,6 +8958,8 @@ var _her_sig: Int = 0
 var _vid_sig: Int = 0
 
 func _memo_olvidar()
+    var vp: {String: Bool} = {}
+    _vars_pares = vp
     var m: {String: MemoEstilo} = {}
     _memo = m
     var mv: {String: MemoEstilo} = {}
@@ -7543,13 +9004,17 @@ end
 
 # Un botón al que la página le cambia algo (fondo, borde, appearance) o que es una caja: lo que no diga, lo de los
 # navegadores (borde de 2 px en relieve, 1 y 6 px de relleno y su gris). El que no, lo dibuja entero el pintor
-func _boton_de_fabrica(e: {String: String}, con_caja: Bool)
-    if not (con_caja or e.has("background-color") or e.has("border-top-style") or (e.has("background-image") and e["background-image"] != "none") or (e.has("appearance") and e["appearance"] == "none") or (e.has("-webkit-appearance") and e["-webkit-appearance"] == "none"))
+# (lo que la página deja en unset, inherit o initial no es lo de fábrica, sino nada: con all: unset o background-color:
+# inherit, los menús de wordpress.org y de MDN salían grises, con la letra blanca)
+func _boton_de_fabrica(e: {String: String}, con_caja: Bool, g: {String: Candidata})
+    if not (con_caja or g.has("background-color") or g.has("border-top-style") or e.has("background-color") or e.has("border-top-style") or (e.has("background-image") and e["background-image"] != "none") or (e.has("appearance") and e["appearance"] == "none") or (e.has("-webkit-appearance") and e["-webkit-appearance"] == "none"))
         return
     end
     for lado in ["top", "right", "bottom", "left"]
         k = "border-" + lado
-        if not e.has(k + "-style")
+        if not e.has(k + "-style") and g.has(k + "-style")
+            e[k + "-style"] = "none"
+        elif not e.has(k + "-style")
             e[k + "-style"] = "outset"
             if not e.has(k + "-width")
                 e[k + "-width"] = "2px"
@@ -7559,7 +9024,9 @@ func _boton_de_fabrica(e: {String: String}, con_caja: Bool)
             end
         end
         if not e.has("padding-" + lado)
-            if lado == "top" or lado == "bottom"
+            if g.has("padding-" + lado)
+                e["padding-" + lado] = "0px"
+            elif lado == "top" or lado == "bottom"
                 e["padding-" + lado] = "1px"
             else
                 e["padding-" + lado] = "6px"
@@ -7567,7 +9034,11 @@ func _boton_de_fabrica(e: {String: String}, con_caja: Bool)
         end
     end
     if not e.has("background-color")
-        e["background-color"] = "#efefef"
+        if g.has("background-color")
+            e["background-color"] = "transparent"
+        else
+            e["background-color"] = "#efefef"
+        end
     end
 end
 
@@ -7594,8 +9065,14 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
         if n.alta != 0
             gk = gk + "@a"
         end
+        if css_hay_cq
+            gk = gk + "@q" + _cq_clave(pa)
+        end
         hecho = _memo.get(gk, nil)
         if hecho != nil and hecho.gan == ganadoras
+            if hecho.cq
+                _cq_medir(pa, true)
+            end
             e = hecho.e
             vars = hecho.vars
             _calc_vars = vars
@@ -7610,9 +9087,12 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
         if valido
             _calc_vid = pa.vid
         end
+        _cq_de = pa
+        _cq_usado = false
         e = _calcular(ganadoras, padre, padre_vars, "inline")
+        con_cq = _cq_usado
         if es_boton
-            _boton_de_fabrica(e, con_caja)
+            _boton_de_fabrica(e, con_caja, ganadoras)
         end
         if n.alta != 0
             # (en la capa alta, siempre una caja absoluta o fija; CSS Positioned Layout 4, 3.2)
@@ -7650,7 +9130,9 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
             n.her = _her_de(e)
         end
         if gk != "" and not _calc_lee_padre
-            _memo[gk] = MemoEstilo(ganadoras, e, vars, n.her, n.vid)
+            me = MemoEstilo(ganadoras, e, vars, n.her, n.vid)
+            me.cq = con_cq
+            _memo[gk] = me
         end
     end
     viejo = n.estilo
@@ -7659,8 +9141,18 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
     if e["display"].length == 9 and e["display"] == "list-item" and _con_pseudo_posible(n, hojas)
         e = _con_marca(n, hojas, e, vars)
     end
+    comparar = estilo_apuntar or estilo_marcar
+    if comparar and viejo != nil and estilo_mismo(viejo, e, hojas.base)
+        # (se queda el de antes, con lo que le apuntaron la maqueta y las imágenes)
+        e = viejo
+    elif viejo != nil and viejo.has("-dw-bc")
+        e = _estilo_juntas(viejo, e)
+    end
     n.estilo = e
     n.vars = vars
+    if viejo != nil and _hojas_doc != nil and (_hojas_doc.contenedores != nil or _hojas_doc.con_cajas or css_hay_cq) and (e.has("container-type") or e.has("container-name") or viejo.has("container-type") or viejo.has("container-name"))
+        _cont_mirar_cambio(n, viejo, e)
+    end
     if n.alta != 0 or n.pseudo_telon != nil
         n.pseudo_telon = _telon(n, hojas, e, vars)
     end
@@ -7676,16 +9168,12 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
         if (cuales & PE_ANTES) != 0
             de_antes = _estilo_pseudo(n, hojas, e, vars, "before")
         end
-        n.pseudo_antes = _pseudo_nodo(n, de_antes, "::before")
+        n.pseudo_antes = _pseudo_seguir(antes_a, _pseudo_nodo(n, de_antes, "::before"), hojas.base)
         var de_despues: {String: String} = nil
         if (cuales & PE_DESPUES) != 0
             de_despues = _estilo_pseudo(n, hojas, e, vars, "after")
         end
-        n.pseudo_despues = _pseudo_nodo(n, de_despues, "::after")
-        if (estilo_con_contadores or antes_a != nil or antes_d != nil)
-            _pseudo_misma_cuenta(antes_a, n.pseudo_antes)
-            _pseudo_misma_cuenta(antes_d, n.pseudo_despues)
-        end
+        n.pseudo_despues = _pseudo_seguir(antes_d, _pseudo_nodo(n, de_despues, "::after"), hojas.base)
     else
         var sin_pseudo: Nodo = nil
         n.pseudo_antes = sin_pseudo
@@ -7698,8 +9186,12 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
     if (hojas.hay_ayuda or n.ayuda_pe != nil) and (n.nombre == "input" or n.nombre == "textarea")
         n.ayuda_pe = _estilo_pseudo_suelto(n, hojas, e, vars, "placeholder")
     end
-    if estilo_apuntar or estilo_marcar
-        pseudo = letra_otra or not _pseudo_iguales(antes_a, n.pseudo_antes) or not _pseudo_iguales(antes_d, n.pseudo_despues)
+    if estilo_con_contadores and (not comparar or antes_a != n.pseudo_antes or antes_d != n.pseudo_despues or (viejo != e and (viejo == nil or _ct_otro(viejo, e))))
+        dom_cuentas = dom_cuentas + 1
+    end
+    if comparar
+        # (si no es el de antes, _pseudo_seguir, es que cambió algo: su estilo o lo que lleva dentro)
+        pseudo = letra_otra or antes_a != n.pseudo_antes or antes_d != n.pseudo_despues
         if pseudo or not _estilo_iguales(viejo, e)
             if estilo_apuntar
                 ec = EstiloCambio(n, viejo, pseudo)
@@ -7715,6 +9207,63 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
             end
         end
     end
+end
+
+# Una tabla con los bordes juntos y sus celdas llevan en su estilo los bordes que les dio la maqueta, y los suyos aparte
+# ("-dw-o-...", _colapsar_bordes de lib/maqueta.dash). Si los del estilo nuevo e son los mismos que decía el de antes,
+# sigue con los de la maqueta: solo cambia lo demás. Antes contaban siempre como cambiados, y pasar el ratón por una
+# celda de una tabla rehacía lo de dentro de la tabla y su maqueta
+var _juntas_claves: [String] = nil
+func _estilo_juntas(viejo: {String: String}, e: {String: String}) -> {String: String}
+    if _juntas_claves == nil
+        var c: [String] = []
+        for l in ["top", "right", "bottom", "left"]
+            c.push("border-" + l + "-width")
+            c.push("border-" + l + "-style")
+            c.push("border-" + l + "-color")
+            c.push("padding-" + l)
+        end
+        _juntas_claves = c
+    end
+    for k in _juntas_claves
+        o = viejo.get("-dw-o-" + k, "-")
+        if e.get(k, "-") != o
+            return e
+        end
+    end
+    for k in ["display", "border-collapse", "font-size", "border-spacing"]
+        if e.get(k, "") != viejo.get(k, "")
+            return e
+        end
+    end
+    if e.get("color", "") != viejo.get("color", "")
+        # (un borde sin color propio lleva el del texto)
+        for l in ["top", "right", "bottom", "left"]
+            if e.has("border-" + l + "-style") and e["border-" + l + "-style"] != "none"
+                c = str_lower(e.get("border-" + l + "-color", ""))
+                if c == "" or c == "currentcolor"
+                    return e
+                end
+            end
+        end
+    end
+    var r: {String: String} = {}
+    for k in e.keys()
+        r[k] = e[k]
+    end
+    for k in _juntas_claves
+        r["-dw-o-" + k] = viejo.get("-dw-o-" + k, "-")
+        if viejo.has(k)
+            r[k] = viejo[k]
+        elif r.has(k)
+            r.remove(k)
+        end
+    end
+    r["-dw-bc"] = "1"
+    if viejo.has("-dw-bc-pase")
+        r["-dw-bc-pase"] = viejo["-dw-bc-pase"]
+    end
+    return r
 end
 
 # ¿Puede tener n un ::before o ::after? (alguna regla de pseudoelemento lleva su etiqueta, su id o una de sus clases;
@@ -7769,11 +9318,97 @@ var estilo_apuntar: Bool = false
 var estilo_marcar: Bool = false
 var estilo_cambios: [EstiloCambio] = nil
 
-func _pseudo_iguales(a: Nodo, b: Nodo) -> Bool
-    if a == nil or b == nil
-        return a == nil and b == nil
+# ¿Dice su content attr(atributo)?
+func _pseudo_dice(p: Nodo, atributo: String) -> Bool
+    if p == nil or p.estilo == nil or not p.estilo.has("content") or str_find(p.estilo["content"], "(") < 0
+        return false
     end
-    return a.texto == b.texto and _estilo_iguales(a.estilo, b.estilo)
+    c = str_lower(p.estilo["content"])
+    return str_find(c, "attr(") >= 0 and str_find(c, atributo) >= 0
+end
+
+# ¿Es b, recién hecho, el mismo ::before o ::after que a, también en lo que dice su content?
+func _pseudo_mismo(a: Nodo, b: Nodo, base: String) -> Bool
+    return a != nil and b != nil and pseudo_mismo_contenido(a, b) and estilo_mismo(a.estilo, b.estilo, base)
+end
+
+# ¿Llevan lo mismo dentro? (con el mismo content puede no ser así: attr(data-n) con otro valor)
+func pseudo_mismo_contenido(a: Nodo, b: Nodo) -> Bool
+    if a.hijos.length != b.hijos.length
+        return false
+    end
+    for i in (0..a.hijos.length - 1)
+        x = a.hijos[i]
+        y = b.hijos[i]
+        if x.tipo != y.tipo or x.nombre != y.nombre or x.texto != y.texto or (x.unicode == nil) != (y.unicode == nil) or (x.unicode != nil and x.unicode != y.unicode)
+            return false
+        end
+        if x.tipo == DOM_ELEMENTO and (x.atributos.length == 0 or y.atributos.length == 0 or x.atributos[0].valor != y.atributos[0].valor)
+            return false
+        end
+    end
+    return true
+end
+
+# ¿Dicen lo mismo el estilo que tenía un elemento y el que sale ahora? El de antes puede llevar apuntado lo de la maqueta:
+# una tabla con los bordes juntos cambia los suyos y guarda lo que decían ("-dw-o-...", _bc_propio en lib/maqueta.dash), y
+# lib/imagenes.dash deja completas las direcciones. Sin mirarlo, cada celda y cada fondo de la página salían cambiados al
+# rehacer el estilo, y con ellos la maqueta entera
+func estilo_mismo(viejo: {String: String}, nuevo: {String: String}, base: String) -> Bool
+    if viejo == nuevo
+        return true
+    end
+    if viejo == nil or nuevo == nil
+        return false
+    end
+    tocado = viejo.has("-dw-bc")
+    if not tocado and viejo.length != nuevo.length
+        return false
+    end
+    for k in nuevo.keys()
+        v = nuevo[k]
+        if tocado and viejo.has("-dw-o-" + k)
+            if viejo["-dw-o-" + k] != v
+                return false
+            end
+        elif not viejo.has(k)
+            return false
+        elif viejo[k] != v and not _estilo_misma_url(viejo[k], v, base)
+            return false
+        end
+    end
+    if tocado
+        for k in viejo.keys()
+            if not nuevo.has(k) and not str_starts(k, "-dw-") and viejo.get("-dw-o-" + k, "") != "-"
+                return false
+            end
+        end
+    end
+    return true
+end
+
+# Los mismos valores, uno con la dirección completa y el otro como la escribe la página
+func _estilo_misma_url(a: String, b: String, base: String) -> Bool
+    if str_find(a, "url(") < 0 or str_find(b, "url(") < 0
+        return false
+    end
+    u = url_parse(base)
+    return _estilo_url_completa(a, u) == _estilo_url_completa(b, u)
+end
+
+func _estilo_url_completa(v: String, base: Url) -> String
+    r = ""
+    for c in css_partir(v, 44)
+        u = css_url(c)
+        if u != "" and not url_es_data(u) and not str_starts(u, "#")
+            completa = url_text(url_resolve(base, u))
+            if completa != u
+                c = str_replace(c, u, completa)
+            end
+        end
+        r = r + "," + str_replace(str_replace(c, "\"", ""), "'", "")
+    end
+    return r
 end
 
 # CSS Animations sin animar: lo que deja puesto la animación al acabar. Solo con animation-fill-mode forwards o
@@ -8271,6 +9906,8 @@ func _calcular(todas: {String: Candidata}, padre: {String: String}, padre_vars: 
     _radios_juntar(e, padre, ganadoras)
     if css_hay_envolver and (ganadoras.has("text-wrap-mode") or ganadoras.has("white-space-collapse"))
         _envolver(e, ganadoras, padre)
+        # (deja puesto white-space, que se hereda, aunque ninguna regla lo diga)
+        _calc_toca_her = true
     end
     if e.has("text-decoration-line")
         # (la raya que se pinta sale de text-decoration)
@@ -8448,8 +10085,58 @@ func _del_padre(padre: {String: String}, p: String) -> String
     return str_from_double(str_to_double(v[0:v.length - 2]) * Double(estilo_px(padre["font-size"], 0, 0)), 2) + "px"
 end
 
+# ¿Una propiedad de números enteros? (en las demás, calc() se hace donde se mide)
+func _de_entero(p: String) -> Bool
+    c = str_code(p, 0)
+    if c == 122 or c == 111 or c == 99
+        return p == "z-index" or p == "order" or p == "column-count"
+    end
+    return c == 103 and (str_starts(p, "grid-row") or str_starts(p, "grid-column") or p == "grid-area") and not str_ends(p, "gap")
+end
+
+# Las cuentas de una propiedad de números enteros, hechas y redondeadas (CSS Values 4, 10.7.1): las columnas de rtve.es
+# van con "grid-column: span calc(20 * .25)" y cada noticia se quedaba en una columna de 34 píxeles
+func _cuentas_enteras(v: String) -> String
+    r = ""
+    desde = 0
+    i = str_find(v, "(")
+    while i >= 0
+        k = i
+        while k > desde and _es_de_nombre(str_code(v, k - 1))
+            k = k - 1
+        end
+        hondo = 1
+        j = i + 1
+        while j < v.length and hondo > 0
+            x = str_code(v, j)
+            if x == 40
+                hondo = hondo + 1
+            elif x == 41
+                hondo = hondo - 1
+            end
+            j = j + 1
+        end
+        cv = _calc_vale(v[k:j], 0, 0)
+        if k == i or cv.unidad
+            return v
+        end
+        n = cv.v + 5000
+        if n < 0
+            n = n - 9999
+        end
+        r = r + v[desde:k] + (n / 10000)
+        desde = j
+        i = str_find_from(v, "(", j)
+    end
+    return r + v[desde:]
+end
+
 func _poner_valor(e: {String: String}, padre: {String: String}, p: String, v: String)
     if not _es_palabra(v)
+        if _de_entero(p) and str_find(v, "(") >= 0
+            e[p] = _cuentas_enteras(v)
+            return
+        end
         e[p] = v
         return
     end
@@ -8727,6 +10414,9 @@ func _calcular_con(prep: PrepGan, clave: String, ganadoras: {String: Candidata},
             # (sin valor: todas sus partes, como unset)
             v = "unset"
         end
+        if css_hay_cq
+            v = _cq_px(v)
+        end
         _declarar(partes, Declaracion(p, v, false), true, 0, 0)
         for k0 in partes.keys()
             pv = partes[k0].valor
@@ -8772,6 +10462,9 @@ func _calcular_con(prep: PrepGan, clave: String, ganadoras: {String: Candidata},
                 continue
             end
         end
+        if css_hay_cq
+            v = _cq_px(v)
+        end
         _poner_valor(e, padre, p, v)
     end
     # (lo que la letra de máquina mira de su tamaño: _letra_maquina)
@@ -8783,6 +10476,9 @@ func _calcular_con(prep: PrepGan, clave: String, ganadoras: {String: Candidata},
             if _es_revert(tam)
                 tam = _resolver_var(_revertir_tras("font-size", tam, ganadoras["font-size"]), vars, 0)
             end
+        end
+        if css_hay_cq
+            tam = _cq_px(tam)
         end
         _calc_tam = tam
         tl = str_lower(str_trim(tam))
@@ -9232,8 +10928,14 @@ func _estilo_pseudo(n: Nodo, hojas: Hojas, e: {String: String}, vars: Vars, cual
     gk = ""
     if clave != nil and n.her != 0
         gk = clave + "@" + n.her + "@" + n.vid
+        if css_hay_cq
+            gk = gk + "@q" + _cq_clave(n)
+        end
         hecho = _memo.get(gk, nil)
         if hecho != nil and hecho.gan == ganadoras
+            if hecho.cq
+                _cq_medir(n, true)
+            end
             pe = hecho.e
         end
     end
@@ -9242,9 +10944,13 @@ func _estilo_pseudo(n: Nodo, hojas: Hojas, e: {String: String}, vars: Vars, cual
             _calc_clave = clave
             _calc_vid = n.vid
         end
+        _cq_de = n
+        _cq_usado = false
         pe = _calcular(ganadoras, e, vars, "inline")
         if gk != "" and not _calc_lee_padre
-            _memo[gk] = MemoEstilo(ganadoras, pe, vars, 0, 0)
+            me = MemoEstilo(ganadoras, pe, vars, 0, 0)
+            me.cq = _cq_usado
+            _memo[gk] = me
         end
     end
     c = str_trim(pe["content"])
@@ -9425,10 +11131,10 @@ func _pseudo_cumplidas(n: Nodo, lista: [Entrada], cumplidas: [Entrada])
         end
         if e.regla.ambitos != nil
             cerca = _ambito_cerca(n, e.sel, e.regla.ambitos)
-            if cerca >= 0
+            if cerca >= 0 and (e.regla.cajas == nil or _cajas_valen(n, e.regla.cajas))
                 cumplidas.push(_entrada_cerca(e, cerca))
             end
-        elif estilo_cumple(n, e.sel)
+        elif estilo_cumple(n, e.sel) and (e.regla.cajas == nil or _cajas_valen(n, e.regla.cajas))
             cumplidas.push(e)
         end
     end
@@ -9446,6 +11152,29 @@ func _pseudo_nodo(n: Nodo, pe: {String: String}, nombre: String) -> Nodo
     _ct_comillas_de(n, pe)
     _pseudo_contenido(p, _contenido_trozos(n, pe["content"]))
     return p
+end
+
+# El ::before o ::after de antes si el nuevo es igual, con lo mismo dentro: los dibujos de la página llevan sus nodos
+# (un icono, una imagen), y su padre no puede haberse soltado (bing.com cerraba el navegador)
+func _pseudo_seguir(viejo: Nodo, nuevo: Nodo, base: String) -> Nodo
+    if viejo == nil or nuevo == nil or _pseudo_mismo(viejo, nuevo, base)
+        if viejo != nil and nuevo != nil
+            return viejo
+        end
+        return nuevo
+    end
+    # (con el texto de sus contadores y sus imágenes de antes, que se mudan al nuevo; si así es igual, vuelven)
+    _pseudo_misma_cuenta(viejo, nuevo)
+    if not _pseudo_mismo(viejo, nuevo, base)
+        return nuevo
+    end
+    for h in viejo.hijos
+        h.padre = viejo
+        if h.tipo == DOM_ELEMENTO and h.nombre != "img"
+            h.estilo = viejo.estilo
+        end
+    end
+    return viejo
 end
 
 # Los nodos de lo que dice el content de p
@@ -10103,7 +11832,26 @@ func _ct_vuelta(html: Nodo, midiendo: Bool)
     _ct_midiendo = false
 end
 
+# ¿Puede cambiar alguna cuenta por pasar un elemento del estilo a al b? (y si llevaba apuntado el texto de su marca, hay que
+# volver a ponerlo)
+func _ct_otro(a: {String: String}, b: {String: String}) -> Bool
+    for k in ["display", "counter-reset", "counter-increment", "counter-set", "content", "quotes", "list-style-type", "-marca-content", "-marca-texto", "-marca-quotes"]
+        if a.get(k, "") != b.get(k, "")
+            return true
+        end
+    end
+    return false
+end
+
+# La cuenta que vale ahora: si es la de la última maqueta de la página, no hace falta contarla otra vez
+func estilo_cuentas_num() -> Int
+    return dom_cuentas + dom_version_arbol
+end
+
+var estilo_veces_contado: Int = 0     # (para las pruebas)
+
 func estilo_contar(html: Nodo)
+    estilo_veces_contado = estilo_veces_contado + 1
     _ct_cambios.clear()
     if _ct_atras_hay
         _ct_vuelta(html, true)
@@ -10212,7 +11960,7 @@ end
 
 # Un ::before o ::after recién hecho, con el texto de sus contadores de antes: no cambia hasta la próxima cuenta
 func _pseudo_misma_cuenta(viejo: Nodo, nuevo: Nodo)
-    if viejo == nil or nuevo == nil or (viejo.cuenta == "" and not _pseudo_con_imagen(viejo)) or not viejo.estilo.has("content") or viejo.estilo["content"] != nuevo.estilo.get("content", "")
+    if viejo == nil or nuevo == nil or viejo == nuevo or (viejo.cuenta == "" and not _pseudo_con_imagen(viejo)) or not viejo.estilo.has("content") or viejo.estilo["content"] != nuevo.estilo.get("content", "")
         return
     end
     nuevo.cuenta = viejo.cuenta
@@ -10613,8 +12361,9 @@ end
 # La cuenta de _calc_suma no basta: hay round(), sin(), pi, un cociente de longitudes... (lib/cuentas.dash)
 var _calc_raro: Bool = false
 
-# (las cuentas se repiten mucho: el mismo relleno de cada fila, y cada caja se mide varias veces. Se guarda la última de cada
-# texto, con lo que miró)
+# (las cuentas se repiten mucho: el mismo relleno de cada fila, y cada caja se mide varias veces. Se guardan las últimas de
+# cada texto, con lo que miraron: la misma, con letras o contenedores distintos, va y vuelve)
+const CALC_HECHAS = 6
 struct CalcHecha
     r: CalcValor
     em: Int
@@ -10623,34 +12372,60 @@ struct CalcHecha
     vw: Int
     vh: Int
     ventana: Bool
+    otra: CalcHecha = nil     # la de antes, con el mismo texto
 end
 var _calc_hechas: {String: CalcHecha} = {}
 
+func _calc_guardar(t: String, r: CalcValor, em_px: Int, cien: Int, ventana: Bool)
+    if _calc_hechas.length > 1000
+        _calc_hechas.clear()
+    end
+    h = CalcHecha(r, em_px, cien, estilo_rem, estilo_vw, estilo_vh, ventana)
+    h.otra = _calc_hechas.get(t, nil)
+    _calc_hechas[t] = h
+    var nada: CalcHecha = nil
+    k = 1
+    while h != nil
+        if k == CALC_HECHAS
+            h.otra = nada
+        end
+        h = h.otra
+        k = k + 1
+    end
+end
+
 func _calc_vale(t: String, em_px: Int, cien: Int) -> CalcValor
     ya = _calc_hechas.get(t, nil)
-    if ya != nil and ya.em == em_px and ya.cien == cien and ya.rem == estilo_rem and ya.vw == estilo_vw and ya.vh == estilo_vh
-        _px_ventana = _px_ventana or ya.ventana
-        return ya.r
+    while ya != nil
+        if ya.em == em_px and ya.cien == cien and ya.rem == estilo_rem and ya.vw == estilo_vw and ya.vh == estilo_vh
+            _px_ventana = _px_ventana or ya.ventana
+            return ya.r
+        end
+        ya = ya.otra
     end
     _calc_raro = false
     miraba = _px_ventana
     _px_ventana = false
     r = _calc_suma(Calc(t, 0, em_px, cien))
     if not _calc_raro
-        if _calc_hechas.length > 1000
-            _calc_hechas.clear()
-        end
-        _calc_hechas[t] = CalcHecha(r, em_px, cien, estilo_rem, estilo_vw, estilo_vh, _px_ventana)
+        _calc_guardar(t, r, em_px, cien, _px_ventana)
     end
     _px_ventana = _px_ventana or miraba
     if _calc_raro
         cuentas_medidas(em_px, estilo_rem, cien, estilo_vw, estilo_vh)
-        _px_ventana = _px_ventana or str_find(str_lower(t), "v") >= 0
+        ventana = str_find(str_lower(t), "v") >= 0
+        _px_ventana = _px_ventana or ventana
         c = cuenta(t)
         if c.l == 0
-            return CalcValor(cuenta_entera(c, 10000), false)
+            r = CalcValor(cuenta_entera(c, 10000), false)
+        else
+            r = CalcValor(cuenta_entera(c, 100), true)
         end
-        return CalcValor(cuenta_entera(c, 100), true)
+        if str_find(t, "cq") < 0
+            # (con cqw y las demás, además depende de su contenedor)
+            _calc_guardar(t, r, em_px, cien, ventana)
+        end
+        return r
     end
     return r
 end
@@ -11436,4 +13211,366 @@ end
 
 func _es_de_tabla(t: String) -> Bool
     return t == "table" or t == "tbody" or t == "thead" or t == "tfoot" or t == "tr"
+end
+
+# === @container y las unidades cqw, cqh, cqi, cqb, cqmin y cqmax (CSS Conditional 5) ===
+# Se miran con lo que midió la caja en la última maqueta (Nodo.caja_w y caja_h) o, si aún no la hay, con lo que se le supone.
+# Lo que se miró queda apuntado en la caja (Nodo.cont) y, tras maquetar, estilo_cajas_rehacer repite lo que ya no valga.
+
+# Lo que se puede preguntar de una caja: 0, solo el nombre; 1, el ancho (container-type: inline-size); 2, también el alto
+func _cont_tipo(e: {String: String}) -> Int
+    if e == nil or not e.has("container-type")
+        return 0
+    end
+    for t in css_partir(str_lower(str_trim(e["container-type"])), 32)
+        if t == "inline-size"
+            return 1
+        elif t == "size"
+            return 2
+        end
+    end
+    return 0
+end
+
+# ¿Es una caja a la que se puede medir? (ni en línea, ni una tabla o sus partes, ni sin caja)
+func _cont_con_caja(n: Nodo) -> Bool
+    e = n.estilo
+    d = e.get("display", "inline")
+    if d == "inline"
+        if e.get("float", "none") != "none" or e.get("position", "static") == "absolute" or e.get("position", "static") == "fixed"
+            return true
+        end
+        p = dom_padre_pintado(n)
+        if p == nil or p.estilo == nil
+            return false
+        end
+        return str_ends(p.estilo.get("display", ""), "flex") or str_ends(p.estilo.get("display", ""), "grid")
+    end
+    if d == "none" or d == "contents" or d == "ruby" or str_starts(d, "table") or d == "inline-table"
+        return false
+    end
+    p = dom_padre_pintado(n)
+    while p != nil
+        if p.tipo == DOM_ELEMENTO and p.estilo != nil and p.estilo.get("display", "") == "none"
+            return false
+        end
+        p = dom_padre_pintado(p)
+    end
+    return true
+end
+
+func _cont_mirar_cambio(n: Nodo, viejo: {String: String}, e: {String: String})
+    for k in ["container-type", "container-name", "display", "font-size", "float", "position"]
+        if viejo.get(k, "") != e.get(k, "")
+            if _hojas_doc.cont_otras == nil
+                var l: [Nodo] = []
+                _hojas_doc.cont_otras = l
+            end
+            _hojas_doc.cont_otras.push(n)
+            return
+        end
+    end
+end
+
+func _cont_nombre(e: {String: String}, nombre: String) -> Bool
+    if e == nil or not e.has("container-name")
+        return false
+    end
+    for t in css_partir(str_trim(e["container-name"]), 32)
+        if t == nombre
+            return true
+        end
+    end
+    return false
+end
+
+# Lo que mide el contenido de una caja, en _cont_w y _cont_h
+var _cont_w: Int = 0
+var _cont_h: Int = 0
+
+func _cont_medir(c: Nodo)
+    e = c.estilo
+    _cont_w = c.caja_w
+    _cont_h = c.caja_h
+    if _cont_w <= 0
+        # (sin maquetar: lo que diga su CSS en px, o el ancho de la página)
+        _cont_w = estilo_vw
+        if e.has("width") and str_ends(e["width"], "px")
+            _cont_w = estilo_px(e["width"], 16, 0)
+        elif e.has("max-width") and str_ends(e["max-width"], "px")
+            w = estilo_px(e["max-width"], 16, 0)
+            if w < _cont_w
+                _cont_w = w
+            end
+        end
+        _cont_h = 0
+        if e.has("height") and str_ends(e["height"], "px")
+            _cont_h = estilo_px(e["height"], 16, 0)
+        end
+        return
+    end
+    em = estilo_px(e.get("font-size", "16px"), 0, 0)
+    ref = c.caja_w
+    for lado in ["left", "right"]
+        _cont_w = _cont_w - estilo_px(e.get("padding-" + lado, "0"), em, ref) - _cont_borde(e, lado, em)
+    end
+    for lado in ["top", "bottom"]
+        _cont_h = _cont_h - estilo_px(e.get("padding-" + lado, "0"), em, ref) - _cont_borde(e, lado, em)
+    end
+    if _cont_w < 0
+        _cont_w = 0
+    end
+    if _cont_h < 0
+        _cont_h = 0
+    end
+end
+
+func _cont_borde(e: {String: String}, lado: String, em: Int) -> Int
+    s = e.get("border-" + lado + "-style", "none")
+    if s == "none" or s == "hidden"
+        return 0
+    end
+    w = e.get("border-" + lado + "-width", "medium")
+    if w == "medium"
+        return 3
+    elif w == "thin"
+        return 1
+    elif w == "thick"
+        return 5
+    end
+    return estilo_px(w, em, 0)
+end
+
+func _cont_em(c: Nodo) -> Int
+    return estilo_px(c.estilo.get("font-size", "16px"), 0, 0)
+end
+
+# Lo apuntado de esa caja, con lo que mide ahora
+func _cont_apunte(c: Nodo) -> Contenedor
+    if c.cont == nil
+        var conds: [String] = []
+        var vals: [Bool] = []
+        _cont_medir(c)
+        c.cont = Contenedor(_cont_w, _cont_h, conds, vals)
+        c.cont.em = _cont_em(c)
+        if _hojas_doc != nil
+            if _hojas_doc.contenedores == nil
+                var l: [Nodo] = []
+                _hojas_doc.contenedores = l
+            end
+            _hojas_doc.contenedores.push(c)
+        end
+    elif c.cont.em != _cont_em(c)
+        # (con otra letra, lo que iba en em es otra cosa)
+        c.cont.em = _cont_em(c)
+        c.cont.conds.clear()
+        c.cont.vals.clear()
+    end
+    return c.cont
+end
+
+# ¿Se cumplen para n esos @container? (lo de un ::before se pregunta también a su propio elemento)
+func _cajas_valen(n: Nodo, cajas: [String]) -> Bool
+    for cabeza in cajas
+        alguna = false
+        for p in css_caja_pide(cabeza)
+            alguna = alguna or _caja_vale(n, p)
+        end
+        if not alguna
+            return false
+        end
+    end
+    return true
+end
+
+func _caja_vale(n: Nodo, p: CajaPide) -> Bool
+    c = n
+    if not _con_pseudo_elemento
+        c = dom_padre_pintado(n)
+    end
+    while c != nil
+        if c.tipo == DOM_ELEMENTO and c.estilo != nil and (p.nombre == "" or _cont_nombre(c.estilo, p.nombre))
+            tipo = _cont_tipo(c.estilo)
+            if tipo == 2 or (tipo == 1 and not p.alto) or not (p.ancho or p.alto)
+                break
+            end
+        end
+        c = dom_padre_pintado(c)
+    end
+    if c == nil or ((p.ancho or p.alto) and not _cont_con_caja(c))
+        return false
+    end
+    a = _cont_apunte(c)
+    k = 0
+    while k < a.conds.length and a.conds[k] != p.cond
+        k = k + 1
+    end
+    if k == a.conds.length
+        a.conds.push(p.cond)
+        a.vals.push(css_caja_vale(p.cond, a.w, a.h, a.em, estilo_rem))
+    end
+    return a.vals[k]
+end
+
+var _cq_de: Nodo = nil          # desde quién se busca la caja de las unidades cq (el padre; el elemento, en un ::before)
+var _cq_usado: Bool = false
+var _cq_w: Int = 0
+var _cq_h: Int = 0
+var _cq_con_w: Bool = false     # (hay una caja de la que salen; si no, son de la ventana)
+var _cq_con_h: Bool = false
+
+# Lo que valen 100cqw y 100cqh para lo de dentro de d, en _cq_w y _cq_h; apuntar: dejar dicho que se usan
+func _cq_medir(d: Nodo, apuntar: Bool)
+    _cq_w = estilo_vw
+    _cq_h = estilo_vh
+    _cq_con_w = false
+    _cq_con_h = false
+    c = d
+    while c != nil
+        if c.tipo == DOM_ELEMENTO
+            t = _cont_tipo(c.estilo)
+            if t > 0 and _cont_con_caja(c)
+                a = _cont_apunte(c)
+                if apuntar
+                    a.cq = true
+                end
+                if not _cq_con_w
+                    _cq_con_w = true
+                    _cq_w = a.w
+                end
+                if t == 2
+                    _cq_con_h = true
+                    _cq_h = a.h
+                    return
+                end
+            end
+        end
+        c = dom_padre_pintado(c)
+    end
+end
+
+func _cq_clave(d: Nodo) -> String
+    _cq_medir(d, false)
+    return "" + _cq_w + "x" + _cq_h
+end
+
+# Las medidas en cqw, cqh, cqi, cqb, cqmin y cqmax de un valor, en px
+func _cq_px(v: String) -> String
+    i = str_find(v, "cq")
+    if i < 1
+        return v
+    end
+    r = ""
+    ya = 0
+    while i >= 0
+        f = i + 2
+        while f < v.length and _minuscula(str_code(v, f)) >= 97 and _minuscula(str_code(v, f)) <= 122
+            f = f + 1
+        end
+        u = str_lower(v[i + 2:f])
+        a = i
+        while a > ya and ((str_code(v, a - 1) >= 48 and str_code(v, a - 1) <= 57) or str_code(v, a - 1) == 46)
+            a = a - 1
+        end
+        if a < i and (u == "w" or u == "i" or u == "h" or u == "b" or u == "min" or u == "max")
+            if not _cq_usado or r == ""
+                _cq_medir(_cq_de, true)
+                _cq_usado = true
+            end
+            m = _cq_w
+            if u == "h" or u == "b" or (u == "min" and _cq_h < m) or (u == "max" and _cq_h > m)
+                m = _cq_h
+            end
+            if (u == "w" or u == "i") and not _cq_con_w
+                r = r + v[ya:i] + "vw"
+            elif (u == "h" or u == "b") and not _cq_con_h
+                r = r + v[ya:i] + "vh"
+            elif (u == "min" or u == "max") and not _cq_con_w and not _cq_con_h
+                r = r + v[ya:i] + "v" + u
+            else
+                r = r + v[ya:a] + str_from_double(str_to_double(v[a:i]) * Double(m) / 100.0, 3) + "px"
+            end
+            ya = f
+        end
+        i = str_find_from(v, "cq", f)
+    end
+    return r + v[ya:]
+end
+
+# Tras maquetar: las cajas que no miden lo que se supuso y dan otra respuesta, o de las que salió alguna medida, con el estilo
+# de lo de dentro otra vez. true si hay que volver a maquetar
+# (estilo_cajas_parte: solo el de lo de dentro de ellas, no el de la página entera; con estilo_marcar, lo que cambia queda
+# tocado y lo demás de la maqueta de antes vale)
+var estilo_cajas_parte: Bool = false
+func estilo_cajas_rehacer(doc: Nodo, hojas: Hojas) -> Bool
+    estilo_cajas_parte = false
+    if hojas == nil or (hojas.contenedores == nil and hojas.cont_otras == nil)
+        return false
+    end
+    var siguen: [Nodo] = []
+    var otras: [Nodo] = []
+    if hojas.cont_otras != nil
+        otras = hojas.cont_otras
+        var ya: [Nodo] = nil
+        hojas.cont_otras = ya
+    end
+    if hojas.contenedores == nil
+        hojas.contenedores = siguen
+    end
+    for c in hojas.contenedores
+        if c.cont == nil
+            continue
+        end
+        arriba = c
+        while arriba.padre != nil
+            arriba = arriba.padre
+        end
+        var nada: Contenedor = nil
+        if arriba != doc and not dom_es_sombra(arriba)
+            c.cont = nada
+            continue
+        end
+        siguen.push(c)
+        if c.caja_w <= 0 or c.estilo == nil
+            continue
+        end
+        _cont_medir(c)
+        a = c.cont
+        if _cont_w == a.w and _cont_h == a.h
+            continue
+        end
+        cambia = a.cq and (_cont_w != a.w or _cont_tipo(c.estilo) == 2)
+        a.w = _cont_w
+        a.h = _cont_h
+        for k in (0..a.conds.length - 1)
+            if a.conds.length > 0
+                vale = css_caja_vale(a.conds[k], a.w, a.h, a.em, estilo_rem)
+                cambia = cambia or vale != a.vals[k]
+                a.vals[k] = vale
+            end
+        end
+        if cambia
+            otras.push(c)
+        end
+    end
+    hojas.contenedores = siguen
+    if otras.length == 0
+        return false
+    end
+    if traza_activa
+        traza("@container: " + otras.length + " cajas con otra medida")
+    end
+    var sin_toques: [Toque] = []
+    if not estilo_aplicar_partes(doc, hojas, sin_toques)
+        estilo_aplicar(doc, hojas)
+        return true
+    end
+    for c in otras
+        if not _estilo_anfitrion_partes(c)
+            estilo_aplicar(doc, hojas)
+            return true
+        end
+    end
+    estilo_cajas_parte = true
+    return true
 end

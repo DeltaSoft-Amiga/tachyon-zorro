@@ -7,6 +7,7 @@ tests/certs/autofirmado_a.pem, which nobody can verify: the accept-after-warning
 import socketserver
 import sys
 import threading
+import time
 
 PORT = int(sys.argv[1])
 CAFE = "café".encode("utf-8")
@@ -44,6 +45,7 @@ ROUTES = {
 CONEXIONES = [0]     # connections served so far (for /conexion)
 TARDA = [0, 0, 0]    # /tarda/: being served now, asked, and the most at the same time
 CERROJO = threading.Lock()
+CACHE = {}           # /cache/: [times served whole, times "304", the last request headers seen] of each name
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -52,6 +54,7 @@ class Handler(socketserver.StreamRequestHandler):
         CONEXIONES[0] += 1
         self.conexion = CONEXIONES[0]
         self.peticiones = 0
+        self.desde = time.monotonic()       # (when the connection was accepted: /pronto)
         while self.una():
             pass
 
@@ -59,6 +62,7 @@ class Handler(socketserver.StreamRequestHandler):
         line = self.rfile.readline().decode("latin-1")
         if not line:
             return False
+        self.tardo = time.monotonic() - self.desde
         self.peticiones += 1
         length = 0
         seguir = False
@@ -67,6 +71,7 @@ class Handler(socketserver.StreamRequestHandler):
         self.prueba = ""
         self.tipo = ""
         self.idiomas = "-"
+        self.condicion = "-"
         while True:
             header = self.rfile.readline()
             if header in (b"\r\n", b"\n", b""):
@@ -75,6 +80,8 @@ class Handler(socketserver.StreamRequestHandler):
                 length = int(header.split(b":", 1)[1])
             if header.lower().startswith(b"cookie:"):
                 self.galletas = header.split(b":", 1)[1].strip().decode("latin-1")
+            if header.lower().startswith(b"if-none-match:"):
+                self.condicion = header.split(b":", 1)[1].strip().decode("latin-1")
             if header.lower().startswith(b"x-prueba:"):
                 self.prueba = header.split(b":", 1)[1].strip().decode("latin-1")
             if header.lower().startswith(b"content-type:"):
@@ -105,6 +112,39 @@ class Handler(socketserver.StreamRequestHandler):
             codigo = path[2:]
             self.wfile.write(reply(codigo + " Redirect", [("Location", "/eco"), ("Content-Length", "0")]))
             return
+        if path.startswith("/cache/"):     # /cache/NAME?h=Header:+value&h=...&estado=200&cuerpo=x: those headers and the body
+            # "NAME v1", "NAME v2"... (each time it is served whole; binary with &bin=1); 304 when its ETag is the asked
+            # one. /cache_cuenta/NAME: "whole not_modified"
+            import time
+            import urllib.parse
+            from email.utils import formatdate
+            nombre, _, q = path[7:].partition("?")
+            q = urllib.parse.parse_qs(q)
+            c = CACHE.setdefault(nombre, [0, 0])
+            cab = [tuple(x.split(": ", 1)) for x in q.get("h", [])]
+            cab = [(k, formatdate(time.time() + int(v[1:]), usegmt=True) if v[:1] == "@" else v) for k, v in cab]
+            etag = [v for k, v in cab if k.lower() == "etag"]
+            if etag and etag[0] == self.condicion:
+                c[1] += 1
+                self.wfile.write(reply("304 Not Modified", cab + [("X-Vez", str(c[1]))]))
+                return
+            c[0] += 1
+            cuerpo = f"{nombre} v{c[0]}".encode()
+            if "bin" in q:
+                cuerpo += bytes(range(256)) * 4
+            if "fich" in q:        # (&fich=NAME: that file of tests/pages)
+                import os
+                raiz = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pages")
+                with open(os.path.join(raiz, os.path.basename(q["fich"][0])), "rb") as f:
+                    cuerpo = f.read()
+            self.wfile.write(reply(q.get("estado", ["200"])[0] + " X", cab + [("Content-Length", str(len(cuerpo)))], cuerpo))
+            return
+        if path.startswith("/cache_cuenta/"):
+            c = CACHE.get(path[14:], [0, 0])
+            cuerpo = f"{c[0]} {c[1]}".encode()
+            self.wfile.write(reply("200 OK", [("Content-Type", "text/plain"), ("Cache-Control", "no-store"),
+                                              ("Content-Length", str(len(cuerpo)))], cuerpo))
+            return
         if path == "/cerrar":       # no length: the body ends when the connection closes
             self.wfile.write(b"HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\n" + b"z" * 5000)
             return
@@ -115,9 +155,9 @@ class Handler(socketserver.StreamRequestHandler):
             time.sleep(1.5)
             self.wfile.write(b"b" * 1000)
             return
-        if path.startswith("/tarda/"):     # N.css and N.js after 0.3 s; varios.js imports four of them; cuenta: how many
+        if path.startswith("/tarda/"):     # N.css and N.js after 1.5 s; varios.js imports four of them; cuenta: how many
             import time                    # were asked and how many at the same time, and starts again
-            nombre = path[7:]
+            nombre = path[7:].split("?")[0]
             if nombre == "cuenta":
                 data = f"{TARDA[1]} pedidas, {TARDA[2]} a la vez".encode()
                 TARDA[:] = [0, 0, 0]
@@ -127,7 +167,7 @@ class Handler(socketserver.StreamRequestHandler):
                 TARDA[0] += 1
                 TARDA[1] += 1
                 TARDA[2] = max(TARDA[2], TARDA[0])
-            time.sleep(0.3)
+            time.sleep(1.5)                # (0.3 was not enough for a slow Amiga to ask for the four)
             with CERROJO:
                 TARDA[0] -= 1
             n, _, tipo = nombre.partition(".")
@@ -140,6 +180,10 @@ class Handler(socketserver.StreamRequestHandler):
             data = data.encode()
             self.wfile.write(reply("200 OK", [("Content-Type", "text/css" if tipo == "css" else "text/javascript"),
                                               ("Content-Length", str(len(data)))], data))
+            return
+        if path.startswith("/pronto"):     # did the request come as soon as the connection opened, or after the client
+            data = b"pronto" if self.tardo < 0.4 else b"tarde"       # looked at it again? (test_http_pronto)
+            self.wfile.write(reply("200 OK", [("Content-Length", str(len(data)))], data))
             return
         if path.startswith("/mudo"):       # accepts the request and never answers (a stuck one; tarea 68)
             import time
@@ -213,7 +257,7 @@ class Handler(socketserver.StreamRequestHandler):
             return
         if path.startswith("/acid3/"):     # tests/pages/acid3 (Acid3, tarea 41c) con los tipos de acid3.acidtests.org
             import os
-            nombre = os.path.basename(path) or "index.html"
+            nombre = os.path.basename(path.split("?")[0]) or "index.html"
             f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pages", "acid3", nombre)
             if os.path.isfile(f):
                 data = open(f, "rb").read()

@@ -64,6 +64,10 @@ DEF(range, 3) /* variable length */
 DEF(range_i, 3) /* variable length */
 DEF(range32, 3) /* variable length */
 DEF(range32_i, 3) /* variable length */
+DEF(range_b, 35) /* variable length: 256 bit table for the first characters, then as range */
+DEF(range_b_i, 35) /* variable length */
+DEF(run, 14) /* greedy loop of the next (single character) opcode */
+DEF(run_lazy, 14)
 DEF(lookahead, 5)
 DEF(negative_lookahead, 5) /* must come after */
 DEF(set_char_pos, 2) /* store the character position to a register */

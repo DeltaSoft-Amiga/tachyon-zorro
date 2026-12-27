@@ -1,0 +1,926 @@
+# La caché de respuestas HTTP (RFC 9111, la privada de un navegador): lo que un servidor dejó guardar no se vuelve a
+# bajar. En disco, con el índice en memoria. La usa lib/http.dash; aquí no hay red.
+#
+#   cache_abrir("PROGDIR:Cache", 40)          # su cajón y su tope en MB; "" o 0: apagada
+#   e = cache_buscar(clave)                   # clave: la forma, el sitio de la página y la dirección (cache_clave)
+#   if e != nil and cache_fresca(e, -1)
+#       l = cache_leer(e, "")                 # estado, cabeceras y cuerpo; o el cuerpo, a un fichero
+#   e = cache_apta(estado, cabeceras, tipo_documento)   # nil: no se puede guardar
+#   cache_guardar(e, clave, ...)              # queda en memoria hasta que cache_tic la escribe
+#   cache_tic(10)                             # escribe y borra durante unos 10 ms; true: queda trabajo
+#   cache_cerrar()                            # al acabar el programa
+#
+# En el disco: 64 cajones con los ficheros repartidos (FFS y PFS van lentos con cientos de ficheros en uno) y "indice",
+# un diario: una línea por lo guardado ("+") o lo borrado ("-"). Cada fichero lleva su cabecera (32 bytes con la suma
+# de su clave y sus tamaños, el estado y las cabeceras HTTP) y el cuerpo tal como se usa, ya descomprimido. Se escribe
+# con otro nombre y se le cambia al acabar; el que no cuadra con el índice no cuenta.
+#
+# Con el sitio de la página en la clave, como Chrome: una web no puede saber si se ha estado en otra mirando si tarda
+# en bajar algo suyo.
+
+import "url.dash"
+import "cookies.dash"
+import "traza.dash"
+import "memoria.dash"
+
+# Cómo usa la caché una petición (el "cache" de fetch)
+const CACHE_NORMAL = 0
+const CACHE_VALIDAR = 1          # se pregunta al servidor aunque sea reciente (recargar; "no-cache")
+const CACHE_A_FONDO = 2          # no se lee, pero se guarda lo que llegue ("reload")
+const CACHE_NADA = 3             # ni se lee ni se guarda ("no-store")
+const CACHE_AUNQUE_VIEJA = 4     # sin preguntar aunque haya caducado (atrás y adelante; "force-cache")
+const CACHE_SOLO = 5             # lo que haya, y si no hay, error ("only-if-cached")
+
+const _CACHE_CAJONES = 64
+const _CACHE_ENTRADAS_MAX = 4000
+const _CACHE_VERSION = "tachyon-cache 2"
+# En memoria a la espera de escribirse, como mucho (bytes): lo que pase de aquí se escribe en el momento
+const _CACHE_COLA_MAX = 3145728
+# Lo más grande que se guarda (y nunca más de la octava parte del tope)
+const _CACHE_UNO_MAX = 8388608
+
+const _CACHE_PREGUNTAR = 1       # Cache-Control: no-cache
+const _CACHE_INMUTABLE = 2
+const _CACHE_VALIDABLE = 4       # tiene ETag o Last-Modified
+const CACHE_LIMPIA = 8           # sin bytes 0 ni 1: el mismo texto escapado o sin escapar (cache_otra_forma)
+const CACHE_PERSONAL = 16        # se pidió con cookies, o las puso: fuera al borrarlas (cache_olvidar_personal)
+
+struct EnCache
+    vida: Int                    # segundos que vale desde cuando
+    marcas: Int
+    vary: String = ""            # las cabeceras de la petición de las que depende, y la suma de lo que valían
+    vary_suma: Int = 0
+    clave: String = ""
+    id: Int = 0                  # su fichero
+    bytes: Int = 0               # lo que ocupa
+    cuando: Int = 0              # time_unix de cuando llegó, o de la última vez que el servidor dijo que seguía igual
+    uso: Int = 0                 # cuanto más alto, más reciente
+    de_antes: Bool = false       # del disco: de otra vez que se abrió el programa
+    # hasta que se escribe:
+    pendiente: Bool = false
+    estado: Int = 200
+    razon: String = ""
+    cabeceras: {String: String} = nil
+    cuerpo: String = ""
+    fichero: String = ""         # el cuerpo está en este fichero (de otro: puede haberse ido cuando toque), y mide
+    fichero_bytes: Int = 0
+end
+
+struct DeCache
+    estado: Int
+    razon: String
+    cabeceras: {String: String}
+    cuerpo: String
+    bytes: Int                   # los del cuerpo escritos en el fichero que se pidió
+end
+
+var _cache_cajon: String = ""
+var _cache_tope: Int = 0             # bytes
+var _cache_leida: Bool = false       # el índice ya está en memoria
+var _cache_todo: {String: EnCache} = nil
+var _cache_total: Int = 0
+var _cache_id: Int = 0
+var _cache_uso: Int = 0
+var _cache_cola: [EnCache] = nil
+var _cache_cola_bytes: Int = 0
+var _cache_borrar: [Int] = nil       # ficheros por borrar
+var _cache_diario: String = ""       # líneas por añadir al índice
+var _cache_fallos: Int = 0
+var _cache_usada: Bool = false       # ha cambiado el orden de uso: el índice, entero al cerrar
+# Para las pruebas y la traza
+var cache_aciertos: Int = 0
+var cache_validadas: Int = 0
+
+func cache_abrir(cajon: String, mb: Int)
+    _cache_soltar()
+    _cache_cajon = cajon
+    _cache_tope = 0
+    if cajon != "" and mb > 0
+        if mb > 1000
+            mb = 1000
+        end
+        _cache_tope = mb * 1048576
+    end
+end
+
+func cache_encendida() -> Bool
+    return _cache_tope > 0
+end
+
+func _cache_soltar()
+    var todo: {String: EnCache} = {}
+    var cola: [EnCache] = []
+    var borrar: [Int] = []
+    _cache_todo = todo
+    _cache_cola = cola
+    _cache_borrar = borrar
+    _cache_total = 0
+    _cache_cola_bytes = 0
+    _cache_id = 0
+    _cache_uso = 0
+    _cache_diario = ""
+    _cache_fallos = 0
+    _cache_leida = false
+    _cache_usada = false
+end
+
+# El sitio de una dirección: esquema y dominio registrable ("https://github.com" para gist.github.com)
+func cache_sitio(direccion: String) -> String
+    u = url_parse(direccion)
+    if u.esquema != "http" and u.esquema != "https"
+        return ""
+    end
+    h = str_lower(u.host)
+    p = str_split(h, ".")
+    n = p.length
+    if n < 3 or str_find(h, ":") >= 0 or _cache_numero(p[n - 1])
+        return u.esquema + "://" + h
+    end
+    cuantas = 2
+    final = p[n - 2] + "." + p[n - 1]
+    if p[n - 1].length == 2 and (p[n - 2].length <= 3 or p[n - 2] == "gouv" or p[n - 2] == "asso")
+        # (co.uk, com.es, gob.mx...: el dominio es de tres partes; de más, solo se comparte menos)
+        cuantas = 3
+    elif str_find(" github.io gitlab.io pages.dev workers.dev netlify.app vercel.app web.app firebaseapp.com herokuapp.com blogspot.com appspot.com neocities.org cloudfront.net amazonaws.com azurewebsites.net onrender.com fly.dev ", " " + final + " ") >= 0
+        cuantas = 3
+    end
+    r = p[n - 1]
+    for i in (2..cuantas)
+        r = p[n - i] + "." + r
+    end
+    return u.esquema + "://" + r
+end
+
+func _cache_numero(t: String) -> Bool
+    return t.length > 0 and str_code(t, 0) >= 48 and str_code(t, 0) <= 57
+end
+
+# forma: "d" una página, "t" un texto (hoja, script), "e" el cuerpo escapado (las del JavaScript), "f" a un fichero
+func cache_clave(forma: String, sitio: String, direccion: String) -> String
+    a = str_find(direccion, "#")
+    if a >= 0
+        direccion = direccion[:a]
+    end
+    return forma + " " + sitio + " " + direccion
+end
+
+# La otra forma en que puede estar guardado un texto: "t", el de un <script> o una hoja, y "e", el que pide el JavaScript
+# (fetch, XMLHttpRequest, los scripts de un marco). Si no lleva bytes 0 ni 1, los dos son iguales y vale cualquiera. ""
+# si no hay otra
+func cache_otra_forma(forma: String) -> String
+    if forma == "t"
+        return "e"
+    elif forma == "e"
+        return "t"
+    end
+    return ""
+end
+
+func cache_buscar(clave: String) -> EnCache
+    var nada: EnCache = nil
+    if _cache_tope == 0
+        return nada
+    end
+    _cache_cargar()
+    return _cache_todo.get(clave, nil)
+end
+
+# ¿Vale sin preguntar al servidor? edad_max: la de la petición (Cache-Control: max-age), -1 sin ella
+func cache_fresca(e: EnCache, edad_max: Int) -> Bool
+    if e.marcas & _CACHE_PREGUNTAR != 0
+        return false
+    end
+    edad = cookies_ahora() - e.cuando
+    if edad < 0 or (e.de_antes and cookies_ahora() < 1577836800)
+        # (un Amiga sin pila en el reloj: no se sabe cuánto hace)
+        return false
+    end
+    if edad_max >= 0 and edad > edad_max
+        return false
+    end
+    return edad < e.vida
+end
+
+func cache_inmutable(e: EnCache) -> Bool
+    return e.marcas & _CACHE_INMUTABLE != 0
+end
+
+func cache_validable(e: EnCache) -> Bool
+    return e.marcas & _CACHE_VALIDABLE != 0
+end
+
+# "max-age=60, private" -> {"max-age": "60", "private": ""}
+func cache_control(t: String) -> {String: String}
+    var r: {String: String} = {}
+    entre = false
+    trozo = ""
+    for i in (0..t.length)
+        c = 44
+        if i < t.length
+            c = str_code(t, i)
+        end
+        if c == 34 and i < t.length
+            entre = not entre
+        elif c == 44 and (not entre or i == t.length)
+            trozo = str_trim(trozo)
+            p = str_find(trozo, "=")
+            if p > 0
+                k = str_lower(str_trim(trozo[:p]))
+                if not r.has(k)
+                    r[k] = str_trim(trozo[p + 1:])
+                end
+            elif trozo != "" and not r.has(str_lower(trozo))
+                r[str_lower(trozo)] = ""
+            end
+            trozo = ""
+        else
+            trozo = trozo + str_char(c)
+        end
+    end
+    return r
+end
+
+# Los segundos de una directiva; -1 si no la hay o no se entiende. Los de más de 10 años, 10 años
+func cache_segundos(cc: {String: String}, cual: String) -> Int
+    v = cc.get(cual, "")
+    if v == ""
+        return -1
+    end
+    n = 0
+    for i in (0..v.length - 1)
+        c = str_code(v, i)
+        if c < 48 or c > 57
+            return -1
+        end
+        if n < 315360000
+            n = n * 10 + c - 48
+        end
+    end
+    if n > 315360000
+        n = 315360000
+    end
+    return n
+end
+
+# Una respuesta que se puede guardar, sin guardar aún; nil si no. es_pagina: se guarda aunque caduque al momento y no se
+# pueda preguntar por ella, para atrás y adelante
+func cache_apta(estado: Int, cab: {String: String}, es_pagina: Bool) -> EnCache
+    var nada: EnCache = nil
+    if _cache_tope == 0 or estado < 200 or estado == 206 or estado == 304
+        return nada
+    end
+    cc = cache_control(cab.get("cache-control", ""))
+    if cc.has("no-store") or str_find(cab.get("vary", ""), "*") >= 0
+        return nada
+    end
+    if str_find(str_lower(cab.get("pragma", "")), "no-cache") >= 0 and not cc.has("immutable")
+        # (como Chrome: aunque Cache-Control diga otra cosa, salvo immutable)
+        cc["no-cache"] = ""
+    end
+    marcas = 0
+    vida = cache_segundos(cc, "max-age")
+    dicho = vida >= 0 or cc.has("max-age")
+    fecha = cookies_fecha(cab.get("date", ""))
+    if fecha < 0
+        fecha = cookies_ahora()
+    end
+    if not dicho and cab.has("expires")
+        dicho = true
+        vida = cookies_fecha(cab["expires"])
+        if vida >= 0
+            vida = vida - fecha
+        end
+    end
+    if not dicho and cab.has("last-modified")
+        # (sin nada dicho: la décima parte de lo que hace que no cambia; RFC 9111, 4.2.2)
+        if estado == 200 or estado == 203 or estado == 204 or estado == 300 or estado == 301 or estado == 308 or estado == 404 or estado == 410
+            vida = cookies_fecha(cab["last-modified"])
+            if vida >= 0
+                vida = (fecha - vida) / 10
+            end
+        end
+    end
+    if not dicho and vida < 0 and (estado == 301 or estado == 308)
+        # (para siempre, dice su nombre; como mucho, una semana)
+        vida = 604800
+    end
+    if vida < 0
+        vida = 0
+    end
+    var con_edad: {String: String} = {"age": cab.get("age", "")}
+    edad = cache_segundos(con_edad, "age")
+    if edad > 0
+        vida = vida - edad
+        if vida < 0
+            vida = 0
+        end
+    end
+    if cc.has("no-cache")
+        marcas = marcas | _CACHE_PREGUNTAR
+    end
+    if cc.has("immutable")
+        marcas = marcas | _CACHE_INMUTABLE
+    end
+    if (cab.get("etag", "") != "" or cookies_fecha(cab.get("last-modified", "")) >= 0) and estado == 200
+        marcas = marcas | _CACHE_VALIDABLE
+    end
+    if (vida == 0 or cc.has("no-cache")) and marcas & _CACHE_VALIDABLE == 0 and not (es_pagina and estado == 200)
+        return nada
+    end
+    e = EnCache(vida, marcas)
+    e.vary = str_lower(cab.get("vary", ""))
+    return e
+end
+
+func _cache_suma(t: String) -> Int
+    b = buffer_alloc(t.length + 1)
+    if b == 0
+        return 0
+    end
+    str_to_buffer(t, b, 0)
+    s = crc32(b, t.length, 0)
+    buffer_free(b)
+    return s
+end
+
+# Con las cabeceras de la petición que nombra Vary (nombre y valor de cada una): ¿es para una petición como esta?
+func cache_vary_poner(e: EnCache, valores: String)
+    e.vary_suma = 0
+    if e.vary != ""
+        e.vary_suma = _cache_suma(valores)
+    end
+end
+
+func cache_vary_vale(e: EnCache, valores: String) -> Bool
+    return e.vary == "" or e.vary_suma == _cache_suma(valores)
+end
+
+# Guarda la respuesta: el cuerpo en cuerpo, o en un fichero de otro que mide bytes. El cuerpo no se copia
+func cache_guardar(e: EnCache, clave: String, estado: Int, razon: String, cab: {String: String}, cuerpo: String, fichero: String, bytes: Int)
+    if _cache_tope == 0
+        return
+    end
+    _cache_cargar()
+    cache_quitar(clave)
+    n = cuerpo.length + bytes
+    if n > _CACHE_UNO_MAX or n > _cache_tope / 8 or (n > 262144 and memoria_libre() < n * 6)
+        return
+    end
+    var limpias: {String: String} = {}
+    for k in cab.keys()
+        # (las cookies, cuando llegaron; con lo guardado no se ponen otra vez)
+        if k != "set-cookie" and k != "connection" and k != "keep-alive" and k != "transfer-encoding"
+            limpias[k] = cab[k]
+        end
+    end
+    _cache_id = _cache_id + 1
+    _cache_uso = _cache_uso + 1
+    e.clave = clave
+    e.id = _cache_id
+    e.uso = _cache_uso
+    e.cuando = cookies_ahora()
+    e.pendiente = true
+    e.estado = estado
+    e.razon = razon
+    e.cabeceras = limpias
+    e.cuerpo = cuerpo
+    e.fichero = fichero
+    e.fichero_bytes = bytes
+    e.bytes = n + 600
+    _cache_todo[clave] = e
+    _cache_total = _cache_total + e.bytes
+    _cache_cola.push(e)
+    _cache_cola_bytes = _cache_cola_bytes + cuerpo.length
+    while _cache_cola.length > 0 and (_cache_cola_bytes > _CACHE_COLA_MAX or _cache_cola.length > 300)
+        _cache_escribir_una()
+    end
+end
+
+# El servidor dice que sigue igual (304): vale otra vez desde ahora, con las cabeceras que traiga
+func cache_renovar(e: EnCache, l: DeCache, cab: {String: String})
+    cambia = false
+    for k in cab.keys()
+        if k != "set-cookie" and k != "connection" and k != "keep-alive" and k != "transfer-encoding" and k != "content-length" and k != "content-encoding" and k != "content-type" and k != "content-range"
+            if l.cabeceras.get(k, "") != cab[k]
+                l.cabeceras[k] = cab[k]
+                if k != "date" and k != "age" and k != "expires"
+                    cambia = true
+                end
+            end
+        end
+    end
+    cache_validadas = cache_validadas + 1
+    n = cache_apta(200, l.cabeceras, true)
+    if n == nil
+        cache_quitar(e.clave)
+        return
+    end
+    e.vida = n.vida
+    e.marcas = n.marcas | (e.marcas & (CACHE_LIMPIA | CACHE_PERSONAL))
+    e.cuando = cookies_ahora()
+    e.de_antes = false
+    if e.pendiente
+        e.cabeceras = l.cabeceras
+    elif cambia and l.bytes == 0
+        # (sus cabeceras van en su fichero: otra vez entero)
+        n.vary = e.vary
+        n.vary_suma = e.vary_suma
+        cache_guardar(n, e.clave, l.estado, l.razon, l.cabeceras, l.cuerpo, "", 0)
+    else
+        _cache_diario = _cache_diario + _cache_linea(e)
+    end
+end
+
+func cache_quitar(clave: String)
+    if _cache_tope == 0
+        return
+    end
+    _cache_cargar()
+    e = _cache_todo.get(clave, nil)
+    if e == nil
+        return
+    end
+    _cache_todo.remove(clave)
+    _cache_total = _cache_total - e.bytes
+    if e.pendiente
+        _cache_de_la_cola(e)
+    else
+        _cache_borrar.push(e.id)
+        _cache_diario = _cache_diario + "-\t" + e.id + "\n"
+    end
+end
+
+func _cache_de_la_cola(e: EnCache)
+    for i in (0.._cache_cola.length - 1)
+        if _cache_cola[i] == e
+            _cache_cola.remove(i)
+            _cache_cola_bytes = _cache_cola_bytes - e.cuerpo.length
+            return
+        end
+    end
+end
+
+# Todo lo de esa dirección, en ese sitio: algo la ha cambiado (un POST; RFC 9111, 4.4)
+func cache_olvidar(sitio: String, direccion: String)
+    for forma in ["d", "t", "e", "f"]
+        cache_quitar(cache_clave(forma, sitio, direccion))
+    end
+end
+
+# Lo guardado: con fichero, el cuerpo a ese fichero. nil si ya no se puede leer (y se quita)
+func cache_leer(e: EnCache, fichero: String) -> DeCache
+    var nada: DeCache = nil
+    _cache_uso = _cache_uso + 1
+    e.uso = _cache_uso
+    _cache_usada = true
+    if e.pendiente
+        l = DeCache(e.estado, e.razon, _cache_copia(e.cabeceras), e.cuerpo, 0)
+        if fichero != ""
+            if e.fichero == "" or file_size(e.fichero) != e.fichero_bytes or not file_copy(e.fichero, fichero)
+                cache_quitar(e.clave)
+                return nada
+            end
+            l.bytes = e.fichero_bytes
+        end
+        return l
+    end
+    l = _cache_del_disco(e, fichero, false)
+    if l == nil
+        traza("caché: el fichero " + e.id + " no vale; fuera")
+        cache_quitar(e.clave)
+    end
+    return l
+end
+
+# Solo sus cabeceras (las de preguntar al servidor)
+func cache_cabeceras(e: EnCache) -> {String: String}
+    if e.pendiente
+        return e.cabeceras
+    end
+    l = _cache_del_disco(e, "", true)
+    if l == nil
+        var nada: {String: String} = {}
+        return nada
+    end
+    return l.cabeceras
+end
+
+func _cache_copia(d: {String: String}) -> {String: String}
+    var r: {String: String} = {}
+    for k in d.keys()
+        r[k] = d[k]
+    end
+    return r
+end
+
+func _cache_del_disco(e: EnCache, fichero: String, sin_cuerpo: Bool) -> DeCache
+    var nada: DeCache = nil
+    toma = e.bytes + 1
+    if sin_cuerpo and toma > 12288
+        toma = 12288
+    end
+    b = buffer_alloc(toma)
+    if b == 0
+        return nada
+    end
+    f = file_open(_cache_ruta(e.id), 1005)
+    n = 0
+    if f != 0
+        n = file_read(f, b, toma)
+        file_close(f)
+    end
+    if (n != e.bytes and n != toma) or n < 32
+        buffer_free(b)
+        return nada
+    end
+    # "TCH1 clave:8 cabeceras:6 cuerpo:9" y su salto de línea
+    ficha = str_from_buffer(b, 0, 32)
+    largo = Int(str_trim(ficha[14:20]))
+    if not str_starts(ficha, "TCH1 " + _cache_hex(_cache_suma(e.clave)) + " ") or largo < 0 or 32 + largo > n or 32 + largo + Int(str_trim(ficha[21:31])) != e.bytes
+        buffer_free(b)
+        return nada
+    end
+    var cab: {String: String} = {}
+    lineas = str_split(str_from_buffer(b, 32, largo), "\n")
+    l = DeCache(Int(lineas[0][:3]), lineas[0][4:], cab, "", 0)
+    for i in (1..lineas.length - 1)
+        p = str_find(lineas[i], ":")
+        if p > 0
+            cab[lineas[i][:p]] = lineas[i][p + 1:]
+        end
+    end
+    cuerpo = n - 32 - largo
+    if sin_cuerpo
+        buffer_free(b)
+        return l
+    end
+    if fichero == ""
+        l.cuerpo = str_from_buffer(b, 32 + largo, cuerpo)
+    else
+        g = file_open(fichero, 1006)
+        bien = g != 0
+        if g != 0
+            bien = file_write(g, b + 32 + largo, cuerpo) == cuerpo
+            file_close(g)
+        end
+        l.bytes = cuerpo
+        if not bien
+            buffer_free(b)
+            return nada
+        end
+    end
+    buffer_free(b)
+    return l
+end
+
+func _cache_hex(n: Int) -> String
+    r = ""
+    for i in (0..7)
+        c = (n >> (i * 4)) & 15
+        r = "0123456789abcdef"[c:c + 1] + r
+    end
+    return r
+end
+
+func _cache_a_la_derecha(t: String, n: Int) -> String
+    while t.length < n
+        t = " " + t
+    end
+    return t
+end
+
+func _cache_ruta(id: Int) -> String
+    return _cache_cajon + "/" + id % _CACHE_CAJONES + "/" + id
+end
+
+func _cache_linea(e: EnCache) -> String
+    return "+\t" + e.id + "\t" + e.bytes + "\t" + e.cuando + "\t" + e.vida + "\t" + e.marcas + "\t" + e.vary_suma + "\t" + e.vary + "\t" + e.clave + "\n"
+end
+
+# La primera de la cola, a su fichero
+func _cache_escribir_una()
+    e = _cache_cola[0]
+    _cache_cola.remove(0)
+    _cache_cola_bytes = _cache_cola_bytes - e.cuerpo.length
+    if _cache_escribir(e)
+        _cache_diario = _cache_diario + _cache_linea(e)
+        _cache_fallos = 0
+    else
+        _cache_todo.remove(e.clave)
+        _cache_total = _cache_total - e.bytes
+    end
+    var sin: {String: String} = nil
+    e.pendiente = false
+    e.cabeceras = sin
+    e.cuerpo = ""
+    e.fichero = ""
+end
+
+func _cache_escribir(e: EnCache) -> Bool
+    if _cache_fallos >= 3
+        # (disco lleno o protegido: no se insiste hasta la próxima vez)
+        return false
+    end
+    n = e.cuerpo.length
+    if e.fichero != ""
+        # (su dueño ya lo ha borrado o cambiado: no se guarda, y no es un fallo del disco)
+        n = e.fichero_bytes
+        if file_size(e.fichero) != n
+            return false
+        end
+    end
+    cab = _cache_a_la_derecha("" + e.estado, 3) + " " + _cache_en_linea(e.razon) + "\n"
+    for k in e.cabeceras.keys()
+        cab = cab + k + ":" + _cache_en_linea(e.cabeceras[k]) + "\n"
+    end
+    cab = "TCH1 " + _cache_hex(_cache_suma(e.clave)) + " " + _cache_a_la_derecha("" + cab.length, 6) + " " + _cache_a_la_derecha("" + n, 10) + "\n" + cab
+    bytes = cab.length + n
+    # (entero y de una vez: en el Amiga, file_print va con búfer y file_write no, y lo primero quedaba detrás)
+    b = buffer_alloc(bytes + 1)
+    if b == 0
+        return false
+    end
+    str_to_buffer(cab, b, 0)
+    if e.fichero == ""
+        str_to_buffer(e.cuerpo, b, cab.length)
+    elif file_load(e.fichero, b + cab.length, n + 1) != n
+        buffer_free(b)
+        return false
+    end
+    nuevo = _cache_cajon + "/nuevo"
+    f = file_open(nuevo, 1006)
+    if f == 0
+        dir_create(_cache_cajon)
+        f = file_open(nuevo, 1006)
+    end
+    if f == 0
+        buffer_free(b)
+        _cache_fallos = _cache_fallos + 1
+        return false
+    end
+    file_write(f, b, bytes)
+    buffer_free(b)
+    file_close(f)
+    ruta = _cache_ruta(e.id)
+    if file_size(nuevo) != bytes
+        file_delete(nuevo)
+        _cache_fallos = _cache_fallos + 1
+        return false
+    end
+    if not file_rename(nuevo, ruta)
+        # (falta su cajón, o queda ahí uno de una vez que se apagó antes de apuntarlo)
+        dir_create(_cache_cajon + "/" + e.id % _CACHE_CAJONES)
+        file_delete(ruta)
+        if not file_rename(nuevo, ruta)
+            file_delete(nuevo)
+            _cache_fallos = _cache_fallos + 1
+            return false
+        end
+    end
+    _cache_total = _cache_total - e.bytes + bytes
+    e.bytes = bytes
+    return true
+end
+
+func _cache_en_linea(t: String) -> String
+    return str_replace(str_replace(t, "\n", " "), "\r", " ")
+end
+
+# Escribe lo pendiente y borra lo que sobra durante unos ms; true si queda algo. Se llama con la página ya puesta
+func cache_tic(ms: Int) -> Bool
+    if _cache_tope == 0 or not _cache_leida
+        return false
+    end
+    t0 = time_ms()
+    while _cache_cola.length > 0
+        _cache_escribir_una()
+        if time_ms() - t0 >= ms
+            return true
+        end
+    end
+    if _cache_total > _cache_tope or _cache_todo.length > _CACHE_ENTRADAS_MAX
+        _cache_hacer_sitio()
+    end
+    while _cache_borrar.length > 0
+        file_delete(_cache_ruta(_cache_borrar.pop()))
+        if time_ms() - t0 >= ms
+            return true
+        end
+    end
+    _cache_anotar()
+    return false
+end
+
+func cache_pendiente() -> Bool
+    return _cache_tope > 0 and _cache_leida and (_cache_cola.length > 0 or _cache_borrar.length > 0 or _cache_diario != "")
+end
+
+# Las líneas nuevas, al final del índice
+func _cache_anotar()
+    if _cache_diario == ""
+        return
+    end
+    ruta = _cache_cajon + "/indice"
+    f = file_open(ruta, 1005)
+    if f != 0
+        file_seek(f, 0, 1)
+    else
+        dir_create(_cache_cajon)
+        f = file_open(ruta, 1006)
+        if f != 0
+            file_print(f, _CACHE_VERSION + "\n")
+        end
+    end
+    if f != 0
+        file_print(f, _cache_diario)
+        file_close(f)
+    end
+    _cache_diario = ""
+end
+
+# Fuera lo que hace más que no se usa, hasta dejar libre una décima parte
+func _cache_hacer_sitio()
+    var l: [EnCache] = _cache_por_uso()
+    i = 0
+    while i < l.length and (_cache_total > _cache_tope / 10 * 9 or l.length - i > _CACHE_ENTRADAS_MAX / 10 * 9)
+        cache_quitar(l[i].clave)
+        i = i + 1
+    end
+    traza("caché: fuera " + i + " de las menos usadas; quedan " + _cache_total / 1024 + " KB")
+end
+
+func _cache_por_uso() -> [EnCache]
+    var l: [EnCache] = []
+    for k in _cache_todo.keys()
+        l.push(_cache_todo[k])
+    end
+    l.sort(_cache_antes)
+    return l
+end
+
+func _cache_antes(a: EnCache, b: EnCache) -> Bool
+    return a.uso < b.uso
+end
+
+# El índice, a memoria (la primera vez que hace falta)
+func _cache_cargar()
+    if _cache_leida
+        return
+    end
+    _cache_leida = true
+    t0 = time_ms()
+    t = file_read_text(_cache_cajon + "/indice")
+    if t == nil
+        t = file_read_text(_cache_cajon + "/indice.nuevo")
+    end
+    if t == nil or not str_starts(t, _CACHE_VERSION + "\n")
+        # (sin índice, o de otra versión: lo que haya en los cajones no se sabe qué es)
+        _cache_vaciar_disco()
+        return
+    end
+    var por_id: {String: String} = {}
+    lineas = str_split(t, "\n")
+    muertas = 0
+    for linea in lineas
+        p = str_split(linea, "\t")
+        if p.length == 9 and p[0] == "+"
+            id = Int(p[1])
+            bytes = Int(p[2])
+            if id > 0 and bytes >= 32 and p[8] != ""
+                if id > _cache_id
+                    _cache_id = id
+                end
+                if _cache_todo.has(p[8])
+                    v = _cache_todo[p[8]]
+                    _cache_total = _cache_total - v.bytes
+                    muertas = muertas + 1
+                    if v.id != id
+                        por_id.remove("" + v.id)
+                        _cache_borrar.push(v.id)
+                    end
+                end
+                e = EnCache(Int(p[4]), Int(p[5]))
+                e.id = id
+                e.bytes = bytes
+                e.cuando = Int(p[3])
+                e.vary_suma = Int(p[6])
+                e.vary = p[7]
+                e.clave = p[8]
+                e.de_antes = true
+                _cache_uso = _cache_uso + 1
+                e.uso = _cache_uso
+                _cache_todo[e.clave] = e
+                _cache_total = _cache_total + bytes
+                por_id["" + id] = e.clave
+            end
+        elif p.length == 2 and p[0] == "-"
+            muertas = muertas + 1
+            if por_id.has(p[1])
+                clave = por_id[p[1]]
+                _cache_total = _cache_total - _cache_todo[clave].bytes
+                _cache_todo.remove(clave)
+                por_id.remove(p[1])
+            end
+        end
+    end
+    traza("caché: " + _cache_todo.length + " guardadas (" + _cache_total / 1024 + " KB), el índice leído en " + (time_ms() - t0) + " ms")
+    if muertas > _cache_todo.length + 100
+        _cache_indice_entero()
+    end
+end
+
+# El índice otra vez, solo con lo que hay y de lo menos a lo más usado
+func _cache_indice_entero()
+    var partes: [String] = []
+    partes.push(_CACHE_VERSION + "\n")
+    for e in _cache_por_uso()
+        if not e.pendiente
+            partes.push(_cache_linea(e))
+        end
+    end
+    t = str_join(partes, "")
+    nuevo = _cache_cajon + "/indice.nuevo"
+    if file_write_text(nuevo, t) and file_size(nuevo) == t.length
+        file_delete(_cache_cajon + "/indice")
+        file_rename(nuevo, _cache_cajon + "/indice")
+        _cache_diario = ""
+        _cache_usada = false
+    else
+        file_delete(nuevo)
+    end
+end
+
+# Al acabar el programa: lo que falte por escribir (como mucho, unos ms) y el índice
+func cache_cerrar()
+    if _cache_tope > 0 and _cache_leida
+        cache_tic(500)
+        while _cache_cola.length > 0
+            e = _cache_cola[0]
+            cache_quitar(e.clave)
+        end
+        if _cache_usada and _cache_todo.length > 0
+            _cache_indice_entero()
+        else
+            _cache_anotar()
+        end
+    end
+    _cache_soltar()
+    _cache_tope = 0
+end
+
+# Todo fuera, también del disco (Borrar datos)
+# Al borrar las cookies, lo que se pidió con ellas: puede ser una página con la sesión abierta, y "atrás" usa lo guardado
+# aunque sea viejo. Se borra ya del disco, sin esperar a cache_tic
+func cache_olvidar_personal()
+    if _cache_tope == 0
+        return
+    end
+    _cache_cargar()
+    var fuera: [String] = []
+    for k in _cache_todo.keys()
+        if _cache_todo[k].marcas & CACHE_PERSONAL != 0
+            fuera.push(k)
+        end
+    end
+    for k in fuera
+        cache_quitar(k)
+    end
+    while _cache_borrar.length > 0
+        file_delete(_cache_ruta(_cache_borrar.pop()))
+    end
+    _cache_anotar()
+end
+
+func cache_vaciar()
+    if _cache_cajon == ""
+        return
+    end
+    _cache_soltar()
+    _cache_leida = true
+    _cache_vaciar_disco()
+end
+
+func _cache_vaciar_disco()
+    file_delete(_cache_cajon + "/indice")
+    file_delete(_cache_cajon + "/indice.nuevo")
+    file_delete(_cache_cajon + "/nuevo")
+    for i in (0.._CACHE_CAJONES - 1)
+        c = _cache_cajon + "/" + i
+        n = dir_read(c)
+        var nombres: [String] = []
+        for k in (0..n - 1)
+            nombres.push(dir_entry_name(k))
+        end
+        for q in nombres
+            file_delete(c + "/" + q)
+        end
+    end
+end
+
+func cache_kb() -> Int
+    if _cache_tope == 0
+        return 0
+    end
+    _cache_cargar()
+    return _cache_total / 1024
+end

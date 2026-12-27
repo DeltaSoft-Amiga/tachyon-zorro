@@ -147,6 +147,168 @@ LONG capa_proyectar(LONG b, LONG w, LONG h, LONG tmp, LONG dx, LONG dy, LONG sig
     return 0;
 }
 
+/* Los <filter> de los SVG (lib/imagenes.dash, _svg_filtrar) */
+LONG capa_llena(LONG b, LONG n, LONG rgb, LONG alfa)
+{
+    UBYTE *p = (UBYTE *)b;
+    for (; n > 0; n--, p += 4) { p[0] = (UBYTE)(rgb >> 16); p[1] = (UBYTE)(rgb >> 8); p[2] = (UBYTE)rgb; p[3] = (UBYTE)alfa; }
+    return 0;
+}
+
+LONG capa_mover(LONG dst, LONG src, LONG w, LONG h, LONG dx, LONG dy)
+{
+    UBYTE *d = (UBYTE *)dst, *s = (UBYTE *)src, *q; LONG i, j;
+    for (j = 0; j < h; j++) for (i = 0; i < w; i++, d += 4) {
+        LONG x = i - dx, y = j - dy;
+        if (x < 0 || y < 0 || x >= w || y >= h) { d[0] = d[1] = d[2] = d[3] = 0; continue; }
+        q = s + (y * w + x) * 4; d[0] = q[0]; d[1] = q[1]; d[2] = q[2]; d[3] = q[3];
+    }
+    return 0;
+}
+
+/* De sRGB a lineal (vuelta 0) o al reves: los filtros trabajan en lineal si no se dice otra cosa */
+static UBYTE _cap_lin[2][256]; static LONG _cap_lin_hay = 0;
+LONG capa_lineal(LONG b, LONG n, LONG vuelta)
+{
+    UBYTE *p = (UBYTE *)b, *t; LONG i;
+    if (!_cap_lin_hay) {
+        for (i = 0; i < 256; i++) {
+            double v = i / 255.0;
+            _cap_lin[0][i] = (UBYTE)((v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)) * 255.0 + 0.5);
+            _cap_lin[1][i] = (UBYTE)((v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1.0 / 2.4) - 0.055) * 255.0 + 0.5);
+        }
+        _cap_lin_hay = 1;
+    }
+    t = _cap_lin[vuelta ? 1 : 0];
+    for (; n > 0; n--, p += 4) { p[0] = t[p[0]]; p[1] = t[p[1]]; p[2] = t[p[2]]; }
+    return 0;
+}
+
+/* Todo del mismo color? (borroso da lo mismo en lineal que sin pasar, y se ahorra el redondeo) */
+LONG capa_un_color(LONG b, LONG n)
+{
+    UBYTE *p = (UBYTE *)b, *q = 0;
+    for (; n > 0; n--, p += 4) {
+        if (!p[3]) continue;
+        if (!q) q = p;
+        else if (p[0] != q[0] || p[1] != q[1] || p[2] != q[2]) return 0;
+    }
+    return 1;
+}
+
+/* feColorMatrix: 20 numeros, en diezmilesimas; y los cuatro de un feComposite arithmetic */
+static float _cap_fm[20];
+LONG capa_fm_poner(LONG i, LONG v) { if (i >= 0 && i < 20) _cap_fm[i] = v / 10000.0f; return 0; }
+LONG capa_fm(LONG b, LONG n)
+{
+    UBYTE *p = (UBYTE *)b; LONG k; float *m;
+    for (; n > 0; n--, p += 4) {
+        float r = p[0], g = p[1], z = p[2], a = p[3], v;
+        for (k = 0, m = _cap_fm; k < 4; k++, m += 5) {
+            v = m[0] * r + m[1] * g + m[2] * z + m[3] * a + m[4] * 255.0f + 0.5f;
+            p[k] = (UBYTE)(v <= 0 ? 0 : v >= 255.0f ? 255 : v);
+        }
+    }
+    return 0;
+}
+
+/* feComposite: a con b, en a. 0 over, 1 in, 2 out, 3 atop, 4 xor, 5 arithmetic */
+LONG capa_componer(LONG a, LONG b, LONG n, LONG op)
+{
+    UBYTE *p = (UBYTE *)a, *q = (UBYTE *)b; LONG k;
+    for (; n > 0; n--, p += 4, q += 4) {
+        float pa = p[3] / 255.0f, qa = q[3] / 255.0f, fa = 1, fb = 1 - pa, r[4];
+        if (op == 1) { fa = qa; fb = 0; } else if (op == 2) { fa = 1 - qa; fb = 0; } else if (op == 3) { fa = qa; }
+        else if (op == 4) { fa = 1 - qa; }
+        for (k = 0; k < 4; k++) {
+            float x = k == 3 ? pa : p[k] / 255.0f * pa, y = k == 3 ? qa : q[k] / 255.0f * qa;
+            r[k] = op == 5 ? _cap_fm[0] * x * y + _cap_fm[1] * x + _cap_fm[2] * y + _cap_fm[3] : x * fa + y * fb;
+            if (r[k] < 0) r[k] = 0; if (r[k] > 1) r[k] = 1;
+        }
+        for (k = 0; k < 3; k++) { float v = r[3] > 0 ? r[k] / r[3] : 0; p[k] = (UBYTE)((v > 1 ? 1 : v) * 255.0f + 0.5f); }
+        p[3] = (UBYTE)(r[3] * 255.0f + 0.5f);
+    }
+    return 0;
+}
+
+/* Las mezclas de Compositing 1 (feBlend y mix-blend-mode): a encima de b, en a. 1 multiply, 2 screen, 3 overlay, 4 darken,
+   5 lighten, 6 color-dodge, 7 color-burn, 8 hard-light, 9 soft-light, 10 difference, 11 exclusion, 12 hue, 13 saturation,
+   14 color, 15 luminosity, 16 plus-lighter */
+static float _mez_uno(LONG modo, float b, float s)
+{
+    float t;
+    switch (modo) {
+        case 1: return b * s;
+        case 2: return b + s - b * s;
+        case 3: t = b; b = s; s = t; /* sigue */
+        case 8: return s <= 0.5f ? b * 2 * s : b + (2 * s - 1) - b * (2 * s - 1);
+        case 4: return b < s ? b : s;
+        case 5: return b > s ? b : s;
+        case 6: return b <= 0 ? 0 : s >= 1 ? 1 : b / (1 - s) > 1 ? 1 : b / (1 - s);
+        case 7: return b >= 1 ? 1 : s <= 0 ? 0 : (1 - b) / s > 1 ? 0 : 1 - (1 - b) / s;
+        case 9:
+            if (s <= 0.5f) return b - (1 - 2 * s) * b * (1 - b);
+            t = b <= 0.25f ? ((16 * b - 12) * b + 4) * b : (float)sqrt(b);
+            return b + (2 * s - 1) * (t - b);
+        case 10: return b > s ? b - s : s - b;
+        case 11: return b + s - 2 * b * s;
+    }
+    return s;
+}
+
+static float _mez_lum(float *c) { return 0.3f * c[0] + 0.59f * c[1] + 0.11f * c[2]; }
+static float _mez_sat(float *c)
+{
+    float a = c[0], z = c[0]; LONG k;
+    for (k = 1; k < 3; k++) { if (c[k] > a) a = c[k]; if (c[k] < z) z = c[k]; }
+    return a - z;
+}
+static void _mez_con_lum(float *c, float l, float *r)
+{
+    float d = l - _mez_lum(c), n, x; LONG k;
+    for (k = 0; k < 3; k++) r[k] = c[k] + d;
+    n = x = r[0];
+    for (k = 1; k < 3; k++) { if (r[k] < n) n = r[k]; if (r[k] > x) x = r[k]; }
+    if (n < 0) for (k = 0; k < 3; k++) r[k] = l + (r[k] - l) * l / (l - n);
+    if (x > 1) for (k = 0; k < 3; k++) r[k] = l + (r[k] - l) * (1 - l) / (x - l);
+}
+static void _mez_con_sat(float *c, float s, float *r)
+{
+    float n = c[0], x = c[0]; LONG k;
+    for (k = 1; k < 3; k++) { if (c[k] < n) n = c[k]; if (c[k] > x) x = c[k]; }
+    for (k = 0; k < 3; k++) r[k] = x > n ? (c[k] - n) * s / (x - n) : 0;
+}
+
+LONG capa_fundir(LONG a, LONG b, LONG n, LONG modo)
+{
+    UBYTE *p = (UBYTE *)a, *q = (UBYTE *)b; LONG k;
+    for (; n > 0; n--, p += 4, q += 4) {
+        float s[3], d[3], m[3], t[3], pa, qa, ra;
+        if (p[3] == 0) { p[0] = q[0]; p[1] = q[1]; p[2] = q[2]; p[3] = q[3]; continue; }
+        if (q[3] == 0) continue;
+        pa = p[3] / 255.0f; qa = q[3] / 255.0f;
+        for (k = 0; k < 3; k++) { s[k] = p[k] / 255.0f; d[k] = q[k] / 255.0f; }
+        if (modo == 16) {
+            ra = pa + qa > 1 ? 1 : pa + qa;
+            for (k = 0; k < 3; k++) { float v = (s[k] * pa + d[k] * qa) / ra; p[k] = (UBYTE)((v > 1 ? 1 : v) * 255.0f + 0.5f); }
+            p[3] = (UBYTE)(ra * 255.0f + 0.5f);
+            continue;
+        }
+        if (modo == 12) { _mez_con_sat(s, _mez_sat(d), t); _mez_con_lum(t, _mez_lum(d), m); }
+        else if (modo == 13) { _mez_con_sat(d, _mez_sat(s), t); _mez_con_lum(t, _mez_lum(d), m); }
+        else if (modo == 14) _mez_con_lum(s, _mez_lum(d), m);
+        else if (modo == 15) _mez_con_lum(d, _mez_lum(s), m);
+        else for (k = 0; k < 3; k++) m[k] = _mez_uno(modo, d[k], s[k]);
+        ra = pa + qa - pa * qa;
+        for (k = 0; k < 3; k++) {
+            float v = ((1 - qa) * pa * s[k] + qa * pa * m[k] + (1 - pa) * qa * d[k]) / ra;
+            p[k] = (UBYTE)((v <= 0 ? 0 : v > 1 ? 1 : v) * 255.0f + 0.5f);
+        }
+        p[3] = (UBYTE)(ra * 255.0f + 0.5f);
+    }
+    return 0;
+}
+
 /* La capa encima de la base */
 LONG capa_juntar(LONG base, LONG capa, LONG n)
 {

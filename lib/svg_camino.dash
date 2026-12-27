@@ -1,0 +1,499 @@
+# Lo que hay que saber de la forma de un dibujo SVG sin pintarlo: sus transform como matrices, por dónde pasa el d de un <path>
+# (los vértices, con su dirección al llegar y al salir) y la caja que ocupa. Lo usa lib/imagenes.dash para los <pattern>, los
+# <marker>, los recortes medidos sobre la caja del elemento y los filtros.
+
+# Una matriz: a b c d e f (x' = a x + c y + e; y' = b x + d y + f)
+func matriz_nada() -> [Double]
+    var r: [Double] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+    return r
+end
+
+func matriz_por(m: [Double], n: [Double]) -> [Double]
+    var r: [Double] = [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]]
+    return r
+end
+
+# La contraria; menos de seis números si no tiene
+func matriz_vuelta(m: [Double]) -> [Double]
+    var d: Double = m[0] * m[3] - m[1] * m[2]
+    var nada: [Double] = []
+    if d == 0.0
+        return nada
+    end
+    var r: [Double] = [m[3] / d, 0.0 - m[1] / d, 0.0 - m[2] / d, m[0] / d, (m[2] * m[5] - m[3] * m[4]) / d, (m[1] * m[4] - m[0] * m[5]) / d]
+    return r
+end
+
+# Cuánto agranda
+func matriz_escala(m: [Double]) -> Double
+    var d: Double = m[0] * m[3] - m[1] * m[2]
+    if d < 0.0
+        d = 0.0 - d
+    end
+    return Double(sqrt(d))
+end
+
+# Un transform de SVG ("translate(10 20) rotate(45)")
+func svg_matriz(t: String) -> [Double]
+    m = matriz_nada()
+    resto = t
+    while true
+        p = str_find(resto, "(")
+        q = str_find(resto, ")")
+        if p < 0 or q < p
+            return m
+        end
+        cual = str_lower(str_trim(str_replace(resto[:p], ",", " ")))
+        v = svg_numeros(resto[p + 1:q])
+        resto = resto[q + 1:]
+        var n: [Double] = matriz_nada()
+        if cual == "matrix" and v.length == 6
+            n = v
+        elif cual == "translate" and v.length > 0
+            n[4] = v[0]
+            if v.length > 1
+                n[5] = v[1]
+            end
+        elif cual == "scale" and v.length > 0
+            n[0] = v[0]
+            n[3] = v[v.length - 1]
+        elif cual == "rotate" and v.length > 0
+            var g: Double = v[0] * 0.017453292519943295
+            n[0] = Double(cos(g))
+            n[1] = Double(sin(g))
+            n[2] = 0.0 - n[1]
+            n[3] = n[0]
+            if v.length == 3
+                n[4] = v[1] - n[0] * v[1] - n[2] * v[2]
+                n[5] = v[2] - n[1] * v[1] - n[3] * v[2]
+            end
+        elif cual == "skewx" and v.length == 1
+            n[2] = Double(tan(v[0] * 0.017453292519943295))
+        elif cual == "skewy" and v.length == 1
+            n[1] = Double(tan(v[0] * 0.017453292519943295))
+        end
+        m = matriz_por(m, n)
+    end
+    return m
+end
+
+# Los números de una lista, separados por comas, blancos o nada ("10-5.5.5")
+func svg_numeros(t: String) -> [Double]
+    var r: [Double] = []
+    _cm_t = t
+    _cm_i = 0
+    while _cm_hay()
+        r.push(_cm_numero())
+    end
+    return r
+end
+
+var _cm_t: String = ""
+var _cm_i: Int = 0
+
+func _cm_blancos()
+    while _cm_i < _cm_t.length
+        c = str_code(_cm_t, _cm_i)
+        if c > 32 and c != 44
+            return
+        end
+        _cm_i = _cm_i + 1
+    end
+end
+
+# ¿Lo que sigue es un número?
+func _cm_hay() -> Bool
+    _cm_blancos()
+    if _cm_i >= _cm_t.length
+        return false
+    end
+    c = str_code(_cm_t, _cm_i)
+    return (c >= 48 and c <= 57) or c == 45 or c == 43 or c == 46
+end
+
+func _cm_numero() -> Double
+    _cm_blancos()
+    ini = _cm_i
+    punto = false
+    exponente = false
+    while _cm_i < _cm_t.length
+        c = str_code(_cm_t, _cm_i)
+        if c == 45 or c == 43
+            antes = 0
+            if _cm_i > ini
+                antes = str_code(_cm_t, _cm_i - 1)
+            end
+            if _cm_i > ini and antes != 101 and antes != 69
+                break
+            end
+        elif c == 46
+            if punto or exponente
+                break
+            end
+            punto = true
+        elif c == 101 or c == 69
+            if exponente
+                break
+            end
+            exponente = true
+        elif c < 48 or c > 57
+            break
+        end
+        _cm_i = _cm_i + 1
+    end
+    if _cm_i == ini
+        # (para no quedarse en el sitio)
+        _cm_i = _cm_i + 1
+        return 0.0
+    end
+    v = _cm_t[ini:_cm_i]
+    if str_starts(v, "+")
+        v = v[1:]
+    end
+    if exponente
+        p = str_find(str_lower(v), "e")
+        var n: Double = str_to_double(v[:p])
+        var veces: Int = Int(str_replace(v[p + 1:], "+", ""))
+        while veces > 0
+            n = n * 10.0
+            veces = veces - 1
+        end
+        while veces < 0
+            n = n / 10.0
+            veces = veces + 1
+        end
+        return n
+    end
+    return str_to_double(v)
+end
+
+# (las dos banderas de un arco van a veces pegadas: "a1 1 0 01.5.5")
+func _cm_bandera() -> Bool
+    _cm_blancos()
+    if _cm_i >= _cm_t.length
+        return false
+    end
+    c = str_code(_cm_t, _cm_i)
+    _cm_i = _cm_i + 1
+    return c == 49
+end
+
+# Un camino leído: los puntos por los que pasa (de dos en dos, para su caja) y sus vértices, de seis en seis: x, y, la dirección
+# al llegar y la dirección al salir (0 0 si no llega o no sale nada)
+struct Camino
+    puntos: [Double]
+    vertices: [Double]
+end
+
+func camino_nuevo() -> Camino
+    var a: [Double] = []
+    var b: [Double] = []
+    return Camino(a, b)
+end
+
+func _cm_punto(c: Camino, x: Double, y: Double)
+    c.puntos.push(x)
+    c.puntos.push(y)
+end
+
+func _cm_empieza(c: Camino, x: Double, y: Double)
+    _cm_punto(c, x, y)
+    for v in [x, y, 0.0, 0.0, 0.0, 0.0]
+        c.vertices.push(v)
+    end
+end
+
+# Hasta x, y; sx, sy la dirección con que se sale del vértice de antes y ex, ey la de llegada a este
+func _cm_sigue(c: Camino, x: Double, y: Double, sx: Double, sy: Double, ex: Double, ey: Double)
+    k = c.vertices.length
+    if k >= 6
+        c.vertices[k - 2] = sx
+        c.vertices[k - 1] = sy
+    end
+    _cm_punto(c, x, y)
+    for v in [x, y, ex, ey, 0.0, 0.0]
+        c.vertices.push(v)
+    end
+end
+
+func camino_puntos(t: String, cierra: Bool) -> Camino
+    c = camino_nuevo()
+    v = svg_numeros(t)
+    i = 0
+    while i + 1 < v.length
+        if i == 0
+            _cm_empieza(c, v[0], v[1])
+        else
+            _cm_sigue(c, v[i], v[i + 1], v[i] - v[i - 2], v[i + 1] - v[i - 1], v[i] - v[i - 2], v[i + 1] - v[i - 1])
+        end
+        i = i + 2
+    end
+    if cierra and v.length >= 4
+        k = (v.length / 2 - 1) * 2
+        _cm_sigue(c, v[0], v[1], v[0] - v[k], v[1] - v[k + 1], v[0] - v[k], v[1] - v[k + 1])
+    end
+    return c
+end
+
+func _cm_curva(c: Camino, x0: Double, y0: Double, x1: Double, y1: Double, x2: Double, y2: Double, x: Double, y: Double)
+    for i in (1..11)
+        var t: Double = Double(i) / 12.0
+        var u: Double = 1.0 - t
+        _cm_punto(c, u * u * u * x0 + 3.0 * u * u * t * x1 + 3.0 * u * t * t * x2 + t * t * t * x, u * u * u * y0 + 3.0 * u * u * t * y1 + 3.0 * u * t * t * y2 + t * t * t * y)
+    end
+    # (con un punto de control encima del vértice, la dirección la da el otro)
+    var sx: Double = x1 - x0
+    var sy: Double = y1 - y0
+    if sx == 0.0 and sy == 0.0
+        sx = x2 - x0
+        sy = y2 - y0
+    end
+    if sx == 0.0 and sy == 0.0
+        sx = x - x0
+        sy = y - y0
+    end
+    var ex: Double = x - x2
+    var ey: Double = y - y2
+    if ex == 0.0 and ey == 0.0
+        ex = x - x1
+        ey = y - y1
+    end
+    if ex == 0.0 and ey == 0.0
+        ex = x - x0
+        ey = y - y0
+    end
+    _cm_sigue(c, x, y, sx, sy, ex, ey)
+end
+
+func _cm_arco(c: Camino, x0: Double, y0: Double, ra: Double, rb: Double, giro: Double, grande: Bool, reloj: Bool, x: Double, y: Double)
+    var rx: Double = ra
+    var ry: Double = rb
+    if rx < 0.0
+        rx = 0.0 - rx
+    end
+    if ry < 0.0
+        ry = 0.0 - ry
+    end
+    if rx == 0.0 or ry == 0.0 or (x == x0 and y == y0)
+        _cm_sigue(c, x, y, x - x0, y - y0, x - x0, y - y0)
+        return
+    end
+    # (de los extremos al centro: SVG 1.1, F.6.5)
+    var co: Double = Double(cos(giro * 0.017453292519943295))
+    var se: Double = Double(sin(giro * 0.017453292519943295))
+    var px: Double = co * (x0 - x) / 2.0 + se * (y0 - y) / 2.0
+    var py: Double = co * (y0 - y) / 2.0 - se * (x0 - x) / 2.0
+    var l: Double = px * px / (rx * rx) + py * py / (ry * ry)
+    if l > 1.0
+        l = Double(sqrt(l))
+        rx = rx * l
+        ry = ry * l
+    end
+    var de: Double = rx * rx * py * py + ry * ry * px * px
+    var s: Double = (rx * rx * ry * ry - de) / de
+    if s < 0.0
+        s = 0.0
+    end
+    s = Double(sqrt(s))
+    if grande == reloj
+        s = 0.0 - s
+    end
+    var qx: Double = s * rx * py / ry
+    var qy: Double = 0.0 - s * ry * px / rx
+    var cx: Double = co * qx - se * qy + (x0 + x) / 2.0
+    var cy: Double = se * qx + co * qy + (y0 + y) / 2.0
+    var a0: Double = Double(atan2((py - qy) / ry, (px - qx) / rx))
+    var a1: Double = Double(atan2((0.0 - py - qy) / ry, (0.0 - px - qx) / rx))
+    var da: Double = a1 - a0
+    if reloj and da < 0.0
+        da = da + 6.283185307179586
+    elif not reloj and da > 0.0
+        da = da - 6.283185307179586
+    end
+    var signo: Double = 1.0
+    if da < 0.0
+        signo = -1.0
+    end
+    for i in (1..23)
+        var a: Double = a0 + da * Double(i) / 24.0
+        _cm_punto(c, cx + co * rx * Double(cos(a)) - se * ry * Double(sin(a)), cy + se * rx * Double(cos(a)) + co * ry * Double(sin(a)))
+    end
+    var tx: Double = 0.0 - rx * Double(sin(a0)) * signo
+    var ty: Double = ry * Double(cos(a0)) * signo
+    var ux: Double = 0.0 - rx * Double(sin(a1)) * signo
+    var uy: Double = ry * Double(cos(a1)) * signo
+    _cm_sigue(c, x, y, co * tx - se * ty, se * tx + co * ty, co * ux - se * uy, se * ux + co * uy)
+end
+
+# El d de un <path>
+func camino_leer(d: String) -> Camino
+    c = camino_nuevo()
+    _cm_t = d
+    _cm_i = 0
+    var x: Double = 0.0
+    var y: Double = 0.0
+    var ix: Double = 0.0        # (donde empezó el trozo)
+    var iy: Double = 0.0
+    var kx: Double = 0.0        # (el último punto de control, para S y T)
+    var ky: Double = 0.0
+    antes = 0
+    op = 0
+    while true
+        _cm_blancos()
+        if _cm_i >= _cm_t.length
+            return c
+        end
+        letra = str_code(_cm_t, _cm_i)
+        if (letra >= 65 and letra <= 90) or (letra >= 97 and letra <= 122)
+            op = letra
+            _cm_i = _cm_i + 1
+        elif op == 0 or op == 90 or op == 122 or not _cm_hay()
+            return c
+        elif op == 77
+            op = 76
+        elif op == 109
+            op = 108
+        end
+        rel = op >= 97
+        cual = op
+        if rel
+            cual = op - 32
+        end
+        var bx: Double = 0.0
+        var by: Double = 0.0
+        if rel
+            bx = x
+            by = y
+        end
+        if cual == 90
+            if x != ix or y != iy
+                _cm_sigue(c, ix, iy, ix - x, iy - y, ix - x, iy - y)
+            end
+            x = ix
+            y = iy
+        elif not _cm_hay()
+            return c
+        elif cual == 77
+            x = bx + _cm_numero()
+            y = by + _cm_numero()
+            ix = x
+            iy = y
+            _cm_empieza(c, x, y)
+        elif cual == 76 or cual == 72 or cual == 86
+            var nx: Double = x
+            var ny: Double = y
+            if cual != 86
+                nx = bx + _cm_numero()
+            end
+            if cual != 72
+                ny = by + _cm_numero()
+            end
+            _cm_sigue(c, nx, ny, nx - x, ny - y, nx - x, ny - y)
+            x = nx
+            y = ny
+        elif cual == 67 or cual == 83
+            var ax: Double = x
+            var ay: Double = y
+            if cual == 67
+                ax = bx + _cm_numero()
+                ay = by + _cm_numero()
+            elif antes == 67 or antes == 83
+                ax = 2.0 * x - kx
+                ay = 2.0 * y - ky
+            end
+            kx = bx + _cm_numero()
+            ky = by + _cm_numero()
+            var fx: Double = bx + _cm_numero()
+            var fy: Double = by + _cm_numero()
+            _cm_curva(c, x, y, ax, ay, kx, ky, fx, fy)
+            x = fx
+            y = fy
+        elif cual == 81 or cual == 84
+            if cual == 81
+                kx = bx + _cm_numero()
+                ky = by + _cm_numero()
+            elif antes == 81 or antes == 84
+                kx = 2.0 * x - kx
+                ky = 2.0 * y - ky
+            else
+                kx = x
+                ky = y
+            end
+            var gx: Double = bx + _cm_numero()
+            var gy: Double = by + _cm_numero()
+            _cm_curva(c, x, y, x + (kx - x) * 2.0 / 3.0, y + (ky - y) * 2.0 / 3.0, gx + (kx - gx) * 2.0 / 3.0, gy + (ky - gy) * 2.0 / 3.0, gx, gy)
+            x = gx
+            y = gy
+        elif cual == 65
+            var ra: Double = _cm_numero()
+            var rb: Double = _cm_numero()
+            var giro: Double = _cm_numero()
+            grande = _cm_bandera()
+            reloj = _cm_bandera()
+            var hx: Double = bx + _cm_numero()
+            var hy: Double = by + _cm_numero()
+            _cm_arco(c, x, y, ra, rb, giro, grande, reloj, hx, hy)
+            x = hx
+            y = hy
+        else
+            return c
+        end
+        antes = cual
+    end
+    return c
+end
+
+# El ángulo, en grados, en el vértice k (0, el primero): el del medio entre cómo se llega y cómo se sale
+func camino_angulo(c: Camino, k: Int) -> Double
+    v = c.vertices
+    i = k * 6
+    var ex: Double = v[i + 2]
+    var ey: Double = v[i + 3]
+    var sx: Double = v[i + 4]
+    var sy: Double = v[i + 5]
+    llega = ex != 0.0 or ey != 0.0
+    sale = sx != 0.0 or sy != 0.0
+    if not llega and not sale
+        return 0.0
+    elif not llega
+        return Double(atan2(sy, sx)) * 57.29577951308232
+    elif not sale
+        return Double(atan2(ey, ex)) * 57.29577951308232
+    end
+    var a: Double = Double(atan2(ey, ex)) * 57.29577951308232
+    var b: Double = Double(atan2(sy, sx)) * 57.29577951308232
+    if a - b > 180.0
+        b = b + 360.0
+    elif b - a > 180.0
+        a = a + 360.0
+    end
+    return (a + b) / 2.0
+end
+
+# Agranda una caja (x0, y0, x1, y1; vacía: sin nada) con unos puntos pasados por m
+func caja_con(caja: [Double], puntos: [Double], m: [Double])
+    i = 0
+    while i + 1 < puntos.length
+        var x: Double = m[0] * puntos[i] + m[2] * puntos[i + 1] + m[4]
+        var y: Double = m[1] * puntos[i] + m[3] * puntos[i + 1] + m[5]
+        i = i + 2
+        if caja.length == 0
+            for v in [x, y, x, y]
+                caja.push(v)
+            end
+            continue
+        end
+        if x < caja[0]
+            caja[0] = x
+        end
+        if y < caja[1]
+            caja[1] = y
+        end
+        if x > caja[2]
+            caja[2] = x
+        end
+        if y > caja[3]
+            caja[3] = y
+        end
+    end
+end

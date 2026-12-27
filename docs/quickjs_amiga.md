@@ -92,7 +92,8 @@ En `third_party/quickjs/quickjs.c` (segundo commit del repo, para ver el diff):
 14. `JS_SetModuleAskFunc` (`quickjs.h`, `quickjs.c`; 2026-12-26): antes de cargar el primer módulo de los que importa otro,
     QuickJS dice el nombre de todos los que faltan (`js_module_ask`), y también al llamar a `import()`. Así se piden a la vez
     (`jsdom_modulo_pedir`, lib/jsdom.dash); el cargador sigue siendo el de siempre, de uno en uno, y espera al suyo. Sin la
-    función puesta, nada cambia.
+    función puesta, nada cambia. `JS_IsModuleLoaded` (2026-12-27) dice si uno ya está, para no pedirlo otra vez cuando
+    la página lo nombra en un `<link rel=modulepreload>`.
 15. Compilar más deprisa (`js_salto.h`, `quickjs.c`; 2026-12-27). El bytecode que sale es el mismo, byte a byte.
     - Para saber si un `(` empieza una flecha, el analizador leía hasta su `)` y volvía atrás, y con paréntesis unos dentro
       de otros repasaba lo mismo muchas veces. `js_pz_buscar` recorre el texto una vez, guarda dónde cierra cada uno y qué
@@ -106,6 +107,46 @@ En `third_party/quickjs/quickjs.c` (segundo commit del repo, para ver el diff):
     - Van enteras las de menos de 200 bytes, las que se llaman al momento, y las que llevan `eval`, un `with` alrededor,
       `super` o nombres privados de fuera, o letras que el buscador no entiende.
     - `TACHYON_JS_ENTERO` (variable de entorno) lo apaga, para comparar.
+17. Expresiones regulares (`libregexp.c`, `libregexp-opcode.h`, `quickjs.c`; 2026-12-27). Un test propio comparó el motor
+    nuevo con el de antes con 2,8 millones de expresiones al azar (13,7 millones de aciertos): dicen lo mismo.
+    - Al compilar se mira por qué puede empezar lo que casa: un texto fijo, un carácter de una tabla de bits o el principio
+      del texto. Con eso, `exec` salta hasta el primer sitio posible en vez de probar en cada posición (`/^x/` en 5 KB: 190
+      veces menos en el Amiga).
+    - Las clases (`\w`, `[a-z-]`) de un texto de 8 bits van con una tabla de bits, y un bucle de una clase (`\s+`) avanza de
+      una vez, sin apuntar una vuelta atrás por carácter. Las perezosas (`.*?;`) buscan antes lo que sigue.
+    - La pila de vueltas atrás es fija para lo corriente y las capturas van en la pila de C: ejecutar una no pide memoria.
+    - `new RegExp` con un texto y banderas ya vistos sale de una caché de 32.
+    - `test`, `exec`, `match`, `replace`, `search` y `split` hacen su bucle en C, sin crear los resultados intermedios, mientras
+      nadie haya tocado `RegExp.prototype` ni la expresión (`js_re_normal`). Si se ha tocado, el camino de la norma.
+18. Textos (`quickjs.c`; 2026-12-27):
+    - los de un carácter Latin-1 están hechos (`rt->una_letra`): `s[i]`, `charAt`, `split('')` y recorrer un texto no crean nada;
+    - `s += x` crece en su sitio, con un cuarto de más, si nadie más tiene el texto; las plantillas miden y copian una vez;
+    - `indexOf`, `includes`, `split` y `replace` con un texto buscan por sus dos primeras letras (`string_indexof`);
+    - `toLowerCase` y `toUpperCase` no copian si no hay nada que cambiar; `replace`, tampoco;
+    - `JSON.stringify` copia de una vez los trozos sin nada que escapar, y `JSON.parse` añade las propiedades sin buscarlas;
+    - llamar a una función de C no pasa por `JS_CallInternal`, y los métodos y `length` de un texto se leen sin salir del
+      intérprete.
+
+    Se mide con `tests/bench/textos.js`. Lo guarda `test_js_regex` y `test_js_textos`.
+19. El texto de un script, una vez (`JSTexto`; 2026-12-27). Cada función guardaba una copia de su trozo para `toString()` y
+    para compilarse al llamarla, y las de dentro, otra. Ahora todas apuntan al mismo texto, con su cuenta de referencias.
+    - Al escribir lo compilado, el texto va aparte: `JS_WRITE_OBJ_NO_TEXT` no lo pone y quien lo lee lo da
+      (`JS_ReadObjectText`). Los 57 scripts de cinco páginas ocupan 2,3 MB y no 16,3.
+    - `JS_WriteCompiled` escribe también las funciones perezosas que ya se han compilado. `JS_LazyCompiled` dice cuántos bytes
+      van. `BC_VERSION` es 7.
+    - La caché de disco (`src_c/tachyon.c`, `_jsc_*`) guarda así: un fichero por script (`xxxxxxxx.bc`, la suma de su texto; 512
+      ficheros y 32 MB de tope), cuando el JavaScript lleva 2 s sin compilar nada o al irse la página. Si después la página
+      compila bastante más, se vuelve a guardar. Lo guarda `test_js_cache`.
+20. Contextos para los marcos y copia entre contextos (2026-12-27).
+    - `JS_NewContextShared(ctx)`: un contexto con su propio objeto global, que hereda del de `ctx`, y su `eval`; `Object`, `Array` y
+      los prototipos son los mismos. Un `<iframe>` ejecuta ahí sus scripts, y sus `var` y funciones se quedan en su ventana. Antes
+      iban dentro de `new Function` con un `with` y un Proxy: sin caché y sin funciones perezosas.
+    - `JS_CloneCompiled(ctx, from, obj, func)`: lo compilado en un contexto, para otro del mismo motor. Un script que cargan la
+      página, dos marcos y un Worker se compila una vez.
+    - Lo guarda `test_jsdom_marco_contexto`.
+21. `JS_AbandonRuntime` (2026-12-27): para quien tiene toda la memoria del motor en su pool. Desde la primera llamada no se suelta
+    ningún valor; la segunda llama a los finalizadores de las clases de fuera y ya se puede borrar el pool. Con `_JS_GUARDAS` o
+    `JS_PERFIL` se suelta como siempre.
 
 ## Problemas encontrados
 
@@ -155,6 +196,12 @@ NULL y la limpieza de stdio de libnix la usaba después (arreglado en Dash, D25)
 `get_class_atom` (libregexp.c) también lee los caracteres sueltos de fuera de los corchetes, y allí aplicaba lo que `v`
 solo prohíbe dentro: `/` y `|` o dos signos seguidos. `new RegExp("http://a.es", "v")` daba SyntaxError. Ahora mira
 `inclass`.
+
+## Textos sin pasar por UTF-8
+
+QuickJS guarda un texto con un byte por letra si cabe en Latin-1, que es lo que usa el navegador. `JS_ToLatin1` da ese texto
+sin copiarlo (NULL si lleva alguna letra de fuera o no es un texto: entonces, `JS_ToCString`) y `JS_NewStringLatin1` crea
+uno. `Array.join` calcula antes el largo total y pide la memoria una vez.
 
 ## Siguiente
 

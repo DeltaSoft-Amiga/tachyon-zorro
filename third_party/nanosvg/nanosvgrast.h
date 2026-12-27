@@ -116,6 +116,7 @@ typedef struct NSVGmemPage {
 typedef struct NSVGcachedPaint {
 	signed char type;
 	char spread;
+	float ffx, ffy;	/* dashweb: the focus of a radial gradient */
 	float xform[6];
 	unsigned int colors[256];
 } NSVGcachedPaint;
@@ -1013,6 +1014,18 @@ static inline int nsvg__div255(int x)
     return ((x+1) * 257) >> 16;
 }
 
+/* dashweb: the color of a position in a gradient, with its spreadMethod */
+static int nsvg__spreadIndex(float t, char spread)
+{
+	if (spread != NSVG_SPREAD_PAD && (t < 0.0f || t > 1.0f) && t > -30000.0f && t < 30000.0f) {
+		int k = (int)t;
+		if (t < (float)k) k--;
+		t -= (float)k;
+		if (spread == NSVG_SPREAD_REFLECT && (k & 1)) t = 1.0f - t;
+	}
+	return (int)nsvg__clampf(t*255.0f, 0, 255.0f);
+}
+
 static void nsvg__scanlineSolid(unsigned char* dst, int count, unsigned char* cover, int x, int y,
 								float tx, float ty, float scale, NSVGcachedPaint* cache)
 {
@@ -1048,7 +1061,6 @@ static void nsvg__scanlineSolid(unsigned char* dst, int count, unsigned char* co
 			dst += 4;
 		}
 	} else if (cache->type == NSVG_PAINT_LINEAR_GRADIENT) {
-		// TODO: spread modes.
 		// TODO: plenty of opportunities to optimize.
 		float fx, fy, dx, gy;
 		float* t = cache->xform;
@@ -1062,7 +1074,7 @@ static void nsvg__scanlineSolid(unsigned char* dst, int count, unsigned char* co
 		for (i = 0; i < count; i++) {
 			int r,g,b,a,ia;
 			gy = fx*t[1] + fy*t[3] + t[5];
-			c = cache->colors[(int)nsvg__clampf(gy*255.0f, 0, 255.0f)];
+			c = cache->colors[nsvg__spreadIndex(gy, cache->spread)];
 			cr = (c) & 0xff;
 			cg = (c >> 8) & 0xff;
 			cb = (c >> 16) & 0xff;
@@ -1092,9 +1104,7 @@ static void nsvg__scanlineSolid(unsigned char* dst, int count, unsigned char* co
 			fx += dx;
 		}
 	} else if (cache->type == NSVG_PAINT_RADIAL_GRADIENT) {
-		// TODO: spread modes.
 		// TODO: plenty of opportunities to optimize.
-		// TODO: focus (fx,fy)
 		float fx, fy, dx, gx, gy, gd;
 		float* t = cache->xform;
 		int i, cr, cg, cb, ca;
@@ -1108,8 +1118,16 @@ static void nsvg__scanlineSolid(unsigned char* dst, int count, unsigned char* co
 			int r,g,b,a,ia;
 			gx = fx*t[0] + fy*t[2] + t[4];
 			gy = fx*t[1] + fy*t[3] + t[5];
-			gd = sqrtf(gx*gx + gy*gy);
-			c = cache->colors[(int)nsvg__clampf(gd*255.0f, 0, 255.0f)];
+			if (cache->ffx != 0 || cache->ffy != 0) {
+				/* dashweb: how far from the focus to the circle, through the point */
+				float ex = gx - cache->ffx, ey = gy - cache->ffy;
+				float ea = ex*ex + ey*ey, eb = cache->ffx*ex + cache->ffy*ey;
+				float ec = 1.0f - cache->ffx*cache->ffx - cache->ffy*cache->ffy;
+				float es = -eb + sqrtf(eb*eb + ea*ec);
+				gd = es > 0.000001f ? ea / es : (ea > 0 ? 1.0f : 0.0f);
+			} else
+				gd = sqrtf(gx*gx + gy*gy);
+			c = cache->colors[nsvg__spreadIndex(gd, cache->spread)];
 			cr = (c) & 0xff;
 			cg = (c >> 8) & 0xff;
 			cb = (c >> 16) & 0xff;
@@ -1304,6 +1322,8 @@ static void nsvg__initPaint(NSVGcachedPaint* cache, NSVGpaint* paint, float opac
 	grad = paint->gradient;
 
 	cache->spread = grad->spread;
+	cache->ffx = cache->ffy = 0;
+	if (paint->type == NSVG_PAINT_RADIAL_GRADIENT) { cache->ffx = grad->fx; cache->ffy = grad->fy; }
 	memcpy(cache->xform, grad->xform, sizeof(float)*6);
 
 	if (grad->nstops == 0) {

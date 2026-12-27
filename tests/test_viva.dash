@@ -1,0 +1,93 @@
+# Test: la página que se deja se guarda viva para volver atrás (lib/viva.dash): pagehide y pageshow con persisted, sus
+# variables y su árbol siguen, sus temporizadores no corren mientras tanto; y cuáles no se guardan: la que escucha
+# unload, la que tiene una petición a medias, la que vino con Cache-Control: no-store y la de fuera de la red.
+# emu-server: http.py 40938
+# expect-out: normal: true
+# expect-out: guardada: load-false,hide-true cuenta 0
+# expect-out: otra delante: otra
+# expect-out: despierta: load-false,hide-true,show-true cuenta 1
+# expect-out: con unload: false
+# expect-out: sin el unload: true
+# expect-out: con una petición: false, y al acabar: true
+# expect-out: no-store: false
+# expect-out: del disco: false
+# expect-out: sin memoria: false
+# expect-out: pedida antes de borrar datos: false, y después: true
+
+import "../lib/viva.dash"
+
+func carga(direccion: String, cuerpo: String, cache: String) -> Documento
+    r = respuesta_vacia(direccion)
+    r.url = direccion
+    r.estado = 200
+    r.tipo = "text/html"
+    if cache != ""
+        r.cabeceras["cache-control"] = cache
+    end
+    r.cuerpo = "<!DOCTYPE html><title>x</title><body>" + cuerpo
+    d = documento_empezar(r.url, r)
+    k = 0
+    while not documento_avanzar(d) and k < 200
+        k = k + 1
+        time_delay(1)
+    end
+    documento_maquetar(d, 300)
+    jsdom_temporizadores(d.js)
+    return d
+end
+
+func dicho(d: Documento) -> String
+    return dom_atributo(dom_buscar(d.doc, "body"), "dicho")
+end
+
+Main
+    css_vista(300, 200)
+    base = "http://127.0.0.1:40938/"
+    guion = "<script>var p = [], n = 0; function pon(t) { p.push(t); document.body.setAttribute('dicho', p.join()); }"
+    guion = guion + "addEventListener('pageshow', function (e) { pon((n ? 'show-' : 'load-') + e.persisted); n = 1; });"
+    guion = guion + "addEventListener('pagehide', function (e) { pon('hide-' + e.persisted); setTimeout(function () { document.body.setAttribute('cuenta', 1); }, 0); });"
+    guion = guion + "function f() {} function pone() { addEventListener('unload', f); } function quita() { removeEventListener('unload', f); }</script>"
+    d = carga(base + "a.html", guion, "")
+    Print "normal: " + viva_vale(d, 0)
+    p = viva_guardar(d, 0, d.direccion)
+    otra = carga(base + "b.html", "<p id=q>otra", "")
+    time_delay(5)
+    c = dom_atributo(dom_buscar(d.doc, "body"), "cuenta")
+    if c == ""
+        c = "0"
+    end
+    Print "guardada: " + dicho(d) + " cuenta " + c
+    Print "otra delante: " + dom_texto(dom_por_id(otra.doc, "q"))
+    viva_despertar(p)
+    jsdom_temporizadores(d.js)
+    Print "despierta: " + dicho(d) + " cuenta " + dom_atributo(dom_buscar(d.doc, "body"), "cuenta")
+    js_evaluar(d.js, "pone()", "t.js")
+    Print "con unload: " + viva_vale(d, 0)
+    js_evaluar(d.js, "quita()", "t.js")
+    Print "sin el unload: " + viva_vale(d, 0)
+    js_evaluar(d.js, "fetch('/tarda/x')", "t.js")
+    a = viva_vale(d, 0)
+    k = 0
+    while jsdom_peticiones_pendientes(d.js) > 0 and k < 400
+        jsdom_peticiones_avanzar(d.js)
+        time_delay(1)
+        k = k + 1
+    end
+    Print "con una petición: " + a + ", y al acabar: " + viva_vale(d, 0)
+    viva_soltar(p)
+    s = carga(base + "c.html", "x", "private, no-store")
+    Print "no-store: " + viva_vale(s, 0)
+    f = carga("file:///RAM/x.html", "x", "")
+    Print "del disco: " + viva_vale(f, 0)
+    Print "sin memoria: " + viva_vale(otra, 1 << 30)
+    documento_liberar(s)
+    documento_liberar(f)
+    documento_liberar(otra)
+    # (http_vez sube al borrar cookies, historial o caché)
+    http_vez = http_vez + 1
+    d = carga(base + "g.html", "<p>uno<script>var a</script>", "")
+    antes = viva_vale(d, 0)
+    d.vez = http_vez
+    Print "pedida antes de borrar datos: " + antes + ", y después: " + viva_vale(d, 0)
+    documento_liberar(d)
+end

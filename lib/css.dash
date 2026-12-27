@@ -82,6 +82,7 @@ struct Regla
     capa_nombre: String = ""    # su capa, con las de fuera ("a.b"); su puesto (capa) lo pone lib/estilo.dash al indexar
     ambitos: [Ambito] = nil     # los @scope que la rodean, de fuera adentro
     con_revert: Bool = false    # alguna de sus declaraciones es revert, revert-layer o revert-rule (al expandirlas)
+    cajas: [String] = nil       # los @container que la rodean, de fuera adentro: lo de detrás de la palabra
 end
 
 # @scope (inicio) to (fin): los elementos de dentro de uno que cumple inicio sin pasar por uno que cumple fin. Sin
@@ -177,6 +178,8 @@ struct CaraFuente
     estilo: String
     capa: String = ""
     peso_max: Int = 0       # una fuente variable: hasta qué peso (font-weight: 300 700); 0, solo el suyo
+    ancho: Int = 0          # font-stretch en %; 0 si no lo dice
+    ancho_max: Int = 0      # hasta qué ancho, si dice dos (font-stretch: 25% 125%); 0, solo el suyo
 end
 
 # Una --x registrada con @property (CSS Properties and Values API): si se hereda, su valor inicial (con_inicial: lo
@@ -195,6 +198,7 @@ end
 var css_hay_transicion: Bool = false
 var css_hay_margen_pc: Bool = false      # algún margin en % o con una cuenta (_contenedor_de_hijos, lib/maqueta.dash)
 var css_hay_envolver: Bool = false        # text-wrap o white-space-collapse (_envolver, lib/estilo.dash)
+var css_hay_eje_ancho: Bool = false     # alguna hoja nombra el eje wdth (font-variation-settings; _estiramiento, lib/maqueta.dash)
 var css_hay_contadores: Bool = false    # alguna hoja nombra counter-reset, counter-increment o counter()
 
 struct Fotograma
@@ -451,6 +455,9 @@ func css_declaraciones(texto: String) -> [Declaracion]
                 if not css_hay_transicion and str_code(propiedad, 0) == 116 and str_starts(propiedad, "transition")
                     css_hay_transicion = true
                 end
+                if not css_hay_eje_ancho and str_code(propiedad, 0) == 102 and propiedad == "font-variation-settings"
+                    css_hay_eje_ancho = true
+                end
                 # (dos nombres de la misma: en la cascada, una)
                 if propiedad == "-webkit-appearance"
                     propiedad = "appearance"
@@ -496,7 +503,7 @@ end
 # Las propiedades de palabras clave: un valor que no es de los suyos no vale y la declaración se ignora (la de antes
 # sigue), como en un navegador. Acid3 0 ("white-space: pre-wrap; white-space: x-bogus") y 47 (cursor: bogus). Con
 # var() o un prefijo -x- no se mira.
-const CSS_CLAVES = "display=none contents block inline inline-block flex inline-flex grid inline-grid table inline-table table-row table-cell table-column table-caption table-row-group table-header-group table-footer-group table-column-group list-item flow flow-root run-in ruby ruby-text ruby-base ruby-text-container ruby-base-container math box inline-box|white-space=normal pre nowrap pre-wrap pre-line break-spaces|position=static relative absolute fixed sticky|float=left right none inline-start inline-end|clear=none left right both inline-start inline-end|visibility=visible hidden collapse|cursor=auto default none context-menu help pointer progress wait cell crosshair text vertical-text alias copy move no-drop not-allowed grab grabbing all-scroll col-resize row-resize n-resize e-resize s-resize w-resize ne-resize nw-resize se-resize sw-resize ew-resize ns-resize nesw-resize nwse-resize zoom-in zoom-out|text-transform=none capitalize uppercase lowercase full-width full-size-kana|box-sizing=content-box border-box|table-layout=auto fixed|border-collapse=separate collapse|empty-cells=show hide|caption-side=top bottom|direction=ltr rtl|unicode-bidi=normal embed isolate bidi-override isolate-override plaintext"
+const CSS_CLAVES = "container-type=normal size inline-size|display=none contents block inline inline-block flex inline-flex grid inline-grid table inline-table table-row table-cell table-column table-caption table-row-group table-header-group table-footer-group table-column-group list-item flow flow-root run-in ruby ruby-text ruby-base ruby-text-container ruby-base-container math box inline-box|white-space=normal pre nowrap pre-wrap pre-line break-spaces|position=static relative absolute fixed sticky|float=left right none inline-start inline-end|clear=none left right both inline-start inline-end|visibility=visible hidden collapse|cursor=auto default none context-menu help pointer progress wait cell crosshair text vertical-text alias copy move no-drop not-allowed grab grabbing all-scroll col-resize row-resize n-resize e-resize s-resize w-resize ne-resize nw-resize se-resize sw-resize ew-resize ns-resize nesw-resize nwse-resize zoom-in zoom-out|text-transform=none capitalize uppercase lowercase full-width full-size-kana|box-sizing=content-box border-box|table-layout=auto fixed|border-collapse=separate collapse|empty-cells=show hide|caption-side=top bottom|direction=ltr rtl|unicode-bidi=normal embed isolate bidi-override isolate-override plaintext"
 
 var _css_claves: {String: {String: Bool}} = nil
 
@@ -545,6 +552,32 @@ func _css_var_bien(v: String) -> Bool
     return true
 end
 
+# container-name: none, o uno o más nombres
+func _css_nombres_caja(valor: String) -> Bool
+    v = str_trim(valor)
+    if v == "" or str_find(v, "var(") >= 0
+        return v != ""
+    end
+    ts = css_partir(v, 32)
+    for t in ts
+        tl = str_lower(t)
+        if tl == ""
+            continue
+        end
+        c = str_code(tl, 0)
+        if not ((c >= 97 and c <= 122) or c == 45 or c == 95 or c == 92 or c >= 128) or str_find(tl, ",") >= 0 or str_find(tl, "(") >= 0
+            return false
+        end
+        if ts.length > 1 and str_find(" none initial inherit unset revert revert-layer ", " " + tl + " ") >= 0
+            return false
+        end
+        if tl == "and" or tl == "or" or tl == "not" or tl == "default"
+            return false
+        end
+    end
+    return true
+end
+
 func css_valor_valido(propiedad: String, valor: String) -> Bool
     if _css_claves == nil
         var d: {String: {String: Bool}} = {}
@@ -560,6 +593,15 @@ func css_valor_valido(propiedad: String, valor: String) -> Bool
     end
     if str_find(valor, "var(") >= 0 and not _css_var_bien(valor)
         return false
+    end
+    if propiedad == "container-name" and not _css_nombres_caja(valor)
+        return false
+    elif propiedad == "container"
+        q = str_find(valor, "/")
+        if q >= 0
+            return _css_nombres_caja(valor[:q]) and css_valor_valido("container-type", valor[q + 1:])
+        end
+        return _css_nombres_caja(valor)
     end
     if propiedad == "color" or propiedad == "background-color"
         return _css_color_valido(str_lower(str_trim(valor)))
@@ -982,7 +1024,12 @@ func _css_fin_nombre(s: String, i: Int) -> Int
     j = i
     while j < n
         c = str_code(s, j)
-        if c == 92 and j + 1 < n
+        # (casi todos: letras, cifras, "-" y "_")
+        if (c >= 97 and c <= 122) or c == 45 or (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or c == 95
+            j = j + 1
+        elif c < 92 or c == 126
+            return j
+        elif c == 92 and j + 1 < n
             k = j + 1
             while k < n and k < j + 7 and _css_hex(str_code(s, k))
                 k = k + 1
@@ -1176,6 +1223,16 @@ func css_selector(texto: String) -> Selector
     s = _css_recortar(texto)
     n = s.length
     var partes: [SelParte] = []
+    # (solo una clase, ".x": más de la mitad de los de una página hecha con módulos de CSS)
+    if n > 1 and str_code(s, 0) == 46 and _css_fin_nombre(s, 1) == n and _css_identificador(s, 1, n)
+        sola = _sel_simple_vacio()
+        var de_ella: [String] = [css_desescapar(s[1:])]
+        sola.clases = de_ella
+        partes.push(SelParte(sola, 0))
+        de_clase = Selector(partes, 100)
+        de_clase.sencillo = true
+        return de_clase
+    end
     actual = _sel_simple_vacio()
     vacio = true
     combinador = 0
@@ -1209,7 +1266,7 @@ func css_selector(texto: String) -> Selector
             end
             combinador = pendiente
             i = i + 1
-        elif vacio and (c == 42 or c == 124 or _css_nombre(c))
+        elif vacio and c != 46 and c != 58 and c != 91 and (c == 42 or c == 124 or _css_nombre(c))
             # el elemento o *, con su espacio de nombres delante si lo dice: a, *, svg|a, *|a, |a
             j = i
             quien = "*"
@@ -1545,6 +1602,125 @@ end
 var _css_capa_nombre: String = ""
 var _css_capas_anonimas: Int = 0
 var _css_ambitos: [Ambito] = nil
+var _css_cajas: [String] = nil
+# ¿Usa alguna hoja o algún style las unidades de contenedor (cqw, cqi...)?
+var css_hay_cq: Bool = false
+
+func css_mirar_cq(texto: String)
+    if css_hay_cq
+        return
+    end
+    i = str_find(texto, "cq")
+    while i >= 0
+        c = str_code(texto + "  ", i + 2)
+        if c == 119 or c == 104 or c == 105 or c == 98 or c == 109
+            antes = 0
+            if i > 0
+                antes = str_code(texto, i - 1)
+            end
+            if (antes >= 48 and antes <= 57) or antes == 46
+                css_hay_cq = true
+                return
+            end
+        end
+        i = str_find_from(texto, "cq", i + 2)
+    end
+end
+
+# Lo que pide un @container: el nombre, la condición (en minúsculas; "": basta con el nombre) y qué medidas mira
+struct CajaPide
+    nombre: String
+    cond: String
+    ancho: Bool
+    alto: Bool
+end
+var _css_pides: {String: [CajaPide]} = {}
+
+# (con comas, basta con que se cumpla una; sin ninguna: el @container está mal escrito y sus reglas no cuentan)
+func css_caja_pide(cabeza: String) -> [CajaPide]
+    r = _css_pides.get(cabeza, nil)
+    if r != nil
+        return r
+    end
+    var nuevas: [CajaPide] = []
+    for t in css_partir(cabeza, 44)
+        p = _css_caja_una(str_trim(t))
+        if p == nil
+            nuevas.clear()
+            break
+        end
+        nuevas.push(p)
+    end
+    if _css_pides.length > 1000
+        _css_pides.clear()
+    end
+    _css_pides[cabeza] = nuevas
+    return nuevas
+end
+
+func _css_caja_una(t: String) -> CajaPide
+    var mal: CajaPide = nil
+    i = 0
+    while i < t.length and str_code(t, i) > 32 and str_code(t, i) != 40
+        i = i + 1
+    end
+    nombre = t[:i]
+    resto = str_trim(t[i:])
+    nl = str_lower(nombre)
+    if nl == "not" or (i < t.length and str_code(t, i) == 40)
+        nombre = ""
+        resto = t
+    elif nombre == "" or str_find(" none and or initial inherit unset revert revert-layer default ", " " + nl + " ") >= 0
+        return mal
+    end
+    c = str_replace(str_replace(str_lower(resto), "inline-size", "width"), "block-size", "height")
+    if c != ""
+        # (bien escrita, aunque pregunte por algo que no se conoce: entonces no se cumple nunca)
+        _mq_empezar(c, 0, 0, 16)
+        _mq_condicion(true)
+        _mq_blancos()
+        bien = not _mq_mal and _mq_i >= c.length
+        _mq_caja = false
+        if not bien
+            return mal
+        end
+    end
+    proporcion = str_find(c, "aspect-ratio") >= 0 or str_find(c, "orientation") >= 0
+    return CajaPide(nombre, c, proporcion or str_find(c, "width") >= 0, proporcion or str_find(c, "height") >= 0)
+end
+
+# ¿Se cumple esa condición en una caja de w x h con letra de em px? (la misma gramática que @media, con sus rasgos)
+func css_caja_vale(cond: String, w: Int, h: Int, em: Int, rem: Int) -> Bool
+    if cond == ""
+        return true
+    end
+    _mq_empezar(cond, w, h, em)
+    _mq_rem = Double(rem)
+    v = _mq_condicion(true)
+    _mq_blancos()
+    bien = not _mq_mal and _mq_i >= cond.length and v == MQ_CIERTO
+    _mq_caja = false
+    _mq_em = 16.0
+    _mq_rem = 16.0
+    return bien
+end
+
+# (en @media, em es el tamaño de letra de fábrica; en @container, el de la caja)
+var _mq_em: Double = 16.0
+var _mq_rem: Double = 16.0
+var _mq_caja: Bool = false
+var _mq_caja_w: Int = 0
+var _mq_caja_h: Int = 0
+
+func _mq_empezar(t: String, w: Int, h: Int, em: Int)
+    _mq_caja = true
+    _mq_caja_w = w
+    _mq_caja_h = h
+    _mq_em = Double(em)
+    _mq_t = t
+    _mq_i = 0
+    _mq_mal = false
+end
 
 func _css_capa_completa(nombre: String) -> String
     if _css_capa_nombre == ""
@@ -1909,7 +2085,7 @@ func _css_soporta_uno(t: String) -> Bool
         return str_find(" opentype truetype woff woff2 ", " " + str_lower(str_trim(t[12:t.length - 1])) + " ") >= 0
     end
     if str_starts(t, "at-rule(@") and str_ends(t, ")")
-        return str_find(" media import font-face supports layer keyframes scope namespace ", " " + str_lower(str_trim(t[9:t.length - 1])) + " ") >= 0
+        return str_find(" media import font-face supports layer keyframes scope namespace container ", " " + str_lower(str_trim(t[9:t.length - 1])) + " ") >= 0
     end
     if not (str_starts(t, "(") and str_ends(t, ")"))
         return false
@@ -1946,7 +2122,7 @@ func _css_soporta_uno(t: String) -> Bool
 end
 
 var _css_conocidas: {String: Int} = nil
-const CSS_CONOCIDAS = "overflow-clip-margin overflow-inline overflow-block -webkit-line-clamp border-inline border-inline-width border-inline-style border-inline-color border-inline-start border-inline-start-width border-inline-start-style border-inline-start-color border-inline-end border-inline-end-width border-inline-end-style border-inline-end-color border-block border-block-width border-block-style border-block-color border-block-start border-block-start-width border-block-start-style border-block-start-color border-block-end border-block-end-width border-block-end-style border-block-end-color border-start-start-radius border-start-end-radius border-end-start-radius border-end-end-radius counter-set margin-inline margin-block margin-inline-start margin-inline-end margin-block-start margin-block-end padding-inline padding-block padding-inline-start padding-inline-end padding-block-start padding-block-end inset-inline inset-block inset-inline-start inset-inline-end inset-block-start inset-block-end inline-size block-size min-inline-size max-inline-size min-block-size max-block-size grid-column-gap grid-row-gap grid-gap font-width backface-visibility transform-style color background background-color background-image background-size background-position background-repeat border border-top border-right border-bottom border-left border-width border-style border-color border-radius border-collapse border-spacing box-shadow box-sizing margin margin-top margin-right margin-bottom margin-left padding padding-top padding-right padding-bottom padding-left width height min-width min-height max-width max-height position top right bottom left inset z-index overflow overflow-x overflow-y float clear visibility opacity flex flex-direction flex-wrap flex-flow flex-grow flex-shrink flex-basis order justify-content align-items align-self align-content place-items place-content gap row-gap column-gap grid grid-template grid-template-columns grid-template-rows grid-template-areas grid-area grid-column grid-row grid-auto-flow grid-auto-rows grid-auto-columns aspect-ratio object-fit transform transform-origin translate rotate scale animation animation-name animation-duration animation-delay animation-timing-function animation-iteration-count animation-direction animation-fill-mode transition font font-family font-size font-weight font-style line-height letter-spacing word-spacing text-align text-decoration text-transform text-indent text-shadow text-overflow white-space overflow-wrap word-wrap word-break vertical-align list-style list-style-type content table-layout caption-side mask mask-image mask-size mask-position mask-repeat -webkit-mask -webkit-mask-image -webkit-mask-size -webkit-mask-position -webkit-mask-repeat border-top-color border-top-style border-top-width border-right-color border-right-style border-right-width border-bottom-color border-bottom-style border-bottom-width border-left-color border-left-style border-left-width border-top-left-radius border-top-right-radius border-bottom-left-radius border-bottom-right-radius border-image border-image-source border-image-slice border-image-width border-image-outset border-image-repeat background-attachment background-clip background-origin background-position-x background-position-y object-position outline outline-color outline-style outline-width outline-offset list-style-image list-style-position grid-row-start grid-row-end grid-column-start grid-column-end justify-items justify-self place-self text-align-last text-decoration-color text-decoration-line text-decoration-style text-decoration-thickness text-underline-offset clip clip-path columns column-count column-width counter-increment counter-reset cursor direction empty-cells filter contain isolation pointer-events quotes resize tab-size user-select will-change animation-play-state font-stretch font-variant"
+const CSS_CONOCIDAS = "container container-name container-type overflow-clip-margin overflow-inline overflow-block -webkit-line-clamp border-inline border-inline-width border-inline-style border-inline-color border-inline-start border-inline-start-width border-inline-start-style border-inline-start-color border-inline-end border-inline-end-width border-inline-end-style border-inline-end-color border-block border-block-width border-block-style border-block-color border-block-start border-block-start-width border-block-start-style border-block-start-color border-block-end border-block-end-width border-block-end-style border-block-end-color border-start-start-radius border-start-end-radius border-end-start-radius border-end-end-radius counter-set margin-inline margin-block margin-inline-start margin-inline-end margin-block-start margin-block-end padding-inline padding-block padding-inline-start padding-inline-end padding-block-start padding-block-end inset-inline inset-block inset-inline-start inset-inline-end inset-block-start inset-block-end inline-size block-size min-inline-size max-inline-size min-block-size max-block-size grid-column-gap grid-row-gap grid-gap font-width backface-visibility transform-style color background background-color background-image background-size background-position background-repeat border border-top border-right border-bottom border-left border-width border-style border-color border-radius border-collapse border-spacing box-shadow box-sizing margin margin-top margin-right margin-bottom margin-left padding padding-top padding-right padding-bottom padding-left width height min-width min-height max-width max-height position top right bottom left inset z-index overflow overflow-x overflow-y float clear visibility opacity flex flex-direction flex-wrap flex-flow flex-grow flex-shrink flex-basis order justify-content align-items align-self align-content place-items place-content gap row-gap column-gap grid grid-template grid-template-columns grid-template-rows grid-template-areas grid-area grid-column grid-row grid-auto-flow grid-auto-rows grid-auto-columns aspect-ratio object-fit transform transform-origin translate rotate scale animation animation-name animation-duration animation-delay animation-timing-function animation-iteration-count animation-direction animation-fill-mode transition font font-family font-size font-weight font-style line-height letter-spacing word-spacing text-align text-decoration text-transform text-indent text-shadow text-overflow white-space overflow-wrap word-wrap word-break vertical-align list-style list-style-type content table-layout caption-side mask mask-image mask-size mask-position mask-repeat -webkit-mask -webkit-mask-image -webkit-mask-size -webkit-mask-position -webkit-mask-repeat border-top-color border-top-style border-top-width border-right-color border-right-style border-right-width border-bottom-color border-bottom-style border-bottom-width border-left-color border-left-style border-left-width border-top-left-radius border-top-right-radius border-bottom-left-radius border-bottom-right-radius border-image border-image-source border-image-slice border-image-width border-image-outset border-image-repeat background-attachment background-clip background-origin background-position-x background-position-y object-position outline outline-color outline-style outline-width outline-offset list-style-image list-style-position grid-row-start grid-row-end grid-column-start grid-column-end justify-items justify-self place-self text-align-last text-decoration-color text-decoration-line text-decoration-style text-decoration-thickness text-underline-offset clip clip-path columns column-count column-width counter-increment counter-reset cursor direction empty-cells filter contain isolation pointer-events quotes resize tab-size user-select will-change animation-play-state font-stretch font-variant"
 
 # Hoja de estilo de un texto CSS; orden: número de la primera regla (para la cascada)
 func css_leer(texto: String, orden: Int) -> HojaCSS
@@ -1964,11 +2140,17 @@ func css_leer_en(texto: String, orden: Int, capa: String, medios: [String], ambi
     if not css_hay_transicion and str_find(texto, "transition") >= 0
         css_hay_transicion = true
     end
+    if not css_hay_eje_ancho and str_find(texto, "wdth") >= 0
+        css_hay_eje_ancho = true
+    end
     var reglas: [Regla] = []
     var importes: [String] = []
     hoja = HojaCSS(reglas, importes)
     _css_capa_nombre = capa
     _css_ambitos = ambitos
+    css_mirar_cq(texto)
+    var sin_cajas: [String] = nil
+    _css_cajas = sin_cajas
     var sin_espacios: {String: String} = nil
     _css_espacios = sin_espacios
     _css_espacio_defecto = ""
@@ -2020,6 +2202,7 @@ func _css_regla_suelta(hoja: HojaCSS, fuera: [String], esp: [Int], cuerpo: Strin
         r.medios = medios
         r.capa_nombre = _css_capa_nombre
         r.ambitos = _css_ambitos
+        r.cajas = _css_cajas
         hoja.reglas.push(r)
         orden = orden + 1
     end
@@ -2072,6 +2255,13 @@ func _css_anidada_con(hoja: HojaCSS, fuera: [String], esp: [Int], s: String, ord
                     _css_capa_nombre = nombre
                     orden = _css_anidada_con(hoja, fuera, esp, dentro, orden, medios)
                     _css_capa_nombre = antes_nombre
+                end
+            elif str_starts(cl, "@container")
+                if css_caja_pide(str_trim(cabeza[10:])).length > 0
+                    antes_cajas = _css_cajas
+                    _css_cajas = _css_mas_medios(antes_cajas, str_trim(cabeza[10:]))
+                    orden = _css_anidada_con(hoja, fuera, esp, dentro, orden, medios)
+                    _css_cajas = antes_cajas
                 end
             elif str_starts(cl, "@scope")
                 orden = _css_ambito_bloque(hoja, cabeza[6:], dentro, orden, medios, _css_juntos(fuera))
@@ -2250,6 +2440,14 @@ func _css_bloque(hoja: HojaCSS, s: String, orden: Int, medios: [String]) -> Int
                         orden = _css_bloque(hoja, s[llave + 1:cierre], orden, medios)
                         _css_capa_nombre = antes_nombre
                     end
+                elif str_starts(cabeza, "@container")
+                    pide_caja = str_trim(str_trim(s[i:llave])[10:])
+                    if css_caja_pide(pide_caja).length > 0
+                        antes_cajas = _css_cajas
+                        _css_cajas = _css_mas_medios(antes_cajas, pide_caja)
+                        orden = _css_bloque(hoja, s[llave + 1:cierre], orden, medios)
+                        _css_cajas = antes_cajas
+                    end
                 elif str_starts(cabeza, "@scope")
                     orden = _css_ambito_bloque(hoja, str_trim(s[i:llave])[6:], s[llave + 1:cierre], orden, medios, "")
                 end
@@ -2315,6 +2513,7 @@ func _css_bloque(hoja: HojaCSS, s: String, orden: Int, medios: [String]) -> Int
                 r.medios = medios
                 r.capa_nombre = _css_capa_nombre
                 r.ambitos = _css_ambitos
+                r.cajas = _css_cajas
                 hoja.reglas.push(r)
                 orden = orden + 1
             end
@@ -2387,12 +2586,41 @@ func _css_registrar(hoja: HojaCSS, nombre: String, cuerpo: String)
     hoja.registradas.push(reg)
 end
 
+# El ancho de font-stretch en %: "62.5%" o las palabras (expanded...); 0 si no se entiende
+func css_ancho_letra(v: String) -> Int
+    if str_ends(v, "%")
+        punto = str_find(v, ".")
+        n = 0
+        if punto < 0
+            n = Int(v[:v.length - 1])
+        else
+            n = Int(v[:punto])
+            if str_code(v, punto + 1) >= 53 and str_code(v, punto + 1) <= 57
+                n = n + 1
+            end
+        end
+        if n < 1 or n > 999
+            return 0
+        end
+        return n
+    end
+    for par in ["normal 100", "ultra-condensed 50", "extra-condensed 63", "semi-condensed 88", "condensed 75", "semi-expanded 113", "extra-expanded 150", "ultra-expanded 200", "expanded 125"]
+        trozos = str_split(par, " ")
+        if v == trozos[0]
+            return Int(trozos[1])
+        end
+    end
+    return 0
+end
+
 func _css_cara(hoja: HojaCSS, cuerpo: String)
     familia = ""
     src = ""
     peso = 400
     peso_max = 0
     estilo = "normal"
+    ancho = 0
+    ancho_max = 0
     for d in css_declaraciones(cuerpo)
         if d.propiedad == "font-family"
             familia = str_lower(str_trim(str_replace(str_replace(d.valor, "\"", ""), "'", "")))
@@ -2408,6 +2636,13 @@ func _css_cara(hoja: HojaCSS, cuerpo: String)
                 if hasta > 0
                     peso_max = Int(str_trim(w[hasta:]))
                 end
+            end
+        elif d.propiedad == "font-stretch"
+            w = str_lower(str_trim(d.valor))
+            ancho = css_ancho_letra(css_partir(w, 32)[0])
+            hasta = str_find(w, " ")
+            if hasta > 0
+                ancho_max = css_ancho_letra(str_trim(w[hasta:]))
             end
         elif d.propiedad == "font-style"
             estilo = str_lower(str_trim(d.valor))
@@ -2429,6 +2664,8 @@ func _css_cara(hoja: HojaCSS, cuerpo: String)
     cara = CaraFuente(familia, src, peso, estilo)
     cara.capa = _css_capa_nombre
     cara.peso_max = peso_max
+    cara.ancho = ancho
+    cara.ancho_max = ancho_max
     hoja.caras.push(cara)
 end
 
@@ -2912,6 +3149,9 @@ end
 # De qué son los valores de un rasgo con mínimo y máximo: 1 largos, 2 proporciones, 3 enteros, 4 resoluciones, 5 números;
 # 0 si no es uno de ellos
 func _mq_clase(r: String) -> Int
+    if _mq_caja and r != "width" and r != "height" and r != "aspect-ratio"
+        return 0
+    end
     if r == "width" or r == "height" or r == "device-width" or r == "device-height"
         return 1
     elif r == "aspect-ratio" or r == "device-aspect-ratio"
@@ -2929,6 +3169,10 @@ end
 func _mq_tiene(r: String) -> Double
     ancho = css_ancho
     alto = css_alto
+    if _mq_caja
+        ancho = _mq_caja_w
+        alto = _mq_caja_h
+    end
     if str_starts(r, "device-")
         if css_pantalla_ancho > ancho
             ancho = css_pantalla_ancho
@@ -3056,8 +3300,20 @@ func _mq_valor(texto: String, clase: Int) -> Double
     n = _mq_numero(v[:i])
     if u == "px"
         return n
-    elif u == "em" or u == "rem"
-        return n * 16.0
+    elif u == "em"
+        return n * _mq_em
+    elif u == "rem"
+        return n * _mq_rem
+    elif _mq_caja and (u == "ex" or u == "ch" or u == "rex" or u == "rch")
+        if str_starts(u, "r")
+            return n * _mq_rem / 2.0
+        end
+        return n * _mq_em / 2.0
+    elif _mq_caja and (u == "ic" or u == "ric")
+        if u == "ric"
+            return n * _mq_rem
+        end
+        return n * _mq_em
     elif u == ""
         if n != 0.0
             _mq_valor_mal = true
@@ -3131,6 +3387,8 @@ func _mq_rasgo(dentro: String) -> Int
             return _mq_da(_mq_tiene(dentro) != 0.0, clase)
         elif dentro == "orientation"
             return MQ_CIERTO
+        elif _mq_caja
+            return MQ_NOSE
         elif dentro == "grid" or dentro == "scan"
             # (scan es de las televisiones)
             return MQ_FALSO
@@ -3169,7 +3427,12 @@ func _mq_rasgo(dentro: String) -> Int
         if valor != "landscape" and valor != "portrait"
             return MQ_NOSE
         end
+        if _mq_caja
+            return _mq_da((valor == "landscape") == (_mq_caja_w > _mq_caja_h), 1)
+        end
         return _mq_da((valor == "landscape") == (css_ancho > css_alto), 1)
+    elif _mq_caja
+        return MQ_NOSE
     elif rasgo == "grid"
         if valor != "0" and valor != "1"
             return MQ_NOSE

@@ -18,6 +18,7 @@ import "../lib/marcadores.dash"
 import "../lib/marcadores_pagina.dash"
 import "../lib/iconos_web.dash"
 import "../lib/borrar_datos.dash"
+import "../lib/viva.dash"
 import "../lib/arexx.dash"
 import "../lib/actualizar.dash"
 import "../lib/buscadores.dash"
@@ -174,12 +175,15 @@ struct Ventana
     cargando: Bool = false   # la barra en modo carga: "parar" en vez de "recargar" y el progreso a la vista
     barra_imagenes: Bool = false   # la barra de progreso a la vista por las imágenes que faltan (la página ya está)
     valor_barra: Int = -1
+    faltaban: Bool = false      # le faltaban imágenes en la vuelta anterior: al acabar, la página está entera
     con_atras: Bool = false     # los iconos de atrás y adelante, encendidos o apagados
     con_adelante: Bool = false
     empezada: Int = 0        # time_ms de cuando se pidió la página (para medir la carga entera)
     aviso_scroll: Bool = false   # la vista se movió: el evento scroll del JavaScript, en el siguiente tic
     animando: Bool = false       # alguna animación de CSS viva: un fotograma en cada tic (unos 15 por segundo)
     fotograma: Int = 0           # time_ms del último fotograma pintado
+    anim_en: Int = 0             # time_ms del siguiente (con animando) y con qué desplazamiento se hizo el último
+    anim_desde: Int = -1
     io_pagina: Pagina = nil      # la maqueta de la última vez que se miraron los IntersectionObserver
     # el <meta http-equiv="refresh"> de la página (tarea 51): de qué documento, cuándo y adónde ("": nada)
     refresco_doc: Documento = nil
@@ -223,6 +227,10 @@ struct Ventana
     sug_indice: Sugerencias = nil  # los marcadores y lo visto, leídos al empezar a escribir
     sug_solo: Bool = false         # el repintado pedido es solo de la lista
     sug_tapaba: Int = 0            # el alto de la lista de antes, más larga: la página vuelve a verse ahí
+    paso: Int = -1                 # la entrada de pasos de la página que se ve (visto es la pedida, que puede no haber llegado)
+    uso_cache: Int = 0             # cómo usa la caché la página que se pida ahora, y la que está llegando
+    carga_uso: Int = 0
+    viva: PaginaViva = nil         # la página que se dejó, entera, para volver a ella al momento (lib/viva.dash)
 end
 
 # Lo de una pestaña de detrás (lo mismo que en Ventana para la de delante); quieta: sin temporizadores ni carga
@@ -240,10 +248,13 @@ struct Pestana
     io_pagina: Pagina = nil
     animando: Bool = false
     fotograma: Int = 0
+    anim_en: Int = 0
     url: String = ""          # lo escrito en la barra de la dirección
     estado: String = ""       # lo que decía la barra de estado
     descartada: Bool = false  # sin su página por falta de memoria (como Chrome): se carga otra vez al volver
     titulo: String = ""       # el de su página, para su botón aunque esté descartada
+    paso: Int = -1
+    carga_uso: Int = 0          # cómo usa la caché la página que viene (CACHE_NORMAL, recargar...)
 end
 
 # Con un mayor bloque libre por debajo de esto (bytes), al cargar otra página la de antes se suelta entera
@@ -518,17 +529,60 @@ var dw_pintando: Bool = false       # dentro del dibujo de un lienzo no se toca 
 var dw_ocupada: Ventana = nil
 var dw_ocupada_antes: String = ""
 
+# Lo que gasta la página (la traza, cada GASTO_CADA_MS): de los ms que han pasado, cuántos estuvo Tachyon trabajando, y de
+# esos, en pintar, en las animaciones de CSS y en el JavaScript (temporizadores). Quieta, casi 0. Y cada tecla, paso de rueda o
+# movimiento del ratón, lo que tardó en quedar atendido, con lo pintado (también lo que hace el tic siguiente: "evento scroll")
+const GASTO_CADA_MS = 5000
+var dw_gasto_t0: Int = 0
+var dw_gasto_ms: Int = 0
+var dw_gasto_vueltas: Int = 0
+var dw_gasto_pintar: Int = 0
+var dw_gasto_animar: Int = 0
+var dw_gasto_js: Int = 0
+var dw_gasto_evento: Int = 0        # el último suceso atendido (ID_TIC: el temporizador)
+
+func gasto_vuelta()
+    if not traza_activa or dw_vuelta == 0
+        return
+    end
+    t = time_ms()
+    dw_gasto_ms = dw_gasto_ms + t - dw_vuelta
+    dw_gasto_vueltas = dw_gasto_vueltas + 1
+    if dw_gasto_evento != ID_TIC and dw_gasto_evento != ID_RANGO
+        traza("suceso " + dw_gasto_evento + " atendido en " + (t - dw_vuelta) + " ms")
+    end
+    if t - dw_gasto_t0 < GASTO_CADA_MS
+        return
+    end
+    if dw_gasto_t0 != 0
+        traza("gasto: " + dw_gasto_ms + " ms de " + (t - dw_gasto_t0) + " en " + dw_gasto_vueltas + " vueltas (pintar " + dw_gasto_pintar + ", animar " + dw_gasto_animar + ", temporizadores " + dw_gasto_js + ")")
+    end
+    dw_gasto_t0 = t
+    dw_gasto_ms = 0
+    dw_gasto_vueltas = 0
+    dw_gasto_pintar = 0
+    dw_gasto_animar = 0
+    dw_gasto_js = 0
+end
+
 func ocupado_tic(t: Int) -> Int
-    if dw_ocupada != nil or dw_pintando or dw_vuelta == 0 or t - dw_vuelta < OCUPADO_MS
+    if dw_pintando or dw_vuelta == 0 or t - dw_vuelta < OCUPADO_MS
         return 0
     end
     w = activa()
-    if w == nil or w.cargando
+    if w == nil
+        return 0
+    end
+    # (Esc para el script: la ventana no atiende hasta que acabe, así que se mira el teclado)
+    if key_down(0x45) and mui_window_active(w.v.window)
+        js_parar()
+    end
+    if dw_ocupada != nil or w.cargando
         return 0
     end
     dw_ocupada = w
     dw_ocupada_antes = mui_get_text(w.v.estado)
-    dw_estado(w, tr(642, "The page is working..."))
+    dw_estado(w, tr(642, "The page is working (Esc stops it)"))
     mui_canvas_set_pointer(w.v.pagina, 4)
     return 0
 end
@@ -542,7 +596,7 @@ func ocupado_fin()
     dw_ocupada = ninguna
     if w.abierta
         mui_canvas_set_pointer(w.v.pagina, 0)
-        if mui_get_text(w.v.estado) == texto_de_control(tr(642, "The page is working..."))
+        if mui_get_text(w.v.estado) == texto_de_control(tr(642, "The page is working (Esc stops it)"))
             mui_set_text(w.v.estado, dw_ocupada_antes)
         end
     end
@@ -662,6 +716,8 @@ end
 # van con ella, y no toca el historial, la sesión, la lista de descargas ni la caché de los scripts. Al ser otro programa,
 # no hay camino por el que lo de una llegue a la otra.
 
+const CAJON_CACHE = "PROGDIR:Tachyon.cache"   # lo que se guarda de la red (lib/http_cache.dash)
+const CACHE_MB = 40                             # su tope; otro, con cache_mb= en las preferencias (0: sin caché)
 const CAJON_SCRIPTS = "PROGDIR:Tachyon.js"      # los scripts ya compilados (src_c/tachyon.c)
 
 var dw_privada: Bool = false
@@ -708,6 +764,15 @@ func datos_cargar()
         certificados_cargar(dw_certificados_t)
         return
     end
+    cajon = preferencia(FICHERO_PREFERENCIAS, "cache_cajon")
+    if cajon == ""
+        cajon = CAJON_CACHE
+    end
+    mb = CACHE_MB
+    if preferencia(FICHERO_PREFERENCIAS, "cache_mb") != ""
+        mb = Int(preferencia(FICHERO_PREFERENCIAS, "cache_mb"))
+    end
+    cache_abrir(cajon, mb)
     cookies_cargar(FICHERO_COOKIES)
     certificados_cargar(FICHERO_CERTIFICADOS)
     almacen_cargar(FICHERO_ALMACEN)
@@ -740,6 +805,32 @@ func nombre_ventana() -> String
     return "Tachyon"
 end
 
+# Se han borrado cookies, historial o caché: fuera las páginas guardadas para volver a ellas, de todas las ventanas, y
+# las que ya están pedidas o puestas no se guardarán (http_vez): "atrás" enseñaba viva una página con la sesión que se
+# acababa de borrar
+func vivas_olvidar()
+    http_vez = http_vez + 1
+    for w in dw_ventanas
+        viva_fuera(w)
+    end
+end
+
+# Todas las cookies y lo que guardan los sitios, o lo de uno; y lo que se trajo con ellas
+func sesiones_borrar(dominio: String)
+    cookies_borrar(dominio)
+    cookies_a_disco()
+    # (y su localStorage: borrar los datos de un sitio es borrarlo todo)
+    if dominio == ""
+        almacen_borrar("")
+    else
+        almacen_borrar("https://" + dominio)
+        almacen_borrar("http://" + dominio)
+    end
+    almacen_a_disco()
+    cache_olvidar_personal()
+    vivas_olvidar()
+end
+
 # tachyon:borrar, después de borrar lo que pida la dirección
 func datos_borrar(direccion: String) -> String
     aviso = ""
@@ -749,18 +840,18 @@ func datos_borrar(direccion: String) -> String
             visitadas_cargar()
             dw_cerradas.clear()
             iconos_limpiar(CAJON_ICONOS, marcadores_direcciones(FICHERO_MARCADORES))
+            vivas_olvidar()
         end
         if direccion_parametro(direccion, "cookies") == "1"
-            cookies_borrar("")
-            cookies_a_disco()
-            almacen_borrar("")
-            almacen_a_disco()
+            sesiones_borrar("")
         end
         if direccion_parametro(direccion, "descargas") == "1"
             descargas_olvidar()
         end
         if direccion_parametro(direccion, "scripts") == "1"
             borrar_cajon(CAJON_SCRIPTS)
+            cache_vaciar()
+            vivas_olvidar()
         end
         if direccion_parametro(direccion, "certificados") == "1"
             certificados_olvidar(certificados_donde(), "")
@@ -768,7 +859,7 @@ func datos_borrar(direccion: String) -> String
         end
         aviso = tr(634, "Done: what you chose has been cleared.")
     end
-    return borrar_html(aviso, historial_cuantas(FICHERO_HISTORIAL), cookies_todas.length, borrar_cajon_kb(CAJON_SCRIPTS))
+    return borrar_html(aviso, historial_cuantas(FICHERO_HISTORIAL), cookies_todas.length, borrar_cajon_kb(CAJON_SCRIPTS) + cache_kb())
 end
 
 # === El icono de cada web (lib/iconos_web.dash; tarea 74, idea de Alex Agauser) ===
@@ -1079,25 +1170,33 @@ end
 # La zona de dibujo de cada ventana (MUI llama a una función sin decir de qué zona: una por ventana)
 func pinta0(x: Int, y: Int, ancho: Int, alto: Int)
     dw_pintando = true
+    t0 = time_ms()
     pinta_en(0, x, y, ancho, alto)
+    dw_gasto_pintar = dw_gasto_pintar + time_ms() - t0
     dw_pintando = false
 end
 
 func pinta1(x: Int, y: Int, ancho: Int, alto: Int)
     dw_pintando = true
+    t0 = time_ms()
     pinta_en(1, x, y, ancho, alto)
+    dw_gasto_pintar = dw_gasto_pintar + time_ms() - t0
     dw_pintando = false
 end
 
 func pinta2(x: Int, y: Int, ancho: Int, alto: Int)
     dw_pintando = true
+    t0 = time_ms()
     pinta_en(2, x, y, ancho, alto)
+    dw_gasto_pintar = dw_gasto_pintar + time_ms() - t0
     dw_pintando = false
 end
 
 func pinta3(x: Int, y: Int, ancho: Int, alto: Int)
     dw_pintando = true
+    t0 = time_ms()
     pinta_en(3, x, y, ancho, alto)
+    dw_gasto_pintar = dw_gasto_pintar + time_ms() - t0
     dw_pintando = false
 end
 
@@ -1154,7 +1253,7 @@ end
 # Mueve el indicador si algo está llegando (página, hojas, scripts, imágenes); si no, lo para
 func actualizar_giro(w: Ventana)
     nuevo = -1
-    if w.carga != nil or w.preparando != nil or scripts_pendientes(w) or descargas_activas() > 0 or (w.actual != nil and imagenes_pendientes(w.actual.im) > 0)
+    if w.carga != nil or w.preparando != nil or scripts_pendientes(w) or descargas_activas() > 0 or (w.actual != nil and imagenes_pendientes(w.actual.im) > 0) or guiones_pendientes(w) > 0
         # (el tic va cada 50 ms mientras algo llega: el led cambia cada 300)
         nuevo = (time_ms() / 300) % 2
     elif w.actual != nil and w.actual.error != ""
@@ -1602,9 +1701,11 @@ end
 
 # Lo que hizo el JavaScript tras un aviso: la página, sus temporizadores, el foco y un envío
 func js_despues(w: Ventana)
+    w.actual.desde = w.desde
+    w.actual.alto_vista = mui_height(w.v.pagina)
     if documento_al_dia(w.actual)
         ajustar_barra(w)
-        mui_canvas_redraw(w.v.pagina)
+        repintar_cambiado(w)
     end
     temporizadores(w)
     foco_al_dia(w)
@@ -1856,6 +1957,8 @@ end
 # Abre la dirección en la ventana (direccion "" = la página de inicio). Por http(s) empieza la carga y
 # vuelve: la página llega en los tics (la ventana sigue respondiendo y se puede parar).
 func abrir(w: Ventana, direccion: String)
+    uso_cache = w.uso_cache
+    w.uso_cache = CACHE_NORMAL
     parar_carga(w)
     w.desde_volver = -1
     # (las direcciones internas de antes del nombre Tachyon: dashweb:marcadores...)
@@ -1889,7 +1992,9 @@ func abrir(w: Ventana, direccion: String)
     if str_starts(direccion, "http://") or str_starts(direccion, "https://")
         dw_estado(w, hueco(tr(104, "Connecting to %1..."), direccion))
         mui_set_value(w.v.progreso, 5)
+        http_para_cache(cache_sitio(direccion), uso_cache, "d")
         w.carga = http_empezar(direccion, 20000)
+        w.carga_uso = uso_cache
         w.carga_dir = direccion
         w.empezada = time_ms()
         modo_carga(w, true)
@@ -1969,11 +2074,13 @@ func abrir(w: Ventana, direccion: String)
         if str_starts(direccion, "tachyon:historial?borrar")
             historial_borrar(FICHERO_HISTORIAL)
             visitadas_cargar()
+            vivas_olvidar()
         end
         p = str_find(direccion, "quitar=")
         if p >= 0
             historial_quitar(FICHERO_HISTORIAL, direccion[p + 7:])
             visitadas_cargar()
+            vivas_olvidar()
         end
         buscar = ""
         p = str_find(direccion, "buscar=")
@@ -1993,16 +2100,7 @@ func abrir(w: Ventana, direccion: String)
             if str_starts(direccion, "tachyon:cookies?borrar=")
                 dominio = direccion[23:]
             end
-            cookies_borrar(dominio)
-            cookies_a_disco()
-            # (y su localStorage: borrar los datos de un sitio es borrarlo todo)
-            if dominio == ""
-                almacen_borrar("")
-            else
-                almacen_borrar("https://" + dominio)
-                almacen_borrar("http://" + dominio)
-            end
-            almacen_a_disco()
+            sesiones_borrar(dominio)
         end
         d = documento_html("tachyon:cookies", cookies_html())
     elif str_starts(direccion, "tachyon:certificados")
@@ -2048,6 +2146,7 @@ func abrir_post(w: Ventana, direccion: String, cuerpo: String, tipo: String)
     dw_estado(w, hueco(tr(106, "Sending to %1..."), direccion))
     mui_set_value(w.v.progreso, 5)
     url_poner(w, direccion_de_control(direccion))
+    http_para_cache(cache_sitio(direccion), CACHE_NORMAL, "d")
     w.carga = http_con_binario(http_empezar_post(direccion, cuerpo, tipo, 20000), tipo != "")
     w.carga_dir = direccion
     modo_carga(w, true)
@@ -2120,7 +2219,10 @@ func avanzar_carga(w: Ventana)
         traza("llegó la página (" + c.respuesta.cuerpo.length + " bytes): se suelta la de antes")
         vista(w)
         # la de antes se queda pintada, pero sin su JavaScript: así no suma su memoria a la de la nueva
-        if w.actual != nil
+        # (si se puede guardar viva para volver a ella, entera y parada: pagina_dejar)
+        if w.actual != nil and w.paso != w.visto and viva_vale(w.actual, VIVA_MEMORIA)
+            w.js_cuando = -1
+        elif w.actual != nil
             documento_soltar_js(w.actual)
             w.js_cuando = -1
             # sin un hueco grande seguido, fuera también lo demás (árbol, estilo, maqueta, imágenes), de vuelta al sistema:
@@ -2132,13 +2234,23 @@ func avanzar_carga(w: Ventana)
                 documento_liberar(w.actual)
                 var ninguna: Documento = nil
                 w.actual = ninguna
+                viva_fuera(w)
                 n = mem_trim()
                 traza("la página de antes, fuera por falta de memoria seguida: devueltos " + n / 1024 + " KB; mayor bloque libre " + memoria_mayor_bloque() / 1024 + " KB")
                 mui_canvas_redraw(w.v.pagina)
             end
         end
         traza("leyendo el HTML")
+        if w.carga_uso != CACHE_VALIDAR
+            # (al recargar se pregunta por la página; lo demás, como siempre)
+            documento_uso_cache = w.carga_uso
+        end
+        w.carga_uso = CACHE_NORMAL
         w.preparando = documento_empezar(w.carga_dir, c.respuesta)
+        if w.actual != nil
+            # (las hojas iguales a las de la página de antes no se leen otra vez)
+            w.preparando.hojas_vecinas = w.actual.hojas
+        end
         w.preparando.t_red = time_ms() - w.empezada - w.preparando.t_html
         traza("HTML leído en " + w.preparando.t_html + " ms: " + recursos_pendientes(w.preparando.recursos) + " hojas y scripts por traer")
     end
@@ -3009,6 +3121,54 @@ func scripts_pendientes(w: Ventana) -> Bool
     return w.actual != nil and w.carga == nil and w.preparando == nil and w.actual.scripts_luego
 end
 
+# Los <script> que ha metido la propia página y aún no han llegado
+const GUIONES_MS = 1000
+
+func guiones_pendientes(w: Ventana) -> Int
+    if w.actual == nil or w.actual.js == 0 or w.carga != nil or w.preparando != nil
+        return 0
+    end
+    return jsdom_scripts_pendientes(w.actual.js, GUIONES_MS)
+end
+
+# Lo que dice la barra de estado con la página ya puesta: lo que falta (primero sus programas: sin ellos, de muchas solo
+# se ve el hueco, y con YouTube decía "Listo" con unos cuadros vacíos; lo contó Miguel, C= Amiga Factory) o "Listo"
+var dw_faltas_memoria: Int = 0
+
+func estado_de_pagina(w: Ventana)
+    if w.actual == nil or w.carga != nil or w.preparando != nil
+        return
+    end
+    # (el JavaScript de esta página: el de las de detrás está parado)
+    n = js_faltas_memoria()
+    if n != dw_faltas_memoria
+        dw_faltas_memoria = n
+        if w.actual.js != 0 and not w.actual.js_a_medias
+            w.actual.js_a_medias = true
+            registro_anotar("low memory: a script of " + informe_sin_parametros(w.actual.direccion) + " did not fit; free memory " + mem_total() / 1024 + " KB")
+            if imagenes_pendientes(w.actual.im) == 0 and guiones_pendientes(w) == 0
+                dw_estado(w, tr(645, "Low memory: part of the page will not work"))
+            end
+        end
+    end
+    guiones = guiones_pendientes(w)
+    imgs = imagenes_pendientes(w.actual.im)
+    if guiones > 0
+        dw_estado(w, hueco(tr(644, "Preparing the page: %1 left"), "" + guiones))
+    elif imgs > 0
+        dw_estado(w, hueco(tr(118, "Images: %1 left"), "" + imgs))
+    elif not scripts_pendientes(w)
+        t = mui_get_text(w.v.estado)
+        if str_starts(t, str_split(tr(118, "Images: %1 left"), "%1")[0]) or str_starts(t, str_split(texto_de_control(tr(644, "Preparing the page: %1 left")), "%1")[0])
+            if w.actual.js_a_medias
+                dw_estado(w, tr(645, "Low memory: part of the page will not work"))
+            else
+                dw_estado(w, tr(40, "Ready"))
+            end
+        end
+    end
+end
+
 # Los scripts de la página que ya se ve: cuando han llegado todos, se ejecutan y se aplica lo que cambian
 func avanzar_scripts(w: Ventana)
     if not scripts_pendientes(w)
@@ -3056,12 +3216,21 @@ func poner_titulo(w: Ventana)
     end
 end
 
-# Pone el documento nuevo en la ventana
-func mostrar(w: Ventana, d: Documento, direccion: String)
+# La página que se ve deja su sitio a otra: guardada viva para volver a ella (lib/viva.dash) o fuera. La misma entrada
+# del historial otra vez (recargar, location.replace), fuera
+func pagina_dejar(w: Ventana, otra: Documento)
     if w.actual != nil
-        documento_liberar(w.actual)
+        if (w.paso != w.visto or str_starts(otra.direccion, "tachyon:")) and w.pasos != nil and w.paso >= 0 and w.paso < w.pasos.length and viva_vale(w.actual, VIVA_JUSTA)
+            viva_fuera(w)
+            w.viva = viva_guardar(w.actual, w.paso, w.pasos[w.paso])
+            w.viva.desde = w.desde
+            w.viva.foco = w.foco
+            w.viva.io_pagina = w.io_pagina
+            traza("la página de antes se guarda para volver a ella (" + memoria_libre() / 1024 + " KB libres)")
+        else
+            documento_liberar(w.actual)
+        end
     end
-    w.actual = d
     if w.busca != nil
         busqueda_soltar(w.busca)
     end
@@ -3075,6 +3244,68 @@ func mostrar(w: Ventana, d: Documento, direccion: String)
     jsdom_marca = sin_marca
     w.fotograma = 0
     w.animando = false
+end
+
+func viva_fuera(w: Ventana)
+    if w.viva != nil
+        viva_soltar(w.viva)
+        var ninguna: PaginaViva = nil
+        w.viva = ninguna
+        if w.actual != nil
+            # (y las hojas suyas que la que se ve no usa)
+            var sin_hojas: Hojas = nil
+            w.actual.hojas_vecinas = sin_hojas
+        end
+    end
+end
+
+# Atrás o adelante a la entrada v del historial: su página guardada, como se dejó. false si no es la guardada
+func viva_traer(w: Ventana, v: Int) -> Bool
+    p = w.viva
+    if p == nil or p.paso != v or p.direccion != w.pasos[v]
+        return false
+    end
+    t0 = time_ms()
+    parar_carga(w)
+    var ninguna: PaginaViva = nil
+    w.viva = ninguna
+    w.visto = v
+    w.desde_volver = -1
+    pagina_dejar(w, p.d)
+    w.actual = p.d
+    w.paso = v
+    w.desde = p.desde
+    w.foco = p.foco
+    w.io_pagina = p.io_pagina
+    w.empezada = t0
+    vista(w)
+    viva_despertar(p)
+    url_poner(w, direccion_de_control(p.direccion))
+    poner_titulo(w)
+    dw_estado(w, tr(40, "Ready"))
+    mui_set_value(w.v.progreso, 0)
+    modo_carga(w, false)
+    botones(w)
+    indicadores(w)
+    ajustar_barra(w)
+    actualizar_giro(w)
+    pestanas_barra(w)
+    iconos_al_dia(w)
+    mui_canvas_redraw(w.v.pagina)
+    temporizadores(w)
+    traza("la página guardada, otra vez en " + (time_ms() - t0) + " ms")
+    return true
+end
+
+# Pone el documento nuevo en la ventana
+func mostrar(w: Ventana, d: Documento, direccion: String)
+    pagina_dejar(w, d)
+    if w.viva == nil
+        var sin_hojas: Hojas = nil
+        d.hojas_vecinas = sin_hojas
+    end
+    w.actual = d
+    w.paso = w.visto
     if direccion != ""
         url_poner(w, direccion_de_control(w.actual.direccion))
     end
@@ -3179,6 +3410,14 @@ func programar()
             if trayendo and (espera < 0 or espera > 50)
                 espera = 50
             end
+            if (cache_pendiente() or temporales_pendientes()) and (espera < 0 or espera > 100)
+                espera = 100
+            end
+            # (location = ... o history en un temporizador o en un clic: a hacerlo ya. Sin esto esperaba a otro tic, hasta
+            # los 3 s de guardar las pestañas)
+            if w.actual != nil and w.actual.doc != nil and (dom_atributo(w.actual.doc, "ir") != "" or dom_atributo(w.actual.doc, "historia") != "")
+                espera = 1
+            end
             if w.aviso_scroll and (espera < 0 or espera > 30)
                 espera = 30
             end
@@ -3200,8 +3439,11 @@ func programar()
                 espera = 50
             end
             # una página con animaciones de CSS vivas (o recién maquetada: aún no se sabe): el siguiente fotograma
-            if w.actual != nil and w.carga == nil and documento_animado(w.actual) and (w.animando or w.fotograma == 0)
+            if w.actual != nil and w.carga == nil and documento_animado(w.actual) and (w.animando or w.fotograma == 0 or w.actual.anim_nueva)
                 e = ANIMACION_MS - (time_ms() - w.fotograma)
+                if w.animando and not w.actual.anim_nueva
+                    e = w.anim_en - time_ms()
+                end
                 if e < 10
                     e = 10
                 end
@@ -3252,7 +3494,7 @@ func programar()
     if espera > 0
         dw_debe_recorte = true
     elif dw_debe_recorte
-        espera = 2010 - (time_ms() - dw_recorte)
+        espera = dw_recorte_cada + 10 - (time_ms() - dw_recorte)
         if espera < 10
             espera = 10
         end
@@ -3266,6 +3508,29 @@ end
 # (tarea 37e7). Con la ventana a pantalla completa abierta, todo.
 func repintar_cambiado(w: Ventana)
     d = w.actual
+    if d.zonas != nil
+        # (un fotograma de las animaciones: varios trozos)
+        rs = d.zonas
+        var ya: [Int] = nil
+        d.zonas = ya
+        if dw_completa == nil or dw_completa_de != w
+            k = 0
+            while k < rs.length
+                d.zx0 = rs[k]
+                d.zy0 = rs[k + 1]
+                d.zx1 = rs[k + 2]
+                d.zy1 = rs[k + 3]
+                w.zona = true
+                mui_canvas_update_area(w.v.pagina, d.zx0, d.zy0, d.zx1 - d.zx0, d.zy1 - d.zy0)
+                w.zona = false
+                k = k + 4
+            end
+            return
+        end
+        if rs.length == 0
+            return
+        end
+    end
     if d.zona and (dw_completa == nil or dw_completa_de != w)
         if d.zx0 >= d.zx1 or d.zy0 >= d.zy1 or d.zy1 <= 0 or d.zy0 >= mui_height(w.v.pagina)
             return
@@ -3384,6 +3649,7 @@ func temporizadores(w: Ventana)
         js_red(1)
         espera = jsdom_temporizadores(w.actual.js)
         js_red(0)
+        dw_gasto_js = dw_gasto_js + time_ms() - t0
         w.actual.ms_temporizadores = w.actual.ms_temporizadores + time_ms() - t0
         w.actual.desde = w.desde
         w.actual.alto_vista = mui_height(w.v.pagina)
@@ -3441,7 +3707,10 @@ func js_sin_memoria(w: Ventana) -> Bool
     return true
 end
 
-# Las animaciones de CSS de la página: un fotograma (como mucho cada ANIMACION_MS) y se repinta
+# Las animaciones de CSS de la página: un fotograma (como mucho cada ANIMACION_MS) y se repinta lo que cambia. Las que no
+# se ven esperan a que la vista se mueva. Una que no acaba nunca se lleva como mucho una cuarta parte del tiempo: si un
+# fotograma cuesta 100 ms, el siguiente va 300 después (antes, en el Amiga, las barras de la portada de Tachyon no
+# dejaban sitio para nada más)
 const ANIMACION_MS = 66
 
 func animar_ventana(w: Ventana)
@@ -3449,15 +3718,27 @@ func animar_ventana(w: Ventana)
         w.animando = false
         return
     end
-    if time_ms() - w.fotograma < ANIMACION_MS
-        w.animando = true
+    t0 = time_ms()
+    if t0 - w.fotograma < ANIMACION_MS or (w.animando and t0 < w.anim_en and w.anim_desde == w.desde and not w.actual.anim_nueva)
+        if not w.animando
+            w.animando = true
+            w.anim_en = w.fotograma + ANIMACION_MS
+        end
         return
     end
-    w.fotograma = time_ms()
+    w.fotograma = t0
+    w.anim_desde = w.desde
     w.actual.desde = w.desde
     w.actual.alto_vista = mui_height(w.v.pagina)
-    w.animando = documento_animar(w.actual)
+    espera = documento_animar(w.actual)
+    dw_gasto_animar = dw_gasto_animar + time_ms() - w.fotograma
     repintar_cambiado(w)
+    w.animando = espera >= 0
+    coste = time_ms() - t0
+    if not anima_con_fin
+        coste = coste * 3
+    end
+    w.anim_en = time_ms() + maxi(espera - (time_ms() - t0), coste)
 end
 
 # Si el JavaScript pidió desplazar la vista (scrollTo, scrollIntoView...), se desplaza
@@ -3494,9 +3775,11 @@ func avisar_desplazamiento(w: Ventana)
     t0 = time_ms()
     jsdom_desplazado(w.actual.js)
     intersecciones(w, true)
+    w.actual.desde = w.desde
+    w.actual.alto_vista = mui_height(w.v.pagina)
     if documento_al_dia(w.actual)
         ajustar_barra(w)
-        mui_canvas_redraw(w.v.pagina)
+        repintar_cambiado(w)
     end
     if traza_activa
         traza("evento scroll (desde " + w.desde + ") en " + (time_ms() - t0) + " ms")
@@ -3538,9 +3821,12 @@ func raton(w: Ventana)
     else
         documento_raton(w.actual, -1, -1, -1)
     end
+    # (solo la zona que cambia: un enlace que se subraya no repinta la página)
+    w.actual.desde = w.desde
+    w.actual.alto_vista = mui_height(w.v.pagina)
     if documento_al_dia(w.actual)
         ajustar_barra(w)
-        mui_canvas_redraw(w.v.pagina)
+        repintar_cambiado(w)
     end
     # (lo que el JavaScript haya programado al moverse el ratón)
     temporizadores(w)
@@ -3578,11 +3864,21 @@ end
 # Los bloques pequeños de Dash que se han quedado libres, de vuelta al sistema cada 2 s (D80): sin esto se quedaban en
 # charcos repartidos por la memoria, y con 128 MB el mayor bloque libre no daba para el script principal de YouTube
 # (10,5 MB seguidos)
+# (recorrerlos cuesta: 20 ms en un PC con una página grande. Mientras no aparece nada que devolver, cada vez más tarde,
+# hasta 30 s; al cargar, maquetar o cambiar de página, otra vez cada 2 s)
+var dw_recorte_cada: Int = 2000
+var dw_recorte_maqueta: Int = 0
 func memoria_recortar()
-    if time_ms() - dw_recorte >= 2000
+    if time_ms() - dw_recorte >= dw_recorte_cada
         dw_recorte = time_ms()
         dw_debe_recorte = false
         n = mem_trim()
+        if n >= 65536 or maqueta_total != dw_recorte_maqueta
+            dw_recorte_cada = 2000
+        elif dw_recorte_cada < 30000
+            dw_recorte_cada = mini(dw_recorte_cada * 2, 30000)
+        end
+        dw_recorte_maqueta = maqueta_total
         if n >= 65536
             traza("devueltos al sistema " + (n / 1024) + " KB de bloques pequeños")
         end
@@ -3593,12 +3889,22 @@ func tic(w: Ventana)
     insp_al_dia(w)
     cajas_a_su_hora(w)
     memoria_recortar()
+    if w.viva != nil and memoria_libre() / 1024 < VIVA_MINIMA
+        viva_fuera(w)
+        mem_trim()
+        traza("poca memoria: la página guardada para volver, fuera")
+    end
     # (también mientras llegan sus scripts y respuestas, sin temporizadores)
     if w.carga == nil and w.preparando == nil
         js_sin_memoria(w)
     end
     avanzar_carga(w)
     avanzar_scripts(w)
+    if w.carga == nil and w.preparando == nil and not scripts_pendientes(w) and (w.actual == nil or imagenes_pendientes(w.actual.im) == 0)
+        # (con la página ya puesta: lo que ha llegado, al disco)
+        cache_tic(10)
+        temporales_tic(10)
+    end
     pendientes_a_la_traza(w)
     ir_pedido(w)
     # (la pestaña descartada que volvía a su sitio: con la página ya cargada, lo más cerca que se pueda)
@@ -3611,8 +3917,13 @@ func tic(w: Ventana)
     # un script que no acababa (un bucle sin fin): cortado, y se dice (tarea 40c)
     if js_cortado()
         dw_estado(w, tr(117, "A script on the page took too long: stopped"))
-        Print "tachyon: un script de la página pasaba de 120 s y se cortó"
-        registro_anotar("a script took more than 120 s: stopped")
+        Print "tachyon: un script de la página tardaba demasiado y se cortó"
+        registro_anotar("a script took too long: stopped")
+    end
+    # (un alert() de la página, en la barra de estado: el de reCAPTCHA cuando no puede hablar con Google)
+    aviso = js_aviso()
+    if aviso != ""
+        dw_estado(w, aviso)
     end
     if w.actual != nil and documento_imagenes(w.actual) and documento_imagenes_visibles(w.actual, w.desde, estilo_vh)
         ajustar_barra(w)
@@ -3629,10 +3940,11 @@ func tic(w: Ventana)
         end
         temporizadores(w)
     end
+    estado_de_pagina(w)
     if w.actual != nil and w.carga == nil and imagenes_pendientes(w.actual.im) > 0
-        dw_estado(w, hueco(tr(118, "Images: %1 left"), "" + imagenes_pendientes(w.actual.im)))
-    elif w.actual != nil and w.carga == nil and not scripts_pendientes(w) and str_starts(mui_get_text(w.v.estado), str_split(tr(118, "Images: %1 left"), "%1")[0])
-        dw_estado(w, tr(40, "Ready"))
+        w.faltaban = true
+    elif w.actual != nil and w.carga == nil and not scripts_pendientes(w) and w.faltaban
+        w.faltaban = false
         # (en la salida: para medir la página entera, con sus imágenes)
         kb_js = 0
         if w.actual.js != 0
@@ -3671,13 +3983,19 @@ func tic(w: Ventana)
     if w.actual != nil and w.carga == nil and documento_marcos_pendientes(w.actual) and documento_marcos(w.actual)
         mui_canvas_redraw(w.v.pagina)
     end
-    # las respuestas a los XMLHttpRequest y fetch del JavaScript (tarea 37e2)
-    if w.actual != nil and w.actual.js != 0 and w.carga == nil and jsdom_peticiones_avanzar(w.actual.js) > 0
-        if documento_al_dia(w.actual)
-            ajustar_barra(w)
-            mui_canvas_redraw(w.v.pagina)
+    # las respuestas a los XMLHttpRequest y fetch del JavaScript (tarea 37e2), y los scripts que mete la página
+    # (js_red: mientras corren, las demás descargas siguen y a los 0,7 s se dice que la página trabaja)
+    if w.actual != nil and w.actual.js != 0 and w.carga == nil
+        js_red(1)
+        hechas = jsdom_peticiones_avanzar(w.actual.js)
+        js_red(0)
+        if hechas > 0
+            if documento_al_dia(w.actual)
+                ajustar_barra(w)
+                mui_canvas_redraw(w.v.pagina)
+            end
+            temporizadores(w)
         end
-        temporizadores(w)
     end
     # una maqueta nueva: los IntersectionObserver otra vez
     if w.actual != nil and w.actual.pagina != nil and w.io_pagina != w.actual.pagina
@@ -3964,7 +4282,7 @@ end
 # en la barra y en el historial de la ventana, sin cargar nada
 func historia_del_js(w: Ventana)
     d = w.actual
-    if d == nil or d.doc == nil or d.js == 0
+    if d == nil or d.doc == nil or d.js == 0 or w.preparando != nil
         return
     end
     t = jsdom_historia_tomar(d.doc)
@@ -3990,6 +4308,7 @@ func historia_del_js(w: Ventana)
             url_poner(w, direccion_de_control(arg))
             apuntar(w, arg)
             d.pason = w.visto
+            w.paso = w.visto
             # (otra página sin recargar: "entera en" cuenta desde aquí; contaba desde la primera carga, y una
             # búsqueda de YouTube de 1,6 s salía como de 55 s)
             w.empezada = time_ms()
@@ -4003,6 +4322,7 @@ func historia_del_js(w: Ventana)
             v = w.visto + Int(arg)
             if v >= 0 and v < w.pasos.length
                 w.visto = v
+                w.paso = v
                 d.direccion = w.pasos[v]
                 url_poner(w, direccion_de_control(d.direccion))
                 botones(w)
@@ -4606,9 +4926,25 @@ func paso_historial(w: Ventana, n: Int, con_js: Bool)
         temporizadores(w)
         return
     end
+    if viva_traer(w, v)
+        return
+    end
     w.visto = v
     direccion = w.pasos[w.visto]
     url_poner(w, direccion_de_control(direccion))
+    if w.carga != nil and w.actual != nil and w.paso == v
+        # (la página pedida no ha llegado: la que se ve es a la que se vuelve)
+        parar_carga(w)
+        modo_carga(w, false)
+        mui_set_value(w.v.progreso, 0)
+        dw_estado(w, tr(122, "Stopped"))
+        actualizar_giro(w)
+        botones(w)
+        temporizadores(w)
+        return
+    end
+    # (sin preguntar si ha cambiado, como los navegadores: lo que se vio)
+    w.uso_cache = CACHE_AUNQUE_VIEJA
     abrir(w, direccion)
     botones(w)
 end
@@ -4661,6 +4997,10 @@ func ir_a(w: Ventana, destino: String, sustituir: Bool)
     end
     destino = destino_permitido(w, destino)
     url_poner(w, direccion_de_control(tachyon_sin_accion(destino)))
+    if w.actual != nil and destino == w.actual.direccion
+        # (location.reload(), o un refresh a ella misma)
+        w.uso_cache = CACHE_VALIDAR
+    end
     abrir(w, destino)
     w.pasos[w.visto] = tachyon_sin_accion(destino)
     botones(w)
@@ -4673,6 +5013,20 @@ func apuntar(w: Ventana, destino: String)
     end
     w.pasos.push(destino)      # la pedida: la página aún está llegando
     w.visto = w.pasos.length - 1
+    if w.viva != nil and w.viva.paso >= w.visto
+        viva_fuera(w)
+    end
+    # (las entradas de sus history.pushState que se acaban de quitar ya no son suyas)
+    if w.actual != nil and w.actual.pason >= w.visto
+        w.actual.pason = w.visto - 1
+    end
+    if w.viva != nil and w.viva.d.pason >= w.visto
+        w.viva.d.pason = w.visto - 1
+    end
+    if w.carga == nil
+        # (una página propia o del disco, que ya se ve)
+        w.paso = w.visto
+    end
     dw_sesion_cambio = true
     botones(w)
 end
@@ -4938,7 +5292,11 @@ func pestana_guardar(w: Ventana)
     end
     p.pasos = w.pasos
     p.visto = w.visto
+    p.paso = w.paso
+    viva_fuera(w)
     p.carga = w.carga
+    p.carga_uso = w.carga_uso
+    w.carga_uso = CACHE_NORMAL
     p.carga_dir = w.carga_dir
     p.preparando = w.preparando
     p.js_cuando = w.js_cuando
@@ -4947,6 +5305,7 @@ func pestana_guardar(w: Ventana)
     p.io_pagina = w.io_pagina
     p.animando = w.animando
     p.fotograma = w.fotograma
+    p.anim_en = w.anim_en
     p.url = mui_get_text(w.v.url)
     p.estado = mui_get_text(w.v.estado)
     # (detrás, sin sus imágenes decodificadas: se quedan sus ficheros y se decodifican otra vez al volver)
@@ -4964,7 +5323,9 @@ func pestana_traer(w: Ventana, i: Int)
     w.desde = p.desde
     w.pasos = p.pasos
     w.visto = p.visto
+    w.paso = p.paso
     w.carga = p.carga
+    w.carga_uso = p.carga_uso
     w.carga_dir = p.carga_dir
     w.preparando = p.preparando
     w.js_cuando = p.js_cuando
@@ -4973,7 +5334,10 @@ func pestana_traer(w: Ventana, i: Int)
     w.io_pagina = p.io_pagina
     w.animando = p.animando
     w.fotograma = p.fotograma
+    w.anim_en = p.anim_en
+    w.anim_desde = -1
     if w.actual != nil
+        documento_delante(w.actual)
         imagenes_despertar(w.actual.im)
     end
     url_poner(w, p.url)
@@ -4993,6 +5357,7 @@ func pestana_traer(w: Ventana, i: Int)
             # (sin página: la barra a cero, que su aviso no parezca un desplazamiento de quien mira)
             w.desde = 0
             mui_set_value(w.v.barra, 0)
+            w.uso_cache = CACHE_AUNQUE_VIEJA
             abrir(w, w.pasos[w.visto])
             w.desde_volver = p.desde
         end
@@ -5086,6 +5451,7 @@ func nueva_pestana(w: Ventana, direccion: String)
     w.io_pagina = sin_pagina
     w.pasos = sin_pasos
     w.visto = -1
+    w.paso = -1
     w.desde = 0
     w.js_cuando = -1
     w.animando = false
@@ -5114,6 +5480,7 @@ func cerrar_pestana(w: Ventana)
         cerradas_apuntar(dw_cerradas, g)
     end
     parar_carga(w)
+    viva_fuera(w)
     if w.actual != nil
         documento_liberar(w.actual)
     end
@@ -5132,6 +5499,12 @@ func descartar_pestanas()
 end
 
 func descartar_pestanas_bajo(kb: Int)
+    # (antes, las páginas guardadas para volver a ellas)
+    for w in dw_ventanas
+        if w.viva != nil and memoria_libre() / 1024 < kb
+            viva_fuera(w)
+        end
+    end
     for w in dw_ventanas
         if w.abierta and w.pestanas != nil
             for i in (0..w.pestanas.length - 1)
@@ -5444,6 +5817,7 @@ func cerrar_ventana(w: Ventana)
         dw_sesion_cambio = true
     end
     parar_carga(w)
+    viva_fuera(w)
     if w.actual != nil
         documento_liberar(w.actual)
         var ninguno: Documento = nil
@@ -5507,10 +5881,7 @@ func leer_pagina(w: Ventana)
     end
     if w.actual.direccion == "tachyon:lectura"
         if w.visto > 0
-            w.visto = w.visto - 1
-            url_poner(w, direccion_de_control(w.pasos[w.visto]))
-            abrir(w, w.pasos[w.visto])
-            botones(w)
+            paso_historial(w, -1, false)
         end
         return
     end
@@ -5811,7 +6182,7 @@ Main
     ficheros_de_antes()
     # las conexiones siguen abiertas para los recursos del mismo servidor (sin volver a negociar TLS)
     http_seguir = true
-    # la tarea de la red (lib/red.dash) sigue 30 s sin conexiones: guarda las sesiones TLS y los nombres entre páginas
+    # la tarea de la red (lib/red.dash) sigue un minuto sin conexiones: guarda las sesiones TLS y los nombres entre páginas
     red_ociosa_ms = 60000
     # las maquetas caras por el JavaScript, como mucho un tercio del tiempo (lib/documento.dash)
     documento_aplazar = true
@@ -5848,9 +6219,17 @@ Main
             documento_exacto = true
             estilo_anillo = true
             pintor_suave = true
+            maqueta_grupos = true
+            svg_grupos = true
             estilo_vars_todas = true
         else
             http_aplazar = true
+            # (AmiSSL, abierta mientras se hace la ventana y guardada aunque se lea un buen rato entre página y página:
+            # la tarea de la red la cierra al acabar, y volver a abrirla son 350 ms más)
+            red_ociosa_ms = 900000
+            if memoria_libre() > 33554432
+                red_calentar()
+            end
             documento_imagenes_antes_ms = 6000
             imagenes_a_la_vez = 3
             fuentes_a_la_vez = 1
@@ -5880,6 +6259,7 @@ Main
                 traza_t0 = time_ms()
                 traza("memoria libre al empezar " + mem_total() / 1024 + " KB; pila " + video_pila_total() / 1024 + " KB")
                 video_pila_pintar()
+                videos_pila_marcada = true
             elif str_starts(arg(i), "TRAZA=")
                 # TRAZA=fichero: lo mismo, a ese fichero (lo que se escribe ahí sigue aunque se cuelgue el Amiga)
                 traza_activa = true
@@ -5889,6 +6269,7 @@ Main
                 tachyon_traza_c(arg(i)[6:])
                 traza("memoria libre al empezar " + mem_total() / 1024 + " KB; pila " + video_pila_total() / 1024 + " KB")
                 video_pila_pintar()
+                videos_pila_marcada = true
             elif arg(i) == "TRAMPAPROBAR"
                 # (diagnóstico de la tarea 66: una instrucción ilegal, para ver la trampa de TRAZA=fichero)
                 video_trampa_probar()
@@ -5976,6 +6357,7 @@ Main
             # también despierta con la señal de las tareas: la de la red (lib/red.dash) avisa al recibir algo, y las
             # que decodifican imágenes al acabar (0: una de ellas)
             ocupado_fin()
+            gasto_vuelta()
             ev = mui_wait_event_signals(task_signal() | rexx_signal())
             dw_vuelta = time_ms()
             # (las órdenes de ARexx, que despiertan el bucle por su señal (D84): la que pide un botón va en lugar del
@@ -5996,6 +6378,7 @@ Main
             if ev == 0
                 ev = ID_TIC
             end
+            dw_gasto_evento = ev
             if ev == ID_TIC or ev == ID_RANGO
                 # mui_timer es uno solo: sirve a todas las ventanas
                 for t in dw_ventanas
@@ -6171,6 +6554,11 @@ Main
                 end
             end
             if ev == ID_RECARGAR and w.actual != nil
+                w.uso_cache = CACHE_VALIDAR
+                if input_qualifiers() & 3 != 0
+                    # (con Mayúsculas: todo otra vez del servidor)
+                    w.uso_cache = CACHE_A_FONDO
+                end
                 if w.visto >= 0
                     abrir(w, w.pasos[w.visto])
                 else
@@ -6302,7 +6690,7 @@ Main
                 mui_set_value(w.v.progreso, 0)
                 dw_estado(w, tr(122, "Stopped"))
                 actualizar_giro(w)
-                programar()
+                temporizadores(w)
             end
             if ev == ID_PAGINA
                 rueda = mui_canvas_wheel(w.v.pagina)
@@ -6370,7 +6758,14 @@ Main
                         end
                     end
                     if r == FORM_CAMBIO
-                        mui_canvas_redraw(w.v.pagina)
+                        # (solo el campo: antes, cada letra repintaba la ventana entera)
+                        w.actual.desde = w.desde
+                        w.actual.alto_vista = mui_height(w.v.pagina)
+                        if documento_zona_de(w.actual, campo)
+                            repintar_cambiado(w)
+                        else
+                            mui_canvas_redraw(w.v.pagina)
+                        end
                         js_campo(w, campo, "campo:escrito:" + aviso)
                         js_tecla(w, "suelta", tecla)
                     elif r == FORM_ENVIAR and js_campo(w, campo, "campo:entrar") and w.foco == campo
@@ -6503,6 +6898,7 @@ Main
         end
         for w in dw_ventanas
             parar_carga(w)
+            viva_fuera(w)
             if w.actual != nil
                 documento_liberar(w.actual)
             end
@@ -6513,6 +6909,7 @@ Main
         red_terminar()
         cookies_a_disco()
         almacen_a_disco()
+        cache_cerrar()
         if dw_certificados_t != ""
             file_delete(dw_certificados_t)
         end

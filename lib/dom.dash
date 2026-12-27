@@ -59,6 +59,17 @@ struct Letra
     resto: Nodo = nil       # y lo que queda del texto
 end
 
+# Una caja por la que preguntó algún @container (cada condición y lo que dio) o de la que salió alguna medida en cqw,
+# cqh...: con qué tamaño. Si al maquetar mide otra cosa, lo de dentro puede tener otro estilo
+struct Contenedor
+    w: Int
+    h: Int
+    conds: [String]
+    vals: [Bool]
+    em: Int = 0
+    cq: Bool = false
+end
+
 struct Nodo
     tipo: Int
     nombre: String
@@ -92,6 +103,7 @@ struct Nodo
     # saber) y otro por sus --x (0 ninguna): con ellos, los elementos con las mismas reglas comparten estilo calculado
     her: Int = 0
     vid: Int = 0
+    cont: Contenedor = nil         # lib/estilo.dash: lo que se miró de esta caja en los @container y las unidades cq
     ids: {String: Nodo} = nil      # en el documento: el primer elemento con cada id (dom_por_id; nil: sin hacer)
     form: Nodo = nil               # un campo: su <form> según el analizador de HTML, si no está dentro de él (<table><form><tr>)
     ids_sucio: Bool = false        # (hay que rehacerlo: un id repetido que entra, o algo que no se sabe ordenar)
@@ -166,8 +178,10 @@ struct Nodo
     nat_h: Int = 0           # escribía en sus atributos y la página lo veía en getAttribute y outerHTML)
     nat_modo: Int = 0        # (de un SVG: 1, con proporción y sin ancho propio, ocupa el que haya; 2, sin proporción)
     svg_fichero: String = "" # un <svg> de la página: el fichero con su dibujo (lib/imagenes.dash, _imagenes_svg)
+    svg_fuera: String = ""   # ... y, si algo se sale de su caja (overflow: visible), el dibujo con todo
+    svg_sale: [Int] = nil    # ... lo que se sale por la izquierda, arriba, la derecha y abajo, y el tamaño de la caja
     est_pase: Int = 0        # lib/maqueta.dash: donde iría en el flujo (posición estática) un absoluto sin top ni
-    est_y: Int = 0           # bottom, en la maqueta est_pase
+    est_y: Int = 0           # bottom, en la maqueta est_pase (_ma_epoca: cada una el suyo, aunque conserve lo medido)
     est_x: Int = 0           # (y el borde derecho del contenido de su padre: el sitio estático en RTL)
     est_l: Bool = false      # est_x es su borde izquierdo: donde iría en su línea
     # lib/documento.dash, al aplicar cambios del JavaScript sin maqueta: marca (el número de la vuelta), lo que se
@@ -182,6 +196,7 @@ struct Nodo
     k_bloque: Bool = false
     k_pos: Int = 0
     k_caja: Bool = false     # es la caja de sus fixed (transform, filter, will-change...; lib/maqueta.dash)
+    k_recorta: Bool = false  # algún overflow que no es visible
     k_ctx: Bool = false      # crea un contexto de apilado sin z-index (transform, opacity, filter, isolation...)
     k_flota: Int = 0
     k_opaca: Int = 1000      # opacity, en milésimas
@@ -214,6 +229,15 @@ struct Nodo
     toq_hechos: Int = 0
     toq_lista: [Toque] = nil
     toq_todo: Bool = false
+    # lib/maqueta.dash, los bloques guardados: dónde está el suyo en Pagina.guardados (1, el primero; 0, ninguno), la última
+    # vez que se repasaron sus cajas, y lo que cuenta para lo de dentro de él y de los de fuera (_fuera_de) en la maqueta
+    # fu_pase. maq_epoca (en el documento): la época de lo que se midió y se guardó de él
+    gu_idx: Int = 0
+    gu_marca: Int = 0
+    fu_pase: Int = 0
+    fu_val: Int = 0
+    maq_epoca: Int = 0
+    maq_letras: Int = 0       # (y la fuentes_web_version con que se maquetó: lib/maqueta.dash _letras_llegadas)
 end
 
 # ¿Algún texto de algún documento tiene unicode? (si no, el JavaScript no mira nada más)
@@ -277,6 +301,11 @@ func dom_anfitrion(n: Nodo) -> Nodo
 end
 
 func _dom_slot(s: Nodo, r: [Nodo])
+    # (un <slot> escondido, con el atributo hidden o por una regla de su sombra, esconde lo que le toca: los menús de
+    # developer.mozilla.org salían todos abiertos, encima del texto)
+    if s.estilo != nil and s.estilo.get("display", "") == "none"
+        return
+    end
     a = dom_anfitrion(s)
     if a == nil or a.sombra == nil
         for h in s.hijos
@@ -449,6 +478,15 @@ end
     return dom_version_arbol
 end
 
+# De esos cambios, los que no tocan lo que encuentra un selector de solo nombres y atributos: los del atributo style. La
+# resta (dom_version_sel) es la versión de lo que recuerda querySelectorAll (_jsdom_recordado de lib/jsdom.dash). Lo que no
+# se apunta aquí cuenta como que sí lo toca
+var dom_sin_sel: Int = 0
+
+func dom_version_sel() -> Int
+    return dom_version - dom_sin_sel
+end
+
 func dom_cambio()
     dom_version = dom_version + 1
     dom_version_arbol = dom_version_arbol + 1
@@ -460,15 +498,39 @@ func dom_tocar(n: Nodo)
     a = n
     while a != nil
         a.sub_cambio = dom_reloj
+        if dom_hay_sombras and a.sombra != nil
+            # (sus hijos se maquetan en los <slot> de su sombra, que no son sus padres)
+            _dom_tocar_dentro(a.sombra)
+        end
         a = a.padre
     end
 end
+
+func _dom_tocar_dentro(n: Nodo)
+    if n.sub_cambio == dom_reloj
+        return
+    end
+    n.sub_cambio = dom_reloj
+    for h in n.hijos
+        _dom_tocar_dentro(h)
+    end
+    if n.sombra != nil
+        _dom_tocar_dentro(n.sombra)
+    end
+end
+
+# Sube con lo que puede cambiar un contador de CSS (estilo_contar de lib/estilo.dash): un atributo que no sea class ni style
+# (start, value, lang, uno que lea attr()) o un estilo que toque las cuentas (_ct_otro)
+var dom_cuentas: Int = 0
 
 # Apunta un cambio en el documento de n (si n está en uno)
 func dom_apuntar(n: Nodo, tipo: Int, nombre: String, antes: String, despues: String)
     dom_version = dom_version + 1
     if n == nil
         return
+    end
+    if tipo == TOQUE_ATRIBUTO and nombre != "class" and nombre != "style" and str_code(nombre, 0) != 58
+        dom_cuentas = dom_cuentas + 1
     end
     doc = n
     while doc.padre != nil
@@ -559,7 +621,7 @@ func dom_apuntar_salida(padre: Nodo, hijo: Nodo)
         while a != nil and a.tipo != DOM_DOCUMENTO
             if a.foco != 0
                 a.foco = 0
-                dom_apuntar(a, TOQUE_ATRIBUTO, ":focus", "", "")
+                dom_apuntar(a, TOQUE_ATRIBUTO, ":focus-within", "", "")
             end
             a = a.padre
         end
@@ -1526,6 +1588,10 @@ struct Marco
     desde: Int = 0           # lo que se ha bajado dentro de él
     movido: Bool = false     # se ha desplazado: hay que pintarlo
     barra: Bool = false      # lleva barra de desplazamiento (su página no cabe)
+    hueco_i: Int = -1        # el puesto de su hueco entre los dibujos de la página la última vez (_marco_hueco)
+    sin_hueco: Int = 0       # y si no se veía: con cuántos dibujos, de qué maqueta y hasta cuándo vale
+    sin_hueco_num: Int = 0
+    sin_hueco_hasta: Int = 0
 end
 
 var dom_marcos: [Marco] = []

@@ -33,6 +33,14 @@ end
 @export func jsdom_selector(raiz: Nodo, texto: String, todos: Bool) -> [Nodo]
     var r: [Nodo] = []
     leido = _jsdom_leer(texto)
+    guardar = raiz.tipo == DOM_DOCUMENTO and _jsdom_guardable(leido)
+    if guardar
+        ya = _jsdom_recordado(leido, raiz, todos)
+        if ya != nil
+            return ya
+        end
+    end
+    jsdom_busquedas = jsdom_busquedas + 1
     if leido.busca == nil
         leido.busca = _jsdom_buscas(leido.sels)
     end
@@ -63,17 +71,101 @@ end
             end
             estilo_anfitrion_poner(antes_anf)
             estilo_ambito(antes)
+            if guardar
+                _jsdom_recordar(leido, r, todos)
+            end
             return r
         end
     end
     if bs.length == 1
         _jsdom_buscar_uno(raiz, bs[0], bs[0].et, todos, r)
+    elif bs.length >= BUSCA_IND_MIN
+        if leido.ind == nil
+            leido.ind = _jsdom_buscas_ind(leido.busca)
+        end
+        _jsdom_buscar_ind(raiz, leido.ind, todos, r)
     else
         _jsdom_buscar(raiz, bs, todos, r)
     end
     estilo_anfitrion_poner(antes_anf)
     estilo_ambito(antes)
+    if guardar
+        _jsdom_recordar(leido, r, todos)
+    end
     return r
+end
+
+# Lo que encontró la última vez en el documento cada selector de solo nombres y atributos, mientras no cambie nada de lo
+# que mira (dom_version_sel). amigatronics.com busca las mismas cinco clases cien veces por segundo con la página quieta, y
+# recorrerla entera cada vez era el 40 % de lo que gastaba. Con otra versión u otro documento se empieza de cero
+var _jsdom_rec: [SelLeido] = []
+var _jsdom_rec_version: Int = -1
+var _jsdom_rec_doc: Nodo = nil
+const JSDOM_REC_MAX = 64      # selectores
+const JSDOM_REC_LARGO = 200   # y elementos de cada uno
+var jsdom_busquedas: Int = 0  # las hechas de verdad, sin las recordadas (para las pruebas)
+
+func _jsdom_guardable(leido: SelLeido) -> Bool
+    if leido.guardable < 0
+        leido.guardable = 1
+        if leido.host
+            leido.guardable = 0
+        end
+        for s in leido.sels
+            if not s.sencillo
+                leido.guardable = 0
+            end
+            for p in s.partes
+                if p.simple.espacio != ""
+                    leido.guardable = 0
+                end
+                for a in p.simple.atributos
+                    if a.nombre == "style"
+                        leido.guardable = 0
+                    end
+                end
+            end
+        end
+    end
+    return leido.guardable == 1
+end
+
+func _jsdom_recordado(leido: SelLeido, doc: Nodo, todos: Bool) -> [Nodo]
+    v = dom_version_sel()
+    if v != _jsdom_rec_version or doc != _jsdom_rec_doc
+        _jsdom_rec_soltar()
+        _jsdom_rec_version = v
+        _jsdom_rec_doc = doc
+    end
+    if todos
+        return leido.rec
+    end
+    return leido.rec_uno
+end
+
+func _jsdom_recordar(leido: SelLeido, r: [Nodo], todos: Bool)
+    if r.length > JSDOM_REC_LARGO or _jsdom_rec.length >= JSDOM_REC_MAX
+        return
+    end
+    if todos
+        leido.rec = r
+    else
+        leido.rec_uno = r
+    end
+    _jsdom_rec.push(leido)
+end
+
+func _jsdom_rec_soltar()
+    if _jsdom_rec.length > 0
+        var nada: [Nodo] = nil
+        for l in _jsdom_rec
+            l.rec = nada
+            l.rec_uno = nada
+        end
+        _jsdom_rec.clear()
+    end
+    var nadie: Nodo = nil
+    _jsdom_rec_doc = nadie
 end
 
 # El anfitrión de la sombra en que está n, si alguno de los selectores lleva :host; todo lo de dentro de n tiene el mismo
@@ -86,12 +178,92 @@ func _jsdom_anfitrion_de(n: Nodo, leido: SelLeido) -> Nodo
 end
 
 # Un selector de querySelector con lo que tiene que tener el elemento (su último compuesto), para descartar deprisa: el
-# número de su etiqueta (0, cualquiera), una clase y su id ("" si no pide)
+# número de su etiqueta (0, cualquiera), una clase, su id y un atributo ("" si no pide)
 struct BuscaSel
     sel: Selector
     et: Int
     clase: String
     id: String
+    atr: String
+end
+
+# Los de una lista larga, por lo que piden (una clase o un atributo), y los demás. GitHub busca 34 veces una lista de 150
+# selectores: mirarlos todos en cada elemento era más de la mitad de lo que costaban sus querySelector
+struct BuscaInd
+    clases: {String: [BuscaSel]}
+    atrs: {String: [BuscaSel]}
+    resto: [BuscaSel]
+end
+const BUSCA_IND_MIN = 6
+
+func _jsdom_buscas_ind(bs: [BuscaSel]) -> BuscaInd
+    var por_clase: {String: [BuscaSel]} = {}
+    var por_atr: {String: [BuscaSel]} = {}
+    var r: [BuscaSel] = []
+    ind = BuscaInd(por_clase, por_atr, r)
+    for bus in bs
+        if bus.clase != ""
+            if not por_clase.has(bus.clase)
+                var l: [BuscaSel] = []
+                por_clase[bus.clase] = l
+            end
+            por_clase[bus.clase].push(bus)
+        elif bus.atr != ""
+            if not por_atr.has(bus.atr)
+                var l: [BuscaSel] = []
+                por_atr[bus.atr] = l
+            end
+            por_atr[bus.atr].push(bus)
+        else
+            r.push(bus)
+        end
+    end
+    return ind
+end
+
+func _jsdom_cumple_ind(h: Nodo, ind: BuscaInd) -> Bool
+    for c in dom_clases(h)
+        if ind.clases.has(c)
+            for bus in ind.clases[c]
+                if (bus.et == 0 or bus.et == h.et) and estilo_cumple(h, bus.sel)
+                    return true
+                end
+            end
+        end
+    end
+    for a in h.atributos
+        if ind.atrs.has(a.nombre)
+            for bus in ind.atrs[a.nombre]
+                if (bus.et == 0 or bus.et == h.et) and estilo_cumple(h, bus.sel)
+                    return true
+                end
+            end
+        end
+    end
+    for bus in ind.resto
+        if (bus.et == 0 or bus.et == h.et) and estilo_cumple(h, bus.sel)
+            return true
+        end
+    end
+    return false
+end
+
+func _jsdom_buscar_ind(n: Nodo, ind: BuscaInd, todos: Bool, r: [Nodo]) -> Bool
+    for h in n.hijos
+        if h.tipo != DOM_ELEMENTO
+            continue
+        end
+        if _jsdom_cumple_ind(h, ind)
+            r.push(h)
+            if not todos
+                return true
+            end
+        end
+        if h.hijos.length > 0 and h.nombre != "template" and _jsdom_buscar_ind(h, ind, todos, r)
+            return true
+        end
+    end
+    return false
 end
 
 func _jsdom_buscas(sels: [Selector]) -> [BuscaSel]
@@ -103,7 +275,12 @@ func _jsdom_buscas(sels: [Selector]) -> [BuscaSel]
         if x.clases.length > 0
             clase = x.clases[0]
         end
-        r.push(BuscaSel(s, x.et, clase, x.id))
+        # (href y lang también valen con su prefijo, xlink:href y xml:lang: esos no se descartan por el nombre)
+        atr = ""
+        if x.atributos.length > 0 and x.raro == "" and x.atributos[0].nombre != "href" and x.atributos[0].nombre != "lang"
+            atr = x.atributos[0].nombre
+        end
+        r.push(BuscaSel(s, x.et, clase, x.id, atr))
     end
     return r
 end
@@ -116,7 +293,7 @@ func _jsdom_buscar(n: Nodo, bs: [BuscaSel], todos: Bool, r: [Nodo]) -> Bool
             continue
         end
         for bus in bs
-            if (bus.et == 0 or bus.et == h.et) and (bus.clase == "" or estilo_tiene_clase(h, bus.clase)) and estilo_cumple(h, bus.sel)
+            if (bus.et == 0 or bus.et == h.et) and (bus.clase == "" or estilo_tiene_clase(h, bus.clase)) and (bus.atr == "" or dom_tiene_atributo(h, bus.atr)) and estilo_cumple(h, bus.sel)
                 r.push(h)
                 if not todos
                     return true
@@ -138,7 +315,7 @@ func _jsdom_buscar_uno(n: Nodo, b: BuscaSel, et: Int, todos: Bool, r: [Nodo]) ->
         if h.tipo != DOM_ELEMENTO
             continue
         end
-        if (et == 0 or et == h.et) and (b.clase == "" or estilo_tiene_clase(h, b.clase)) and estilo_cumple(h, b.sel)
+        if (et == 0 or et == h.et) and (b.clase == "" or estilo_tiene_clase(h, b.clase)) and (b.atr == "" or dom_tiene_atributo(h, b.atr)) and estilo_cumple(h, b.sel)
             r.push(h)
             if not todos
                 return true
@@ -304,8 +481,14 @@ func _jsdom_tipo_nuevo(n: Nodo, antes: Bool)
 end
 
 @export func jsdom_poner_atributo(n: Nodo, nombre: String, valor: String)
-    dom_olvidar_atributos(n)
     clave = str_lower(nombre)
+    # (con el valor que ya tiene no cambia nada: amigatronics.com pone lo mismo cien veces por segundo, y cada una hacía
+    # volver a buscar sus elementos en toda la página)
+    if n.unicode == nil and _jsdom_ya_vale(n, clave, valor)
+        return
+    end
+    antes = dom_version
+    dom_olvidar_atributos(n)
     if clave == "type" and n.nombre == "input"
         guardaba = dom_campo_modo_valor(n)
         _jsdom_poner_atributo(n, clave, valor)
@@ -314,6 +497,18 @@ end
         return
     end
     _jsdom_poner_atributo(n, clave, valor)
+    if clave == "style"
+        dom_sin_sel = dom_sin_sel + (dom_version - antes)
+    end
+end
+
+func _jsdom_ya_vale(n: Nodo, clave: String, valor: String) -> Bool
+    for a in n.atributos
+        if a.nombre == clave
+            return a.valor == valor
+        end
+    end
+    return false
 end
 
 func _jsdom_poner_atributo(n: Nodo, clave: String, valor: String)
@@ -444,29 +639,43 @@ end
 @export func jsdom_foco(n: Nodo, viejo: Nodo, ve: Bool)
     jsdom_enfocado = n
     jsdom_foco_cambio = true
+    # (8: lo tenía; los de arriba de los dos no cambian)
     p = viejo
     while p != nil and p.tipo != DOM_DOCUMENTO
-        if p.foco != 0
-            p.foco = 0
-            if estilo_usa_foco
-                dom_apuntar(p, TOQUE_ATRIBUTO, ":focus", "", "")
-            end
-        end
+        p.foco = p.foco | 8
         p = p.padre
     end
     p = n
     while p != nil and p.tipo != DOM_DOCUMENTO
-        p.foco = 2
+        nuevo = 2
         if p == n
-            p.foco = 3
+            nuevo = 3
             if ve
-                p.foco = 7
+                nuevo = 7
             end
         end
-        if estilo_usa_foco
-            dom_apuntar(p, TOQUE_ATRIBUTO, ":focus", "", "")
+        _foco_poner(p, nuevo)
+        p = p.padre
+    end
+    p = viejo
+    while p != nil and p.tipo != DOM_DOCUMENTO
+        if (p.foco & 8) != 0
+            _foco_poner(p, 0)
         end
         p = p.padre
+    end
+end
+
+func _foco_poner(p: Nodo, nuevo: Int)
+    antes = p.foco & 7
+    p.foco = nuevo
+    if antes == nuevo or not estilo_usa_foco
+        return
+    end
+    if ((antes | nuevo) & 1) != 0
+        dom_apuntar(p, TOQUE_ATRIBUTO, ":focus", "", "")
+    elif estilo_usa_foco_dentro
+        dom_apuntar(p, TOQUE_ATRIBUTO, ":focus-within", "", "")
     end
 end
 
@@ -535,17 +744,34 @@ end
     return r
 end
 
+# (por su número, que se mira en cada window.algo que no existe tras cambiar el árbol: el documento entero cada vez)
+var _nom_form: Int = 0
+var _nom_img: Int = 0
+var _nom_embed: Int = 0
+var _nom_object: Int = 0
+var _nom_iframe: Int = 0
+
 func _jsdom_nombrados(n: Nodo, nombre: String, r: [Nodo])
+    if _nom_form == 0
+        _nom_form = dom_et("form")
+        _nom_img = dom_et("img")
+        _nom_embed = dom_et("embed")
+        _nom_object = dom_et("object")
+        _nom_iframe = dom_et("iframe")
+    end
     for h in n.hijos
         if h.tipo == DOM_ELEMENTO
-            t = h.nombre
-            if t == "form" or t == "img" or t == "embed" or t == "object" or t == "iframe"
+            e = h.et
+            if e == _nom_form or e == _nom_img or e == _nom_embed or e == _nom_object or e == _nom_iframe
+                t = h.nombre
                 v = dom_atributo(h, "name")
                 if (v != "" and (nombre == "" or v == nombre)) or (t == "object" and dom_atributo(h, "id") != "" and (nombre == "" or dom_atributo(h, "id") == nombre))
                     r.push(h)
                 end
             end
-            _jsdom_nombrados(h, nombre, r)
+            if h.hijos.length > 0
+                _jsdom_nombrados(h, nombre, r)
+            end
         end
     end
 end
@@ -758,6 +984,17 @@ func _jsdom_leer5(html: String) -> Nodo
 end
 
 @export func jsdom_poner_html(n: Nodo, html: String)
+    # (lo de dentro de estos es texto, sin etiquetas ni &entidades;: un script que entraba así, como los de React y los de
+    # los avisos de cookies, perdía de "i<n" hasta el primer ">" y daba error)
+    if str_find(" script style xmp iframe noembed noframes ", " " + n.nombre + " ") >= 0
+        if _jsdom_leer_u8
+            jsdom_poner_texto(n, utf8_a_latin1(html))
+            jsdom_poner_unicode(n, html)
+        else
+            jsdom_poner_texto(n, html)
+        end
+        return
+    end
     tenia = _jsdom_elementos(n)
     _jsdom_vaciar(n)
     dom_apuntar_vaciado(n, tenia)
@@ -782,6 +1019,14 @@ end
     elif n.nombre == "select"
         trozo = _jsdom_leer5("<body><select>" + html + "</select>")
         contexto = "select"
+    elif n.nombre == "textarea" or n.nombre == "title"
+        # (texto con &entidades;, sin etiquetas; el salto de línea se lo come el analizador)
+        salto = ""
+        if n.nombre == "textarea"
+            salto = "\n"
+        end
+        trozo = _jsdom_leer5("<body><" + n.nombre + ">" + salto + html)
+        contexto = n.nombre
     elif n.nombre == "html"
         trozo = _jsdom_leer5(html)
         contexto = "html"
@@ -995,6 +1240,10 @@ struct SelLeido
     sels: [Selector]      # los que pueden casar con un elemento: ni los que no se entienden ni los de pseudo-elemento
     host: Bool            # alguno lleva :host (o :host(), :host-context()): hay que saber el anfitrión
     busca: [BuscaSel] = nil   # lo que mira querySelector antes de comprobarlo entero (la primera vez que se usa)
+    ind: BuscaInd = nil       # y, si son muchos, por lo que pide cada uno
+    guardable: Int = -1       # 1 si lo que encuentra se puede recordar (_jsdom_guardable)
+    rec: [Nodo] = nil         # lo que encontró en el documento: todos
+    rec_uno: [Nodo] = nil     # y solo el primero
 end
 
 # Los ya leídos, por su texto: las webs preguntan lo mismo muchísimas veces (la página de un repositorio de GitHub, cinco
@@ -1004,14 +1253,25 @@ const SEL_LEIDOS_MAX = 256
 const SEL_LEIDO_LARGO = 1000
 var _jsdom_leidos: {String: SelLeido} = nil
 var _jsdom_leidos_n: Int = 0
+# De los más largos, solo el último: GitHub repite uno de 150 selectores
+var _jsdom_largo: SelLeido = nil
+var _jsdom_largo_texto: String = ""
 
 func _jsdom_leer(texto: String) -> SelLeido
     if _jsdom_leidos != nil and _jsdom_leidos.has(texto)
         return _jsdom_leidos[texto]
     end
+    if _jsdom_largo != nil and texto.length > SEL_LEIDO_LARGO and texto == _jsdom_largo_texto
+        return _jsdom_largo
+    end
     r = _jsdom_leer_ya(texto)
     # (los de "svg|a" dependen de los espacios de nombres de la hoja que se esté leyendo: esos no se guardan)
-    if texto.length > SEL_LEIDO_LARGO or str_find(texto, "|") >= 0
+    if str_find(texto, "|") >= 0
+        return r
+    end
+    if texto.length > SEL_LEIDO_LARGO
+        _jsdom_largo = r
+        _jsdom_largo_texto = texto
         return r
     end
     if _jsdom_leidos == nil or _jsdom_leidos_n >= SEL_LEIDOS_MAX
@@ -1026,9 +1286,13 @@ end
 
 # Suelta los selectores leídos (al cambiar de página)
 func jsdom_selectores_soltar()
+    _jsdom_rec_soltar()
     var nada: {String: SelLeido} = nil
     _jsdom_leidos = nada
     _jsdom_leidos_n = 0
+    var nadie: SelLeido = nil
+    _jsdom_largo = nadie
+    _jsdom_largo_texto = ""
 end
 
 # Cuántos hay guardados (para las pruebas)
@@ -1498,6 +1762,30 @@ func _jsdom_animado(n: Nodo, e: {String: String}, que: String) -> String
     return r
 end
 
+# ¿Tiene display: none él o alguno de fuera (sin salir de su sombra si hondo es false)? Lo que daba preguntarlo uno a uno
+# desde el JavaScript, que las transiciones miran con cada propiedad leída (__dashweb_oculto)
+@export func jsdom_oculto(n: Nodo, hondo: Bool) -> Bool
+    _jsdom_estilo_aparte(n)
+    doc = dom_raiz(n)
+    tocado = doc.tipo != DOM_DOCUMENTO or (doc.toques != nil and doc.toques.length > 0)
+    p = n
+    while p != nil
+        if p.tipo == DOM_ELEMENTO
+            if not tocado and p.estilo != nil and p.estilo.has("display")
+                if p.estilo["display"] == "none"
+                    return true
+                end
+            elif jsdom_estilo_calculado(p, "display") == "none"
+                return true
+            end
+        elif not hondo
+            return false
+        end
+        p = p.padre
+    end
+    return false
+end
+
 @export func jsdom_estilo_calculado(n: Nodo, propiedad: String) -> String
     _jsdom_estilo_aparte(n)
     e = n.estilo
@@ -1686,6 +1974,7 @@ struct PeticionJS
     carga: Carga
     # (en cola: aún sin carga, con lo que hace falta para empezarla)
     en_cola: Bool = false
+    uso_cache: Int = 0
     metodo: String = ""
     url: String = ""
     cuerpo: String = ""
@@ -1695,6 +1984,10 @@ struct PeticionJS
     binario: Bool = false  # el cuerpo son bytes (escapados: lib/http.dash http_binario_largo)
     pagina: String = ""    # el origen de la página que la pide (url_origen); "" si no se sabe
     motivo: String = "bloqueado (rastreo)"   # sin carga: por qué no se pidió
+    guion: Bool = false    # un <script src> que metió la página: de otro origen, sin permiso, pero no se lee
+    en_orden: Bool = false # uno con async = false: se entrega detrás de los que metió antes
+    script: Bool = false   # un <script> que mete la página
+    desde: Int = 0         # time_ms de cuando se pidió
 end
 
 # La respuesta de una petición del JavaScript, como la ve la página: de otro origen, solo si el servidor lo permite
@@ -1707,17 +2000,75 @@ func _jsdom_entregar(js: Int, p: PeticionJS)
         cab = cab + k + ": " + r.cabeceras[k] + "\r\n"
     end
     u = url_parse(r.url)
+    if p.guion and p.pagina != "" and (r.error != "" or url_origen(u) != p.pagina)
+        _jsdom_entregar_guion(js, p)
+        return
+    end
     if r.error == "" and p.pagina != "" and (u.esquema == "http" or u.esquema == "https") and url_origen(u) != p.pagina
         permite = ""
         if r.cabeceras.has("access-control-allow-origin")
             permite = str_trim(r.cabeceras["access-control-allow-origin"])
         end
         if permite != "*" and (permite == "" or url_origen(url_parse(permite)) != p.pagina)
+            traza("bloqueada, de otro origen y sin su permiso: " + r.url)
             _jsdom_responder(js, p.id, 0, "", "", "", "", "bloqueado (CORS)")
             return
         end
     end
     _jsdom_responder(js, p.id, r.estado, r.razon, cab, r.url, r.cuerpo, r.error)
+end
+
+# Un <script src> de otro origen no necesita Access-Control-Allow-Origin (HTML, "fetch a classic script": no-cors), y
+# muchos servidores no lo mandan: sin esto no corrían. A cambio, la página no ve nada de él: "x-tachyon-ciega" dice al C
+# que lo ejecute sin dar su texto ni su tamaño al JavaScript (_jsdom_responder), y no van sus cabeceras, ni adónde
+# redirigió, ni qué falló, ni su estado: 200 si fue bien y 404 si no (la marca la puede poner la página en lo suyo)
+func _jsdom_entregar_guion(js: Int, p: PeticionJS)
+    r = p.carga.respuesta
+    if r.error != ""
+        traza("script de otro origen " + p.url + ": " + r.error)
+        _jsdom_responder(js, p.id, 0, "", "", "", "", "no llegó")
+        return
+    end
+    if r.estado < 200 or r.estado > 299
+        _jsdom_responder(js, p.id, 404, "", "x-tachyon-ciega: 1\r\n", p.url, "", "")
+        return
+    end
+    if not _jsdom_guion_vale(r)
+        _jsdom_responder(js, p.id, 0, "", "", "", "", "no llegó")
+        return
+    end
+    cuerpo = r.cuerpo
+    if r.juego == "iso-8859-1" or r.juego == "windows-1252" or r.juego == "latin1" or texto_es_latin9(r.juego)
+        cuerpo = texto_occidental_a_utf8(cuerpo, r.juego)
+    elif r.juego != "" and r.juego != "utf-8" and r.juego != "utf8"
+        cuerpo = texto_a_utf8(cuerpo, r.juego)
+    end
+    _jsdom_responder(js, p.id, 200, "", "x-tachyon-ciega: 1\r\n", p.url, cuerpo, "")
+end
+
+# ¿Puede ser un script? Ni imágenes, sonido, vídeo o CSV, ni con nosniff algo que no diga ser JavaScript (Fetch, "should
+# response to request be blocked due to its MIME type" y "...due to nosniff")
+func _jsdom_guion_vale(r: Respuesta) -> Bool
+    t = r.tipo
+    if str_starts(t, "image/") or str_starts(t, "audio/") or str_starts(t, "video/") or t == "text/csv"
+        return false
+    end
+    if r.cabeceras.has("x-content-type-options") and str_starts(str_lower(str_trim(r.cabeceras["x-content-type-options"])), "nosniff")
+        return str_find(t, "javascript") >= 0 or str_find(t, "ecmascript") >= 0 or str_find(t, "jscript") >= 0 or str_find(t, "livescript") >= 0
+    end
+    return true
+end
+
+# ¿Hay antes que el i otro script en orden de ese motor sin entregar?
+func _jsdom_guion_espera(js: Int, i: Int) -> Bool
+    k = 0
+    while k < i
+        if jsdom_peticiones[k].js == js and jsdom_peticiones[k].en_orden
+            return true
+        end
+        k = k + 1
+    end
+    return false
 end
 
 # Las que van a la vez por motor; las demás esperan en cola (YouTube lanza decenas y llenaba la tabla de 48
@@ -1743,6 +2094,7 @@ func _jsdom_peticiones_empezar(js: Int)
         end
         if p.js == js and p.en_cola
             p.en_cola = false
+            http_para_cache(cache_sitio(p.pagina), p.uso_cache, "e")
             p.carga = http_con_escapada(http_con_galletas_de(http_con_binario(http_con_agente(http_empezar_metodo(p.url, p.metodo, p.cuerpo, p.tipo, p.extra, 20000), p.agente), p.binario), _jsdom_galletas_de(p)), true)
             activas = activas + 1
         end
@@ -1757,6 +2109,10 @@ var jsdom_peticiones: [PeticionJS] = []
     extra = ""
     agente = ""
     binario = false
+    uso_cache = CACHE_NORMAL
+    guion = false
+    en_orden = false
+    de_script = false
     for linea in str_split(cabeceras, "\n")
         p = str_find(linea, ":")
         if p <= 0
@@ -1769,6 +2125,17 @@ var jsdom_peticiones: [PeticionJS] = []
         elif nombre == "x-tachyon-binario"
             # (la marca del preludio: el cuerpo son bytes escapados; no sale)
             binario = true
+        elif nombre == "x-tachyon-script"
+            # (un <script src>: "orden", con async = false. Lo que llega así no lo lee nadie: da igual quién lo ponga. "cuenta",
+            # uno con crossorigin o un módulo: solo se cuenta mientras llega, y necesita su permiso como cualquiera)
+            de_script = true
+            if valor != "cuenta"
+                guion = metodo == "GET"
+                en_orden = valor == "orden"
+            end
+        elif nombre == "x-tachyon-cache"
+            # (el cache de fetch, del preludio: no sale)
+            uso_cache = Int(valor)
         elif nombre == "user-agent"
             # (ya no es una cabecera prohibida en Fetch: la página puede poner la suya)
             agente = valor
@@ -1812,7 +2179,12 @@ var jsdom_peticiones: [PeticionJS] = []
     p.extra = extra
     p.agente = agente
     p.binario = binario
+    p.uso_cache = uso_cache
     p.pagina = pagina
+    p.guion = guion
+    p.en_orden = en_orden
+    p.script = de_script
+    p.desde = time_ms()
     jsdom_peticiones.push(p)
     _jsdom_peticiones_empezar(js)
 end
@@ -1827,6 +2199,7 @@ end
         if p.js == js and p.id == id
             if p.en_cola
                 p.en_cola = false
+                http_para_cache(cache_sitio(p.pagina), p.uso_cache, "e")
                 p.carga = http_con_escapada(http_con_galletas_de(http_con_binario(http_con_agente(http_empezar_metodo(p.url, p.metodo, p.cuerpo, p.tipo, p.extra, 20000), p.agente), p.binario), _jsdom_galletas_de(p)), true)
             end
             if p.carga == nil
@@ -1889,7 +2262,7 @@ func jsdom_peticiones_avanzar(js: Int) -> Int
             hechas = hechas + 1
             continue
         end
-        if p.js == js and http_avanzar(p.carga)
+        if p.js == js and http_avanzar(p.carga) and not (p.en_orden and _jsdom_guion_espera(js, i))
             jsdom_peticiones.remove(i)
             _jsdom_entregar(js, p)
             hechas = hechas + 1
@@ -1907,6 +2280,34 @@ func jsdom_peticiones_pendientes(js: Int) -> Int
     n = 0
     for p in jsdom_peticiones
         if p.js == js
+            n = n + 1
+        end
+    end
+    return n
+end
+
+# ¿Se puede guardar esa página viva para volver atrás (lib/viva.dash)? No, con algo abierto o si escucha unload
+func jsdom_viva_vale(js: Int) -> Bool
+    for s in jsdom_sockets
+        if s.js == js
+            return false
+        end
+    end
+    return jsdom_peticiones_pendientes(js) == 0 and js_evaluar(js, "__dashweb_viva('')", "dashweb") == "si"
+end
+
+# pagehide o pageshow, con persisted
+func jsdom_viva_avisar(js: Int, que: String)
+    js_evaluar(js, "__dashweb_viva('" + que + "')", "dashweb")
+end
+
+# Cuántos <script> de los que mete la página siguen llegando hace más de ms: muchas webs traen así su programa entero, y
+# hasta que no se ejecuta solo se ve su hueco (YouTube, 9,8 MB). Los que llegan en un momento no cuentan
+func jsdom_scripts_pendientes(js: Int, ms: Int) -> Int
+    n = 0
+    ahora = time_ms()
+    for p in jsdom_peticiones
+        if p.js == js and p.script and ahora - p.desde >= ms
             n = n + 1
         end
     end
@@ -2211,6 +2612,20 @@ end
     return maqueta_girado(n)
 end
 
+# (los que pueden estar en ese punto: cuántos, -1 sin maqueta todavía; luego cada uno, y -1 para soltarlos)
+@export func jsdom_punto(n: Nodo, doc: Nodo, x: Int, y: Int, desde: Int) -> Int
+    return maqueta_buscar_cerca(n, doc, x, y, desde)
+end
+
+@export func jsdom_punto_n(i: Int) -> Nodo
+    if i < 0
+        maqueta_cerca = nil
+        var nada: Nodo = nil
+        return nada
+    end
+    return maqueta_cerca[i]
+end
+
 @export func jsdom_caja_valida(n: Nodo, doc: Nodo) -> Bool
     return doc != nil and doc.caja_pase != 0 and n.caja_pase == doc.caja_pase
 end
@@ -2488,7 +2903,7 @@ end
     if str_starts(n, "./") or str_starts(n, "../") or str_starts(n, "/")
         return url_text(url_resolve(url_parse(base), n))
     end
-    if str_starts(n, "http:") or str_starts(n, "https:") or str_starts(n, "data:") or str_starts(n, "file:")
+    if str_starts(n, "http:") or str_starts(n, "https:") or str_starts(n, "data:") or str_starts(n, "blob:") or str_starts(n, "file:")
         return n
     end
     return ""
@@ -2663,7 +3078,8 @@ end
 
 # Lo de dentro de una dirección data: (un <script src="data:text/javascript,...">, en claro o en base64, con escapes %
 # y blancos; Acid3 97): el base64, por un fichero de T: (base64_to_file, como las imágenes)
-func _jsdom_data(direccion: String) -> String
+func _jsdom_data(donde: String) -> String
+    direccion = temporal_datos(donde)
     coma = str_find(direccion, ",")
     if coma < 0
         return ""
@@ -2673,7 +3089,8 @@ func _jsdom_data(direccion: String) -> String
     if not str_ends(cabecera, ";base64")
         return utf8_a_js_ascii(datos)
     end
-    fichero = "T:tachyon_data.js"
+    # (con nombre propio: con uno fijo, dos Tachyon abiertos a la vez leían o borraban el del otro)
+    fichero = temporal_nuevo("data", ".js")
     if base64_to_file(datos, fichero) < 0
         return ""
     end

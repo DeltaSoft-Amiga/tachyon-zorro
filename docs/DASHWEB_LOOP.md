@@ -11270,3 +11270,264 @@ Valen las comparaciones de antes entre sí, no los segundos.
 - Defectos vistos y sin tocar: una columna que envuelve, con alto o tope, se mide más ancha de lo que sale; un `width: max-content` dentro de
   `overflow: hidden` se encierra en el ancho de la ventana (`_bloque_en`, `_en_rodillo_x`).
 - Queda: al llegar letras se mide la página entera (2,2 s en la portada de GitHub); una hoja que mete el JavaScript recalcula todo el estilo.
+
+### 2026-12-27 — El navegador entero en CoffinOS con JIT, y las letras de una vez
+
+- `tools/medir_visor.py --maquina coffin`: Tachyon en una copia del CoffinOS de pruebas de Dash (Amiberry, 68040 con JIT, 1280x1024 en 32 bits).
+  Es lo más parecido a una PiStorm que hay aquí. La coma flotante, sin el modo estricto de UAE, que hacía las letras cuatro veces más lentas.
+- Se ve a los (servidor local): Wikipedia 1,7 s, Menéame 1,8 s, repositorio de GitHub 3,6 s. Pintar la ventana, 12 ms de media.
+- En el Amiga las letras de la página bajan de una en una y ahora se usan todas a la vez (`_letra_espera`, hasta 15 s): con cada una se medía el
+  texto otra vez, y mientras faltaba la de su peso salía con otra. En Menéame, la ventana deja de estar parada 3,7 s de 7,8 (parte, por la coma
+  flotante).
+- dashc contra la vía de C en el mismo Amiga: la maqueta, entre un 6 y un 28 % más rápida por C; el estilo, entre un 0 y un 17 %; la carga entera,
+  igual. Se sigue con dashc.
+- Queda: cada letra a cada tamaño cuesta 28-60 ms (`font_from_ttf` dibuja los 224 caracteres aunque solo se mida; encargado a Dash), y guardar las
+  letras hechas de una página a otra del mismo sitio.
+
+### 2026-12-27 — Lo absoluto de dentro de un flex, un grid, una celda o un inline-block
+
+- Cuelga ya de su caja posicionada de verdad. Los elementos de un flex o un grid, las celdas y los `inline-block` se maquetan aparte y luego se mueven, y lo absoluto lo ponía la raíz de esa maqueta aunque no estuviera posicionada: con `position: relative` en el propio flex, `top: 0` era el borde del elemento y no el del flex.
+- Ahora espera como en los demás bloques (`_abs_pend`), y su sitio estático va con una marca entre las cajas (`_abs_marca`, `_abs_apuntar`), que se mueve con ellas. Si el elemento se maqueta otra vez, vale la última. Lo pone `_abs_poner`.
+- Una fila o un grupo de filas con `position: relative` también es la caja de lo de dentro (`_abs_de_filas`).
+- Los dibujos de WPT (position, sizing, tables, flexbox, grid) no cambian: casi ninguna prueba lo mira. Test: `test_maqueta_absolutos_fuera`, con los casos comparados con Chrome.
+- Falta: un `<span>` relative partido por un bloque vacío (position-absolute-in-inline-003) y los partidos entre columnas.
+
+### 2026-12-27 — Rejilla: líneas con nombre, dense, márgenes auto y mínimos, comparando casos con Chrome
+
+- Un comparador de casos sueltos (la caja de cada elemento en Chrome y en Tachyon) sobre unos 170 patrones habituales de flex, grid, flotantes, tablas y absolutos. Lo que salía distinto:
+  - `grid-template-*` con líneas con nombre (`[centro-start] 1fr [centro-end]`, también dentro de `repeat()`, en el atajo `grid-template` y pegadas a las medidas) y su uso: `grid-column: centro`, `col 2`, `nav-start` de un área. Un nombre que no hay es la primera línea de después de las escritas (`_grid_lineas`, `_grid_linea_nombre`).
+  - `grid-auto-flow: dense`; y sin él, el que pide una columna anterior baja a la fila siguiente (`test_maqueta_grid` esperaba lo contrario).
+  - `min-height` y `max-height` de la rejilla reparten sus filas: cabecera, cuerpo `1fr` y pie con `min-height: 100vh`.
+  - Los márgenes `auto` de un elemento de la rejilla; y en un flex con `row-reverse` o `column-reverse` iban al lado contrario.
+  - Una pista `1fr` o `auto` con algo de `overflow` distinto de `visible`, o con `min-width: 0`, puede ser más pequeña que su contenido (`_grid_minimo_auto`).
+  - `minmax(30px, auto)` en una fila sin alto fijo crece hasta lo de dentro; las filas en % se calculan sobre el alto que sale; `fit-content(100px)` no pasa de su contenido.
+  - `<figure>` lleva 40 px a los lados.
+- WPT, dibujos: css-grid/placement 12 a 15 de 17, layout-algorithm 24 a 28 de 41, alignment 51 a 55 de 125, grid-items 145 a 146 de 181. Se pierde stretch-grid-item-text-input-overflow, que Chrome tampoco pasa: antes la referencia salía igual de mal.
+- Test: `test_maqueta_grid_lineas`. Falta: `subgrid` y lo absoluto con `grid-column` o `grid-row`, que va a su área.
+
+### 2026-12-27 — subgrid, y lo absoluto dentro de un grid
+
+- `grid-template-columns: subgrid` y `grid-template-rows: subgrid`, en uno o en los dos ejes y uno dentro de otro. El grid de fuera mide sus columnas con los elementos de dentro del subgrid (`_grid_con_dentro`) y sus filas con lo que han medido en la primera pasada (`_grid_ultimos`); luego le da las medidas (`_grid_sub`), con los bordes y el hueco descontados, y los nombres de sus líneas. La colocación está ahora en `_grid_items`.
+- Lo absoluto que es hijo de un grid posicionado va respecto a su zona (`grid-area`, `grid-column`, `grid-row`); los lados que no dice, al borde del relleno. Sin `top` ni `left`, al principio de la zona o donde lo alinee (`_grid_zonas`, `_abs_en_zona`).
+- `grid-auto-columns: 10px 20px` se repite por turno, y `span nombre` llega a la línea de ese nombre.
+- WPT, dibujos: css-grid/subgrid 44 de 101 (antes, 11 de las 56 últimas; en las 45 primeras el programa se cerraba, en item-percentage-height-001), css-grid/abspos 32 a 74 de 131. Test: `test_maqueta_subgrid`; 208 casos sueltos comparados con Chrome.
+- Falta: `getComputedStyle` de un subgrid ("subgrid [a] []"), baseline entre subgrids y escritura vertical.
+
+### 2026-12-27 — opacity en grupo, bordes redondos por lados y a trazos, y sombras de dentro
+
+- `maqueta_grupos` (Linux y Windows; en el Amiga y en los tests, apagado): lo de un elemento con `opacity` se compone junto y
+  se mezcla de una vez (`_dar_opacidad`, un D_GIRADO con F_OPACO): fotos, degradados, cajas que se tapan, celdas, filas y letras
+  sobre un degradado. Lo que no se puede componer (campos, vídeo, lo que pega) se mezcla pieza a pieza.
+- Un cambio de `opacity` desde JavaScript solo cambia el filtro del grupo (`maqueta_opaca_poner`); lo de dentro de un grupo sí
+  pide maqueta (`maqueta_en_opaca`).
+- Dentro de un grupo se pinta en el orden de su contexto de apilado (`_ordenar_grupo`), también con `filter`.
+- Un absoluto cuya caja está por fuera de un elemento con `opacity` o `isolation` va en el contexto de ese elemento
+  (`_abs_contexto`).
+- Bordes con esquinas redondas y lados distintos, a puntos o a rayas: polígonos (`_borde_curvo`, `_borde_trazos`).
+- Sombras `inset` difuminadas o con esquinas redondas: un marco borroso recortado a la caja (`_sombra_dentro_borrosa`).
+- Bordes translúcidos del mismo color: las esquinas ya no se pintan dos veces (también en el Amiga).
+- Comparado con Chrome por casillas (37 de opacity, 28 de bordes, 20 de sombras). WPT: css-color +2, filter-effects +1,
+  mask-image +1, sin perder ninguna en fondos, transform, posición, tablas, rejilla, imágenes ni seudoelementos.
+- Falta: `mix-blend-mode`, `<use transform>`, degradado radial de SVG en una elipse, la opacity propia de un `<svg>` (se aplica
+  a cada figura) y el fondo con borde de un elemento en línea con opacity.
+
+### 2026-12-27 — SVG: `<use>` y `<symbol>` completos, `<svg>` anidados, degradados y opacidad de grupo; y animaciones que no mueven nada
+
+- `lib/imagenes.dash`: un `<use>` se escribe como un `<g>` con sus atributos, su estilo y su `transform`; `<symbol viewBox>` y un `<svg>`
+  dentro de otro, con su `matrix()` según `width`, `height` y `preserveAspectRatio` (`_svg_colocar`; no recortan). Medidas en % respecto
+  al `viewBox`, `visibility` en figuras, y `<symbol>`, `<marker>` y `<pattern>` sueltos ya no se pintan. La `opacity` de un grupo con varias
+  figuras va en una capa (`svg_grupos`: Linux y Windows). Los SVG de fichero con `<use>`, `visibility` o un `<svg>` dentro también pasan por el DOM.
+- `third_party/nanosvg`: `spreadMethod`, foco de los radiales, `objectBoundingBox` en cajas no cuadradas (con `gradientTransform`), `href` sin
+  `xlink:` y `paint-order` de una palabra. **En el Amiga decodifica el nanosvg que lleva Dash en `runtime/imgdec`, no este**: allí faltan
+  esos cambios (el `href` de los degradados se escribe como `xlink:href` y sí va).
+- `estilo_se_anima`: una animación cuyos `@keyframes` no tocan `transform`, `opacity`, colores ni `box-shadow` ya no marca lo dibujado. Se
+  compone con su máscara o su recorte y no repinta la página en cada fotograma.
+- Un degradado con `background-position` en px se coloca y se repite (`_corre_el_fondo`).
+- De 51 casos de SVG comparados con Chrome, 32 distintos antes y 9 ahora. Quedan `<pattern>`, `<marker>`, filtros, `clipPath` en
+  `objectBoundingBox`, `vector-effect`, `overflow: visible` y el recorte de un `<svg>` anidado.
+- Tests: `test_svg_use`, `test_maqueta_anima_quieta`. WPT: css-backgrounds 279→280/314; css-images, clip-path, mask-image y css-animations, igual.
+
+### 2026-12-27 — `@container`, unidades cqw y compañía, `contain: size`, y columnas flex partidas
+
+- `lib/css.dash`: `Regla.cajas` lleva los `@container` que rodean la regla; `css_caja_pide` los lee (nombre, condición, listas con
+  comas; uno mal escrito no cuenta) y `css_caja_vale` los evalúa con la gramática de `@media` y solo sus rasgos (`_mq_caja`).
+- `lib/estilo.dash`: se busca la caja en el árbol pintado y se mira con lo que midió en la última maqueta. Lo mirado queda en
+  `Nodo.cont` y en `Hojas.contenedores`. Las que cambian de `container-type`, nombre, `display` o letra van a `Hojas.cont_otras`.
+- Tras maquetar, `estilo_cajas_rehacer` repite el estilo de lo de dentro de las cajas que dan otra respuesta y se vuelve a maquetar,
+  tres vueltas como mucho (`_documento_cajas`, `maqueta_con_cajas`). Sin `@container` ni cq no hace nada.
+- Las unidades cqw, cqh, cqi, cqb, cqmin y cqmax se pasan a px al calcular el estilo (`_cq_px`); sin caja, las de la ventana. Un estilo
+  con ellas no se comparte entre cajas de distinto tamaño.
+- Una caja con `container-type` o `contain` es un contexto de formato aparte (`_aislada`) y, con `size` o `inline-size`, mide como vacía
+  (`_sin_lo_de_dentro`) o lo que diga `contain-intrinsic-size`.
+- `CSS.supports`, `getComputedStyle`, el atajo `container` y `CSSContainerRule` (`conditions`, `containerName`, `containerQuery`).
+- Una columna flex con `flex-wrap` mide de ancho la suma de sus líneas y, con `max-height`, de alto la más larga. Una caja más ancha que
+  la ventana dentro de un `overflow: hidden` ya no se encoge a la ventana.
+- Comparado con Chrome por casillas (33 de contenedores y columnas: todas iguales). WPT: container-queries, scripts 33/112 → 706/1027 y
+  dibujos 5 → 22 de 29; css-contain, dibujos 132 → 183 de 300 y scripts 50 → 67 de 156; css-flexbox, 749/886 y 1639/1787.
+- Falta: `style()`, cq dentro de la propia condición, seudoelementos sin `content` en `getComputedStyle`, animar `container-type` y
+  escritura vertical. Test: `test_container`.
+
+### 2026-12-27 — SVG: `<pattern>`, `<marker>`, `<filter>`, `overflow: visible` y trazos fijos
+
+nanosvg no hace nada de esto; se resuelve al escribir el `<svg>` otra vez (`lib/imagenes.dash`), sin tocar nanosvg.
+
+- **`lib/svg_camino.dash`** (nuevo): transform de SVG a matriz, el `d` de un `<path>` a puntos y vértices con su dirección, y la
+  caja que ocupa. Test `test_svg_camino`.
+- **`<pattern>`**: baldosas (`<g transform="translate">`) en una capa recortada con la figura en blanco. Con `patternUnits`,
+  `patternContentUnits`, `patternTransform`, `viewBox` y `href`. Tope de 3000 baldosas (300 en el Amiga). Solo en `fill`.
+- **`<marker>`**: un grupo en cada vértice, con `orient` (`auto`, `auto-start-reverse`, grados), `refX/refY`, `viewBox`,
+  `markerUnits`, y `context-stroke`/`context-fill`.
+- **`<filter>`**: un programa detrás de la capa (`SVG_FILTRO`), que corre sobre sus píxeles: feGaussianBlur, feDropShadow,
+  feOffset, feFlood, feColorMatrix, feComponentTransfer (linear), feComposite, feMerge y feBlend, en lineal o en sRGB. La región
+  del filtro, como un recorte más. Lo que no se sabe (feTile, luces, feImage, feTurbulence, feMorphology) deja pasar su entrada.
+- `clipPathUnits`/`maskContentUnits: objectBoundingBox`; el recorte de un `<svg>` de dentro o de un `<symbol>`;
+  `vector-effect: non-scaling-stroke`; el color de reserva de `fill="url(#a) lime"`.
+- **`overflow: visible`** en un `<svg>` de la página: si algo se sale, un segundo dibujo con todo (`Nodo.svg_fuera`), que la
+  maqueta pone en su sitio al final (`_svgs_que_se_salen`); la caja sigue siendo la suya.
+- `capa_fundir` (`src_c/capas.c`): las 16 mezclas de Compositing 1, para feBlend; sirve para `mix-blend-mode`.
+- El corredor de dibujos rasteriza los `<svg>` al tamaño que les da la maqueta, como el navegador.
+
+Contra Chrome: de 9 casillas de SVG distintas a 1 (degradado radial repetido, bordes) en el lote viejo; en el nuevo (51), 9 con
+diferencias solo de suavizado. WPT filter-effects 107 -> 112 de 232, sin perder ninguna en css-images, css-masking,
+css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, subregiones de cada paso de un filtro,
+`filter="blur(5px)"` en un elemento de SVG y `filter: url()` en HTML.
+
+### 2026-12-27 — Hojas del JavaScript por partes, la red sin esperas propias y AmiSSL ya abierta
+
+- **Hojas** (`lib/estilo.dash`): una hoja nueva, quitada, movida o repetida mira qué elementos casan con sus reglas y las suma a la
+  cascada guardada de cada uno; si gana lo mismo de antes, no se calcula nada. Lo que entra o sale rehace solo a los hermanos a los que
+  les cambia `:first-child`, `:nth-*`, `+` o `~`. Quitados `DOCUMENTO_HOJAS_TOPE` y `estilo_afectados`. En Linux: las 9 hojas de React
+  de un repositorio de GitHub, de 134-151 ms a 26-29; las 13 de la portada, de 344-372 a 75-87; lo que entra en `<body>`, de 44-80 a 3.
+- **Foco**: en los de arriba se apunta `:focus-within`, no `:focus`. Con "a:focus + b" en las hojas, cada clic en github.com rehacía el
+  estilo y la maqueta de la página.
+- **Red** (`lib/red.dash`): la petición va a la cola de la conexión mientras se abre y sale sola al acabar el saludo TLS (no las del
+  JavaScript, que antes miran la dirección). Las hojas del `<head>` se piden antes de leer el HTML (`recursos_adelantar`). Las
+  conexiones con los servidores de scripts e imágenes se abren por adelantado, cuatro como mucho. AmiSSL se abre al arrancar y se
+  guarda 15 minutos; las conexiones libres, un minuto (antes 10 s).
+- Wikipedia por HTTPS en CoffinOS (Amiberry con JIT): hojas listas a los 1042-1161 ms de pedir la página (antes 1663-2590) y pintada a
+  los 2352-2979 (antes 3537-3638).
+- `border` y `outline` con `max()`, `calc()` y compañía salían de 3 px (la portada de github.com). Un comentario entre dos
+  `display: table-cell` partía la tabla anónima.
+- La traza ya no dice "pila: 0 KB libres" si se enciende desde el menú: la marca solo se escribe al arrancar con `TRAZA`.
+- Tests: `test_estilo_azar` (páginas, hojas y cambios al azar, por partes contra entero), `test_estilo_hojas_js`, `test_http_pronto`,
+  `test_http_preconectar`, `test_recursos_adelantar`, `test_borde_cuentas`. `tests/run.py` admite varios filtros.
+- Dos baterías de Linux a la vez se pisan los puertos 408xx y dan fallos falsos de http, xhr y eventsource: cada una en su red
+  (`unshare -rn`). `test_jsdom_animaciones_css` tiene ahora
+  vueltas de 1 s: con 0,3 s y la máquina cargada, el emulador se saltaba el paso de una a otra.
+
+### 2026-12-27 — Volver atrás al momento, caché de la red, y un Amiga que no copia textos por cada elemento
+
+- **Estilo**: la firma de las hojas (para saber si el JavaScript las cambió) iba en un texto que se copiaba en cada elemento de la
+  página: 12 ms en Linux, 415 ms en Amiberry con 4000 elementos y 40 hojas; en una lista, 5. En Linux un `memcpy` no se ve; en el
+  Amiga hay que buscar los textos que crecen en una llamada que se repite. Las reglas y los nombres que miran los selectores esperan en
+  `Hojas.pend` a que salga un elemento con su clase. Los textos de las hojas de fuera (3 MB en github.com) no se copian en cada cambio.
+- **Motivos de maqueta** (`_documento_atributo_pide`, `_documento_invisible`): un atributo cuenta solo donde vale; lo de los controles
+  los pinta y nada más; lo absoluto que se va quita sus dibujos; un fondo, un borde o un subrayado se retocan en su dibujo. Menéame: 236
+  cambios que rehacían la maqueta entera van por cajas sueltas.
+- **Repositorio de GitHub en CoffinOS** (la segunda columna, con la máquina unas tres veces más cargada):
+
+| Paso | Antes | Ahora |
+|---|---|---|
+| Cambios que no mueven nada | 879 y 1380 ms | 17 y 42 ms |
+| Estilo de 8 elementos | 894 ms | 20 ms |
+| Estilo de 50 cambios | 1201 ms | 155 ms |
+| Leer una hoja nueva | 1554 ms | 170 ms |
+
+- **El ratón y las animaciones** (`lib/animacion.dash`, `src/dashweb.dash`): el ratón rehace lo que nombra `:hover` y repinta solo su
+  zona (Linux, por movimiento, media/peor: repositorio de GitHub de 75/732 ms a 9/24; Wikipedia de 40/206 a 15/38). Lo animado fuera de
+  la vista duerme, los fotogramas se espacian según lo que cuestan y escribir en un campo repinta el campo. La traza dice cada 5 s en
+  qué se va el tiempo ("gasto: ...") y qué animaciones se mueven.
+- **QuickJS**: libregexp busca primero por dónde puede empezar lo que casa, clases con tabla de bits, una caché de 32 para `new RegExp`
+  y los bucles de `test`, `exec`, `match`, `replace`, `search` y `split` en C mientras nadie toque `RegExp.prototype`; `s += x` crece en
+  su sitio. Amiberry, `tests/bench/textos.js`: expresiones y textos, de 9880 a 1400 ms; solo textos, de 38560 a 15400. test262, igual.
+- **Volver atrás** (`lib/viva.dash`): la última página se guarda viva (árbol, maqueta y JavaScript parado), con `pagehide` y
+  `pageshow`. Una sola, con 96 MB libres o más; por debajo de 48 se suelta. No la que escucha `unload`, tiene conexiones o vídeo, o llegó
+  con `no-store`. Portada de github.com en CoffinOS (una pasada, máquina cargada): de 17,3 s a 0,2 hasta verla.
+- **Caché HTTP** (`lib/http_cache.dash`): en memoria y en `PROGDIR:Tachyon.cache` (40 MB; `cache_mb` y `cache_cajon`), RFC 9111 y partida
+  por sitio. Recargar pregunta por la página; con Mayúsculas, todo del servidor. La ventana privada no la usa y "Borrar datos" la vacía.
+  `file_print` va con búfer y `file_write` no: mezclados en un fichero, la cabecera quedaba detrás del cuerpo. WPT `request-cache`, de
+  76 a 100 de 102; `fetch/http-cache`, 109 de 143.
+- **Letras y hojas de la página siguiente**: las letras que el sitio ya usó se ponen antes de la primera maqueta, y las hojas ya leídas
+  de la página que se deja valen para la otra.
+- **Webs que fallaban** (cuarenta guardadas y comparadas con Chrome): bing.com se cerraba (`::after` conservado, `_pseudo_seguir`);
+  archive.org salía en blanco y reddit.com sin lista (`<?lit$...$>` en un `<template>`); amazon.es no contestaba en 30 s
+  (`elementsFromPoint`); rtve.es iba en columnas de 34 px (`span calc()`); menús grises o abiertos en wordpress.org y MDN; el "Aceptar" de
+  20minutos.es (`script.innerHTML`); las tildes de las fuentes WOFF2 variables de más de 128 KB; `blob:` en `<img>`, CSS y módulos.
+- amigatronics.com: un `setInterval` que tarda más que su plazo descansa tanto como tardó (tope, 500 ms). Las fotos no salían y la rueda
+  no contestaba (lo contó Miguel, C= Amiga Factory).
+- `location = ...` en un temporizador navega al momento (esperaba hasta 3 s). `onclick="..."` y `javascript:` funcionan sin `<script>`.
+- Falta: Range y 206, `No-Vary-Search`, recuperar el desplazamiento al volver a una página que se pide otra vez, y las maquetas enteras que
+  aún piden el repositorio y la portada de GitHub.
+
+### 2026-12-27 — Los temporales que deja un Tachyon que no acaba bien
+
+- Si Tachyon se cuelga o lo cierra el sistema, sus ficheros de `T:` se quedaban para siempre: en el Amiga, en la RAM; en Linux, en `/tmp`
+  (70.000 ficheros y 2,5 GB en cinco días de pruebas). Ahora los borra el siguiente que arranca (`temporales_tic`, `lib/temporal.dash`),
+  unos 10 ms cada vez y con la página ya puesta.
+- Solo los de un programa que ya no está (`temporal_vivo`, `src_c/tachyon.c`: el número va en el nombre) y con más de diez minutos. Los de
+  la ventana privada o de otro Tachyon abierto se quedan.
+- En el Amiga, con la página puesta y nada que hacer, el programa duerme hasta que pase algo: lo que se haga "a ratos" tiene que contar
+  como pendiente en la espera del bucle, también la primera vez.
+- Probado con el programa entero en Linux (3.000 restos) y en el Amiga emulado con MUI 3.8 (20). `tests/test_temporal_viejos.dash`, en los
+  dos. Batería de Linux: 404 de 429, los 20 de siempre y cinco que pasan sueltos (la máquina iba cargada). Sin probar en Windows.
+
+### 2026-12-27 — La maqueta copia lo que no cambia, los scripts se compilan una vez, y la prueba de "No soy un robot"
+
+- **Bloques guardados** (`struct Guardado`, `lib/maqueta.dash`): al acabar un bloque se guardan sus dibujos, sus cajas y sus límites con lo que
+  los decide (ancho, contenedor, alto definido, línea y lo que llega de sus antepasados, `_fuera_de`). Vale mientras no se toque nada de dentro
+  (`sub_cambio`), de una maqueta a la siguiente y dentro de la misma, porque flex y grid miden, estiran y vuelven a hacer. No se guarda lo que
+  lleva `position: fixed`, `clip-path` o máscara con `url(#id)`, ni nada con menos de 6 MB libres (`GU_MEMORIA`).
+- Al llegar una letra se tocan solo los elementos a los que les cambia la suya (`fuente_web_cambia`, con su ancho): en la portada de GitHub, de
+  3884 bloques a 1589. Donde todo usa la letra de la página no se gana nada. Las cajas que se desplazan se ponen en una pasada para todas.
+- **Scripts** (`src_c/tachyon.c`, `quickjs.c`): el texto de un script se guarda una vez y no en cada función (57 scripts de cinco páginas, de 16,3 a
+  2,3 MB), la caché de disco lleva un fichero por script, y los marcos y Workers usan lo ya compilado, con un contexto por marco. Amiberry
+  con JIT, el script de reCAPTCHA (885 KB): en un marco, de 558 a 100 ms; en un Worker, de 406 a 40.
+- **Soltar el JavaScript** de una página va de una vez (`JS_AbandonRuntime`): repositorio de GitHub en Linux, de 94 a 17 ms.
+- **reCAPTCHA** (lo contó Miguel, C= Amiga Factory): sus partes se esperan 15 s con `setTimeout`, y en un equipo lento el JavaScript ocupa la CPU más
+  que eso; vencía y la casilla se quedaba girando. `__dashweb_atasco()` da el tiempo ocupado de un tirón y un `setTimeout` de 1 s o más no lo
+  cuenta, hasta 20 veces lo pedido. Una vuelta de temporizadores para a los 250 ms. En Linux al 4 % de la CPU las fotos salen. Sin comprobar:
+  CoffinOS y un PiStorm con la demo de Google. Falta: un `<iframe>` de otro origen no se pinta ni ejecuta.
+- **YouTube** (lo contó Miguel, C= Amiga Factory): el tope de un script cuenta desde el último cambio que hizo en la página (`_js_obra`), no desde que
+  empezó; cortado a medias solo quedaban las cajas vacías. La barra de estado dice qué falta. El `style` de un elemento no se copia entero por
+  cada texto. `@font-face` con `font-stretch`, y el eje "wdth".
+- **Red**: la tarea de la red va un punto por encima del programa desde un 68040 rápido (`_red_subir`). Con el programa calculando sin parar llegaban
+  32 KB en 3 s de un servidor local; ahora, de 2,2 a 3,3 MB. La tarea se cierra sola a los 2 s sin uso (`net_bg_idle`): ojo al medir.
+- **Webs**: un `<script src>` de otro origen no dice a la página su estado, su tamaño ni qué falló. forocoches.com copiaba 240 KB de una `<image>` en
+  cada cuadro de su nieve (de 1,3 GB en 25 s a 225 MB fijos). Unas 60 APIs que faltaban (`console.assert`, `document.constructor`, `Audio`,
+  `BroadcastChannel`, `TransformStream`...) paraban Steam, Menéame y Mastodon. `alert()` sale en la barra de estado.
+- **Página quieta**, en ms de CPU por segundo en Linux: repositorio de GitHub, de 370-519 a 9; Wikipedia, de 288-412 a 6. Un `<svg>` animado que no se
+  ve no repinta la ventana (amigatronics.com).
+- `tools/medir_visor.py` cortaba la máquina CoffinOS a los "segundos + 90" de reloj: con el PC cargado el Amiga emulado va más lento, no acababa y salía
+  "rc None", que parecía una caída. Ahora espera 900 s más. Las caídas de YouTube apuntadas antes pueden ser lo mismo.
+- **Compilar por C**: `dash --check --gcc` no enlaza, y no basta. Para el Amiga, `DASH_LINEA=gcc` en `tools/build_pegamento.sh` y en `tests/run.py`.
+- Falta, por orden: la memoria de las páginas grandes (OpenStreetMap 815 MB, Renfe 809, Reddit 730 en Linux); WebAssembly; `<image>` dentro de un `<svg>`;
+  el lienzo 2D con texto, imágenes y degradados; correr lo ya pintado al mover la página (le falta a Dash).
+- Tests: `test_maqueta_guardados`, `test_maqueta_letras`, `test_rodillos_varios`, `test_cuentas_repetidas`, `test_jsdom_esperas`,
+  `test_jsdom_marco_contexto`, `test_jsdom_tope`, `test_fuente_ancho`, `test_svg_imagen_dentro`, `test_documento_svg_quieto`. `tests/bench/guardados.dash`
+  compara la maqueta con y sin lo guardado con cambios al azar.
+
+### 2026-12-27 — Página quieta, contadores de CSS y textos entre QuickJS y el navegador
+
+- **Página quieta** (`lib/jsdom.dash`, `lib/dom.dash`): `querySelector(All)` sobre el documento recuerda lo que encontró con un selector sencillo
+  mientras no cambie nada que lo toque (`dom_version_sel`), y poner un atributo con el valor que ya tenía no cuenta como cambio. Las imágenes que
+  esperan y el hueco de los `<iframe>` no se buscan en cada vuelta. amigatronics.com, Linux: de 370 a 195 ms de CPU por segundo.
+- Un `outline` que no se pinta ni antes ni ahora no rehace la maqueta. Falta: uno visible que aparece aún la rehace.
+- En CoffinOS (Amiberry con JIT, la versión 0.14.3 contra esto; una pasada, con el PC cargado), ms de CPU por segundo con la página quieta: Wikipedia,
+  de 165 a 36; repositorio de GitHub, de 571 a 47; portada de GitHub, de 93 a 60; Menéame, de 98 a 56. Al mover el ratón, ms: Wikipedia, de 912 a 27;
+  repositorio, de 534 a 151; portada, de 270 a 60; Menéame, de 713 a 235; amigatronics.com, de 252 a 200.
+- **Contadores de CSS** (`estilo_cuentas_num`, `lib/estilo.dash`): con uno en la página, colocar una sola caja contaba la página entera. Ahora solo si
+  cambió algo que los toque. Menéame, Linux: colocar los trozos sueltos, de 434 a 309 ms.
+- **Una caja que cambia de alto con una lista o un borde detrás** (`_correr_puede`, `lib/maqueta.dash`): las marcas de las listas y los bordes de los
+  elementos en línea no decían de quién eran, y entonces se rehacía la página entera en vez de correr lo de después. Pasaba en cualquier página con
+  una lista más abajo. Menéame lo hacía 17 veces al cargar: en Linux, de 3,85 a 3,54 s de CPU y la carga de 2,25 a 1,87 s.
+  Al colocarse sola una caja con `overflow: hidden` y borde, el borde se recortaba con el de su texto y desaparecía.
+- `grid-row: auto / 1` en una rejilla cerraba el navegador (seis páginas de WPT). La pista de delante que pide CSS no se crea: va en la primera.
+- **Textos** (`JS_ToLatin1`, `JS_NewStringLatin1`, `js_array_join`): iban de Latin-1 a UTF-8 y vuelta, letra a letra. Casi todos caben en un byte por
+  letra y ahora se copian tal cual; `join` pide la memoria una vez. bbc.com reescribe su `<style>` entero unas 700 veces, 27 MB de texto: de 684 a
+  265 ms en Linux.
+- **Al medir en Linux con Xvfb**: SDL presenta la ventana con OpenGL emulado unas veces sí y otras no, y eso dobla las instrucciones de una carga.
+  Hacen falta las dos: `SDL_RENDER_DRIVER=software` y `SDL_FRAMEBUFFER_ACCELERATION=0`. Y `TACHYON_SIN_CACHE_JS=1` si dos ejecutables comparten carpeta.
+- Reparto del tiempo de una carga en Linux, en ms: ahora manda ejecutar JavaScript (Menéame, 1413 y 902 de maqueta; BBC, 3117 y 532).
+- Tests: `test_jsdom_busca_recordada`, `test_maqueta_sola_corre`, `test_rejilla_primera_linea`,
+  `test_contadores_veces`, `test_js_textos_directos`. Batería de Linux: 427 de 447, los 20 de siempre. Amiga con
+  JIT, lo tocado: 133 de 133 de JavaScript y contadores, 115 de 115 de maqueta. Acid3, sin un punto distinto.
