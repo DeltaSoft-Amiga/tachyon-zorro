@@ -4429,6 +4429,86 @@ static JSValue _jsdom_version(JSContext *ctx, JSValueConst this_val, int argc, J
     return JS_NewInt32(ctx, dom_version_actual());
 }
 
+/* __dashweb_url_facil(v, origen, carpeta, pagina): la dirección completa de v (un href, un src) cuando es de las de
+   siempre y se sabe sin analizarla: "/a/b?c", "#x", "b.html" o "https://sitio/a", con caracteres que van tal cual y sin
+   "." ni ".." que quitar. undefined si no, y la analiza el URL del preludio. origen, "" si la página no es http ni https.
+   Leer a.href costaba 60 veces lo que su atributo: Menéame tiene 800 enlaces y un script de Cloudflare de 1 KB que los
+   mira todos tardaba 2,3 s en el Amiga */
+#define _UF_RUTA 1
+#define _UF_CONSULTA 2
+#define _UF_ANCLA 4
+static int _url_facil_clase(unsigned char c) {
+    if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')) return 7;
+    switch (c) {
+    case '-': case '_': case '~': case '!': case '$': case '&': case '(': case ')': case '*': case '+':
+    case ',': case ';': case '=': case ':': case '@': case '/': case '.': case '%': return 7;
+    case '?': return _UF_CONSULTA | _UF_ANCLA;
+    }
+    return 0;
+}
+/* ¿Desde s, una ruta con su consulta y su ancla que no cambian al analizarlas? */
+static int _url_facil_resto(const char *s, const char *fin) {
+    int donde = _UF_RUTA;
+    for (; s < fin; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (donde == _UF_RUTA && c == '?') { donde = _UF_CONSULTA; continue; }
+        if (donde != _UF_ANCLA && c == '#') { donde = _UF_ANCLA; continue; }
+        if (!(_url_facil_clase(c) & donde)) return 0;
+        if (donde == _UF_RUTA) {
+            if (c == '/' && s + 1 < fin && s[1] == '.') return 0;
+            if (c == '%' && s + 2 < fin && s[1] == '2' && (s[2] == 'e' || s[2] == 'E')) return 0;
+        }
+    }
+    return 1;
+}
+static JSValue _jsdom_url_facil(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    size_t n = 0, nd = 0;
+    const char *s, *fin, *d = NULL;
+    JSValue r = JS_UNDEFINED;
+    int cual = 0;
+    if (argc < 4 || !JS_IsString(argv[0])) return r;
+    s = JS_ToCStringLen(ctx, &n, argv[0]);
+    if (!s) return JS_EXCEPTION;
+    fin = s + n;
+    if (n > 0 && *s == '/') {
+        if (!(n > 1 && s[1] == '/') && _url_facil_resto(s, fin)) cual = 1;
+    } else if (n > 0 && *s == '#') {
+        if (_url_facil_resto(s, fin)) cual = 3;
+    } else if (n > 8 && !memcmp(s, "http", 4) && (!memcmp(s + 4, "://", 3) || !memcmp(s + 4, "s://", 4))) {
+        /* (un servidor en minúsculas, sin puerto ni nada raro, y con su ruta) */
+        const char *h = s + (s[4] == 's' ? 8 : 7), *p = h, *parte = h;
+        int bien = 1;
+        for (; p < fin && *p != '/'; p++) {
+            if (*p == '.') {
+                if (p == parte) { bien = 0; break; }
+                parte = p + 1;
+            } else if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '-')) { bien = 0; break; }
+            else if (p == parte && fin - p > 4 && !memcmp(p, "xn--", 4)) { bien = 0; break; }
+        }
+        /* (la última parte no puede empezar por cifra: sería una dirección IPv4) */
+        if (bien && p < fin && p > parte && !(*parte >= '0' && *parte <= '9') && _url_facil_resto(p, fin)) cual = 4;
+    } else if (n > 0 && ((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') || (*s >= '0' && *s <= '9'))) {
+        const char *p = s;
+        while (p < fin && *p != ':' && *p != '/' && *p != '?' && *p != '#') p++;
+        if (!(p < fin && *p == ':') && _url_facil_resto(s, fin)) cual = 2;
+    }
+    if (cual == 4) r = JS_DupValue(ctx, argv[0]);
+    else if (cual && JS_IsString(argv[cual])) {
+        d = JS_ToCStringLen(ctx, &nd, argv[cual]);
+        if (d && nd > 0) {
+            char *j = js_malloc(ctx, nd + n + 1);
+            if (j) {
+                memcpy(j, d, nd); memcpy(j + nd, s, n);
+                r = JS_NewStringLen(ctx, j, nd + n);
+                js_free(ctx, j);
+            }
+        }
+        if (d) JS_FreeCString(ctx, d);
+    }
+    JS_FreeCString(ctx, s);
+    return r;
+}
+
 /* __dashweb_img_suelta(img): una <img> fuera del documento con src (new Image()); lib/documento.dash la carga y le
    da load o error (jsdom_img_suelta; tarea 76b) */
 static JSValue _jsdom_img_suelta_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -5020,6 +5100,7 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_reloj", JS_NewCFunction(m->ctx, _jsdom_reloj, "__dashweb_reloj", 0));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_traza", JS_NewCFunction(m->ctx, _jsdom_traza_js, "__dashweb_traza", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_version", JS_NewCFunction(m->ctx, _jsdom_version, "__dashweb_version", 0));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_url_facil", JS_NewCFunction(m->ctx, _jsdom_url_facil, "__dashweb_url_facil", 4));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_galletas", JS_NewCFunction(m->ctx, _jsdom_galletas, "__dashweb_galletas", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_desborde", JS_NewCFunction(m->ctx, _jsdom_desborde, "__dashweb_desborde", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_rodar", JS_NewCFunction(m->ctx, _jsdom_rodar, "__dashweb_rodar", 3));
