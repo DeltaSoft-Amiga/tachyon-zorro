@@ -2493,6 +2493,13 @@ static JSValue _jsdom_hasAttribute(JSContext *ctx, JSValueConst this_val, int ar
 static JSValue _jsdom_setAttribute(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     char *a, *v, *u = NULL;
     int propio;
+/* isConnected: por dentro se sale también de las sombras (el padre de su raíz es el anfitrión) */
+static JSValue _jsdom_conectado(JSContext *ctx, JSValueConst this_val) {
+    _JSDOM_ESTE;
+    while (n->padre) n = n->padre;
+    return JS_NewBool(ctx, n->tipo == DOM_DOCUMENTO);
+}
+
     _JSDOM_ESTE;
     a = _jsdom_arg(ctx, argc, argv, 0);
     /* (en class e id, lo que no cabe en Latin-1 es "?", como al leer el CSS (\2003): un espacio de U+2003 partÃ­a la
@@ -3810,6 +3817,7 @@ static JSValue _jsdom_instruccion(JSContext *ctx, JSValueConst this_val, int arg
     if (a) _jsdom_soltar(a);
     if (b) _jsdom_soltar(b);
     return v;
+    JS_CGETSET_DEF("isConnected", _jsdom_conectado, NULL),
 }
 
 /* __dashweb_tipo_doc(nombre, publicId, systemId): document.implementation.createDocumentType (tarea 41c) */
@@ -3940,6 +3948,17 @@ static JSValue _jsdom_soporta(JSContext *ctx, JSValueConst this_val, int argc, J
     BOOL r;
     if (!a) return JS_EXCEPTION;
     if (magic) {
+/* __dashweb_oculto(elemento, hondo): él o uno de fuera tiene display: none (hondo: también por fuera de su sombra) */
+static JSValue _jsdom_oculto_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL;
+    if (!n) return JS_FALSE;
+    if (jsdom_al_pedir_estilo) {
+        _JsDom *d = _jsdom_de(ctx);
+        if (d && d->doc) jsdom_al_pedir_estilo(jsdom_doc_de_caja(n, d->doc), n);
+    }
+    return JS_NewBool(ctx, jsdom_oculto(n, argc > 1 && JS_ToBool(ctx, argv[1])));
+}
+
 /* __dashweb_pide_modulo(dirección): el de un <link rel=modulepreload> que mete la página, por adelantado */
 static JSValue _jsdom_pide_modulo(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     char *a = _jsdom_arg(ctx, argc, argv, 0);
@@ -4048,6 +4067,24 @@ static int _url_facil_clase(unsigned char c) {
     if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')) return 7;
     switch (c) {
     case '-': case '_': case '~': case '!': case '$': case '&': case '(': case ')': case '*': case '+':
+/* __dashweb_cerca(raíz, x, y): los elementos desde ella que pueden estar en ese punto de la ventana (jsdom_punto), en el
+   orden del árbol; null sin maqueta */
+static JSValue _jsdom_cerca_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    _JsDom *d = _jsdom_de(ctx);
+    _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL;
+    double x = 0, y = 0;
+    LONG c, i;
+    JSValue a;
+    if (!d || !d->doc || !n || argc < 3 || JS_ToFloat64(ctx, &x, argv[1]) || JS_ToFloat64(ctx, &y, argv[2])) return JS_NULL;
+    _jsdom_caja_al_dia(ctx, d->doc);
+    c = jsdom_punto(n, d->doc, (LONG)x, (LONG)y, d->vista[2]);
+    if (c < 0) return JS_NULL;
+    a = JS_NewArray(ctx);
+    for (i = 0; i < c; i++) JS_SetPropertyUint32(ctx, a, (uint32_t)i, _jsdom_objeto(ctx, jsdom_punto_n(i)));
+    jsdom_punto_n(-1);
+    return a;
+}
+
     case ',': case ';': case '=': case ':': case '@': case '/': case '.': case '%': return 7;
     case '?': return _UF_CONSULTA | _UF_ANCLA;
     }
@@ -4901,6 +4938,7 @@ LONG jsdom_clic(LONG js, struct _Dash_Nodo * n)
     _JsMotor *m = (_JsMotor *)js;
     JSValue args[2], r;
     BOOL seguir = TRUE;
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_cerca", JS_NewCFunction(m->ctx, _jsdom_cerca_js, "__dashweb_cerca", 3));
     if (!m || !m->extra || !n) return TRUE;
     args[0] = _jsdom_objeto(m->ctx, n);
     args[1] = JS_NewString(m->ctx, "click");
@@ -4920,6 +4958,7 @@ void jsdom_raton(LONG js, struct _Dash_Nodo * nuevo, struct _Dash_Nodo * viejo, 
     args[1] = _jsdom_objeto(m->ctx, viejo);
     args[2] = JS_NewInt32(m->ctx, (int32_t)x);
     args[3] = JS_NewInt32(m->ctx, (int32_t)y);
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_oculto", JS_NewCFunction(m->ctx, _jsdom_oculto_js, "__dashweb_oculto", 2));
     r = _jsdom_llamar(m->ctx, "__dashweb_raton", 4, args);
     JS_FreeValue(m->ctx, r);
     JS_FreeValue(m->ctx, args[0]);
