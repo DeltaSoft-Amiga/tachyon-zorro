@@ -12115,3 +12115,12 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
 - scroll-snap (`encaja`, en el preludio): lo que desplaza el JavaScript se queda en la posición que toca, con
   `scroll-snap-stop` y `mandatory` o `proximity`. No está: encajar al mover con la rueda o la barra, ni al colocar la página.
 - WPT css/css-scroll-snap 60 → 116 de 223; su `parsing`, 216 → 427 de 439.
+
+### 2026-12-27 — FontFace y document.fonts
+
+- `document.fonts` lleva también los `@font-face` de las hojas, cada uno con su FontFace; los descriptores se comprueban y
+  se guardan en su forma corta, y cambiarlos cambia la regla. Eventos `loading` y `loadingdone`, y otro `ready` cada vez.
+- Una FontFace hecha con los datos (ArrayBuffer) se pinta: va como `data:`. Un `src` sin `format()` ni extensión conocida se
+  prueba, y las `data:` también; antes se descartaban.
+- `__dashweb_letra_pide` con el peso en negativo solo mira si la letra está: no la baja.
+- WPT css/css-font-loading 44 → 118 de 216. Lo que falta: lo de los workers.
