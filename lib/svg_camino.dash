@@ -193,7 +193,21 @@ func camino_nuevo() -> Camino
     return Camino(a, b, c)
 end
 
+# Solo mirar si cabe entre dos esquinas (camino_cabe): no se apunta ningún punto, y con uno fuera se deja de leer
+var _cm_mira: Bool = false
+var _cm_sale: Bool = false
+var _cm_x0: Double = 0.0
+var _cm_y0: Double = 0.0
+var _cm_x1: Double = 0.0
+var _cm_y1: Double = 0.0
+
 func _cm_punto(c: Camino, x: Double, y: Double)
+    if _cm_mira
+        if x < _cm_x0 or y < _cm_y0 or x > _cm_x1 or y > _cm_y1
+            _cm_sale = true
+        end
+        return
+    end
     c.puntos.push(x)
     c.puntos.push(y)
 end
@@ -201,6 +215,9 @@ end
 func _cm_empieza(c: Camino, x: Double, y: Double)
     c.trozos.push(c.puntos.length)
     _cm_punto(c, x, y)
+    if _cm_mira
+        return
+    end
     for v in [x, y, 0.0, 0.0, 0.0, 0.0]
         c.vertices.push(v)
     end
@@ -208,6 +225,10 @@ end
 
 # Hasta x, y; sx, sy la dirección con que se sale del vértice de antes y ex, ey la de llegada a este
 func _cm_sigue(c: Camino, x: Double, y: Double, sx: Double, sy: Double, ex: Double, ey: Double)
+    if _cm_mira
+        _cm_punto(c, x, y)
+        return
+    end
     k = c.vertices.length
     if k >= 6
         c.vertices[k - 2] = sx
@@ -239,6 +260,13 @@ func camino_puntos(t: String, cierra: Bool) -> Camino
 end
 
 func _cm_curva(c: Camino, x0: Double, y0: Double, x1: Double, y1: Double, x2: Double, y2: Double, x: Double, y: Double)
+    if _cm_mira
+        # (una curva no sale de entre sus puntos de control)
+        _cm_punto(c, x1, y1)
+        _cm_punto(c, x2, y2)
+        _cm_punto(c, x, y)
+        return
+    end
     for i in (1..11)
         var t: Double = Double(i) / 12.0
         var u: Double = 1.0 - t
@@ -268,6 +296,14 @@ func _cm_curva(c: Camino, x0: Double, y0: Double, x1: Double, y1: Double, x2: Do
     _cm_sigue(c, x, y, sx, sy, ex, ey)
 end
 
+# Un extremo de la elipse de un arco, si el arco pasa por él: está al lado de la cuerda por el que va
+func _cm_extremo(c: Camino, x0: Double, y0: Double, x: Double, y: Double, reloj: Bool, ex: Double, ey: Double)
+    var lado: Double = (x - x0) * (ey - y0) - (y - y0) * (ex - x0)
+    if (reloj and lado < 0.0) or (not reloj and lado > 0.0)
+        _cm_punto(c, ex, ey)
+    end
+end
+
 func _cm_arco(c: Camino, x0: Double, y0: Double, ra: Double, rb: Double, giro: Double, grande: Bool, reloj: Bool, x: Double, y: Double)
     var rx: Double = ra
     var ry: Double = rb
@@ -282,8 +318,12 @@ func _cm_arco(c: Camino, x0: Double, y0: Double, ra: Double, rb: Double, giro: D
         return
     end
     # (de los extremos al centro: SVG 1.1, F.6.5)
-    var co: Double = Double(cos(giro * 0.017453292519943295))
-    var se: Double = Double(sin(giro * 0.017453292519943295))
+    var co: Double = 1.0
+    var se: Double = 0.0
+    if giro != 0.0 and (rx != ry or not _cm_mira)
+        co = Double(cos(giro * 0.017453292519943295))
+        se = Double(sin(giro * 0.017453292519943295))
+    end
     var px: Double = co * (x0 - x) / 2.0 + se * (y0 - y) / 2.0
     var py: Double = co * (y0 - y) / 2.0 - se * (x0 - x) / 2.0
     var l: Double = px * px / (rx * rx) + py * py / (ry * ry)
@@ -305,6 +345,23 @@ func _cm_arco(c: Camino, x0: Double, y0: Double, ra: Double, rb: Double, giro: D
     var qy: Double = 0.0 - s * ry * px / rx
     var cx: Double = co * qx - se * qy + (x0 + x) / 2.0
     var cy: Double = se * qx + co * qy + (y0 + y) / 2.0
+    if _cm_mira
+        _cm_punto(c, x, y)
+        if se != 0.0
+            # (una elipse girada: la de su radio mayor)
+            if ry > rx
+                rx = ry
+            end
+            _cm_punto(c, cx - rx, cy - rx)
+            _cm_punto(c, cx + rx, cy + rx)
+            return
+        end
+        _cm_extremo(c, x0, y0, x, y, reloj, cx - rx, cy)
+        _cm_extremo(c, x0, y0, x, y, reloj, cx + rx, cy)
+        _cm_extremo(c, x0, y0, x, y, reloj, cx, cy - ry)
+        _cm_extremo(c, x0, y0, x, y, reloj, cx, cy + ry)
+        return
+    end
     var a0: Double = Double(atan2((py - qy) / ry, (px - qx) / rx))
     var a1: Double = Double(atan2((0.0 - py - qy) / ry, (0.0 - px - qx) / rx))
     var da: Double = a1 - a0
@@ -341,7 +398,7 @@ func camino_leer(d: String) -> Camino
     var ky: Double = 0.0
     antes = 0
     op = 0
-    while true
+    while not _cm_sale
         _cm_blancos()
         if _cm_i >= _cm_t.length
             return c
@@ -444,6 +501,21 @@ func camino_leer(d: String) -> Camino
         antes = cual
     end
     return c
+end
+
+# ¿Cabe seguro todo el camino entre x0, y0 y x1, y1? false también si no se sabe: de las curvas se miran sus puntos de control
+func camino_cabe(d: String, x0: Double, y0: Double, x1: Double, y1: Double) -> Bool
+    _cm_x0 = x0
+    _cm_y0 = y0
+    _cm_x1 = x1
+    _cm_y1 = y1
+    _cm_mira = true
+    _cm_sale = false
+    c = camino_leer(d)
+    _cm_mira = false
+    cabe = not _cm_sale
+    _cm_sale = false
+    return cabe
 end
 
 # El ángulo, en grados, en el vértice k (0, el primero): el del medio entre cómo se llega y cómo se sale

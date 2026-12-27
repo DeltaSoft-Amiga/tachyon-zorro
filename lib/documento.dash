@@ -125,6 +125,10 @@ struct Documento
     scripts_tope: Int = 0          # hasta cuándo esperan los scripts a las imágenes que se ven (documento_scripts)
     vistos: {String: Int} = nil    # los href de sus enlaces ya mirados: 1 si se ha visitado (documento_visitados)
     vistos_n: Int = 0              # (con cuántas direcciones visitadas se miraron)
+    svg_lista: [Nodo] = nil        # sus <svg>, y con qué árbol se buscaron (dom_version_arbol; _documento_lista_svg)
+    svg_lista_v: Int = -1
+    cuantos: Int = 0               # cuántos elementos tiene, y con qué árbol se contaron (_documento_casi_todo)
+    cuantos_v: Int = -1
     aparte: [Nodo] = nil           # cajas fuera de la vista maquetadas solas, sin dibujos en la página (maqueta_aparte)
     scripts_luego: Bool = false    # ya se puede pintar, pero sus scripts están por ejecutar (documento_scripts)
     hojas_vecinas: Hojas = nil     # las de la página de antes, si sigue viva: las iguales no se leen otra vez
@@ -186,6 +190,7 @@ func _documento_hojas_con(d: Documento, traidos: {String: String})
     if d.hojas != nil
         estilo_vecinas = d.hojas
     end
+    estilo_sitio = http_sitio_de(d.direccion)
     d.hojas = estilo_hojas_con(d.doc, documento_base(d), traidos)
     _documento_sin_vecinas()
 end
@@ -210,6 +215,7 @@ func _documento_al_dia_exacto(d: Documento) -> Bool
         if d.recursos != nil
             _documento_hojas_con(d, d.recursos.traidos)
         else
+            estilo_sitio = http_sitio_de(d.direccion)
             d.hojas = estilo_hojas(d.doc, documento_base(d))
         end
         _documento_hojas_al_js(d)
@@ -812,13 +818,23 @@ end
 # (maquetar esa página cuesta ~1,4 s).
 const DOCUMENTO_REPINTAR = 2500
 
+# Una página que hace Tachyon mismo (Marcadores, Descargas, un error, un cajón...), en Latin-1 como todas: en el escritorio
+# lo del catálogo (tr) y los nombres de los ficheros van en UTF-8, y sus letras con acento no se veían. Un byte que no es de
+# un UTF-8 se queda como está
+func documento_propio(html: String) -> String
+    if os_name() == "AmigaOS"
+        return html
+    end
+    return utf8_a_latin1(html)
+end
+
 # El texto de la página (Latin-1): http(s) o un fichero; si falla, una página que lo dice
 func documento_texto(direccion: String, d: Documento) -> String
     if str_starts(direccion, "http://") or str_starts(direccion, "https://")
         r = http_get(direccion, 20000)
         if r.error != ""
             d.error = r.error
-            return http_error_html(r.error)
+            return documento_propio(http_error_html(r.error))
         end
         d.direccion = r.url
         return http_texto(r)
@@ -826,18 +842,18 @@ func documento_texto(direccion: String, d: Documento) -> String
     # (un comprimido del disco: lo que tiene, y cómo extraerlo; lib/archivos.dash, tarea 63d; también escrito como
     # ruta de AmigaDOS, "Traspaso:x.lha", sin file:, que si no se leía como texto)
     if url_fichero(direccion) != "NIL:" and archivo_tipo(url_fichero(direccion)) != ""
-        return archivo_html(url_fichero(direccion))
+        return documento_propio(archivo_html(url_fichero(direccion)))
     end
     t = file_read_text(url_fichero(direccion))
     if t == nil and str_starts(str_lower(direccion), "file:")
         lista = documento_cajon(url_fichero(direccion))
         if lista != ""
-            return lista
+            return documento_propio(lista)
         end
     end
     if t == nil
         d.error = hueco(tr(411, "can't read %1"), direccion)
-        return http_error_html(d.error)
+        return documento_propio(http_error_html(d.error))
     end
     if documento_exacto and texto_fuera_de_latin1(t)
         d.crudo = t
@@ -923,7 +939,7 @@ func documento_desde_respuesta(direccion: String, r: Respuesta) -> Documento
     d = Documento(direccion, "", 0, nadie, sin_hojas, imagenes_nuevas(), 0, 0, sin_pagina, 0, "", 0)
     if r.error != ""
         d.error = r.error
-        return documento_desde_html(d, http_error_html(r.error), t0)
+        return documento_desde_html(d, documento_propio(http_error_html(r.error)), t0)
     end
     d.direccion = r.url
     d.refresco_cabecera = _refresco_de_respuesta(r)
@@ -947,6 +963,11 @@ func _documento_bajar_vivos(t: Int) -> Int
         recursos_avanzar(_documento_rec)
     end
     imagenes_bajar_vivas()
+    # (las imágenes ya están decodificadas, aunque nadie las haya recogido: la CPU, entera para el script)
+    if ceder_activo() and not imagen_alguna_en_marcha()
+        ceder_poner(false)
+        js_ceder(0)
+    end
     return 0
 end
 
@@ -965,7 +986,7 @@ func documento_empezar(direccion: String, r: Respuesta) -> Documento
     texto = ""
     if r.error != ""
         d.error = r.error
-        texto = http_error_html(r.error)
+        texto = documento_propio(http_error_html(r.error))
     else
         d.direccion = r.url
         d.refresco_cabecera = _refresco_de_respuesta(r)
@@ -980,6 +1001,9 @@ func documento_empezar(direccion: String, r: Respuesta) -> Documento
     d.recursos = recursos_nuevos()
     # (antes de adelantar las hojas, que también miran la caché)
     d.recursos.sitio = cache_sitio(d.direccion)
+    d.recursos.de = http_sitio_de(d.direccion)
+    d.im.de = d.recursos.de
+    d.recursos.origen = url_origen(url_parse(d.direccion))
     d.recursos.uso_cache = documento_uso_cache
     d.im.sitio = d.recursos.sitio
     d.im.uso_cache = documento_uso_cache
@@ -1423,7 +1447,12 @@ func documento_html(direccion: String, html: String) -> Documento
     var sin_pagina: Pagina = nil
     d = Documento(direccion, "", 0, nadie, sin_hojas, imagenes_nuevas(), 0, 0, sin_pagina, 0, "", 0)
     d.fuente = html
-    return documento_desde_html(d, html, time_ms())
+    return documento_desde_html(d, d.fuente, time_ms())
+end
+
+# Y el de una página que hace Tachyon (documento_propio)
+func documento_de_tachyon(direccion: String, html: String) -> Documento
+    return documento_html(direccion, documento_propio(html))
 end
 
 # "Guardar página como..." (tarea 57): la página tal como llegó (el HTML o el texto, no lo pintado) al fichero ruta;
@@ -1469,6 +1498,8 @@ func documento_desde_html(d: Documento, texto: String, t0: Int) -> Documento
     if d.titulo == ""
         d.titulo = d.direccion
     end
+    estilo_sitio = http_sitio_de(d.direccion)
+    d.im.de = estilo_sitio
     d.hojas = estilo_hojas(d.doc, documento_base(d))
     _documento_hojas_al_js(d)
     d.hojas_firma = estilo_firma(d.doc)
@@ -1543,24 +1574,56 @@ end
 
 # A qué tamaño se ve cada imagen (las que aún no han llegado se decodificarán a ese tamaño)
 # Los <svg> de la página que se ven a otro tamaño que su imagen: rasterizados otra vez a ese
-func documento_svg_tamanos(im: Imagenes, p: Pagina, n: Nodo)
-    if n.tipo != DOM_ELEMENTO and n.tipo != DOM_DOCUMENTO
-        return
+func _documento_svg_tamano(im: Imagenes, p: Pagina, n: Nodo)
+    fichero = n.svg_fichero
+    fuera = n.svg_fuera
+    sale = n.svg_sale
+    if imagenes_svg_a_tamano(im, n)
+        maqueta_svg_recolocar(p, n, fichero, fuera, sale)
     end
-    if n.tipo == DOM_ELEMENTO and n.nombre == "svg"
-        fichero = n.svg_fichero
-        fuera = n.svg_fuera
-        sale = n.svg_sale
-        if imagenes_svg_a_tamano(im, n)
-            maqueta_svg_recolocar(p, n, fichero, fuera, sale)
-        end
-        for h in dom_ajenos(n)
-            documento_svg_tamanos(im, p, h)
-        end
-        return
+end
+
+# (los de un documento suelto: tools/wpt_reftest.dash)
+func documento_svg_tamanos(im: Imagenes, p: Pagina, doc: Nodo)
+    var l: [Nodo] = []
+    _documento_buscar_svg(doc, dom_et("svg"), l)
+    for n in l
+        _documento_svg_tamano(im, p, n)
     end
+end
+
+# Los <svg> del documento (los de fuera, no los de dentro de otro), en su orden. Se buscan otra vez cuando entra o sale algo
+# del árbol: tras cada maqueta se recorría la página entera dos veces
+func _documento_lista_svg(d: Documento) -> [Nodo]
+    if d.svg_lista == nil or d.svg_lista_v != dom_version_arbol
+        var l: [Nodo] = []
+        et = dom_et("svg")
+        if dom_et_hay(et)
+            _documento_buscar_svg(d.doc, et, l)
+        end
+        d.svg_lista = l
+        d.svg_lista_v = dom_version_arbol
+    end
+    return d.svg_lista
+end
+
+func _documento_buscar_svg(n: Nodo, et: Int, l: [Nodo])
     for h in n.hijos
-        documento_svg_tamanos(im, p, h)
+        if h.tipo == DOM_ELEMENTO
+            if h.et == et
+                l.push(h)
+                # (y los de la página de dentro de un <foreignObject>)
+                for a in dom_ajenos(h)
+                    if a.et == et
+                        l.push(a)
+                    else
+                        _documento_buscar_svg(a, et, l)
+                    end
+                end
+            else
+                _documento_buscar_svg(h, et, l)
+            end
+        end
     end
 end
 
@@ -1583,12 +1646,45 @@ func documento_visitada(direccion: String)
     if documento_apuntar_visitas and (str_starts(direccion, "http:") or str_starts(direccion, "https:")) and not _visitadas.has(direccion)
         _visitadas[direccion] = true
         _visitadas_n = _visitadas_n + 1
+        if direccion.length >= 4
+            _visitadas_colas[direccion[direccion.length - 4:]] = true
+        end
     end
+end
+
+# Cómo acaban (sus cuatro últimas letras): casi ningún enlace acaba como una visitada, y componer su dirección para mirarlo
+# es lo caro ("España" de Wikipedia lleva miles)
+var _visitadas_colas: {String: Bool} = {}
+
+func _documento_quiza_visitada(href: String) -> Bool
+    n = href.length
+    if n < 5
+        return true
+    end
+    i = n - 4
+    while i < n
+        c = str_code(href, i)
+        # (letras, cifras y lo que una dirección lleva siempre igual: - _ ( ) y un %B3, pero no un %2E, que es un punto)
+        llana = c >= 97 and c <= 122 or c >= 48 and c <= 57 or c >= 65 and c <= 90 or c == 45 or c == 95 or c == 40 or c == 41
+        if not llana and (c != 37 or i + 1 >= n or str_code(href, i + 1) == 50)
+            # (puede escribirse de otra forma, o no llegar a la dirección)
+            return true
+        end
+        i = i + 1
+    end
+    k = str_find(href, "//")
+    if k >= 0 and str_find(href[k + 2:], "/") < 0
+        # (solo el servidor: su dirección acaba en /)
+        return true
+    end
+    return _visitadas_colas.has(href[n - 4:])
 end
 
 func documento_visitadas_olvidar()
     var nada: {String: Bool} = {}
     _visitadas = nada
+    var sin_colas: {String: Bool} = {}
+    _visitadas_colas = sin_colas
     _visitadas_n = _visitadas_n + 1
 end
 
@@ -1608,11 +1704,19 @@ func documento_visitados(d: Documento)
     if _visitadas_n == 0
         return
     end
-    # (lo de un mismo elemento va seguido: su enlace y su color se buscan una vez)
+    # (lo de un mismo elemento va seguido: su enlace y su color se buscan una vez; y se recuerdan los dos últimos: en un
+    # párrafo se alternan su texto y sus enlaces)
+    et_a = dom_et("a")
     var de: Nodo = nil
     var a: Nodo = nil
+    var uno: Nodo = nil
+    var uno_a: Nodo = nil
+    var dos: Nodo = nil
+    var dos_a: Nodo = nil
     var antes: Nodo = nil
     nuevo = -1
+    con_marcos = dom_marcos.length > 0
+    var base: Url = nil
     for dib in d.pagina.dibujos
         if dib.nodo == nil or not (dib.tipo == D_TEXTO or (dib.tipo == D_LINEA and dib.estilo == 7))
             continue
@@ -1620,10 +1724,25 @@ func documento_visitados(d: Documento)
         if dib.nodo != de
             # (por el elemento y no por dib.enlace, que en un enlace de bloque va vacío)
             de = dib.nodo
-            a = de
-            while a != nil and not (a.tipo == DOM_ELEMENTO and a.nombre == "a" and dom_tiene_atributo(a, "href"))
-                a = a.padre
+            q = de
+            if q.tipo != DOM_ELEMENTO and q.padre != nil
+                q = q.padre
             end
+            if q != uno
+                if q == dos
+                    a = dos_a
+                else
+                    a = q
+                    while a != nil and not (a.et == et_a and a.tipo == DOM_ELEMENTO and dom_tiene_atributo(a, "href"))
+                        a = a.padre
+                    end
+                end
+                dos = uno
+                dos_a = uno_a
+                uno = q
+                uno_a = a
+            end
+            a = uno_a
         end
         if a == nil or a.estilo == nil
             continue
@@ -1635,8 +1754,20 @@ func documento_visitados(d: Documento)
             k = d.vistos.get(href, nil)
             if k == nil
                 k = 0
-                if _visitadas.has(documento_enlace(d, a))
-                    k = 1
+                if _documento_quiza_visitada(href)
+                    dir = ""
+                    if con_marcos
+                        dir = documento_enlace(d, a)
+                    else
+                        # (la dirección de la página se lee una vez)
+                        if base == nil
+                            base = url_parse(documento_base(d))
+                        end
+                        dir = url_text(url_resolve(base, str_trim(href)))
+                    end
+                    if _visitadas.has(dir)
+                        k = 1
+                    end
                 end
                 d.vistos[href] = k
             end
@@ -1670,8 +1801,13 @@ func _documento_vistas_de(d: Documento, cajas: [Nodo], con_svg: Bool)
             imagenes_pedir_fuentes(d.im, estilo_caras(d.hojas))
         end
     end
+    lista_svg = _documento_lista_svg(d)
     for b in cajas
-        documento_svg_tamanos(d.im, d.pagina, b)
+        for n in lista_svg
+            if b == d.doc or _dentro_de_nodo(n, b)
+                _documento_svg_tamano(d.im, d.pagina, n)
+            end
+        end
     end
     # las animaciones de CSS de esta maqueta (sus dibujos son otros: se recogen otra vez; el reloj sigue)
     if d.anim_t0 == 0
@@ -1683,7 +1819,9 @@ func _documento_vistas_de(d: Documento, cajas: [Nodo], con_svg: Bool)
         d.anim_nueva = true
         var svgs: [SvgAnimado] = []
         if con_svg or d.svgs == nil
-            _documento_svgs(d, d.doc, svgs)
+            for n in lista_svg
+                _documento_svg_animado(d, n, svgs)
+            end
         else
             for s in d.svgs
                 fuera = _dentro_de_nodo(s.svg, d.doc)
@@ -1697,7 +1835,11 @@ func _documento_vistas_de(d: Documento, cajas: [Nodo], con_svg: Bool)
                 end
             end
             for b in cajas
-                _documento_svgs(d, b, svgs)
+                for n in lista_svg
+                    if b == d.doc or _dentro_de_nodo(n, b)
+                        _documento_svg_animado(d, n, svgs)
+                    end
+                end
             end
         end
         d.svgs = svgs
@@ -1972,22 +2114,13 @@ func _documento_con_svg(d: Documento, toques: [Toque], cambios: [EstiloCambio]) 
     return false
 end
 
-func _documento_svgs(d: Documento, n: Nodo, r: [SvgAnimado])
-    if n.tipo != DOM_ELEMENTO and n.tipo != DOM_DOCUMENTO
-        return
-    end
-    if n.tipo == DOM_ELEMENTO and n.nombre == "svg"
-        if n.svg_fichero != ""
-            var anims: [Animacion] = []
-            _documento_svg_anims(d, n, anims)
-            if anims.length > 0
-                r.push(SvgAnimado(n, anims))
-            end
+func _documento_svg_animado(d: Documento, n: Nodo, r: [SvgAnimado])
+    if n.svg_fichero != ""
+        var anims: [Animacion] = []
+        _documento_svg_anims(d, n, anims)
+        if anims.length > 0
+            r.push(SvgAnimado(n, anims))
         end
-        return
-    end
-    for h in n.hijos
-        _documento_svgs(d, h, r)
     end
 end
 
@@ -2226,6 +2359,7 @@ func _marco_al_dia(d: Documento, m: Marco, hueco: Dibujo) -> Bool
             d.marcos_rec = recursos_nuevos()
             d.marcos_rec.remota = true
             d.marcos_rec.sitio = cache_sitio(d.direccion)
+            d.marcos_rec.de = http_sitio_de(d.direccion)
         end
         recursos_hojas(d.marcos_rec, m.doc, url_parse(m.base))
     end
@@ -2305,7 +2439,14 @@ end
 # ¿Lleva b casi toda la página? Entonces no compensa probar otra vez con ella: si tampoco se puede, se maqueta dos veces
 func _documento_casi_todo(d: Documento, b: Nodo) -> Bool
     dentro = _documento_contar(b, 100000)
-    return dentro > 300 and dentro * 10 > _documento_contar(d.doc, 100000) * 7
+    if dentro <= 300
+        return false
+    end
+    if d.cuantos_v != dom_version_arbol
+        d.cuantos = _documento_contar(d.doc, 100000)
+        d.cuantos_v = dom_version_arbol
+    end
+    return dentro * 10 > d.cuantos * 7
 end
 
 # Lo tocado que puede mover algo, ya con los estilos nuevos: los estilos que cambiaron (como si les hubieran cambiado el
@@ -2726,6 +2867,7 @@ func _documento_al_dia(d: Documento) -> Bool
         if firma != d.hojas_firma
             viejas_h = d.hojas
             estilo_vecinas = d.hojas_vecinas
+            estilo_sitio = http_sitio_de(d.direccion)
             d.hojas = estilo_hojas_otra_vez(d.doc, documento_base(d), d.hojas)
             _documento_sin_vecinas()
             _documento_hojas_al_js(d)
@@ -3337,6 +3479,10 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
         if dxs[i] != 0 or dys[i] != 0
             v = cambios[i].viejo
             por_transform = v != nil and _val_estilo(v, "left", "") == _val_estilo(n.estilo, "left", "") and _val_estilo(v, "top", "") == _val_estilo(n.estilo, "top", "")
+            if por_transform
+                # (el primero de la página puede ser este, sin maqueta que lo vea)
+                maqueta_hay_transform = true
+            end
             _documento_mover_cajas(d.doc, n, dxs[i], dys[i], por_transform)
             maqueta_limites_correr(d.pagina, n, dxs[i], dys[i], true)
         end
@@ -3653,6 +3799,7 @@ end
 
 # Quita de la página los dibujos de esos nodos y de lo de dentro
 func _documento_quitar_cajas(n: Nodo)
+    maqueta_cajas_num = maqueta_cajas_num + 1
     n.caja_pase = 0
     n.caja_bloque = 0
     n.cl_pase = 0
@@ -4012,6 +4159,7 @@ end
 # Las cajas (para el JavaScript) de n y lo de dentro, movidas
 # (por_transform: la caja sin transform, caja_mov, se queda donde estaba: offsetLeft y de donde sale su matriz)
 func _documento_mover_cajas(doc: Nodo, n: Nodo, dx: Int, dy: Int, por_transform: Bool)
+    maqueta_cajas_num = maqueta_cajas_num + 1
     if n.caja_pase == doc.caja_pase
         if por_transform and n.caja_mov == nil
             n.caja_mov = [n.caja_x, n.caja_y, n.caja_w, n.caja_h]

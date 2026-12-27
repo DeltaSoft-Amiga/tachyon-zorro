@@ -11522,15 +11522,137 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
   una lista más abajo. Menéame lo hacía 17 veces al cargar: en Linux, de 3,85 a 3,54 s de CPU y la carga de 2,25 a 1,87 s.
   Al colocarse sola una caja con `overflow: hidden` y borde, el borde se recortaba con el de su texto y desaparecía.
 - `grid-row: auto / 1` en una rejilla cerraba el navegador (seis páginas de WPT). La pista de delante que pide CSS no se crea: va en la primera.
+- **¿Se sale un icono SVG de su caja?** (`camino_cabe`, `lib/svg_camino.dash`): con `overflow: visible`, que GitHub pone a todos, se troceaban las
+  curvas y los arcos de cada icono para medir su caja. Ahora se miran los puntos de control y los extremos de los arcos; solo lo que no cabe
+  seguro se mide como antes. Los 168 iconos de un repositorio: en Linux, de 142 a 22 ms; en Amiberry con JIT, de 1739 a 178 ms. Cargar la
+  página, un 14 % menos de instrucciones.
+- **Los decimales por el camino directo de Dash**: el programa de esos iconos (`Double` por todas partes) tarda en Amiberry 1500 ms con el Dash de
+  hoy, 842 con main 7141f590, 170 con la rama `dashc-rapido` y 56 por C. Con esa rama, Menéame en Linux baja de 11.567 a 7.799 millones de
+  instrucciones, y su maqueta, de 156 a 84 ms.
 - **Textos** (`JS_ToLatin1`, `JS_NewStringLatin1`, `js_array_join`): iban de Latin-1 a UTF-8 y vuelta, letra a letra. Casi todos caben en un byte por
   letra y ahora se copian tal cual; `join` pide la memoria una vez. bbc.com reescribe su `<style>` entero unas 700 veces, 27 MB de texto: de 684 a
   265 ms en Linux.
 - **Al medir en Linux con Xvfb**: SDL presenta la ventana con OpenGL emulado unas veces sí y otras no, y eso dobla las instrucciones de una carga.
   Hacen falta las dos: `SDL_RENDER_DRIVER=software` y `SDL_FRAMEBUFFER_ACCELERATION=0`. Y `TACHYON_SIN_CACHE_JS=1` si dos ejecutables comparten carpeta.
 - Reparto del tiempo de una carga en Linux, en ms: ahora manda ejecutar JavaScript (Menéame, 1413 y 902 de maqueta; BBC, 3117 y 532).
-- Tests: `test_jsdom_busca_recordada`, `test_maqueta_sola_corre`, `test_rejilla_primera_linea`,
+- Tests: `test_jsdom_busca_recordada`, `test_maqueta_sola_corre`, `test_rejilla_primera_linea`, `test_svg_cabe`,
   `test_contadores_veces`, `test_js_textos_directos`. Batería de Linux: 427 de 447, los 20 de siempre. Amiga con
   JIT, lo tocado: 133 de 133 de JavaScript y contadores, 115 de 115 de maqueta. Acid3, sin un punto distinto.
+
+### 2026-12-27 — Textos que crecen, `:has()`, y los repasos de la página entera
+
+- **`s += x` fuera de una variable local** (`js_suma_en`, QuickJS): crecía en su sitio solo si `s` era local. Con una variable de una función de
+  fuera, una global, un campo o un elemento, se copiaba el texto entero en cada suma. DuckDuckGo acumula así 1,5 MB: su carga en Linux, de 6,05 a
+  0,76 s de CPU.
+- **`:has()`** (`_vistas_*`, `lib/estilo.dash`): por cada elemento que podía tener un `:has()` se recorría todo lo de dentro. Ahora hay una lista de las
+  clases, ids y atributos que existen en el documento, y un `:has()` que nombra algo que no está no se busca. La lista pasa de unas hojas a otras. Con
+  la versión que hace las dos cuentas, las 40 webs del barrido dan lo mismo. Amazon: cada cambio pequeño, de 18 a 3,3 ms; `elementFromPoint`, en
+  toda la carga, de 1732 a 181 ms.
+- **Repasos de la página entera tras cada maqueta** (`lib/maqueta.dash`, `lib/documento.dash`): `opacity`, el alto con lo absoluto, el orden, los
+  `<svg>` y los enlaces visitados. El artículo "España" de Wikipedia tiene 15.000 elementos y se maqueta 35 veces al cargar. Un enlace que no acaba
+  como ninguno de los visitados no compone su dirección.
+- **Una caja dentro de una rejilla se maqueta sola** (`GRID_FIRME`, `_grid_firme`) si su columna no sale de lo que lleva dentro: `12rem`,
+  `minmax(0, 1fr)`. Los artículos de Wikipedia van en dos rejillas así, y cada foto de una galería que cambiaba de ancho era la página entera. Si la
+  caja cambia de alto, aún es la página entera.
+- Wikipedia "España", Linux: de 22.953 a 17.452 millones de instrucciones.
+- Falta: con una rejilla fuera, correr lo de después cuando la caja cambia de alto; el recorte de `overflow` con `ini_contenido` a 0 (WPT
+  table-height-algorithm-032); un `outline` visible que aparece rehace su maqueta. Pedir Brotli no compensa.
+- Tests: `test_js_crece`, `test_estilo_has_vistas`, `test_maqueta_sola_rejilla`, `test_documento_visitados`. Batería de Linux: 433 de 453, los 20 de
+  siempre. Amiga con JIT, lo tocado: 200 de 200. Acid3 y las fotos de las 40 webs del barrido, sin cambios.
+
+### 2026-12-27 — Las páginas que se miran a sí mismas: `getComputedStyle`, `elementsFromPoint` y las sombras iguales
+
+- **`getComputedStyle(x).overflow`** (`calcLeer`, `estiloDice`, `lib/jsdom_preludio.js`): cada lectura hacía un objeto con cinco funciones y pasaba tres
+  veces por el `style` del elemento. Ahora los manejadores son comunes, y lo leído se guarda mientras no cambie nada (`__dashweb_calc_num`: los
+  cambios del DOM y las cajas que se ponen o se mueven) y nada lo anime. Solo las propiedades que no salen de medir la caja.
+- **`elementsFromPoint`** (`_cerca_l`, `lib/maqueta.dash`; `puntoCajas`, en el preludio): Amazon pregunta por una cuadrícula de 216 puntos. Cada pregunta
+  recorría 8.000 elementos y medía 143 cajas. Entre preguntas no cambia nada: los elementos se apuntan una vez, y cada caja se mide una vez.
+- **Las hojas de las sombras iguales** (`_sombra_gemela`, `lib/estilo.dash`): 43 piezas de Reddit adoptan la misma hoja de 278 KB, y cada una la
+  leía y la guardaba. Ahora la comparten si los textos son iguales letra a letra. El texto del atributo y el de la hoja también se guardan una vez.
+  En Linux, de 662 a 439 MB. No se comparte con `<link>`, con `<style disabled>` ni con un `@scope` sin principio.
+- **Comparar en QuickJS**: `docs/quickjs_amiga.md`, 18.
+- **Fallos viejos que salieron al mirar**: al cambiar el ancho de la ventana no se miraban los `@media` de dentro de las sombras
+  (`estilo_cambia_con`). Y un grupo escalado que se reutiliza de la maqueta de antes perdía su matriz (`_giro_clon`) y se leía con otro ancho: las
+  fotos borrosas de detrás en Reddit salían a rayas.
+- Linux, millones de instrucciones de una carga: Amazon, de 62.728 a 38.831; Reddit, de 37.054 a 27.936; Wikipedia "España", igual.
+- Tests: `test_jsdom_calculado_recordado`, `test_jsdom_puntos_seguidos`, `test_sombra_gemela`, y `test_maqueta_guardados` compara también las matrices.
+  Batería de Linux: 435 de 455, los 20 de siempre. Amiga con JIT, lo tocado: 318 de 318 y 12 de 12 tras el último arreglo. Acid3, sin un punto
+  distinto. Las fotos de las 40 webs, iguales salvo lo que cambia solo (la dirección con una clave, el contador).
+- La batería entera del Amiga con JIT del commit unido (146f991, Dash 5ed58aeb): 476 de 478. Las dos que quedaban eran de la prueba, no del
+  navegador: `test_video_trozos` decodificaba más de 2 s sin mirar la red y la tarea de la red, que en las pruebas se apaga a los 2 s sin tráfico
+  (en el navegador, 60), cerraba la descarga a medias; y `test_http_preconectar` contaba con que la conexión adelantada aún se estuviera abriendo.
+- **Acentos en las páginas de Tachyon, en Linux y Windows** (probando los paquetes): Descargas, Marcadores, Historial y los avisos de error salían sin
+  las letras con acento. `tr()` da allí el catálogo en UTF-8, y desde que Dash dibuja cada letra la primera vez que se escribe (`dash_fontweb_ready`), esa
+  función mira bytes sueltos y la "ú" de dos bytes no se dibujaba nunca. `documento_propio` (`lib/documento.dash`) pasa a Latin-1 lo que hace Tachyon
+  mismo; `test_documento_propio`. En el Amiga no pasaba.
+- **El idioma para las webs, en Linux y Windows**: "español" llega en UTF-8, `actualizar_ascii` no lo conocía y `Accept-Language` decía en-US desde la
+  0.14.1. También con el francés y el portugués.
+- **Siete fallos que contó DeltaSoft-Amiga** (issue 54; los encontró en su rama tachyon-zorro, y varios arreglos y pruebas son código suyo, MIT):
+  - Un nodo guardado de antes (lo pulsado, el foco, una lista abierta) subía por su `padre`, que es `weak`: con la página ya soltada leía memoria
+    liberada. Pulsar un enlace y luego una tecla de cursor podía parar el Amiga entero. `dom_dentro` (`lib/dom.dash`) busca desde la página hacia
+    abajo; `nodo_en_documento` pasa por ella. Lo mismo, mirando los demás sitios: las cajas desplazadas guardan su página (`Bajado.raiz`), y un
+    `<iframe>` que un script quita retiene lo que se quitó con él (`Marco.suelto`, `dom_marcos_sujetar`).
+  - Un `<link rel=stylesheet>` sin `href` bajaba la propia página (GitHub lleva 14 temas con `data-href`).
+  - Un paréntesis que cierra separa lo que sigue aunque no haya espacio: `css_despega`, `lib/css.dash` (las columnas de cnn.com).
+  - `<source>` y `<track>` no estaban entre los elementos de Hubbub: el `<img>` de un `<picture>` caía dentro de su `<source>`.
+  - El reparto del flex se salía de 32 bits con muchos elementos anchos: `_flex_parte`, `lib/maqueta.dash`.
+  - Un script largo seguía soltando la CPU con las imágenes ya decodificadas: `imagen_alguna_en_marcha`, `lib/imagen_dec.dash`.
+  - El `sidx` de un MP4 solo se leía hasta 1 KB: los vídeos de YouTube de más de unos 7 minutos con el sonido aparte salían mudos (`mr_mov.c`).
+  - Cambian `third_party/hubbub` y `third_party/mintvid`. `tools/paquete.sh` rehace ahora libqjs, libimg y libvideo si su código es más nuevo que
+    ellas; antes, solo si faltaban, y el paquete salía con las viejas sin decirlo. De la issue queda sin coger: YouTube sin itag 18 en el Amiga, y lo grande de su rama (UTF-8 por dentro, páginas ligeras).
+  - Tests: `test_dom_dentro`, `test_marco_quitado`, `test_estilo_link_sin_href`, `test_css_despega`, `test_picture`, `test_maqueta_flex_muchos`,
+    `test_video_par`.
+
+### 2026-12-27 — Los módulos de JavaScript van como un `fetch` de la página
+
+- **El fallo**: quien importa un módulo lee lo que exporta, pero los módulos se pedían como un `<script src>` de los de siempre. Una página
+  de internet llegaba con `import()` a la red de casa y al propio equipo, y una de cualquier sitio leía los módulos de otro sin su permiso y con
+  las cookies de ese otro. También con `import`, `<script type=module src>`, `<link rel=modulepreload>`, desde un Worker, saltando (302) y con un
+  nombre que lleva a una dirección de casa.
+- **El arreglo** (`recursos_pedir_modulo`, `lib/recursos.dash`): los mismos filtros que `fetch`. Nada a la red de casa desde internet, tampoco tras
+  un salto ni por DNS; a otro origen, sin cookies, con `Origin`, y solo vale con `Access-Control-Allow-Origin` (`http_permitida`, `lib/http.dash`,
+  que ahora usa también `fetch`). `crossorigin=use-credentials` no manda cookies, como `credentials: 'include'`.
+- **De quién es el módulo** (`_js_mod_motor`, `src_c/tachyon.c`): QuickJS dice qué motor lo pide, y su origen es el de la dirección de verdad de la
+  página, no el de su `<base href>`. Lo traído para una página no vale para otra, ni lo que llegó como un `<script src>` de los de siempre.
+- Un módulo se lee siempre como UTF-8, diga lo que diga su `Content-Type` (HTML).
+- Un `<script src>` de los de siempre, una `<img>` o una hoja puestos en el HTML de una página de internet sí se siguen pidiendo a la red de casa,
+  como en los navegadores sin Private Network Access: la página no lee la respuesta.
+- Tests: `test_modulos_red_local` (con el código de antes, falla en ocho de sus líneas). El salto se comprobó aparte, con el servidor en una
+  dirección de fuera dentro de `unshare -rn`. GitHub, vite.dev, three.js y Excalidraw, igual que antes: 98 ficheros de JavaScript y el mismo tiempo.
+  Batería de Linux: 438 de 458, los 20 de siempre (comprobado uno a uno con el código de antes). En el Amiga, los 16 de lo tocado, bien.
+
+  Batería de Linux: 438 de 458, los 20 de siempre (comprobado uno a uno con el código de antes).
+
+### 2026-12-27 — Los datos de cada web: cookies, almacenes, marcos y lo que ve el JavaScript
+
+Revisión de lo que Tachyon guarda de las webs y de quién puede leerlo o cambiarlo. Todo lo que decide algo está en Dash o en C: el preludio solo
+adelanta la respuesta, porque la página puede cambiar sus funciones.
+
+- **Cookies** (`lib/cookies.dash`, RFC 6265bis): una web no las pone para un dominio compartido ni, desde una dirección de red, para parte de ella;
+  por http no se cambia una de https; `__Host-` y `__Secure-` piden lo que prometen; cada una, de 4 KB como mucho; de una misma web, 150, y al
+  pasar de 300 en total sale una de la que más tiene. Una sin valor ya no se pierde al guardar.
+- **SameSite** (`cookies_para_de`, `http_de`): cada petición dice qué página la hace y si es para ir a ella o algo suyo. Sin decir nada es `Lax`,
+  como en Chrome, con sus dos minutos de margen para un formulario. `None` pide `Secure`. Lo que pide una página de otra web solo pone cookies
+  `None`. Quien no diga quién es, en recursos, hojas, imágenes, iconos o vídeos, cuenta como de otra web. En el fichero es un campo más
+  (`samesite=2`), solo en las que lo dicen: el de las versiones de antes se lee igual.
+- **Dominios compartidos** (`lib/sufijos.dash`): la lista de publicsuffix.org, en `lib/sufijos_lista.dash`, que hace `tools/sufijos.py` (122 KB de
+  fuente; licencia MPL 2.0, dicha en el fichero). La caché reparte por sitios con la misma lista. 4.500 dominios, igual que `psl --print-reg-domain`.
+- **Lo que ve la página de una respuesta** (`_jsdom_entregar`): nunca las `Set-Cookie` y, de otro origen, solo las cabeceras que expone.
+- **Lo que pide** (`jsdom_pedir`): método y dirección sin caracteres raros, las cabeceras que solo pone el navegador, `Origin` puesto por Tachyon, y a
+  otro origen lo que necesita consulta previa de CORS no sale si el servidor no dio su permiso (`_jsdom_previas`).
+- **WebSocket y EventSource**: su `Origin` va sin el puerto de siempre; con él, ningún servidor lo daba por bueno.
+- **localStorage e IndexedDB** (`lib/almacen.dash`): dos sitios por origen, 10 MB cada uno y 40 entre todos. Cada cambio de una base de datos la
+  guardaba entera otra vez sin quitar la de antes; ahora la sustituye. Borrar los datos de un sitio se lleva también sus bases de datos, sus
+  puertos y sus subdominios.
+- **Marcos**: con `sandbox` sin `allow-same-origin` se ven, pero no ejecutan sus scripts, porque aquí un marco no puede tener un origen aparte. En uno que
+  no ejecuta scripts, de otra web o con `sandbox`, tampoco corren sus `onclick="..."`, sus enlaces `javascript:` ni los marcos de dentro.
+- **Mirado y bien**: la ventana privada no deja nada en el disco; una web no llega a las direcciones `tachyon:` con acción; atrás y adelante no enseñan
+  lo borrado ni lo que va con `no-store`; las páginas `file:` no guardan nada.
+- **Sin hacer**: `Content-Security-Policy` no se mira.
+- Tests: `test_cookies_reglas`, `test_datos_red`, `test_almacen_topes`, `test_sufijos`.
+  Batería de Linux: 449 de 469, los 20 fallos de siempre. En el Amiga con JIT, las 29 de red, recursos, módulos, almacén y marcos; el navegador
+  entero abre y cierra bien con MUI 3.8. GitHub, vite.dev, three.js, Excalidraw, YouTube, BBC, El Mundo y Wikipedia, como con el código de antes.
+  Las baterías de Linux y del Amiga no van a la vez si comparten pruebas con servidor: usan los mismos puertos y fallan en falso.
 
 ### 2026-12-27 — Mezclas con lo de detrás: mix-blend-mode, background-blend-mode y backdrop-filter
 
@@ -11945,3 +12067,5 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - Los fotogramas fuera del Amiga, cada 33 ms (`anima_paso`); en el Amiga siguen a 66.
 - WPT: css-transitions (30-60) 1195 → 1434 de 2128.
 - Test: `test_transicion`.
+- La caja de un elemento vacío (sin ningún dibujo) también se mueve con su transform y con los de fuera: al maquetar entero
+  se quedaba en su sitio, y `elementFromPoint` y el ratón no lo encontraban donde está (`CajaNodo.tx`).

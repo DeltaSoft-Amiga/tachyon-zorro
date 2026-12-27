@@ -427,12 +427,32 @@ struct HasAncla
     unico: String = ""
     texto: String = ""
     valor: Int = -1
+    dentro: [HasRel] = nil       # lo de dentro, leído (nil: más de un :has() en la misma pseudoclase)
+end
+
+# Lo de dentro de un :has(), leído una vez (_has_leer): por cada parte (entre comas), con qué empieza (" ", ">", "+", "~"),
+# su selector (nil: no se entiende y no lo cumple nadie) y, si es de varias partes, el mismo desde :scope
+struct HasRel
+    comb: String
+    sel: Selector
+    rel: Selector
+end
+
+# Los nombres que hay en el documento, o ha habido desde el último estilo entero (_vistas_listas): clases, ids y atributos.
+# Lo que nombra uno que no está aquí no lo cumple nadie, y no hay que buscarlo. amazon.es tiene 270 reglas con :has(), casi
+# todas de otras páginas suyas: "#a-page:has(#nav-bottombar)" recorría los 8000 elementos en cada cambio de una clase
+struct Vistas
+    clases: {String: Int}
+    ids: {String: Int}
+    atributos: {String: Int}     # (solo los que nombra algún :has(): miran)
+    miran: {String: Int}
 end
 
 struct Hojas
     lista: [HojaCSS]
     autor: [Bool]
     traidas: {String: String} = nil    # textos de hojas ya traídos (lib/recursos.dash): no se piden otra vez
+    sitio: String = "x"                # de quién son (estilo_sitio)
     # (al hacerlas, los textos que se usan como hoja: luego traidas se queda solo con ellos; con todo lo traído, el
     # script de 10,8 MB de YouTube seguía en memoria mientras la página estaba abierta; tarea 38c6)
     traidas_usadas: {String: String} = nil
@@ -481,6 +501,7 @@ struct Hojas
     # lo que nombran los selectores, para saber si un cambio del JavaScript toca algún estilo (estilo_aplicar_partes)
     con_has: Bool = false              # algún selector usa :has() (un cambio puede tocar el estilo de los de arriba)
     has_anclas: [HasAncla] = nil       # cada :has() de los selectores (_estilo_has)
+    vistas: Vistas = nil               # (con algún :has(): los nombres que hay en su documento; nil, sin mirar)
     clases_usadas: {String: Int} = nil
     ids_usados: {String: Int} = nil
     atributos_usados: {String: Int} = nil
@@ -546,6 +567,11 @@ struct Hojas
     sombras: [Hojas] = nil
     sombras_raiz: [Nodo] = nil
     sombras_firma: [String] = nil
+    # (del documento) por la firma, el número de la última sombra con ella: otra con las mismas hojas usa las suyas
+    # (_sombra_gemela). compartida: (de una sombra) la usa más de una
+    sombras_por: {String: Int} = nil
+    compartida: Bool = false
+    vars_vistas: Int = 0               # (de una sombra) las --x en uso en el documento con que se hizo gan_hechas
 end
 
 var _estilo_ind_num: Int = 0
@@ -648,10 +674,15 @@ func estilo_hojas_otra_vez(doc: Nodo, base: String, antes: Hojas) -> Hojas
     return _estilo_hojas(doc, base, traidas, antes)
 end
 
+# De quién son las hojas que se hagan ahora: el sitio de su página (http_sitio_de), por si hay que pedir alguna que falte
+var estilo_sitio: String = "x"
+
 func _estilo_hojas(doc: Nodo, base: String, traidas: {String: String}, antes: Hojas) -> Hojas
     var lista: [HojaCSS] = [estilo_hoja_navegador()]
     var autor: [Bool] = [false]
     h = Hojas(lista, autor)
+    h.sitio = estilo_sitio
+    estilo_sitio = "x"
     h.traidas = traidas
     var leidas: {String: HojaCSS} = {}
     h.leidas = leidas
@@ -665,6 +696,7 @@ func _estilo_hojas(doc: Nodo, base: String, traidas: {String: String}, antes: Ho
         h.sombras = antes.sombras
         h.sombras_raiz = antes.sombras_raiz
         h.sombras_firma = antes.sombras_firma
+        h.sombras_por = antes.sombras_por
     end
     # (los textos de una primera vez se apuntan aparte, que traidas trae también los scripts; después la lista ya es
     # suya y se quitan los que sobran: copiarlos todos en cada <style> del JavaScript eran 3 MB en github.com)
@@ -676,7 +708,7 @@ func _estilo_hojas(doc: Nodo, base: String, traidas: {String: String}, antes: Ho
     var nombres: {String: Int} = {}
     h.traidas_nombres = nombres
     h.base = base
-    _estilo_traer(traidas, doc, url_parse(base))
+    _estilo_traer(traidas, doc, url_parse(base), h.sitio)
     _estilo_recoger(h, doc, url_parse(base))
     h.previas = nil
     if h.traidas_usadas != nil
@@ -698,7 +730,7 @@ end
 # Las hojas de fuera que faltan en traidas, todas a la vez y por las conexiones ya abiertas (lib/recursos.dash), antes de
 # leerlas: _estilo_cargar pedía cada una al llegar a ella, con una conexión nueva, y las 14 que mete el JavaScript de
 # github.com iban en fila
-func _estilo_traer(traidas: {String: String}, doc: Nodo, base: Url)
+func _estilo_traer(traidas: {String: String}, doc: Nodo, base: Url, sitio: String)
     var faltan: [String] = []
     _estilo_faltan(traidas, doc, base, faltan)
     if faltan.length == 0
@@ -708,6 +740,7 @@ func _estilo_traer(traidas: {String: String}, doc: Nodo, base: Url)
     r = recursos_nuevos()
     r.remota = true
     r.de_prisa = true
+    r.de = sitio
     for d in faltan
         recursos_pedir(r, d, true, 0)
     end
@@ -996,7 +1029,9 @@ func estilo_link_de_hoja(n: Nodo) -> Bool
         return false
     end
     rel = str_lower(dom_atributo(n, "rel"))
-    return str_find(rel, "stylesheet") >= 0 and str_find(rel, "alternate") < 0
+    # (sin href no es de ninguna: la dirección vacía es la de la página, y se bajaba ella misma por cada uno; GitHub tiene 14
+    # temas con solo data-href. Lo encontró DeltaSoft-Amiga)
+    return str_find(rel, "stylesheet") >= 0 and str_find(rel, "alternate") < 0 and str_trim(dom_atributo(n, "href")) != ""
 end
 
 # El texto de un <style>, con los content como llegaron (texto_css)
@@ -1335,6 +1370,7 @@ func _estilo_cargar(h: Hojas, direccion: String, nivel: Int)
         return
     end
     if u.esquema == "http" or u.esquema == "https"
+        http_de(h.sitio, COOKIES_RECURSO)
         r = http_get(url_fuentes_latin1(direccion), 15000)
         if r.error != "" or r.estado != 200
             return
@@ -1729,12 +1765,206 @@ func _has_vale_ya(n: Nodo, p: String) -> Int
 end
 
 func _has_vale(n: Nodo, p: String) -> Int
-    for parte in css_partir(p[4:p.length - 1], 44)
-        if _tiene(n, str_trim(parte))
+    for r in _has_leer(p)
+        if _tiene(n, r)
             return 1
         end
     end
     return 0
+end
+
+var _has_leidos: {String: [HasRel]} = nil
+
+# Las partes de "has(...)" (con sus paréntesis), leídas una vez
+func _has_leer(p: String) -> [HasRel]
+    if _has_leidos == nil
+        var d: {String: [HasRel]} = {}
+        _has_leidos = d
+    end
+    if _has_leidos.has(p)
+        return _has_leidos[p]
+    end
+    var r: [HasRel] = []
+    for parte in css_partir(p[4:p.length - 1], 44)
+        comb = " "
+        s = str_trim(parte)
+        if str_starts(s, ">") or str_starts(s, "+") or str_starts(s, "~")
+            comb = s[:1]
+            s = str_trim(s[1:])
+        end
+        lista = _selectores_de(s)
+        var sel: Selector = nil
+        var rel: Selector = nil
+        if lista.length > 0
+            sel = lista[0]
+            if sel.partes.length > 1
+                # de varias partes (":has(> [role=dialog] .x)"): ":scope > [role=dialog] .x" en los de debajo de n, o con
+                # + y ~ en los hermanos de después y lo suyo (antes se miraba el selector entero en cada hijo: el hijo
+                # tenía que ser el .x)
+                desde = _selectores_de(":scope " + comb + " " + s)
+                if desde.length > 0
+                    rel = desde[0]
+                else
+                    sel = nil
+                end
+            end
+        end
+        r.push(HasRel(comb, sel, rel))
+    end
+    _has_leidos[p] = r
+    return r
+end
+
+# Las hojas y el documento del estilo que se está haciendo (nil: ninguno; matches y querySelector lo buscan todo)
+var _vistas_hojas: Hojas = nil
+var _vistas_doc: Nodo = nil
+var _vistas_toques: [Toque] = nil      # (y los cambios que se están mirando)
+
+func _vistas_listas() -> Vistas
+    if _vistas_hojas == nil
+        var ninguna: Vistas = nil
+        return ninguna
+    end
+    if _vistas_hojas.vistas == nil
+        var c: {String: Int} = {}
+        var i: {String: Int} = {}
+        var a: {String: Int} = {}
+        var m: {String: Int} = {}
+        if _vistas_hojas.has_anclas != nil
+            for an in _vistas_hojas.has_anclas
+                if an.dentro != nil
+                    for r in an.dentro
+                        if r.sel != nil
+                            for parte in r.sel.partes
+                                for at in parte.simple.atributos
+                                    m[at.nombre] = 1
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        v = Vistas(c, i, a, m)
+        _vistas_apuntar(_vistas_doc, v)
+        _vistas_hojas.vistas = v
+        _vistas_sumar(v)
+    end
+    return _vistas_hojas.vistas
+end
+
+# n con todo lo suyo
+func _vistas_apuntar(n: Nodo, v: Vistas)
+    if n.tipo == DOM_ELEMENTO
+        _vistas_uno(n, v)
+    end
+    if n.sombra != nil and not dom_es_sombra(n)
+        _vistas_apuntar(n.sombra, v)
+    end
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO
+            _vistas_apuntar(h, v)
+        end
+    end
+end
+
+func _vistas_uno(n: Nodo, v: Vistas)
+    if v.miran.length > 0
+        for a in n.atributos
+            if v.miran.has(a.nombre)
+                v.atributos[a.nombre] = 1
+            end
+        end
+    end
+    id = dom_id(n)
+    if id != "" and not v.ids.has(id)
+        v.ids[id] = 1
+    end
+    for c in dom_clases(n)
+        if not v.clases.has(c)
+            v.clases[c] = 1
+        end
+    end
+end
+
+# Lo que traen los cambios que se están mirando, y lo que se llevan: lo que cumplía antes un :has() también cuenta
+# (_has_imposible)
+func _vistas_sumar(v: Vistas)
+    if _vistas_toques == nil
+        return
+    end
+    for t in _vistas_toques
+        if t.tipo == TOQUE_ATRIBUTO
+            v.atributos[t.nombre] = 1
+            if t.nodo != nil and t.nodo.tipo == DOM_ELEMENTO
+                _vistas_uno(t.nodo, v)
+            end
+            if t.nombre == "class" and t.antes != ""
+                for c in _palabras(t.antes)
+                    v.clases[c] = 1
+                end
+            elif t.nombre == "id"
+                v.ids[t.antes] = 1
+            end
+        elif t.tipo == TOQUE_ENTRA or t.tipo == TOQUE_CONTENIDO
+            if t.nodo != nil
+                _vistas_apuntar(t.nodo, v)
+            end
+        end
+        if t.quitado != nil
+            _vistas_apuntar(t.quitado, v)
+        end
+        if t.vaciado != nil
+            for q in t.vaciado
+                _vistas_apuntar(q, v)
+            end
+        end
+    end
+end
+
+# ¿Puede cumplirlo alguno? No, si nombra algo que no hay en el documento
+func _vistas_cabe(sel: Selector) -> Bool
+    v = _vistas_listas()
+    if v == nil
+        return true
+    end
+    for parte in sel.partes
+        s = parte.simple
+        if s.et < 0
+            estilo_simple_et(s)
+        end
+        if s.et > 0 and not dom_et_hay(s.et)
+            return false
+        end
+        if s.id != "" and not v.ids.has(s.id)
+            return false
+        end
+        for c in s.clases
+            if not v.clases.has(c)
+                return false
+            end
+        end
+        for a in s.atributos
+            # (href y lang, también con su prefijo: _cumple_atributo)
+            if a.nombre != "href" and a.nombre != "lang" and v.miran.has(a.nombre) and not v.atributos.has(a.nombre)
+                return false
+            end
+        end
+    end
+    return true
+end
+
+# ¿No lo cumple nadie, ni antes de los cambios?
+func _has_imposible(a: HasAncla) -> Bool
+    if a.dentro == nil
+        return false
+    end
+    for r in a.dentro
+        if r.sel != nil and _vistas_cabe(r.sel)
+            return false
+        end
+    end
+    return true
 end
 
 # Al empezar el estilo entero: lo que cumplen ahora <body> y <html> de los :has() que los nombran (HasAncla.valor)
@@ -1786,43 +2016,30 @@ func estilo_ambito(n: Nodo) -> Nodo
 end
 
 # :has(): un selector relativo a n (> hijo, + hermano siguiente, ~ hermanos siguientes, o descendiente)
-func _tiene(n: Nodo, relativo: String) -> Bool
-    comb = " "
-    s = relativo
-    if str_starts(s, ">") or str_starts(s, "+") or str_starts(s, "~")
-        comb = s[:1]
-        s = str_trim(s[1:])
-    end
-    lista = _selectores_de(s)
-    if lista.length == 0
+func _tiene(n: Nodo, r: HasRel) -> Bool
+    sel = r.sel
+    comb = r.comb
+    if sel == nil or not _vistas_cabe(sel)
         return false
     end
-    sel = lista[0]
-    if sel.partes.length > 1
-        # de varias partes (":has(> [role=dialog] .x)"): ":scope > [role=dialog] .x" en los de debajo de n, o con + y ~
-        # en los hermanos de después y lo suyo (antes se miraba el selector entero en cada hijo: el hijo tenía que ser
-        # el .x)
-        rel = _selectores_de(":scope " + comb + " " + s)
-        if rel.length == 0
-            return false
-        end
+    if r.rel != nil
         antes = _ambito
         _ambito = n
-        r = false
+        si = false
         if comb == ">" or comb == " "
-            r = _tiene_debajo(n, rel[0])
+            si = _tiene_debajo(n, r.rel)
         elif n.padre != nil
             visto = false
             for h in n.padre.hijos
                 if h == n
                     visto = true
-                elif visto and h.tipo == DOM_ELEMENTO and not r
-                    r = estilo_cumple(h, rel[0]) or _tiene_debajo(h, rel[0])
+                elif visto and h.tipo == DOM_ELEMENTO and not si
+                    si = estilo_cumple(h, r.rel) or _tiene_debajo(h, r.rel)
                 end
             end
         end
         _ambito = antes
-        return r
+        return si
     end
     if comb == ">"
         for h in n.hijos
@@ -3161,12 +3378,40 @@ func _has_ancla(si: SelSimple, ps: String, ultima: Bool) -> HasAncla
     var rasgos: {String: Int} = {}
     var sujeto: {String: Int} = {}
     a = HasAncla(clave, ultima, rasgos, sujeto)
-    _has_dentro(a, ps[str_find(ps, "has(") + 4:])
+    k = str_find(ps, "has(")
+    _has_dentro(a, ps[k + 4:])
+    if str_find(ps[k + 4:], "has(") < 0
+        a.dentro = _has_leer(_has_hasta(ps[k:]))
+    end
     if (si.etiqueta == "body" or si.etiqueta == "html") and str_starts(ps, "has(")
         a.unico = si.etiqueta
         a.texto = ps
     end
     return a
+end
+
+# De "has(.x) .y)", "has(.x)": hasta el paréntesis que lo cierra
+func _has_hasta(t: String) -> String
+    nivel = 0
+    i = 0
+    while i < t.length
+        c = str_code(t, i)
+        if c == 34 or c == 39
+            i = i + 1
+            while i < t.length and str_code(t, i) != c
+                i = i + 1
+            end
+        elif c == 40
+            nivel = nivel + 1
+        elif c == 41
+            nivel = nivel - 1
+            if nivel == 0
+                return t[:i + 1]
+            end
+        end
+        i = i + 1
+    end
+    return t + ")"
 end
 
 # Lo que nombra el argumento de un :has() (t empieza después de su paréntesis): por cada parte (entre combinadores),
@@ -3830,6 +4075,9 @@ end
 # que le casan reglas nuevas solo hereda otra vez, sin buscar sus reglas (Wikipedia mete así el CSS de cada módulo y
 # cada vez se rehacía entero lo de dentro; tarea 80)
 func estilo_seguir_indice(nuevas: Hojas, viejas: Hojas) -> Bool
+    if viejas != nil
+        nuevas.vistas = viejas.vistas
+    end
     if nuevas.has_anclas != nil and viejas != nil and viejas.has_anclas != nil
         for an in nuevas.has_anclas
             var a: HasAncla = an
@@ -5050,6 +5298,19 @@ func estilo_cambia_con(h: Hojas, ancho: Int) -> Bool
                 if cv.medios != nil and css_medios_valen(cv.medios) != css_medios_valen_con(cv.medios, ancho)
                     return true
                 end
+            end
+        end
+    end
+    if h.sombras != nil
+        # (las de las sombras también: antes, al estrechar la ventana, lo de dentro de las piezas de Reddit o YouTube se quedaba
+        # como con el ancho de antes. Las compartidas, una vez)
+        var vista: Hojas = nil
+        for sh in h.sombras
+            if sh != vista
+                if estilo_cambia_con(sh, ancho)
+                    return true
+                end
+                vista = sh
             end
         end
     end
@@ -7038,12 +7299,24 @@ func estilo_aplicar(doc: Nodo, hojas: Hojas)
     hojas.letra_vw = 0
     hojas.letra_vh = 0
     _anclas_limpiar(hojas)
+    antes_vh = _vistas_hojas
+    antes_vd = _vistas_doc
+    antes_vt = _vistas_toques
+    var ninguna: Vistas = nil
+    hojas.vistas = ninguna
+    var sin_toques: [Toque] = nil
+    _vistas_toques = sin_toques
+    _vistas_hojas = hojas
+    _vistas_doc = doc
     _has_empezar(doc, hojas)
     for h in doc.hijos
         _estilo_nodo(h, hojas, raiz, sin_vars)
     end
     var fuera: {String: Int} = nil
     _has_pase = fuera
+    _vistas_hojas = antes_vh
+    _vistas_doc = antes_vd
+    _vistas_toques = antes_vt
 end
 
 # === Shadow DOM (tarea 81a) ===
@@ -7069,6 +7342,10 @@ func _sombras_listas(hojas: Hojas)
         var f: [String] = []
         hojas.sombras_firma = f
     end
+    if hojas.sombras_por == nil
+        var por: {String: Int} = {}
+        hojas.sombras_por = por
+    end
 end
 
 func _sombras_buscar(n: Nodo, hojas: Hojas)
@@ -7090,6 +7367,76 @@ func _sombras_buscar(n: Nodo, hojas: Hojas)
     end
 end
 
+# Los textos de las hojas de r (sus <style> y las que adopta); false si lleva algún <link> o algo que no se sabe comparar
+func _sombra_textos(n: Nodo, l: [String]) -> Bool
+    if n.tipo == DOM_ELEMENTO
+        if n.nombre == "link" or (n.nombre == "style" and dom_tiene_atributo(n, "disabled"))
+            return false
+        elif n.nombre == "style"
+            l.push(dom_atributo(n, "media"))
+            l.push(dom_texto(n))
+            return true
+        elif n.nombre == "template"
+            return true
+        end
+    elif n.tipo == DOM_TEXTO
+        return true
+    end
+    for h in n.hijos
+        if (h.tipo != DOM_TEXTO) and not _sombra_textos(h, l)
+            return false
+        end
+    end
+    return true
+end
+
+# Las hojas ya hechas de otra raíz con las mismas que r, letra a letra; nil si no hay. En Reddit, 43 piezas de la página
+# adoptan la misma hoja de 278 KB, y cada una la leía y la guardaba
+func _sombra_gemela(r: Nodo, hojas: Hojas, firma: String) -> Hojas
+    var nada: Hojas = nil
+    if firma == "" or not hojas.sombras_por.has(firma)
+        return nada
+    end
+    j = hojas.sombras_por[firma]
+    if j < 0 or j >= hojas.sombras.length or hojas.sombras_firma[j] != firma
+        return nada
+    end
+    sh = hojas.sombras[j]
+    otra = hojas.sombras_raiz[j]
+    if otra == r or sh.indice == nil or sh.indice_ancho != css_vista_ancho()
+        return nada
+    end
+    if dom_atributo(r, ESTILO_ADOPTADAS) != dom_atributo(otra, ESTILO_ADOPTADAS)
+        return nada
+    end
+    var a: [String] = []
+    var b: [String] = []
+    if not _sombra_textos(r, a) or not _sombra_textos(otra, b) or a.length != b.length
+        return nada
+    end
+    i = 0
+    while i < a.length
+        if a[i] != b[i]
+            return nada
+        end
+        i = i + 1
+    end
+    for h in sh.lista
+        # (un @scope sin principio cuenta desde su raíz)
+        if h.con_raiz
+            return nada
+        end
+    end
+    sh.compartida = true
+    if hojas.vars_usadas != nil and sh.vars_vistas != hojas.vars_usadas.length
+        # (lo que declaran sus reglas se guardó sin las --x que se usan desde entonces)
+        sh.vars_vistas = hojas.vars_usadas.length
+        var gh: {String: {String: Candidata}} = {}
+        sh.gan_hechas = gh
+    end
+    return sh
+end
+
 # Las hojas de la raíz de sombra r (en las del documento hojas), hechas si hace falta
 func _sombra_hojas(r: Nodo, hojas: Hojas) -> Hojas
     var nada: Hojas = nil
@@ -7104,14 +7451,29 @@ func _sombra_hojas(r: Nodo, hojas: Hojas) -> Hojas
         if hojas.sombras_firma[i] == firma and hojas.sombras[i].indice != nil and hojas.sombras[i].indice_ancho == css_vista_ancho()
             return hojas.sombras[i]
         end
-        sh = _estilo_hojas(r, hojas.base, _sombra_traidas(hojas), hojas.sombras[i])
-        _estilo_indexar(sh)
+        sh = _sombra_gemela(r, hojas, firma)
+        if sh == nil
+            antes = hojas.sombras[i]
+            if antes.compartida and hojas.sombras_firma[i] != firma
+                # (las otras siguen con ellas: no se les cambia el orden)
+                antes = nada
+            end
+            estilo_sitio = hojas.sitio
+            sh = _estilo_hojas(r, hojas.base, _sombra_traidas(hojas), antes)
+            _estilo_indexar(sh)
+            hojas.sombras_por[firma] = i
+        end
         hojas.sombras[i] = sh
         hojas.sombras_firma[i] = firma
         return sh
     end
-    sh = _estilo_hojas(r, hojas.base, _sombra_traidas(hojas), nada)
-    _estilo_indexar(sh)
+    sh = _sombra_gemela(r, hojas, firma)
+    if sh == nil
+        estilo_sitio = hojas.sitio
+        sh = _estilo_hojas(r, hojas.base, _sombra_traidas(hojas), nada)
+        _estilo_indexar(sh)
+        hojas.sombras_por[firma] = hojas.sombras.length
+    end
     hojas.sombras.push(sh)
     hojas.sombras_raiz.push(r)
     hojas.sombras_firma.push(firma)
@@ -7215,9 +7577,22 @@ func estilo_aplicar_partes(doc: Nodo, hojas: Hojas, toques: [Toque]) -> Bool
     # cada .y, y cada elemento que entraba, por cada uno de esos :has())
     var pase: {String: Int} = {}
     _has_pase = pase
+    antes_vh = _vistas_hojas
+    antes_vd = _vistas_doc
+    antes_vt = _vistas_toques
+    _vistas_hojas = hojas
+    _vistas_doc = doc
+    _vistas_toques = toques
+    # (si aún no se han mirado, se mirarán cuando haga falta, con estos cambios)
+    if hojas.vistas != nil
+        _vistas_sumar(hojas.vistas)
+    end
     bien = _estilo_aplicar_partes_ya(doc, hojas, toques)
     var fuera: {String: Int} = nil
     _has_pase = fuera
+    _vistas_hojas = antes_vh
+    _vistas_doc = antes_vd
+    _vistas_toques = antes_vt
     return bien
 end
 
@@ -7969,7 +8344,7 @@ func _estilo_has(t: Toque, hojas: Hojas) -> Bool
         if t.tipo == TOQUE_VECINO and not a.hermanos
             toca = false
         end
-        if toca
+        if toca and not _has_imposible(a)
             t0 = time_ms()
             partes0 = _estilo_propios_n
             bien = _has_rehacer(n, base, t.tipo == TOQUE_SALE, a, hojas)

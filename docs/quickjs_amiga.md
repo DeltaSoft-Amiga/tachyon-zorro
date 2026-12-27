@@ -121,9 +121,15 @@ En `third_party/quickjs/quickjs.c` (segundo commit del repo, para ver el diff):
 18. Textos (`quickjs.c`; 2026-12-27):
     - los de un carácter Latin-1 están hechos (`rt->una_letra`): `s[i]`, `charAt`, `split('')` y recorrer un texto no crean nada;
     - `s += x` crece en su sitio, con un cuarto de más, si nadie más tiene el texto; las plantillas miden y copian una vez;
+    - lo mismo si `s` es una variable de una función de fuera, una global, un campo (`o.s += x`) o un elemento (`a[i] += x`):
+      `js_suma_en` mira si la instrucción de después guarda la suma donde estaba el texto. DuckDuckGo acumula así 1,5 MB en una
+      variable de fuera, en trozos pequeños: su carga en Linux, de 6,05 a 0,76 s de CPU. Lo guarda `test_js_crece`;
     - `indexOf`, `includes`, `split` y `replace` con un texto buscan por sus dos primeras letras (`string_indexof`);
     - `toLowerCase` y `toUpperCase` no copian si no hay nada que cambiar; `replace`, tampoco;
     - `JSON.stringify` copia de una vez los trozos sin nada que escapar, y `JSON.parse` añade las propiedades sin buscarlas;
+    - comparar textos (`js_string_eq`) mira antes la primera y la última letra, y dos nombres distintos ya guardados (átomos) no se
+      comparan letra a letra; `===` y `== null` entre textos, objetos y `undefined` no copian los valores ni pasan por la comparación
+      general. De un 10 a un 15 % menos en bucles que comparan;
     - llamar a una función de C no pasa por `JS_CallInternal`, y los métodos y `length` de un texto se leen sin salir del
       intérprete.
 

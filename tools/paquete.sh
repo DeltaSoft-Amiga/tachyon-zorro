@@ -24,9 +24,16 @@ if [ -n "$SIS" ]; then
     cd "$DASH"
     PYTHONPATH=$DASH ./dash --"$SIS" "$R/src/dashweb.dash" -o "$B/Tachyon/Tachyon"
 else
-    [ -f "$R/build/qjs-lib/libqjs.a" ] || DASH=$DASH "$R/tools/build_qjs.sh" lib
-    [ -f "$R/build/img-lib/libimg.a" ] || "$R/tools/build_img.sh"
-    [ -f "$R/build/video-lib/libvideo.a" ] || DASH=$DASH "$R/tools/build_video.sh"
+    # (falta o es más vieja que su código: con las de antes de un cambio, el paquete salía sin él y sin decirlo)
+    vieja() {
+        L=$R/build/$1; shift
+        [ ! -f "$L" ] && return 0
+        (cd "$R" && [ -n "$(find "$@" -type f \( -name '*.[chS]' -o -name '*.sh' \) -newer "$L" | head -n 1)" ])
+    }
+    T=third_party
+    ! vieja qjs-lib/libqjs.a $T/quickjs $T/ryu $T/fdlibm tools/build_qjs.sh || DASH=$DASH "$R/tools/build_qjs.sh" lib
+    ! vieja img-lib/libimg.a $T/tjpgd $T/stb $T/nanosvg $T/libwebp $T/brotli $T/hubbub tools/build_img.sh || "$R/tools/build_img.sh"
+    ! vieja video-lib/libvideo.a $T/mintvid tools/build_video.sh || DASH=$DASH "$R/tools/build_video.sh"
     # (el C de Tachyon, siempre: con el de otra rama o el de antes de un cambio, enlazaba con lo viejo sin decirlo)
     DASH=$DASH "$R/tools/build_pegamento.sh" > /dev/null
     cd "$DASH"
@@ -60,6 +67,7 @@ cp "$R/third_party/nanosvg/LICENSE.txt" "$B/Tachyon/Licencias/nanosvg"
 cp "$R/third_party/mintvid/LICENSE" "$B/Tachyon/Licencias/MintVID"
 cp "$R/third_party/brotli/LICENSE" "$B/Tachyon/Licencias/Brotli"
 cp "$R/third_party/lucide/LICENSE" "$B/Tachyon/Licencias/Lucide"   # los iconos de la barra
+head -4 "$R/lib/sufijos_lista.dash" | sed 's/^# *//' > "$B/Tachyon/Licencias/PublicSuffixList"   # los dominios compartidos (MPL 2.0)
 cp "$R/third_party/ryu/LICENSE-Boost" "$B/Tachyon/Licencias/Ryu"   # el texto de los números (Apache 2.0 o Boost: Boost)
 head -25 "$R/third_party/tjpgd/tjpgd.c" > "$B/Tachyon/Licencias/TJpgDec"
 printf '%s\n' "stb_image y stb_truetype (https://github.com/nothings/stb), de Sean Barrett: dominio público" \

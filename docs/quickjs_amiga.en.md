@@ -104,6 +104,9 @@ In `third_party/quickjs/quickjs.c` (second commit of the repo, to see the diff):
     - `indexOf`, `includes`, `split` and `replace` with a string search by its first two letters (`string_indexof`);
     - `toLowerCase` and `toUpperCase` do not copy when nothing changes; neither does `replace`;
     - `JSON.stringify` copies runs with nothing to escape in one go, and `JSON.parse` adds properties without looking them up;
+    - comparing strings (`js_string_eq`) looks at the first and last characters first, and two different interned names (atoms) are
+      not compared character by character; `===` and `== null` between strings, objects and `undefined` neither copy the values nor
+      go through the general comparison. 10 to 15 % less in loops that compare;
     - calling a C function does not go through `JS_CallInternal`, and the methods and `length` of a string are read without
       leaving the interpreter.
 

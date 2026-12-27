@@ -567,7 +567,8 @@ LONG capa_sombra(LONG b, LONG w, LONG h, LONG x, LONG y, LONG cw, LONG ch, LONG 
     return 0;
 }
 
-void dash_fontweb_ready(void *fuente, const char *texto, long n);     /* Dash (dash_fontweb.h) */
+/* (de Dash, runtime/fontweb: dibuja las letras de una fuente de la web que aún no se han escrito; otra fuente la deja como está) */
+void dash_fontweb_ready(void *font, const char *text, long n);
 
 /* Un texto en Latin-1 con esa fuente (un TextFont, de font_open o font_from_ttf), con su esquina de arriba en x, y: de sus
    puntos o, en el escritorio, de sus grises (el plano de cobertura que Dash pone detrás). estilo, el de font_style;
@@ -584,6 +585,8 @@ LONG capa_texto(LONG b, LONG w, LONG h, LONG fuente, LONG estilo, const char *te
     sola = !f->tf_CharLoc;      /* la topaz 8 del escritorio: ocho bytes por letra */
 #endif
     if (!sola && (!f->tf_CharLoc || f->tf_HiChar < f->tf_LoChar)) return 0;
+    /* (sin esto, una letra que solo salía en una línea cortada no se veía: "pers nliches Pro ekt" en morph.zone) */
+    dash_fontweb_ready((void *)f, texto, (long)strlen(texto));
     mod = (LONG)f->tf_Modulo * 8;
 #ifndef __amigaos__
     if (f->tf_Message.mn_Node.ln_Name && strcmp(f->tf_Message.mn_Node.ln_Name, "dash-web-gris.font") == 0)

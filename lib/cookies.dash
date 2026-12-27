@@ -1,16 +1,20 @@
 # Cookies HTTP (RFC 6265, lo que usan las webs): lib/http.dash guarda las de cada Set-Cookie y manda las que tocan
 # en la cabecera Cookie de cada petición. Por dominio (con Domain= también los subdominios; sin él, solo ese host),
 # ruta, Secure (solo por https), caducidad (Expires y Max-Age; sin ellas, de sesión: se olvidan al salir) y
-# HttpOnly (el JavaScript no las ve).
+# HttpOnly (el JavaScript no las ve) y SameSite (si van en lo que pide otra web). Lo que una web no puede: ponerlas para
+# un dominio que no es suyo (com.es, github.io; lib/sufijos.dash), pisar por http una de https, usar los nombres
+# __Host- y __Secure- sin lo que prometen, ni echar las de las demás llenando el sitio.
 #
 #   cookies_recibir(url_parse("https://a.org/x/"), "id=7; Path=/; Max-Age=3600; HttpOnly")
 #   Print cookies_para(url_parse("https://a.org/y"))      # "id=7"
+#   cookies_para_de(url_parse("https://a.org/y"), "https://otra.com", COOKIES_RECURSO)   # lo que pide una página de otra.com
 #   cookies_guardar("PROGDIR:cookies")                     # las que no son de sesión
 #   cookies_cargar("PROGDIR:cookies")
 #   if cookies_cambiadas                                   # hay algo que guardar (de lo que dura)
 
 import "url.dash"
 import "idioma.dash"
+import "sufijos.dash"
 
 struct Cookie
     nombre: String
@@ -21,13 +25,31 @@ struct Cookie
     caduca: Int            # segundos desde 1970 (hora del Amiga); -1: de sesión
     segura: Bool
     solo_http: Bool
+    mismo_sitio: Int = 0   # SameSite: COOKIE_SIN_DECIR, COOKIE_LAX, COOKIE_STRICT o COOKIE_NONE
+    puesta: Int = 0        # cuándo (cookies_ahora); 0 en las cargadas del disco
 end
+
+# SameSite. Sin decir nada es Lax, como en Chrome desde 2020; salvo que se acabe de poner (COOKIES_RECIEN segundos), que
+# va también en un formulario POST de otra web: la vuelta de un pago o de entrar con otra cuenta
+const COOKIE_SIN_DECIR = 0
+const COOKIE_LAX = 1
+const COOKIE_STRICT = 2
+const COOKIE_NONE = 3
+const COOKIES_RECIEN = 120
+
+# Cómo se pide: algo de una página (imagen, hoja, script, marco), ir a una página, o ir con un formulario POST
+const COOKIES_RECURSO = 0
+const COOKIES_IR = 1
+const COOKIES_IR_POST = 2
 
 var cookies_todas: [Cookie] = []
 # Cambió alguna de las que se guardan desde el último cookies_guardar: el navegador las guarda al poco, sin esperar a
 # salir (un cuelgue o un reinicio perdían el permiso que da Google al pasar su prueba, que dura 3 horas)
 var cookies_cambiadas: Bool = false
 const COOKIES_MAX = 300
+# De una misma web, como mucho estas; y ninguna de más de 4 KB (RFC 6265bis; los mismos topes que los demás navegadores)
+const COOKIES_POR_SITIO = 150
+const COOKIES_LARGA = 4096
 const COOKIES_SIEMPRE = 2147483000     # "no caduca" (enero de 2038: un Int no llega más allá)
 
 # Segundos desde el 1 de enero de 1970 según el reloj del Amiga (DateStamp cuenta desde 1978)
@@ -140,17 +162,18 @@ end
 # La hora de esa respuesta en el servidor (su cabecera Date), y lo que caduca se cuenta desde ella: el reloj del Amiga
 # suele llevar la hora local, y en España las que duran media hora llegaban ya caducadas (el filtro de eab.abime.net
 # decía que no había cookies). También vale con un reloj sin pila, parado en 1978
-func cookies_recibir_a(u: Url, cabecera: String, fecha: String)
-    _cookies_poner_a(u, cabecera, true, fecha)
+# (ajena: la respuesta es de algo que pidió la página de otra web; cookies_ajena)
+func cookies_recibir_a(u: Url, cabecera: String, fecha: String, ajena: Bool)
+    _cookies_poner_a(u, cabecera, true, fecha, ajena)
 end
 
 # desde_http false: document.cookie (no puede poner ni pisar una HttpOnly)
 func cookies_poner(u: Url, cabecera: String, desde_http: Bool)
-    _cookies_poner_a(u, cabecera, desde_http, "")
+    _cookies_poner_a(u, cabecera, desde_http, "", false)
 end
 
 # fecha: la del servidor, o ""
-func _cookies_poner_a(u: Url, cabecera: String, desde_http: Bool, fecha: String)
+func _cookies_poner_a(u: Url, cabecera: String, desde_http: Bool, fecha: String, ajena: Bool)
     # con un carácter de control (también el tabulador) se descarta entera, como pide RFC 6265bis: un salto de línea
     # o un tabulador en el valor o en un atributo metía en el fichero de cookies_guardar una cookie de otro dominio
     i = 0
@@ -172,8 +195,14 @@ func _cookies_poner_a(u: Url, cabecera: String, desde_http: Bool, fecha: String)
     end
     nombre = str_trim(primera[:igual])
     valor = str_trim(primera[igual + 1:])
+    if nombre == "" or nombre.length + valor.length > COOKIES_LARGA
+        return
+    end
     host = str_lower(u.host)
     c = Cookie(nombre, valor, host, true, _cookies_ruta_de(u.ruta), -1, false, false)
+    c.puesta = cookies_ahora()
+    con_ruta = false
+    con_dominio = false
     borrar = false
     edad_puesta = false
     i = 1
@@ -191,17 +220,32 @@ func _cookies_poner_a(u: Url, cabecera: String, desde_http: Bool, fecha: String)
             if str_starts(d, ".")
                 d = d[1:]
             end
-            # tiene que ser el host o uno de sus padres, y no un dominio sin punto ("com")
-            if d != host and not str_ends(host, "." + d)
-                return
-            end
-            if str_find(d, ".") < 0 and d != host
-                return
+            # tiene que ser el host o uno de sus padres, y no uno compartido ("com", "com.es", "github.io"); una
+            # dirección de red (10.0.0.1) no tiene padres
+            if d != host
+                if not str_ends(host, "." + d) or url_es_ip(host) or sufijo_es(d)
+                    return
+                end
             end
             c.dominio = d
-            c.solo_host = false
-        elif clave == "path" and str_starts(v, "/")
-            c.ruta = v
+            c.solo_host = d == host and (url_es_ip(host) or sufijo_es(d))
+            con_dominio = true
+        elif clave == "path"
+            c.ruta = _cookies_ruta_de(u.ruta)
+            if str_starts(v, "/")
+                c.ruta = v
+            end
+            con_ruta = v == "/"
+        elif clave == "samesite"
+            v = str_lower(v)
+            c.mismo_sitio = COOKIE_SIN_DECIR
+            if v == "strict"
+                c.mismo_sitio = COOKIE_STRICT
+            elif v == "lax"
+                c.mismo_sitio = COOKIE_LAX
+            elif v == "none"
+                c.mismo_sitio = COOKIE_NONE
+            end
         elif clave == "max-age"
             edad_puesta = true
             n = Int(v)
@@ -244,6 +288,29 @@ func _cookies_poner_a(u: Url, cabecera: String, desde_http: Bool, fecha: String)
     if c.solo_http and not desde_http
         return
     end
+    # Los nombres que prometen algo: "__Secure-", puesta por https; "__Host-", además, de ese host y de todas sus rutas
+    prefijo = str_lower(nombre)
+    if str_starts(prefijo, "__secure-") and not c.segura
+        return
+    end
+    if str_starts(prefijo, "__host-") and (not c.segura or con_dominio or not con_ruta)
+        return
+    end
+    # La que va a las webs de los demás, solo por https; y lo que pide la página de otra web solo pone de esas
+    if c.mismo_sitio == COOKIE_NONE and not c.segura
+        return
+    end
+    if ajena and c.mismo_sitio != COOKIE_NONE
+        return
+    end
+    # Por http no se pisa ni se tapa una de https del mismo nombre (alguien en medio de la red cambiaría la sesión)
+    if u.esquema != "https"
+        for o in cookies_todas
+            if o.segura and o.nombre == c.nombre and _cookies_mismo_dominio(o.dominio, c.dominio) and _cookies_bajo(c.ruta, o.ruta) and (o.caduca < 0 or o.caduca > cookies_ahora())
+                return
+            end
+        end
+    end
     # la misma (nombre, dominio y ruta) se cambia o se borra
     cambia = not borrar and c.caduca >= 0
     k = 0
@@ -255,9 +322,11 @@ func _cookies_poner_a(u: Url, cabecera: String, desde_http: Bool, fecha: String)
             end
             if o.caduca >= 0
                 # (la de siempre con la fecha un poco más allá, como en cada respuesta de muchas webs, no se escribe)
-                igual_que = not borrar and c.caduca >= 0 and o.valor == c.valor and o.segura == c.segura and o.solo_http == c.solo_http and o.solo_host == c.solo_host
+                igual_que = not borrar and c.caduca >= 0 and o.valor == c.valor and o.segura == c.segura and o.solo_http == c.solo_http and o.solo_host == c.solo_host and o.mismo_sitio == c.mismo_sitio
                 cambia = not igual_que or c.caduca < o.caduca or c.caduca - o.caduca > 3600
             end
+            # (la misma otra vez no cuenta como recién puesta: RFC 6265bis, "creation-time")
+            c.puesta = o.puesta
             cookies_todas.remove(k)
         else
             k = k + 1
@@ -267,11 +336,81 @@ func _cookies_poner_a(u: Url, cabecera: String, desde_http: Bool, fecha: String)
         cookies_cambiadas = true
     end
     if not borrar
-        if cookies_todas.length >= COOKIES_MAX
-            cookies_todas.remove(0)
-        end
         cookies_todas.push(c)
+        _cookies_sitio(sufijo_dominio(c.dominio))
     end
+end
+
+func _cookies_mismo_dominio(a: String, b: String) -> Bool
+    return a == b or str_ends(a, "." + b) or str_ends(b, "." + a)
+end
+
+# ¿Está esa ruta en la otra o debajo de ella? ("/a/b" en "/a")
+func _cookies_bajo(ruta: String, de: String) -> Bool
+    if ruta == de
+        return true
+    end
+    return str_starts(ruta, de) and (str_ends(de, "/") or str_code(ruta, de.length) == 47)
+end
+
+# Sitio para la que se acaba de poner. De más de COOKIES_POR_SITIO de su web, sobra una suya; y de más de COOKIES_MAX en
+# total, una de la web que más tenga: ninguna echa las de las otras llenando esto de las suyas
+func _cookies_sitio(sitio: String)
+    suyas = 0
+    if cookies_todas.length > COOKIES_POR_SITIO
+        for c in cookies_todas
+            if sufijo_dominio(c.dominio) == sitio
+                suyas = suyas + 1
+            end
+        end
+    end
+    if suyas > COOKIES_POR_SITIO
+        _cookies_echar(sitio)
+    end
+    if cookies_todas.length <= COOKIES_MAX
+        return
+    end
+    var cuantas: {String: Int} = {}
+    mayor = sitio
+    maximo = 0
+    for c in cookies_todas
+        s = sufijo_dominio(c.dominio)
+        n = 1
+        if cuantas.has(s)
+            n = cuantas[s] + 1
+        end
+        cuantas[s] = n
+        if n > maximo
+            maximo = n
+            mayor = s
+        end
+    end
+    _cookies_echar(mayor)
+end
+
+# Fuera una de esa web: la más antigua de las que no son de https y, si todas lo son, la más antigua (la recién puesta,
+# la última, no)
+func _cookies_echar(sitio: String)
+    cual = -1
+    for i in (0..cookies_todas.length - 2)
+        c = cookies_todas[i]
+        if sufijo_dominio(c.dominio) == sitio
+            if not c.segura
+                cual = i
+                break
+            end
+            if cual < 0
+                cual = i
+            end
+        end
+    end
+    if cual < 0
+        cual = 0
+    end
+    if cookies_todas[cual].caduca >= 0
+        cookies_cambiadas = true
+    end
+    cookies_todas.remove(cual)
 end
 
 func _cookies_vale(c: Cookie, u: Url, ahora: Int, para_js: Bool) -> Bool
@@ -287,13 +426,8 @@ func _cookies_vale(c: Cookie, u: Url, ahora: Int, para_js: Bool) -> Bool
     if ruta == ""
         ruta = "/"
     end
-    if ruta != c.ruta
-        if not str_starts(ruta, c.ruta)
-            return false
-        end
-        if not str_ends(c.ruta, "/") and str_code(ruta, c.ruta.length) != 47
-            return false
-        end
+    if not _cookies_bajo(ruta, c.ruta)
+        return false
     end
     if c.segura and u.esquema != "https"
         return false
@@ -309,19 +443,41 @@ end
 
 # "a=1; b=2": las que se mandan a esa dirección (las de ruta más larga primero); "" si ninguna
 func cookies_para(u: Url) -> String
-    return _cookies_lista(u, false)
+    return _cookies_lista(u, false, false, COOKIES_IR)
+end
+
+# Lo mismo, según quién lo pide: el sitio de la página (cache_sitio; "" si es quien usa el navegador, que lo escribe o lo
+# elige de sus marcadores) y cómo (COOKIES_RECURSO...). A otra web, solo las que lo permiten con su SameSite
+func cookies_para_de(u: Url, de: String, como: Int) -> String
+    return _cookies_lista(u, false, cookies_ajena(u, de), como)
+end
+
+# ¿Es de otra web la página que lo pide? (el mismo dominio y el mismo esquema: http://a.es y https://a.es, también dos)
+func cookies_ajena(u: Url, de: String) -> Bool
+    return de != "" and de != sufijo_sitio(u)
 end
 
 # Lo que ve document.cookie en esa página (sin las HttpOnly)
 func cookies_js(u: Url) -> String
-    return _cookies_lista(u, true)
+    return _cookies_lista(u, true, false, COOKIES_IR)
 end
 
-func _cookies_lista(u: Url, para_js: Bool) -> String
+# (de otra web: con las de https que dicen None; yendo a la página, también las Lax; las Strict, nunca)
+func _cookies_vale_ajena(c: Cookie, como: Int, ahora: Int) -> Bool
+    if c.mismo_sitio == COOKIE_NONE
+        return true
+    end
+    if c.mismo_sitio == COOKIE_STRICT or como == COOKIES_RECURSO
+        return false
+    end
+    return como == COOKIES_IR or (c.mismo_sitio == COOKIE_SIN_DECIR and c.puesta > 0 and ahora - c.puesta < COOKIES_RECIEN and ahora >= c.puesta)
+end
+
+func _cookies_lista(u: Url, para_js: Bool, ajena: Bool, como: Int) -> String
     ahora = cookies_ahora()
     var elegidas: [Cookie] = []
     for c in cookies_todas
-        if _cookies_vale(c, u, ahora, para_js)
+        if _cookies_vale(c, u, ahora, para_js) and (not ajena or _cookies_vale_ajena(c, como, ahora))
             # en orden de ruta más larga
             i = 0
             while i < elegidas.length and elegidas[i].ruta.length >= c.ruta.length
@@ -346,7 +502,12 @@ func cookies_guardar(fichero: String) -> Bool
     t = ""
     for c in cookies_todas
         if c.caduca > ahora
-            t = t + c.dominio + "\t" + c.solo_host + "\t" + c.ruta + "\t" + c.segura + "\t" + c.solo_http + "\t" + c.caduca + "\t" + c.nombre + "\t" + c.valor + "\n"
+            t = t + c.dominio + "\t" + c.solo_host + "\t" + c.ruta + "\t" + c.segura + "\t" + c.solo_http + "\t" + c.caduca + "\t"
+            if c.mismo_sitio != COOKIE_SIN_DECIR
+                # (un campo más, el séptimo de nueve: "samesite=2")
+                t = t + "samesite=" + c.mismo_sitio + "\t"
+            end
+            t = t + c.nombre + "\t" + c.valor + "\n"
         end
     end
     # aparte y luego en su sitio: apagar a media escritura no deja el fichero a medias
@@ -374,12 +535,19 @@ func cookies_cargar(fichero: String)
     end
     ahora = cookies_ahora()
     for linea in _cookies_trozos(t, "\n")
-        p = _cookies_trozos(linea, "\t")
-        # exactamente 8 campos: una línea con más viene de un fichero contaminado
+        p = str_split(linea, "\t")
+        mismo = COOKIE_SIN_DECIR
+        if p.length == 9 and str_starts(p[6], "samesite=") and p[6].length == 10
+            mismo = Int(p[6][9:])
+            p.remove(6)
+        end
+        # exactamente 8 campos (o 9 con el de SameSite): una línea con más viene de un fichero contaminado
         if p.length == 8
             caduca = Int(p[5])
             if caduca > ahora
-                cookies_todas.push(Cookie(p[6], p[7], p[0], p[1] == "1" or p[1] == "true", p[2], caduca, p[3] == "1" or p[3] == "true", p[4] == "1" or p[4] == "true"))
+                c = Cookie(p[6], p[7], p[0], p[1] == "1" or p[1] == "true", p[2], caduca, p[3] == "1" or p[3] == "true", p[4] == "1" or p[4] == "true")
+                c.mismo_sitio = mismo
+                cookies_todas.push(c)
             end
         end
     end
