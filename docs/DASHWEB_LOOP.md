@@ -11578,3 +11578,6 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - Tests: `test_jsdom_calculado_recordado`, `test_jsdom_puntos_seguidos`, `test_sombra_gemela`, y `test_maqueta_guardados` compara también las matrices.
   Batería de Linux: 435 de 455, los 20 de siempre. Amiga con JIT, lo tocado: 318 de 318 y 12 de 12 tras el último arreglo. Acid3, sin un punto
   distinto. Las fotos de las 40 webs, iguales salvo lo que cambia solo (la dirección con una clave, el contador).
+- La batería entera del Amiga con JIT del commit unido (146f991, Dash 5ed58aeb): 476 de 478. Las dos que quedaban eran de la prueba, no del
+  navegador: `test_video_trozos` decodificaba más de 2 s sin mirar la red y la tarea de la red, que en las pruebas se apaga a los 2 s sin tráfico
+  (en el navegador, 60), cerraba la descarga a medias; y `test_http_preconectar` contaba con que la conexión adelantada aún se estuviera abriendo.
