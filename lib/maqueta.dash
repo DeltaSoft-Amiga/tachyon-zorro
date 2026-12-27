@@ -220,6 +220,9 @@ struct Dibujo
     corte: [Int] = nil   # (con anim) su recorte por partes: si lo hay de dentro de lo animado (0 o 1) y dónde (x0, y0, x1,
                          # y1), que va con él, y lo mismo del de los de fuera, que se queda quieto
     gi: Int = 0          # su puesto en el bloque guardado que se está haciendo (_guardado_hacer)
+    resto: Int = 0       # un texto: lo que su alto pasa del de su letra (_resto_letra), que no es de la caja de su elemento
+    sube: Int = 0        # y lo que esa caja empieza por encima
+    pie: Int = 0         # y lo que su línea base cae por debajo de font_baseline() (1, o 0 con Topaz)
 end
 const BORDE_RAYAS = 1
 const BORDE_PUNTOS = 2
@@ -1173,6 +1176,9 @@ func _lh_de(m: Maquetador, e: {String: String}, tam: Int, f: Int) -> Int
     if fuente_web_para_ancha(familia, 400, "normal", tam, _estiramiento(e)) != 0
         font_use(f)
         r = font_height()
+        if fuente_web_medidas(fuente_web_su_fichero)
+            r = (tam * fuente_web_sube + 5000) / 10000 + (tam * fuente_web_baja + 5000) / 10000 + (tam * fuente_web_hueco + 5000) / 10000
+        end
     else
         nombre = _familia_del_sistema(familia)
         if nombre == "courier"
@@ -1190,6 +1196,108 @@ func _lh_de(m: Maquetador, e: {String: String}, tam: Int, f: Int) -> Int
 end
 # (de tres en tres: la letra, el tamaño y su alto; en esta maqueta)
 var _lh_letras: [Int] = []
+
+# Lo que el alto en la pantalla de una letra del sistema pasa del que le dan los navegadores: lo que sube más lo que baja, cada
+# uno redondeado (17 px y no 19 con la de 16). Y en _restos_s, lo que su base cae por debajo de font_baseline(), que es la
+# última fila con tinta (1, o más si la de ellos sube más: la de 12, 11 px y no 10). f, la
+# que se usa ahora
+var _restos: [Int] = []         # (de tres en tres: la letra, lo que le sobra y lo que sube de más)
+var _restos_f: Int = -1
+var _restos_v: Int = 0
+var _restos_s: Int = 0
+func _resto_letra(m: Maquetador, familia: String, tam: Int, f: Int, estira: Int) -> Int
+    if f == m.topaz or f == 0 or tam <= 0
+        _restos_f = -1
+        _restos_s = 0
+        return 0
+    end
+    if f == _restos_f
+        return _restos_v
+    end
+    _resto_de(f)
+    if f == _restos_f
+        return _restos_v
+    end
+    _restos_v = 0
+    _restos_s = 1
+    sube = 0
+    baja = 0
+    if fuente_web_para_ancha(familia, 400, "normal", tam, estira) != 0
+        if fuente_web_medidas(fuente_web_su_fichero)
+            sube = fuente_web_sube / 10
+            baja = fuente_web_baja / 10
+        end
+    else
+        sube = 905
+        baja = 212
+        nombre = _familia_del_sistema(familia)
+        if nombre == "courier"
+            sube = 833
+            baja = 300
+        elif nombre == "times"
+            sube = 891
+            baja = 216
+        end
+    end
+    if sube > 0
+        font_use(f)
+        a = (tam * sube + 500) / 1000
+        _restos_s = _entre(a - font_baseline(), 0, 2 + tam / 30)
+        _restos_v = _entre(font_height() - a - (tam * baja + 500) / 1000, -2, 1 + tam / 6)
+    end
+    _restos_f = f
+    _restos.push(f)
+    _restos.push(_restos_v)
+    _restos.push(_restos_s)
+    return _restos_v
+end
+
+# Lo mismo, de una letra ya vista (0 si no)
+func _resto_de(f: Int) -> Int
+    if f == _restos_f
+        return _restos_v
+    end
+    k = 0
+    while k < _restos.length
+        if _restos[k] == f
+            _restos_f = f
+            _restos_v = _restos[k + 1]
+            _restos_s = _restos[k + 2]
+            return _restos_v
+        end
+        k = k + 3
+    end
+    _restos_f = -1
+    _restos_s = 0
+    return 0
+end
+
+# Lo que sube de más, de una letra ya vista
+func _sube_de(f: Int) -> Int
+    _resto_de(f)
+    return _restos_s
+end
+
+# Lo que se corre hacia abajo su tinta para que pise la base, de una letra ya vista
+func _tinta_de(f: Int) -> Int
+    _resto_de(f)
+    if _restos_f == -1
+        return 0
+    end
+    return _restos_s - 1
+end
+
+func _resto_en(m: Maquetador, e: {String: String}, tam: Int, f: Int) -> Int
+    return _resto_letra(m, _val(e, "font-family", ""), tam, f, _estiramiento(e))
+end
+
+# La mitad, hacia abajo también si es negativa: lo que un line-height deja encima de la letra
+func _mitad_suelo(v: Int) -> Int
+    if v >= 0
+        return v / 2
+    end
+    return -((1 - v) / 2)
+end
 
 # font-stretch en % (css_ancho_letra); 100 si no hay o no se entiende
 func _estiramiento(e: {String: String}) -> Int
@@ -2352,6 +2460,8 @@ func maquetar(doc: Nodo, ancho: Int) -> Pagina
         _topaz = font_open("topaz.font", 8)
     end
     _lh_letras.clear()
+    _restos.clear()
+    _restos_f = -1
     m = Maquetador(p, _fuentes_abiertas, _topaz)
     _maquetador = m
     _ceros.clear()
@@ -3746,7 +3856,7 @@ func maqueta_letras(p: Pagina, n: Nodo) -> String
         if d.tipo == D_TEXTO and d.nodo == n and d.radio == 0 and d.texto.length > 0 and not d.sombra
             font_use(d.fuente)
             font_style(d.estilo)
-            r = r + d.x + " " + d.y + " " + d.alto
+            r = r + d.x + " " + (d.y - d.sube) + " " + (d.alto - d.resto)
             for i in (0..d.texto.length - 1)
                 r = r + " "
                 if str_code(d.texto, i) == 32 or (str_code(d.texto, i) == 160 and _val(n.estilo, "white-space", "") == "break-spaces")
@@ -4285,7 +4395,10 @@ func _cajas_finales(m: Maquetador, doc: Nodo)
         dx0 = d.x
         dx1 = d.x + d.ancho
         dy0 = d.y
-        dy1 = d.y + d.alto
+        if d.tipo == D_TEXTO
+            dy0 = d.y - d.sube
+        end
+        dy1 = dy0 + d.alto - d.resto
         if (d.tipo == D_IMAGEN or d.tipo == D_LIENZO or d.tipo == D_VIDEO) and n != nil and n.tipo == DOM_ELEMENTO and n.caja_bloque != pase and _es_media(n)
             # (la caja de una <img> o un <canvas> en la línea, con su borde y su relleno)
             mc = _img_marco(n.estilo, 0)
@@ -5559,6 +5672,9 @@ func _dibujo_clon(d: Dibujo, dx: Int, dy: Int, dorden: Int) -> Dibujo
     r.radio = d.radio
     r.capa = d.capa
     r.difuso = d.difuso
+    r.resto = d.resto
+    r.sube = d.sube
+    r.pie = d.pie
     r.cat = d.cat
     if d.pos != 0
         r.pos = d.pos + dorden
@@ -6164,14 +6280,20 @@ func _mt(n: Nodo, contenedor: Int) -> Int
     if estilo_raro and _margen_raro(n, "margin-top") and (_toca_borde(n, true) or (_vacio(n) and _toca_borde(n, false)))
         return 0
     end
-    return _px(n.estilo, "margin-top", contenedor)
+    estilo_em_medio = 5000
+    r = _px(n.estilo, "margin-top", contenedor)
+    estilo_em_medio = 50
+    return r
 end
 
 func _mb(n: Nodo, contenedor: Int) -> Int
     if estilo_raro and _margen_raro(n, "margin-bottom") and (_toca_borde(n, false) or (_vacio(n) and _toca_borde(n, true)))
         return 0
     end
-    return _px(n.estilo, "margin-bottom", contenedor)
+    estilo_em_medio = 5000
+    r = _px(n.estilo, "margin-bottom", contenedor)
+    estilo_em_medio = 50
+    return r
 end
 
 func _margen_raro(n: Nodo, k: String) -> Bool
@@ -6761,7 +6883,23 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
             # (la leyenda de un <fieldset>, a caballo del borde de arriba, y lo demás debajo de ella; HTML 15.3.13)
             ley_w = _menor_de(_ancho_flotante(m, ley, interior), interior)
             ley_x = cx
+            # (su align, sus márgenes auto o el text-align que le toca)
             al = str_lower(dom_atributo(ley, "align"))
+            if al == ""
+                al = estilo_alineacion(_val(ley.estilo, "text-align", "start"))
+                if (al == "start" or al == "end") and (al == "start") == (_val(ley.estilo, "direction", "ltr") == "rtl")
+                    al = "right"
+                end
+                izq_auto = _val(ley.estilo, "margin-left", "0") == "auto"
+                der_auto = _val(ley.estilo, "margin-right", "0") == "auto"
+                if izq_auto and der_auto
+                    al = "center"
+                elif izq_auto
+                    al = "right"
+                elif der_auto
+                    al = "left"
+                end
+            end
             if al == "center"
                 ley_x = cx + (interior - ley_w) / 2
             elif al == "right"
@@ -15622,6 +15760,9 @@ func _dibujo_copia(d: Dibujo) -> Dibujo
     r.capa = d.capa
     r.pega = d.pega
     r.difuso = d.difuso
+    r.resto = d.resto
+    r.sube = d.sube
+    r.pie = d.pie
     r.cat = d.cat
     r.pos = d.pos
     r.recorte = d.recorte
@@ -18572,6 +18713,14 @@ func _ruby_juntar(n: Nodo, bases: [Nodo], cual: [Int], lecturas: [Nodo], fila: [
     fila.clear()
 end
 
+# Una longitud de vertical-align, al píxel más cercano, como los márgenes de arriba y abajo
+func _alza_px(va: String, tam: Int) -> Int
+    estilo_em_medio = 5000
+    r = estilo_px(va, tam, 0)
+    estilo_em_medio = 50
+    return r
+end
+
 # Lo que sube el vertical-align de un elemento en línea a su texto sobre la línea base de su padre (CSS 2.1 10.8.1), en px:
 # super y sub como en Chrome (un tercio y un quinto de la letra del padre, y 1 px), una longitud, un % de su line-height,
 # middle y los bordes de la letra del padre. top y bottom, que van con la línea entera, 0
@@ -18593,7 +18742,9 @@ func _alzado(m: Maquetador, n: Nodo) -> Int
         # (su caja, con su line-height, con el borde de la letra del padre; WPT linebox vertical-align-117a)
         font_use(_fuente_ancha(m, _val(n.padre.estilo, "font-family", ""), fuera, _cara_de(n.padre.estilo)))
         sa = font_baseline()
-        sd = font_height() - sa
+        sd = font_height() - _resto_en(m, n.padre.estilo, fuera, _fuente_ancha(m, _val(n.padre.estilo, "font-family", ""), fuera, _cara_de(n.padre.estilo)))
+        sa = sa + _restos_s
+        sd = sd - sa
         f = _fuente_ancha(m, _val(n.estilo, "font-family", ""), tam, _cara_de(n.estilo))
         lh = _lh_de(m, n.estilo, tam, f)
         font_use(f)
@@ -18601,7 +18752,7 @@ func _alzado(m: Maquetador, n: Nodo) -> Int
         if lh < 0
             lh = font_height()
         end
-        a = a + (lh - font_height()) / 2
+        a = a + _mitad_suelo(lh - font_height() + _resto_en(m, n.estilo, tam, f)) + _restos_s
         if va == "text-top"
             return sa - a
         end
@@ -18727,7 +18878,7 @@ func _pieza_caja(m: Maquetador, n: Nodo, piezas: [Pieza], enlace: String)
             d = m.pagina.dibujos[i]
             if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0
                 font_use(d.fuente)
-                base = d.y + font_baseline()
+                base = d.y + font_baseline() + d.pie
                 break
             end
             i = i + 1
@@ -18741,7 +18892,7 @@ func _pieza_caja(m: Maquetador, n: Nodo, piezas: [Pieza], enlace: String)
             d = m.pagina.dibujos[i]
             if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and not _fuera_de_flujo(d.nodo, n) and not _en_tabla(d.nodo, n)
                 font_use(d.fuente)
-                base = d.y + font_baseline()
+                base = d.y + font_baseline() + d.pie
                 break
             elif d.tipo == D_CONTROL and d.nodo == n
                 base = d.y + _control_base
@@ -18793,7 +18944,7 @@ func _pieza_caja(m: Maquetador, n: Nodo, piezas: [Pieza], enlace: String)
     # de Acid3, con vertical-align: 2em; tarea 41c)
     va = _val(n.estilo, "vertical-align", "baseline")
     if va != "" and (str_ends(va, "px") or str_ends(va, "em")) and (str_code(va, 0) == 45 or (str_code(va, 0) >= 48 and str_code(va, 0) <= 57) or str_code(va, 0) == 46)
-        base = base + estilo_px(va, estilo_px(_val(n.estilo, "font-size", "16px"), 0, 0), 0)
+        base = base + _alza_px(va, estilo_px(_val(n.estilo, "font-size", "16px"), 0, 0))
     elif va == "middle"
         base = _base_en_medio(n, h)
     end
@@ -18836,12 +18987,12 @@ func _base_de_flex(m: Maquetador, n: Nodo, antes: Int, ancho: Int) -> Int
                 if mc != nil
                     abajo = abajo + mc[2] + mc[6]
                 end
-                # (font_baseline es la fila de la línea base, no lo que sube la letra)
-                return abajo - 1
+                # (el borde de abajo, que es donde pisa)
+                return abajo
             end
         elif (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and not _fuera_de_flujo(d.nodo, n)
             font_use(d.fuente)
-            return d.y + font_baseline()
+            return d.y + font_baseline() + d.pie
         elif d.tipo == D_IMAGEN or d.tipo == D_CONTROL
             return -1
         end
@@ -18876,7 +19027,7 @@ func _base_de_imagen(n: Nodo, e: {String: String}, h: Int) -> Int
     end
     c = str_code(va, 0)
     if (c == 45 or c == 46 or (c >= 48 and c <= 57)) and (str_ends(va, "px") or str_ends(va, "em"))
-        return h + estilo_px(va, estilo_px(_val(e, "font-size", "16px"), 0, 0), 0)
+        return h + _alza_px(va, estilo_px(_val(e, "font-size", "16px"), 0, 0))
     end
     tam = 16
     if n.padre != nil and n.padre.tipo == DOM_ELEMENTO and n.padre.estilo != nil
@@ -20806,8 +20957,8 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
     end
     font_use(f)
     font_style(estilo)
-    alto = font_height()
-    base = font_baseline()
+    alto = font_height() - _resto_en(m, e, tam, f)
+    base = font_baseline() + _restos_s
     espacio_ancho = font_text_width(" ")
     # (word-spacing: de más en cada blanco, y las palabras no se juntan en un texto; un blanco no mide menos de 0)
     bl = 0
@@ -20915,8 +21066,8 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
                             suya = _pieza_trozo(molde, "", false)
                             suya.fuente = suyas[i]
                             font_use(suyas[i])
-                            suya.alto = font_height()
-                            suya.base = font_baseline()
+                            suya.alto = font_height() - _resto_en(m, e, tam, suyas[i])
+                            suya.base = font_baseline() + _restos_s
                         end
                         if bl != 0 and str_find(textos[i], " ") >= 0
                             # (word-spacing: cada blanco con lo suyo)
@@ -21172,8 +21323,8 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
         if fuentes != nil and fuentes[k] != 0
             pz.fuente = fuentes[k]
             font_use(pz.fuente)
-            pz.alto = font_height()
-            pz.base = font_baseline()
+            pz.alto = font_height() - _resto_en(m, e, tam, pz.fuente)
+            pz.base = font_baseline() + _restos_s
             font_use(f)
             if pz.fuente == f_chica
                 pz.chica = base * 1000 + alto
@@ -22233,9 +22384,9 @@ func _va_grupos(linea: [Pieza], base: Int, uno: Int, alto: Int) -> [Int]
         a = p.base
         d = p.alto - p.base
         if p.lh >= 0
-            a = p.base + (p.lh - p.alto) / 2
+            a = p.base + _mitad_suelo(p.lh - p.alto)
             if p.chica > 0
-                a = p.chica / 1000 + (p.lh - p.chica % 1000) / 2
+                a = p.chica / 1000 + _mitad_suelo(p.lh - p.chica % 1000)
             end
             d = p.lh - a
         elif p.texto == "" and p.alto == 0
@@ -22401,10 +22552,10 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
             a = p.base
             dd = p.alto - p.base
             if p.chica > 0 and p.lh >= 0
-                a = p.chica / 1000 + (p.lh - p.chica % 1000) / 2
+                a = p.chica / 1000 + _mitad_suelo(p.lh - p.chica % 1000)
                 dd = p.lh - a
             elif p.lh >= 0
-                a = p.base + (p.lh - p.alto) / 2
+                a = p.base + _mitad_suelo(p.lh - p.alto)
                 dd = p.lh - a
             end
             a = a + p.sube
@@ -22429,14 +22580,18 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
         end
         tam_b = 0
         lh_b = -1
+        resto_b = 0
+        sube_b = 0
         if not suelto and not (estilo_casi_raro and _val(e, "line-height", "normal") == "normal")
             tam_b = estilo_px(_val(e, "font-size", "16px"), 0, 0)
             f_b = _fuente_ancha(m, _val(e, "font-family", ""), tam_b, _cara_de(e))
             lh_b = _lh_de(m, e, tam_b, f_b)
             font_use(f_b)
+            resto_b = _resto_en(m, e, tam_b, f_b)
+            sube_b = _restos_s
         end
         if lh_b >= 0 and tam_b > 0
-            a = font_baseline() + (lh_b - font_height()) / 2
+            a = font_baseline() + sube_b + _mitad_suelo(lh_b - font_height() + resto_b)
             if a > base
                 base = a
             end
@@ -22503,13 +22658,15 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
                     f_b = _fuente_ancha(m, _val(e, "font-family", ""), tam_b, _cara_de(e))
                     font_use(f_b)
                     sa = font_baseline()
-                    sd = font_height() - font_baseline()
+                    sd = font_height() - _resto_en(m, e, tam_b, f_b)
+                    sa = sa + _restos_s
+                    sd = sd - sa
                 end
                 # (con line-height en el bloque, el strut es de ese alto, la mitad de lo que sobra arriba y la otra
                 # abajo, sin el px de aire: WPT fixed-table-layout-021, imágenes en un bloque de 22px/26px)
                 lh_b = _lh_de(m, e, tam_b, f_b)
                 if lh_b >= 0
-                    sa = sa + (lh_b - sa - sd) / 2
+                    sa = sa + _mitad_suelo(lh_b - sa - sd)
                     sd = lh_b - sa
                     con_strut = true
                 end
@@ -22837,7 +22994,11 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
                     sombra.x = cx + sombra.x
                     sombra.y = y + base - pbase + uno + sombra.y
                     sombra.ancho = p.ancho
-                    sombra.alto = p.alto
+                    sombra.resto = _resto_de(p.fuente)
+                    sombra.sube = _tinta_de(p.fuente)
+                    sombra.pie = _restos_s - sombra.sube
+                    sombra.y = sombra.y + sombra.sube
+                    sombra.alto = p.alto + sombra.resto
                     sombra.texto = p.texto
                     sombra.fuente = p.fuente
                     sombra.estilo = p.estilo
@@ -22847,6 +23008,13 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
                 end
             end
             actual = _dibujo(D_TEXTO, cx, y + base - pbase + uno, p.ancho, p.alto, p.color)
+            if p.texto != ""
+                actual.resto = _resto_de(p.fuente)
+                actual.alto = p.alto + actual.resto
+                actual.sube = _tinta_de(p.fuente)
+                actual.pie = _restos_s - actual.sube
+                actual.y = actual.y + actual.sube
+            end
             if p.color == -2
                 actual.color = 0
                 actual.velado = true
@@ -23313,7 +23481,8 @@ func _fondos_linea(m: Maquetador, linea: [Pieza], xs: [Int], ds: [Int], inicio: 
             continue
         end
         tam = estilo_px(_val(e, "font-size", "16px"), 0, 0)
-        font_use(_fuente_ancha(m, _val(e, "font-family", ""), tam, _cara_de(e)))
+        f_e = _fuente_ancha(m, _val(e, "font-family", ""), tam, _cara_de(e))
+        font_use(f_e)
         bt = _borde(e, "top")
         bb = _borde(e, "bottom")
         bl = 0
@@ -23326,8 +23495,11 @@ func _fondos_linea(m: Maquetador, linea: [Pieza], xs: [Int], ds: [Int], inicio: 
         if (acaba[k] and not rtl) or (empieza[k] and rtl)
             br = _borde(e, "right")
         end
-        ry = yb - _alzado_total(m, n) - font_baseline() - _px(e, "padding-top", m.ancho_linea) - bt
-        rh = font_height() + _px(e, "padding-top", m.ancho_linea) + _px(e, "padding-bottom", m.ancho_linea) + bt + bb
+        resto_e = _resto_en(m, e, tam, f_e)
+        sube_e = _restos_s
+        ry = yb - _alzado_total(m, n) - font_baseline() - sube_e - _px(e, "padding-top", m.ancho_linea) - bt
+        font_use(f_e)
+        rh = font_height() - resto_e + _px(e, "padding-top", m.ancho_linea) + _px(e, "padding-bottom", m.ancho_linea) + bt + bb
         # (una letra de mapa de bits más baja que su tamaño, la de 8 px a 16, con un line-height dado: el fondo, hasta
         # el tamaño o el line-height, lo menor; con normal, el de la letra, como sus líneas; WPT blocks-018 e
         # inline-block-zorder-004)
@@ -23905,7 +24077,7 @@ func _marca(m: Maquetador, n: Nodo, x: Int, y: Int, en_base: Bool)
         alto_linea = font_height()
     end
     if en_base
-        y = y - font_baseline() - (alto_linea - font_height()) / 2
+        y = y - font_baseline() - _mitad_suelo(alto_linea - font_height() + _resto_en(m, n.estilo, tam, f)) - _sube_de(f)
     end
     if dentro
         # (lo de fuera va a la izquierda de x: aquí, x corrida lo que ocupa)
@@ -23915,7 +24087,7 @@ func _marca(m: Maquetador, n: Nodo, x: Int, y: Int, en_base: Bool)
     # hueco (hasta la base de la letra)
     con_texto = n.estilo.has("-marca-content")
     if not con_texto and _marca_con_imagen(n)
-        im = _dibujo(D_FONDO, x - 8 - 64, y + (alto_linea - font_height()) / 2 + font_baseline() + 1 - 64, 64, 64, 0)
+        im = _dibujo(D_FONDO, x - 8 - 64, y + _mitad_suelo(alto_linea - font_height() + _resto_en(m, n.estilo, tam, f)) + _tinta_de(f) + font_baseline() + 1 - 64, 64, 64, 0)
         im.texto = css_url(n.estilo["list-style-image"])
         im.estilo = 2
         im.nodo = n
@@ -23934,7 +24106,7 @@ func _marca(m: Maquetador, n: Nodo, x: Int, y: Int, en_base: Bool)
         color = 0
     end
     # (la letra de la primera línea empieza en medio de su alto)
-    arriba = (alto_linea - font_height()) / 2
+    arriba = _mitad_suelo(alto_linea - font_height() + _resto_en(m, n.estilo, tam, f)) + _tinta_de(f)
     if not con_texto and str_starts(tipo, "disclosure-")
         # (un triángulo: hacia abajo si está abierto; un borde en bisel que se come sus dos puntas)
         ancho = (tam * 65 + 50) / 100
@@ -24422,7 +24594,7 @@ func _celda_base(cel: Celda, primera: Int) -> Int
         if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and (arriba < 0 or d.y < arriba) and not _en_suelta(d.nodo, cel.nodo)
             font_use(d.fuente)
             arriba = d.y
-            base = d.y + font_baseline()
+            base = d.y + font_baseline() + d.pie
         end
     end
     if arriba >= 0
@@ -28226,7 +28398,7 @@ func _flex_linea_base(m: Maquetador, it: FlexHijo, ancho: Int) -> Int
         if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and (arriba < 0 or (d.y < arriba) != it.ultima) and not _fuera_de_flujo(d.nodo, it.nodo)
             font_use(d.fuente)
             arriba = d.y
-            base = d.y + font_baseline()
+            base = d.y + font_baseline() + d.pie
         end
     end
     if arriba >= 0

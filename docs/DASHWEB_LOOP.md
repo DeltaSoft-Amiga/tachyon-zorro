@@ -12214,3 +12214,18 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
 - 2500 medidas de posición comparadas con Chrome (5 piezas, 5 contenedores, 4 formas de colocar, 25 medidas): de 844 distintas a unas
   450, de las que casi todas son 1 o 2 px del ancho de una letra.
 - WPT: css-tables 81 → 83. Test nuevo: tests/test_maqueta_sitio.dash.
+
+### 2026-12-27 — La caja de una letra mide lo que sube más lo que baja, como en los navegadores
+
+- El alto que da el sistema a una letra (`font_height()`) pasa 1 o 2 px del de los navegadores, que redondean por separado lo
+  que sube y lo que baja (Arial de 16: 14 + 3 = 17, y no 19). `_resto_letra` lo quita de la caja de los `<span>`, sus fondos y
+  el reparto del `line-height`; lo pintado sigue midiendo lo de la letra (`Dibujo.resto`, `sube` y `pie`).
+- `font_baseline()` es la última fila con tinta, no la línea base: va 1 px por encima. Las cajas se colocan ya con la base de
+  verdad y la tinta no se mueve (la última fila de tinta coincide con Chrome en 5 letras por 11 tamaños).
+- Con una letra de la web, lo que dice su fichero: `fuente_web_medidas` lee `hhea` (u `OS/2`, si pide USE_TYPO_METRICS) y la
+  cabecera. `line-height: normal` suma también su hueco entre líneas.
+- `em` y `%` del tamaño de letra, de los márgenes de arriba y abajo y de `vertical-align`, al píxel más cercano
+  (`estilo_em_medio`): el `h3` de 18.72px era de 18. `smaller` y `larger`, 5/6 y 6/5.
+- La `<legend>` se coloca con el `text-align` que hereda y con sus márgenes `auto`.
+- WPT: linebox 173 -> 175 (vertical-align-baseline-004a/005a), CSS2/text 90 -> 91 (text-indent-012); lo demás, igual.
+- Test nuevo: `test_maqueta_caja_letra`.
