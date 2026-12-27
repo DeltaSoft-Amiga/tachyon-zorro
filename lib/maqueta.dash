@@ -3374,6 +3374,15 @@ func maqueta_desborde(pagina: Pagina, doc: Nodo, n: Nodo, lado: Int) -> Int
         end
         _desborde_relleno = maqueta_relleno(e, _desborde_lado, n.caja_w)
     end
+    _desborde_sabido = false
+    if lado == 1 and _desborde_de != nil and not _desborde_atras and not _desborde_plana and n.caja_dentro >= 0 and maqueta_overflow(e, 0) != "clip"
+        disp = _val(e, "display", "block")
+        if str_find(disp, "flex") < 0 and str_find(disp, "grid") < 0
+            # (sus líneas y sus márgenes ya están contados al maquetarlo, y detrás va su relleno)
+            _desborde_sabido = true
+            _desborde_max = maqueta_relleno(e, "top", n.caja_w) + n.caja_dentro + _desborde_relleno
+        end
+    end
     _desborde_en(doc, n, lado)
     if pagina != nil
         for dib in pagina.dibujos
@@ -3381,6 +3390,10 @@ func maqueta_desborde(pagina: Pagina, doc: Nodo, n: Nodo, lado: Int) -> Int
                 fin = _desborde_hasta(dib.x, dib.ancho)
                 if lado == 1
                     fin = _desborde_hasta(dib.y, dib.alto)
+                end
+                if lado == 0 and _desborde_de != nil and _desborde_en_linea(dib.nodo, n)
+                    # (tras una línea suya va su relleno)
+                    fin = fin + _desborde_relleno
                 end
                 if fin > _desborde_max and _desborda_sin(dib.nodo, n)
                     _desborde_max = fin
@@ -3398,6 +3411,19 @@ func _desborde_hasta(desde: Int, largo: Int) -> Int
     return desde + largo - _desborde_cero
 end
 
+# ¿Va t en una línea de n mismo (sin ningún bloque en medio)?
+func _desborde_en_linea(t: Nodo, n: Nodo) -> Bool
+    p = t
+    while p != nil and p != n
+        if p.tipo == DOM_ELEMENTO and p.estilo != nil and _val(p.estilo, "display", "inline") != "inline"
+            return false
+        end
+        p = p.padre
+    end
+    return p == n
+end
+
+var _desborde_sabido: Bool = false  # el alto de lo que va en el flujo ya está contado (caja_dentro)
 var _desborde_atras: Bool = false
 var _desborde_cero: Int = 0
 var _desborde_atras2: Bool = false
@@ -3467,7 +3493,7 @@ func _desborde_en(doc: Nodo, n: Nodo, lado: Int)
                 if fuera
                     fin = 0
                 end
-                if n == _desborde_de and h.k_pos != KP_ABSOLUTE and _val(h.estilo, "display", "inline") != "inline"
+                if n == _desborde_de and h.k_pos != KP_ABSOLUTE and (not _desborde_sabido or _val(h.estilo, "float", "none") != "none") and (_val(h.estilo, "display", "inline") != "inline" or h.nombre == "img")
                     movida = maqueta_movida(h.estilo, lado, n.caja_w, n.caja_h)
                     if h.caja_mov != nil
                         # (los transform no cuentan para el relleno)
@@ -6251,6 +6277,10 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     if ley_mas > 0
         alto = alto + ley_mas
         cap_a = ley_mas / 2
+    end
+    n.caja_dentro = -1
+    if _midiendo == 0 and not es_media and _desborde_recorta(n)
+        n.caja_dentro = alto_contenido + ley_mas
     end
     if alto > alto_contenido and ((n.nombre == "button" and str_find(_val(e, "display", ""), "flex") < 0 and str_find(_val(e, "display", ""), "grid") < 0) or (de_una and alto_contenido > 0 and estilo_alineacion(_val(e, "text-align", "start")) == "center"))
         # (lo de dentro de un botón, en medio de su alto; y un rótulo en vertical centrado)
@@ -20373,8 +20403,9 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
         # con line-height (CSS 2.1 10.8): cada texto en una caja de su line-height con la mitad de lo que sobra (o
         # falta) arriba y la otra mitad abajo; la línea, de lo más alto a lo más bajo con las bases alineadas
         uno = 0
-        base = 0
-        abajo = 0
+        # (con un line-height más bajo que la letra, lo de abajo puede quedar por encima de la línea base)
+        base = -1000000
+        abajo = -1000000
         for p in linea
             if p.va != 0
                 continue
@@ -20425,10 +20456,11 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
                 abajo = lh_b - a
             end
         end
-        alto = base + abajo
-        if alto < 1
-            alto = 1
+        if base == -1000000
+            base = 0
+            abajo = 0
         end
+        alto = _mayor_de(base + abajo, 0)
     else
         # una línea sin texto (solo imágenes, inline-block, controles): también lleva el strut de la letra del bloque
         # (10.8.1), así que la imagen va sobre la línea base y debajo queda lo que baja la letra (Acid2:
@@ -20794,6 +20826,16 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
             _subrayar(m, p, cx, y + base + uno + p.sub_sep - alza)
         end
         cx = cx + p.ancho
+    end
+    if actual != nil and _midiendo == 0 and str_ends(actual.texto, " ") and actual.nodo != nil and actual.nodo.estilo != nil
+        ws = _val(actual.nodo.estilo, "white-space", "normal")
+        if ws == "normal" or ws == "nowrap" or ws == "pre-line"
+            # (el blanco del final de la línea no ocupa: ni la caja de su elemento ni lo que se puede desplazar lo cuentan)
+            actual.ancho = _mayor_de(actual.ancho - _cuelga(linea[linea.length - 1]), 0)
+            if sombra != nil
+                sombra.ancho = actual.ancho
+            end
+        end
     end
     # text-overflow: ellipsis en una caja que recorta: lo que no cabe se cambia por "..."
     if con_puntos

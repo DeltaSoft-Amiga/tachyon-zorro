@@ -11708,3 +11708,16 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - WPT: css/selectors +60 (0-24 167 → 186 de 272, 24-48 99 → 133, 90-180 336 → 343 de 364), popovers (0-40) 1150 → 1171.
 - Falta: el botón derecho (`contextmenu`), el del medio, y arrastrar y soltar de HTML (`draggable`).
 - Prueba: `test_jsdom_apretar`.
+
+### 2026-12-27 — Hasta dónde se desplaza una caja, y líneas más bajas que su letra
+
+- Una caja que recorta guarda al maquetarse el alto de lo suyo en el flujo (`Nodo.caja_dentro`): `scrollHeight` y el
+  tope de su barra lo usan, con su relleno de abajo detrás de la última línea. Antes el texto suelto no contaba el
+  relleno y la última línea quedaba a medias al llegar al final. En una caja sin ancho sigue sin contar.
+- El blanco del final de una línea ya no ocupa (`_poner_linea`): ni la caja de su elemento ni `scrollWidth` lo cuentan.
+- `scrollHeight` de un `<textarea>`: todas sus líneas (`pintor_textarea_alto`), no solo lo que se ve.
+- Con un `line-height` más bajo que la letra, lo de abajo puede quedar por encima de la línea base: la línea mide lo que
+  dice (0 incluido) y no lo que sobraba de la letra.
+- Ratón de verdad en el Amiga (FS-UAE con XTest, camino de `mouse_button(0)`): apretar, arrastrar con una parada y
+  soltar llegan a la página. Con el robot de input.device, el clic en un enlace también.
+- WPT: css-overflow JS 45-90 221 -> 233/320; dibujos CSS2/linebox (nueva) 98 -> 110/160 y 24/28.
