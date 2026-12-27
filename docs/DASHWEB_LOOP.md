@@ -12135,3 +12135,17 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
   (`process_0generic_in_body`) ya no se lleva el `<p>` de fuera al cerrar uno de los que se cierran solos.
 - WPT css/css-ruby: dibujos, 31 de 131, igual (casi todo lo que falta lleva letras japonesas o `ruby-overhang: spaces`);
   JavaScript, 14 → 20 de 51.
+
+### 2026-12-27 — La rejilla: `auto-fit`, huecos, imágenes estiradas y línea base
+
+- `repeat(auto-fit, …)`: las pistas vacías se quitan estén donde estén, también en filas, y su hueco con ellas
+  (`_grid_sin_vacias`; antes, solo las columnas del final). Para lo absoluto se vuelven a poner, de ancho 0. Cuántas caben en
+  `auto-fit` y `auto-fill` descuenta las demás pistas de la lista.
+- `_grid_colocar`: `center` y `end` se salen por delante si no cabe (con `safe`, no), y los repartos `space-*` van al píxel
+  más cercano en vez de perder uno en cada hueco.
+- `grid-row-gap` y `grid-column-gap`, los nombres de antes, no se leían sueltos. Un `row-gap` en % va con el alto.
+- Una imagen con `stretch` en un solo eje saca el otro de su proporción (`_grid_media`).
+- `align-items: baseline` y `last baseline` (`_grid_bases`). No está: `align-content: baseline`, la línea base entre una
+  rejilla y su subgrid, ni `justify-items: baseline`.
+- WPT: css-grid/alignment 55 → 100 de 125; css-grid/grid-definition 10 → 17 de 27; subgrid 44 → 43 (subgrid-baseline-003 salía
+  bien de casualidad).
