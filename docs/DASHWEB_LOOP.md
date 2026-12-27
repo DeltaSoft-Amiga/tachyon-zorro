@@ -11366,3 +11366,26 @@ Valen las comparaciones de antes entre sí, no los segundos.
   dibujos 5 → 22 de 29; css-contain, dibujos 132 → 183 de 300 y scripts 50 → 67 de 156; css-flexbox, 749/886 y 1639/1787.
 - Falta: `style()`, cq dentro de la propia condición, seudoelementos sin `content` en `getComputedStyle`, animar `container-type` y
   escritura vertical. Test: `test_container`.
+
+### 2026-12-27 — Hojas del JavaScript por partes, la red sin esperas propias y AmiSSL ya abierta
+
+- **Hojas** (`lib/estilo.dash`): una hoja nueva, quitada, movida o repetida mira qué elementos casan con sus reglas y las suma a la
+  cascada guardada de cada uno; si gana lo mismo de antes, no se calcula nada. Lo que entra o sale rehace solo a los hermanos a los que
+  les cambia `:first-child`, `:nth-*`, `+` o `~`. Quitados `DOCUMENTO_HOJAS_TOPE` y `estilo_afectados`. En Linux: las 9 hojas de React
+  de un repositorio de GitHub, de 134-151 ms a 26-29; las 13 de la portada, de 344-372 a 75-87; lo que entra en `<body>`, de 44-80 a 3.
+- **Foco**: en los de arriba se apunta `:focus-within`, no `:focus`. Con "a:focus + b" en las hojas, cada clic en github.com rehacía el
+  estilo y la maqueta de la página.
+- **Red** (`lib/red.dash`): la petición va a la cola de la conexión mientras se abre y sale sola al acabar el saludo TLS (no las del
+  JavaScript, que antes miran la dirección). Las hojas del `<head>` se piden antes de leer el HTML (`recursos_adelantar`). Las
+  conexiones con los servidores de scripts e imágenes se abren por adelantado, cuatro como mucho. AmiSSL se abre al arrancar y se
+  guarda 15 minutos; las conexiones libres, un minuto (antes 10 s).
+- Wikipedia por HTTPS en CoffinOS (Amiberry con JIT): hojas listas a los 1042-1161 ms de pedir la página (antes 1663-2590) y pintada a
+  los 2352-2979 (antes 3537-3638).
+- `border` y `outline` con `max()`, `calc()` y compañía salían de 3 px (la portada de github.com). Un comentario entre dos
+  `display: table-cell` partía la tabla anónima.
+- La traza ya no dice "pila: 0 KB libres" si se enciende desde el menú: la marca solo se escribe al arrancar con `TRAZA`.
+- Tests: `test_estilo_azar` (páginas, hojas y cambios al azar, por partes contra entero), `test_estilo_hojas_js`, `test_http_pronto`,
+  `test_http_preconectar`, `test_recursos_adelantar`, `test_borde_cuentas`. `tests/run.py` admite varios filtros.
+- Dos baterías de Linux a la vez se pisan los puertos 408xx y dan fallos falsos de http, xhr y eventsource: cada una en su red
+  (`unshare -rn`). `test_jsdom_animaciones_css` tiene ahora
+  vueltas de 1 s: con 0,3 s y la máquina cargada, el emulador se saltaba el paso de una a otra.
