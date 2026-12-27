@@ -11548,3 +11548,22 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - Contra Chrome: 61 casillas nuevas, 7 distintas (letras y puntos del borde). WPT: css/compositing/mix-blend-mode 1 → 20 de 41,
   filter-effects +29 en los primeros 80. Quedan: filtros de SVG en backdrop-filter, iframe y canvas dentro del grupo, y
   opacity/filter en `<html>`. Test: `test_mezclas`.
+
+### 2026-12-27 — `<canvas>` 2D entero: src_c/lienzo.c, lienzo_js.c y lienzo_letras.c
+
+- El contexto 2D completo: rellenos por cobertura (16 subfilas, nonzero y evenodd), los 26 modos de globalCompositeOperation,
+  degradados (lineal, radial y cónico), patrones, sombras con desenfoque, trazos con uniones, puntas y rayas, clip con save/restore,
+  drawImage con cualquier matriz, texto por contornos (fillText, strokeText, measureText, espaciados, versalitas), Path2D con arcos
+  de SVG, roundRect, ImageBitmap, OffscreenCanvas (en la página, no en un Worker) y DOMMatrix.
+- `lienzo_fino(1)`: en Linux y Windows. En el Amiga y en los tests, 0: lo sencillo (color liso, sin sombra ni recorte) va por el
+  camino de antes, sin suavizar y a media resolución si es grande; lo demás usa el motor nuevo igual.
+- Los bordes de un trazo curvo salen de la bisectriz de cada vértice y, en las puntas de un arco, de la tangente: con la cuerda, un
+  arco muy grueso dejaba huecos y se salía de su sector.
+- Las letras: el fichero de `maqueta_letra_fichero` con una copia estática de stb_truetype. Medidas de hhea, o de OS/2 con
+  USE_TYPO_METRICS; las líneas base hanging e ideographic, de la tabla BASE. Sin TTF, la fuente de puntos abierta.
+- `document.fonts.ready`, `document.fonts.load()` y `FontFace.load()` esperan de verdad a que lleguen las letras (3 s como mucho).
+- Dos `@font-face` con el mismo fichero y otro nombre: solo se registraba el primero (`_imagenes_letra_gemela`). Y una familia
+  genérica sin comillas (`serif`) ya no casa con un `@font-face` que se llame igual.
+- Una imagen de otro sitio ensucia el lienzo: getImageData y toDataURL dan SecurityError.
+- WPT html/canvas/element: 1067 de 1261. Quedan: `filter`, layers, color-type y wide-gamut, `lang`, los TextMetrics por letra y los
+  objetos de color de Typed OM. No se declaran `filter`, `lang` ni `fontStretch`: no se pintan. Test: `test_lienzo_fino`.

@@ -28,6 +28,10 @@ __declspec(dllimport) void __stdcall GetCurrentThreadStackLimits(ULONG_PTR *bajo
 #pragma weak documento_rodar
 #pragma weak documento_rodado
 #pragma weak documento_letras
+#pragma weak documento_lienzo_letra
+#pragma weak documento_lienzo_version
+#pragma weak documento_lienzo_imagen
+#pragma weak documento_lienzo_estado
 #pragma weak dom_olvidar_toques
 #pragma weak jsdom_modulo_url
 #pragma weak jsdom_modulo_traer
@@ -1722,11 +1726,28 @@ void js_liberar(LONG js)
 #define M_PI 3.14159265358979323846
 #endif
 #define LZ_CACHE 8
-#define LZ_PILA 8
+#define LZ_RAYAS 32
+/* Lo que comparten varios estados (save) o varios lienzos: con su cuenta de usos (src_c/lienzo.c) */
+typedef struct { LONG refs, w, h; UBYTE *p; } _LzImagen;             /* RGBA sin alfa previo */
+typedef struct {
+    LONG refs, tipo;             /* 1 lineal, 2 radial, 3 conico, 4 patron */
+    double c[6], m[6];
+    LONG n, cap;
+    double *pos;                 /* las paradas del degradado */
+    ULONG *col;
+    _LzImagen *im;               /* la del patron, y si se repite */
+    LONG rx, ry;
+    void *obj;                   /* su objeto de JavaScript, mientras viva */
+} _LzPintura;
+typedef struct { LONG refs; UBYTE m[4]; } _LzRecorte;                /* lo que deja pasar clip(), un byte por punto */
 typedef struct {
     double mu[6];
-    ULONG relleno, trazo;
-    double grosor;
+    ULONG relleno, trazo, sombra;
+    double grosor, inglete, raya0, sdif, sox, soy, alfad;
+    LONG cap, join, suave, nraya;
+    double raya[LZ_RAYAS];
+    _LzPintura *rp, *tp;         /* el degradado o patron de fillStyle y strokeStyle (NULL: su color) */
+    _LzRecorte *rec;
     LONG alfa;
     LONG modo;                   /* globalCompositeOperation: su número en _lz_modos (0: source-over) */
 } _LzEstado;
@@ -1734,22 +1755,28 @@ typedef struct _Lienzo {
     struct _Lienzo *sig;
     APTR nodo;
     LONG w, h, div, bw, bh;
+    LONG solido;                 /* getContext("2d", {alpha: false}): nunca transparente, negro de salida */
+    LONG w0, h0;                 /* los de width y height, que pueden ser 0 */
     UBYTE *rgb;
     UBYTE *opaco;                /* lo que tapa cada píxel (0: transparente, 255: opaco); rgb ya va mezclado con fondo */
     ULONG fondo;
     double m[6];                 /* la del usuario con el 1/div */
     _LzEstado e;
-    _LzEstado pila[LZ_PILA];
-    LONG npila;
+    _LzEstado *pila;
+    LONG npila, cpila;
     double *px, *py;             /* el camino, en coordenadas del búfer */
-    UBYTE *nuevo;                /* 1: empieza un subcamino */
+    UBYTE *nuevo;                /* 1: empieza un subcamino; 2: lo cierra */
     LONG n, cap;
+    double *ax, *ay;             /* el camino apartado mientras se pinta un Path2D */
+    UBYTE *an;
+    LONG apn, apc, hayap;
     LONG sucio, sx0, sy0, sx1, sy1;
     char clave[LZ_CACHE][48];
     ULONG valor[LZ_CACHE];
     LONG prox;
 } _Lienzo;
 static _Lienzo *_lienzos = NULL;
+static LONG _lz_fino = 0;        /* (lo pone lienzo_fino, en src_c/lienzo.c) */
 
 static void _lz_matriz(_Lienzo *l) {
     double k = 1.0 / l->div;
@@ -1757,7 +1784,15 @@ static void _lz_matriz(_Lienzo *l) {
     for (i = 0; i < 6; i++) l->m[i] = l->e.mu[i] * k;
 }
 
+static void _lz_e_coger(_LzEstado *e);
+static void _lz_e_soltar(_LzEstado *e);
+
 static void _lz_inicial(_Lienzo *l) {
+    while (l->npila > 0) _lz_e_soltar(&l->pila[--l->npila]);
+    _lz_e_soltar(&l->e);
+    l->e.sombra = 0;
+    l->e.inglete = 10; l->e.raya0 = 0; l->e.sdif = 0; l->e.sox = 0; l->e.soy = 0; l->e.alfad = 1;
+    l->e.cap = 0; l->e.join = 0; l->e.suave = 1; l->e.nraya = 0;
     l->e.mu[0] = 1; l->e.mu[1] = 0; l->e.mu[2] = 0; l->e.mu[3] = 1; l->e.mu[4] = 0; l->e.mu[5] = 0;
     l->e.relleno = 0xFF000000UL;
     l->e.trazo = 0xFF000000UL;
@@ -1786,13 +1821,15 @@ static void _lz_marcar(_Lienzo *l, LONG x0, LONG y0, LONG x1, LONG y1) {
 static void _lz_tam(_Lienzo *l, LONG w, LONG h) {
     LONG i, n;
     UBYTE r, g, b, *p;
+    l->w0 = w < 0 ? 0 : w;
+    l->h0 = h < 0 ? 0 : h;
     if (w < 1) w = 1;
     if (h < 1) h = 1;
     if (w > 4096) w = 4096;
     if (h > 4096) h = 4096;
     l->w = w;
     l->h = h;
-    l->div = w * h > LZ_GRANDE ? 2 : 1;
+    l->div = !_lz_fino && w * h > LZ_GRANDE ? 2 : 1;
     l->bw = (w + l->div - 1) / l->div;
     l->bh = (h + l->div - 1) / l->div;
     if (l->rgb) _BAJO_FREE(l->rgb);
@@ -1801,6 +1838,7 @@ static void _lz_tam(_Lienzo *l, LONG w, LONG h) {
     l->rgb = (UBYTE *)_BAJO_CALLOC(n * 3);
     l->opaco = (UBYTE *)calloc(n, 1);
     if (!l->opaco && l->rgb) { _BAJO_FREE(l->rgb); l->rgb = NULL; }
+    if (l->solido && l->opaco) memset(l->opaco, 255, n);
     if (l->rgb) {
         r = (UBYTE)(l->fondo >> 16); g = (UBYTE)(l->fondo >> 8); b = (UBYTE)l->fondo;
         for (i = 0, p = l->rgb; i < n; i++) { *p++ = r; *p++ = g; *p++ = b; }
@@ -1829,6 +1867,10 @@ static void _lz_liberar(_Lienzo *l) {
     if (l->px) free(l->px);
     if (l->py) free(l->py);
     if (l->nuevo) free(l->nuevo);
+    free(l->ax); free(l->ay); free(l->an);
+    while (l->npila > 0) _lz_e_soltar(&l->pila[--l->npila]);
+    _lz_e_soltar(&l->e);
+    free(l->pila);
     _BAJO_FREE(l);
 }
 
@@ -1841,7 +1883,31 @@ static LONG _lz_hex(char c) {
     return -1;
 }
 
+/* Un color de CSS bien escrito, y no inherit ni nada que dependa del elemento */
+static int _lz_color_vale(const char *s) {
+    static const char *no[] = {"inherit", "initial", "unset", "revert", "revert-layer", NULL};
+    LONG i;
+    for (i = 0; no[i]; i++) if (!strncmp(s, no[i], strlen(no[i]))) return 0;
+    /* (ni un punto sin cifra detras ni una coma de mas) */
+    for (i = 0; s[i]; i++) {
+        if (s[i] == '.' && (s[i + 1] < '0' || s[i + 1] > '9')) return 0;
+        if (s[i] == ',') { LONG j = i + 1; while (s[j] == ' ') j++; if (s[j] == ')') return 0; }
+    }
+    return jsdom_valor_css_vale((STRPTR)"color", (STRPTR)s) != 0;
+}
+
+static ULONG _lz_leer_color2(const char *s, ULONG antes);
 static ULONG _lz_leer_color(const char *s, ULONG antes) {
+    const char *z = strchr(s, '(');
+    if (z && !strchr(z, ')') && strlen(s) < 200) {
+        /* (sin cerrar: CSS lo da por cerrado) */
+        char b[204];
+        sprintf(b, "%s)", s);
+        return _lz_leer_color(b, antes);
+    }
+    return _lz_leer_color2(s, antes);
+}
+static ULONG _lz_leer_color2(const char *s, ULONG antes) {
     static const struct { const char *n; ULONG v; } nombres[] = {
         {"black", 0x000000}, {"white", 0xFFFFFF}, {"red", 0xFF0000}, {"green", 0x008000}, {"lime", 0x00FF00},
         {"blue", 0x0000FF}, {"yellow", 0xFFFF00}, {"gray", 0x808080}, {"grey", 0x808080}, {"orange", 0xFFA500},
@@ -1870,46 +1936,33 @@ static ULONG _lz_leer_color(const char *s, ULONG antes) {
             LONG ok = 1, f, d;
             q++;
             for (k = 0; k < 4 && ok; k++) {
-                while (*q == ' ' || *q == ',') q++;
-                if (*q == ')' || !*q) break;
-                if (*q < '0' || *q > '9') { if (*q != '.') { ok = 0; break; } }
-                for (v[k] = 0; *q >= '0' && *q <= '9'; q++) v[k] = v[k] * 10 + (*q - '0');
+                while (*q == ' ') q++;
+                if ((*q < '0' || *q > '9') && !(*q == '.' && k == 3)) { ok = 0; break; }
+                for (v[k] = 0; *q >= '0' && *q <= '9'; q++) if (v[k] < 100000) v[k] = v[k] * 10 + (*q - '0');
                 f = 0; d = 1;
-                if (*q == '.') for (q++; *q >= '0' && *q <= '9'; q++) if (d < 10000) { f = f * 10 + (*q - '0'); d *= 10; }
-                if (*q == '%' || *q == 'e' || *q == 'E') { ok = 0; break; }
-                v[k] = k == 3 ? (v[k] * 255 + f * 255 / d) : (v[k] + (f * 2 >= d ? 1 : 0));
+                if (*q == '.') {
+                    q++;
+                    if (*q < '0' || *q > '9') { ok = 0; break; }
+                    for (; *q >= '0' && *q <= '9'; q++) if (d < 10000) { f = f * 10 + (*q - '0'); d *= 10; }
+                }
+                while (*q == ' ') q++;
+                v[k] = k == 3 ? (v[k] * 255 + (f * 255 + d / 2) / d) : (v[k] + (f * 2 >= d ? 1 : 0));
                 if (v[k] > 255) v[k] = 255;
+                if (*q == ')') { k++; break; }
+                if (*q != ',' || k == 3) { ok = 0; break; }
+                q++;
             }
-            if (ok && k >= 3) {
+            if (ok && k >= 3 && *q == ')' && !q[1]) {
                 if (k == 3) v[3] = 255;
                 return ((ULONG)v[3] << 24) | (v[0] << 16) | (v[1] << 8) | v[2];
             }
         }
     }
-    if (!strncmp(s, "rgb", 3)) {
-        const char *p = strchr(s, '(');
-        double d;
-        if (!p) return antes;
-        p++;
-        v[3] = 255;
-        for (k = 0; k < 4; k++) {
-            char *fin;
-            while (*p == ' ' || *p == ',' || *p == '/') p++;
-            if (*p == ')' || !*p) break;
-            d = strtod(p, &fin);
-            if (fin == p) break;
-            p = fin;
-            if (*p == '%') { d = d * (k == 3 ? 0.01 : 2.55); p++; }
-            else if (k == 3) d = d * 255.0;
-            v[k] = d < 0 ? 0 : d > 255 ? 255 : (LONG)(d + 0.5);
-        }
-        if (k < 3) return antes;
-        return ((ULONG)v[3] << 24) | (v[0] << 16) | (v[1] << 8) | v[2];
-    }
     if (!strcmp(s, "transparent")) return 0;
     for (i = 0; i < (LONG)(sizeof(nombres) / sizeof(nombres[0])); i++)
         if (!strcmp(s, nombres[i].n)) return 0xFF000000UL | nombres[i].v;
     /* (hsl(), oklch(), color-mix()...: lib/color5.dash) */
+    if (!_lz_color_vale(s)) return antes;
     i = jsdom_color_css((STRPTR)s);
     if (i >= 0) return ((ULONG)jsdom_alfa_css((STRPTR)s) << 24) | (ULONG)i;
     return antes;
@@ -1931,12 +1984,12 @@ static ULONG _lz_color(_Lienzo *l, const char *s, ULONG antes) {
 
 /* La transparencia efectiva de un color (con globalAlpha), 0-256 (256: opaco) */
 static LONG _lz_alfa(_Lienzo *l, ULONG c) {
-    LONG a = (LONG)(c >> 24) * l->e.alfa / 255;
-    return a >= 255 ? 256 : a;
+    LONG a = ((LONG)(c >> 24) * l->e.alfa + 127) / 255;
+    return a + (a >> 7);
 }
 
-/* globalCompositeOperation (Compositing and Blending 1): los de Porter-Duff, lighter y copy, y los modos de mezcla;
-   hue, saturation, color y luminosity se aceptan y pintan como source-over */
+/* globalCompositeOperation (Compositing and Blending 1): los de Porter-Duff, lighter y copy, y los modos de mezcla
+   (hue, saturation, color y luminosity, solo en src_c/lienzo.c: _lz_componer_fino) */
 static const char *_lz_modos[] = {
     "source-over", "source-in", "source-out", "source-atop", "destination-over", "destination-in",
     "destination-out", "destination-atop", "lighter", "copy", "xor", "multiply", "screen", "overlay", "darken",
@@ -1974,11 +2027,11 @@ static LONG _lz_mezclar(LONG modo, LONG cb, LONG cs) {
 /* Un píxel con un modo que no es source-over (o borrado): se saca el color del lienzo quitando el de detrás, se
    compone y se vuelve a mezclar con el de detrás */
 static void _lz_componer(_Lienzo *l, UBYTE *p, UBYTE *o, LONG r, LONG g, LONG b, LONG a) {
-    LONG modo = l->e.modo, sa = a >= 256 ? 255 : (a * 255) >> 8, da = *o, fa, fb, oa, k, cs, cb, f;
+    LONG modo = l->e.modo, sa = a >= 256 ? 255 : (a * 255 + 128) >> 8, da = *o, fa, fb, oa, k, cs, cb, f;
     LONG src[3], fon[3];
     src[0] = r; src[1] = g; src[2] = b;
     fon[0] = (l->fondo >> 16) & 255; fon[1] = (l->fondo >> 8) & 255; fon[2] = l->fondo & 255;
-    if (modo == LZ_BORRAR) { p[0] = (UBYTE)fon[0]; p[1] = (UBYTE)fon[1]; p[2] = (UBYTE)fon[2]; *o = 0; return; }
+    if (modo == LZ_BORRAR) { p[0] = (UBYTE)fon[0]; p[1] = (UBYTE)fon[1]; p[2] = (UBYTE)fon[2]; *o = l->solido ? 255 : 0; return; }
     switch (modo) {
     case 1: fa = da; fb = 0; break;
     case 2: fa = 255 - da; fb = 0; break;
@@ -2036,7 +2089,7 @@ static void _lz_tramo(_Lienzo *l, LONG y, LONG x0, LONG x1, ULONG c, LONG a) {
         UBYTE ka = (UBYTE)((255 * a + 128) >> 8);
         if (a != tabla_a) {
             LONG i, ia = 256 - a;
-            for (i = 0; i < 256; i++) tabla[i] = (UBYTE)((i * ia) >> 8);
+            for (i = 0; i < 256; i++) tabla[i] = (UBYTE)((i * ia + 127) >> 8);   /* (127: con lo de encima, nunca pasa de 255) */
             tabla_a = a;
         }
         while (n--) {
@@ -2057,10 +2110,10 @@ static void _lz_punto(_Lienzo *l, LONG x, LONG y, LONG r, LONG g, LONG b, LONG a
     o = l->opaco + y * l->bw + x;
     if (l->e.modo != 0) { _lz_componer(l, p, o, r, g, b, a); return; }
     if (a >= 256) { p[0] = (UBYTE)r; p[1] = (UBYTE)g; p[2] = (UBYTE)b; *o = 255; return; }
-    *o = (UBYTE)(((*o * (256 - a)) >> 8) + ((255 * a + 128) >> 8));
-    p[0] = (UBYTE)((p[0] * (256 - a) + r * a) >> 8);
-    p[1] = (UBYTE)((p[1] * (256 - a) + g * a) >> 8);
-    p[2] = (UBYTE)((p[2] * (256 - a) + b * a) >> 8);
+    *o = (UBYTE)(((*o * (256 - a) + 127) >> 8) + ((255 * a + 128) >> 8));
+    p[0] = (UBYTE)((p[0] * (256 - a) + r * a + 128) >> 8);
+    p[1] = (UBYTE)((p[1] * (256 - a) + g * a + 128) >> 8);
+    p[2] = (UBYTE)((p[2] * (256 - a) + b * a + 128) >> 8);
 }
 
 /* Una línea de un píxel (DDA en coma fija 16.16), con su mezcla */
@@ -2091,7 +2144,7 @@ static void _lz_poligono(_Lienzo *l, double *px, double *py, UBYTE *nuevo, LONG 
     LONG *sub = uno;           /* de cada subcamino: su principio, su fin y su fila más baja (alta, en sy) */
     double suno[2], *sy = suno;
     if (n < 3 || a <= 0) return;
-    if (nuevo) for (i = 1; i < n; i++) if (nuevo[i]) ns++;
+    if (nuevo) for (i = 1; i < n; i++) if (nuevo[i] & 1) ns++;
     ns++;
     if (ns > 1) {
         sub = (LONG *)malloc(ns * 2 * sizeof(LONG));
@@ -2099,7 +2152,7 @@ static void _lz_poligono(_Lienzo *l, double *px, double *py, UBYTE *nuevo, LONG 
         if (!sub || !sy) { free(sub); free(sy); return; }
     }
     for (ini = 0, s = 0; ini < n; ini = fin, s++) {
-        for (fin = ini + 1; fin < n && !(nuevo && nuevo[fin]); fin++) ;
+        for (fin = ini + 1; fin < n && !(nuevo && (nuevo[fin] & 1)); fin++) ;
         sub[2 * s] = ini; sub[2 * s + 1] = fin;
         sy[2 * s] = 1e9; sy[2 * s + 1] = -1e9;
         for (i = ini; i < fin; i++) {
@@ -2175,6 +2228,8 @@ static void _lz_clear_rect(_Lienzo *l, double x, double y, double w, double h) {
 
 /* Un punto más del camino, ya en coordenadas del búfer */
 static void _lz_anadir_b(_Lienzo *l, double bx, double by, int nuevo) {
+    /* (tras closePath, el siguiente trazo empieza otro subcamino donde empezaba el cerrado) */
+    if (!nuevo && l->n > 0 && (l->nuevo[l->n - 1] & 2)) _lz_anadir_b(l, l->px[l->n - 1], l->py[l->n - 1], 1);
     if (l->n >= l->cap) {
         LONG cap = l->cap ? l->cap * 2 : 64;
         double *a = (double *)realloc(l->px, cap * sizeof(double)), *b;
@@ -2208,30 +2263,38 @@ static void _lz_line(_Lienzo *l, double x, double y) { _lz_anadir(l, x, y, l->n 
 /* closePath: vuelve al primer punto del subcamino */
 static void _lz_close(_Lienzo *l) {
     LONG i = l->n - 1;
-    if (l->n < 2) return;
-    while (i > 0 && !l->nuevo[i]) i--;
-    _lz_anadir_b(l, l->px[i], l->py[i], 0);
+    if (l->n < 2 || (l->nuevo[i] & 2)) return;
+    while (i > 0 && !(l->nuevo[i] & 1)) i--;
+    i = i == l->n - 1 ? i : (_lz_anadir_b(l, l->px[i], l->py[i], 0), l->n - 1);
+    l->nuevo[i] |= 2;
 }
 
-/* Un arco como tramos rectos (más cuanto más grande en el búfer) */
-static void _lz_arc(_Lienzo *l, double cx, double cy, double rx, double ry, double a0, double a1, int contra) {
-    double d = a1 - a0, escala = sqrt(fabs(l->m[0] * l->m[3] - l->m[1] * l->m[2])), t;
+/* Un arco de elipse, girada rot, como tramos rectos (mas cuanto mas grande en el bufer) */
+static void _lz_elipse(_Lienzo *l, double cx, double cy, double rx, double ry, double rot, double a0, double a1, int contra) {
+    double d = a1 - a0, r = (rx > ry ? rx : ry) * sqrt(fabs(l->m[0] * l->m[3] - l->m[1] * l->m[2])), t, cr = 1, sr = 0, x, y;
     LONG n, i;
-    if (!contra) { while (d < 0) d += 2 * M_PI; if (d > 2 * M_PI) d = 2 * M_PI; }
-    else { while (d > 0) d -= 2 * M_PI; if (d < -2 * M_PI) d = -2 * M_PI; }
-    n = (LONG)(fabs(d) * (rx > ry ? rx : ry) * escala / 3.0);
-    if (n < 6) n = 6;
-    if (n > 96) n = 96;
+    if (contra) d = -d;
+    if (d >= 2 * M_PI) d = 2 * M_PI;
+    else if (d < 0) d = 2 * M_PI - fmod(-d, 2 * M_PI);      /* (de -2 pi a 0, la vuelta entera, como los navegadores) */
+    if (contra) d = -d;
+    if (_lz_fino) { t = fabs(d) * sqrt(r) * 2.1; n = t > 2000 ? 2000 : (LONG)t; if (n < 8) n = 8; }
+    else { t = fabs(d) * r / 3.0; n = t > 96 ? 96 : (LONG)t; if (n < 6) n = 6; }
+    if (d == 0 || (rx == 0 && ry == 0)) n = 1;
+    if (rot != 0) { cr = cos(rot); sr = sin(rot); }
     for (i = 0; i <= n; i++) {
         t = a0 + d * i / n;
-        _lz_anadir(l, cx + rx * cos(t), cy + ry * sin(t), i == 0 && l->n == 0);
+        x = rx * cos(t); y = ry * sin(t);
+        _lz_anadir(l, cx + x * cr - y * sr, cy + x * sr + y * cr, i == 0 && l->n == 0);
     }
+}
+static void _lz_arc(_Lienzo *l, double cx, double cy, double rx, double ry, double a0, double a1, int contra) {
+    _lz_elipse(l, cx, cy, rx, ry, 0, a0, a1, contra);
 }
 
 /* Una curva de Bézier cúbica (o cuadrática, con c2 = c1) en 12 tramos */
 static void _lz_bezier(_Lienzo *l, double c1x, double c1y, double c2x, double c2y, double x, double y, int cuadratica) {
     double x0, y0, t, u, bx, by;
-    LONG i;
+    LONG i, n = 12;
     double inv[6], det;
     if (l->n == 0) { _lz_anadir(l, c1x, c1y, 1); }
     /* el punto de partida, en coordenadas del usuario: deshaciendo la matriz */
@@ -2241,8 +2304,16 @@ static void _lz_bezier(_Lienzo *l, double c1x, double c1y, double c2x, double c2
     bx = l->px[l->n - 1] - l->m[4]; by = l->py[l->n - 1] - l->m[5];
     x0 = inv[0] * bx + inv[2] * by;
     y0 = inv[1] * bx + inv[3] * by;
-    for (i = 1; i <= 12; i++) {
-        t = i / 12.0; u = 1 - t;
+    if (_lz_fino) {
+        /* (segun lo que se dobla: la segunda diferencia de sus puntos, en el bufer) */
+        double ax = x0 - 2 * c1x + (cuadratica ? x : c2x), ay = y0 - 2 * c1y + (cuadratica ? y : c2y);
+        double ex = c1x - 2 * c2x + x, ey = c1y - 2 * c2y + y, k = fabs(ax) + fabs(ay), q = fabs(ex) + fabs(ey);
+        if (!cuadratica && q > k) k = q;
+        k = sqrt(k * sqrt(fabs(det)) * 6);
+        n = k > 500 ? 500 : k < 4 ? 4 : (LONG)k + 1;
+    }
+    for (i = 1; i <= n; i++) {
+        t = i / (double)n; u = 1 - t;
         if (cuadratica)
             _lz_anadir(l, u * u * x0 + 2 * u * t * c1x + t * t * x, u * u * y0 + 2 * u * t * c1y + t * t * y, 0);
         else
@@ -2256,7 +2327,7 @@ static void _lz_stroke(_Lienzo *l) {
     double g = l->e.grosor * sqrt(fabs(l->m[0] * l->m[3] - l->m[1] * l->m[2]));
     if (!l->rgb || a <= 0) return;
     for (i = 1; i < l->n; i++) {
-        if (l->nuevo[i]) continue;
+        if (l->nuevo[i] & 1) continue;
         if (g <= 1.5) {
             _lz_linea(l, l->px[i - 1], l->py[i - 1], l->px[i], l->py[i], l->e.trazo, a);
         } else {
@@ -2293,8 +2364,24 @@ static void _lz_transform(_Lienzo *l, double a, double b, double c, double d, do
     _lz_set_transform(l, r[0], r[1], r[2], r[3], r[4], r[5]);
 }
 
-static void _lz_save(_Lienzo *l) { if (l->npila < LZ_PILA) l->pila[l->npila++] = l->e; }
-static void _lz_restore(_Lienzo *l) { if (l->npila > 0) { l->e = l->pila[--l->npila]; _lz_matriz(l); } }
+static void _lz_save(_Lienzo *l) {
+    if (l->npila >= l->cpila) {
+        LONG n = l->cpila ? l->cpila * 2 : 4;
+        _LzEstado *p = n > 4096 ? NULL : (_LzEstado *)realloc(l->pila, n * sizeof(_LzEstado));
+        if (!p) return;
+        l->pila = p; l->cpila = n;
+    }
+    l->pila[l->npila++] = l->e;
+    _lz_e_coger(&l->e);
+}
+static void _lz_restore(_Lienzo *l) {
+    if (l->npila <= 0) return;
+    _lz_e_soltar(&l->e);
+    l->e = l->pila[--l->npila];
+    _lz_matriz(l);
+}
+#include "lienzo.c"
+#include "lienzo_letras.c"
 
 /* El lienzo de un elemento (0: ninguno) */
 static _Lienzo *_lz_de(APTR nodo) {
@@ -4638,137 +4725,7 @@ static double _lz_num(JSContext *ctx, int argc, JSValueConst *argv, int i) {
 }
 #define _LZ_A(i) _lz_num(ctx, argc, argv, i)
 
-static JSValue _lz_fillRect(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _LZ_ESTE; _lz_fill_rect(l, _LZ_A(0), _LZ_A(1), _LZ_A(2), _LZ_A(3)); return JS_UNDEFINED;
-}
-static JSValue _lz_clearRect(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _LZ_ESTE; _lz_clear_rect(l, _LZ_A(0), _LZ_A(1), _LZ_A(2), _LZ_A(3)); return JS_UNDEFINED;
-}
-static JSValue _lz_strokeRect(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    double x = _LZ_A(0), y = _LZ_A(1), w = _LZ_A(2), h = _LZ_A(3);
-    LONG n;
-    _LZ_ESTE;
-    n = l->n;
-    l->n = 0;
-    _lz_move(l, x, y); _lz_line(l, x + w, y); _lz_line(l, x + w, y + h); _lz_line(l, x, y + h); _lz_close(l);
-    _lz_stroke(l);
-    l->n = 0;
-    (void)n;
-    return JS_UNDEFINED;
-}
-static JSValue _lz_beginPath(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _LZ_ESTE; _lz_begin(l); return JS_UNDEFINED;
-}
-static JSValue _lz_moveTo(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _LZ_ESTE; _lz_move(l, _LZ_A(0), _LZ_A(1)); return JS_UNDEFINED;
-}
-static JSValue _lz_lineTo(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _LZ_ESTE; _lz_line(l, _LZ_A(0), _LZ_A(1)); return JS_UNDEFINED;
-}
-static JSValue _lz_closePath(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _LZ_ESTE; _lz_close(l); return JS_UNDEFINED;
-}
-static JSValue _lz_rect_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    double x = _LZ_A(0), y = _LZ_A(1), w = _LZ_A(2), h = _LZ_A(3);
-    _LZ_ESTE;
-    _lz_move(l, x, y); _lz_line(l, x + w, y); _lz_line(l, x + w, y + h); _lz_line(l, x, y + h); _lz_close(l);
-    return JS_UNDEFINED;
-}
-static JSValue _lz_arc_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _LZ_ESTE;
-    _lz_arc(l, _LZ_A(0), _LZ_A(1), _LZ_A(2), _LZ_A(2), _LZ_A(3), _LZ_A(4), argc > 5 && JS_ToBool(ctx, argv[5]));
-    return JS_UNDEFINED;
-}
-static JSValue _lz_ellipse_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _LZ_ESTE;
-    _lz_arc(l, _LZ_A(0), _LZ_A(1), _LZ_A(2), _LZ_A(3), _LZ_A(5), _LZ_A(6), argc > 7 && JS_ToBool(ctx, argv[7]));
-    return JS_UNDEFINED;
-}
-static JSValue _lz_quadratic(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _LZ_ESTE; _lz_bezier(l, _LZ_A(0), _LZ_A(1), _LZ_A(0), _LZ_A(1), _LZ_A(2), _LZ_A(3), 1); return JS_UNDEFINED;
-}
-static JSValue _lz_bezier_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _LZ_ESTE; _lz_bezier(l, _LZ_A(0), _LZ_A(1), _LZ_A(2), _LZ_A(3), _LZ_A(4), _LZ_A(5), 0); return JS_UNDEFINED;
-}
-static JSValue _lz_arcTo(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _LZ_ESTE; _lz_line(l, _LZ_A(0), _LZ_A(1)); return JS_UNDEFINED;
-}
-static JSValue _lz_stroke_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _LZ_ESTE; _lz_stroke(l); return JS_UNDEFINED;
-}
-static JSValue _lz_fill_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _LZ_ESTE; _lz_fill(l); return JS_UNDEFINED;
-}
-static JSValue _lz_setTransform(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _LZ_ESTE;
-    if (argc >= 6) _lz_set_transform(l, _LZ_A(0), _LZ_A(1), _LZ_A(2), _LZ_A(3), _LZ_A(4), _LZ_A(5));
-    else _lz_set_transform(l, 1, 0, 0, 1, 0, 0);
-    return JS_UNDEFINED;
-}
-static JSValue _lz_resetTransform(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _LZ_ESTE; _lz_set_transform(l, 1, 0, 0, 1, 0, 0); return JS_UNDEFINED;
-}
-static JSValue _lz_transform_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _LZ_ESTE; _lz_transform(l, _LZ_A(0), _LZ_A(1), _LZ_A(2), _LZ_A(3), _LZ_A(4), _LZ_A(5)); return JS_UNDEFINED;
-}
-static JSValue _lz_scale(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _LZ_ESTE; _lz_transform(l, _LZ_A(0), 0, 0, _LZ_A(1), 0, 0); return JS_UNDEFINED;
-}
-static JSValue _lz_translate(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _LZ_ESTE; _lz_transform(l, 1, 0, 0, 1, _LZ_A(0), _LZ_A(1)); return JS_UNDEFINED;
-}
-static JSValue _lz_rotate(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    double a = _LZ_A(0), c = cos(a), s = sin(a);
-    _LZ_ESTE; _lz_transform(l, c, s, -s, c, 0, 0); return JS_UNDEFINED;
-}
-static JSValue _lz_save_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _LZ_ESTE; _lz_save(l); return JS_UNDEFINED;
-}
-static JSValue _lz_restore_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _LZ_ESTE; _lz_restore(l); return JS_UNDEFINED;
-}
-/* __tam(ancho, alto): canvas.width/height (el preludio) */
-static JSValue _lz_tam_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _LZ_ESTE; _lz_tam(l, (LONG)_LZ_A(0), (LONG)_LZ_A(1)); return JS_UNDEFINED;
-}
-
-/* fillStyle y strokeStyle: un texto de color (lo demás, un degradado o un patrón, se queda con el de antes) */
-static JSValue _lz_estilo_get(JSContext *ctx, JSValueConst this_val, int magic) {
-    char b[32];
-    ULONG c;
-    _LZ_ESTE;
-    c = magic ? l->e.trazo : l->e.relleno;
-    if ((c >> 24) == 255) sprintf(b, "#%02lx%02lx%02lx", (c >> 16) & 255, (c >> 8) & 255, c & 255);
-    else sprintf(b, "rgba(%ld, %ld, %ld, %ld.%02ld)", (c >> 16) & 255, (c >> 8) & 255, c & 255, (c >> 24) / 255, ((c >> 24) % 255) * 100 / 255);
-    return JS_NewString(ctx, b);
-}
-static JSValue _lz_estilo_set(JSContext *ctx, JSValueConst this_val, JSValueConst v, int magic) {
-    const char *t;
-    _LZ_ESTE;
-    if (!JS_IsString(v)) return JS_UNDEFINED;
-    t = JS_ToCString(ctx, v);
-    if (!t) return JS_EXCEPTION;
-    if (magic) l->e.trazo = _lz_color(l, t, l->e.trazo);
-    else l->e.relleno = _lz_color(l, t, l->e.relleno);
-    JS_FreeCString(ctx, t);
-    return JS_UNDEFINED;
-}
-/* globalCompositeOperation: uno de _lz_modos (otro texto no lo cambia) */
-static JSValue _lz_modo_get(JSContext *ctx, JSValueConst this_val) {
-    _LZ_ESTE;
-    return JS_NewString(ctx, _lz_modos[l->e.modo]);
-}
-static JSValue _lz_modo_set(JSContext *ctx, JSValueConst this_val, JSValueConst v) {
-    const char *t;
-    LONG i;
-    _LZ_ESTE;
-    if (!JS_IsString(v)) return JS_UNDEFINED;
-    t = JS_ToCString(ctx, v);
-    if (!t) return JS_EXCEPTION;
-    for (i = 0; _lz_modos[i]; i++) if (!strcmp(t, _lz_modos[i])) { l->e.modo = i; break; }
-    JS_FreeCString(ctx, t);
-    return JS_UNDEFINED;
-}
+#include "lienzo_js.c"
 /* __leer(x, y, w, h): los píxeles de getImageData, RGBA sin alfa previo, en un ArrayBuffer (lo de fuera, transparente;
    el color se saca del búfer quitando el de detrás) */
 static JSValue _lz_leer(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -4843,22 +4800,6 @@ static JSValue _lz_poner(JSContext *ctx, JSValueConst this_val, int argc, JSValu
         _lz_marcar(l, (dx + x0) / l->div, (dy + y0) / l->div, (dx + x1 - 1) / l->div, (dy + y1 - 1) / l->div);
     return JS_UNDEFINED;
 }
-/* lineWidth (0), globalAlpha (1), y el tamaño del lienzo, __w (2) y __h (3), solo de leer */
-static JSValue _lz_num_get(JSContext *ctx, JSValueConst this_val, int magic) {
-    _LZ_ESTE;
-    if (magic == 0) return JS_NewFloat64(ctx, l->e.grosor);
-    if (magic == 1) return JS_NewFloat64(ctx, l->e.alfa / 255.0);
-    return JS_NewInt32(ctx, magic == 2 ? l->w : l->h);
-}
-static JSValue _lz_num_set(JSContext *ctx, JSValueConst this_val, JSValueConst v, int magic) {
-    double d = 0;
-    _LZ_ESTE;
-    if (JS_ToFloat64(ctx, &d, v) || d != d) return JS_UNDEFINED;
-    if (magic == 0 && d > 0) l->e.grosor = d;
-    if (magic == 1 && d >= 0 && d <= 1) l->e.alfa = (LONG)(d * 255 + 0.5);
-    return JS_UNDEFINED;
-}
-
 static const JSCFunctionListEntry _lz_metodos[] = {
     JS_CFUNC_DEF("fillRect", 4, _lz_fillRect),
     JS_CFUNC_DEF("clearRect", 4, _lz_clearRect),
@@ -4868,14 +4809,30 @@ static const JSCFunctionListEntry _lz_metodos[] = {
     JS_CFUNC_DEF("lineTo", 2, _lz_lineTo),
     JS_CFUNC_DEF("closePath", 0, _lz_closePath),
     JS_CFUNC_DEF("rect", 4, _lz_rect_js),
-    JS_CFUNC_DEF("arc", 6, _lz_arc_js),
-    JS_CFUNC_DEF("ellipse", 8, _lz_ellipse_js),
+    JS_CFUNC_DEF("arc", 5, _lz_arc_js),
+    JS_CFUNC_DEF("ellipse", 7, _lz_ellipse_js),
     JS_CFUNC_DEF("quadraticCurveTo", 4, _lz_quadratic),
     JS_CFUNC_DEF("bezierCurveTo", 6, _lz_bezier_js),
     JS_CFUNC_DEF("arcTo", 5, _lz_arcTo),
-    JS_CFUNC_DEF("stroke", 0, _lz_stroke_js),
-    JS_CFUNC_DEF("fill", 0, _lz_fill_js),
-    JS_CFUNC_DEF("setTransform", 6, _lz_setTransform),
+    JS_CFUNC_MAGIC_DEF("stroke", 0, _lz_hacer, 1),
+    JS_CFUNC_MAGIC_DEF("fill", 0, _lz_hacer, 0),
+    JS_CFUNC_MAGIC_DEF("clip", 0, _lz_hacer, 2),
+    JS_CFUNC_MAGIC_DEF("isPointInPath", 2, _lz_hacer, 3),
+    JS_CFUNC_MAGIC_DEF("isPointInStroke", 2, _lz_hacer, 4),
+    JS_CFUNC_MAGIC_DEF("__guarda", 0, _lz_aparta, 0),
+    JS_CFUNC_MAGIC_DEF("__repone", 0, _lz_aparta, 1),
+    JS_CFUNC_DEF("setLineDash", 1, _lz_setLineDash),
+    JS_CFUNC_DEF("getLineDash", 0, _lz_getLineDash),
+    JS_CFUNC_MAGIC_DEF("createLinearGradient", 4, _lz_degradado, 1),
+    JS_CFUNC_MAGIC_DEF("createRadialGradient", 6, _lz_degradado, 2),
+    JS_CFUNC_MAGIC_DEF("createConicGradient", 3, _lz_degradado, 3),
+    JS_CFUNC_DEF("__patron", 3, _lz_patron),
+    JS_CFUNC_DEF("__imagen", 0, _lz_imagen_js),
+    JS_CFUNC_DEF("__dibuja", 9, _lz_dibuja_js),
+    JS_CFUNC_DEF("__m", 0, _lz_m_js),
+    JS_CFUNC_DEF("__solido", 0, _lz_solido_js),
+    JS_CFUNC_DEF("__letras", 13, _lz_letras_js),
+    JS_CFUNC_DEF("setTransform", 0, _lz_setTransform),
     JS_CFUNC_DEF("resetTransform", 0, _lz_resetTransform),
     JS_CFUNC_DEF("transform", 6, _lz_transform_js),
     JS_CFUNC_DEF("scale", 2, _lz_scale),
@@ -4886,13 +4843,32 @@ static const JSCFunctionListEntry _lz_metodos[] = {
     JS_CFUNC_DEF("__tam", 2, _lz_tam_js),
     JS_CFUNC_DEF("__leer", 4, _lz_leer),
     JS_CFUNC_DEF("__poner", 9, _lz_poner),
-    JS_CGETSET_DEF("globalCompositeOperation", _lz_modo_get, _lz_modo_set),
+    JS_CGETSET_MAGIC_DEF("globalCompositeOperation", _lz_modo_get, _lz_modo_set, 0),
+    JS_CGETSET_MAGIC_DEF("lineCap", _lz_modo_get, _lz_modo_set, 1),
+    JS_CGETSET_MAGIC_DEF("lineJoin", _lz_modo_get, _lz_modo_set, 2),
     JS_CGETSET_MAGIC_DEF("fillStyle", _lz_estilo_get, _lz_estilo_set, 0),
     JS_CGETSET_MAGIC_DEF("strokeStyle", _lz_estilo_get, _lz_estilo_set, 1),
+    JS_CGETSET_MAGIC_DEF("shadowColor", _lz_estilo_get, _lz_estilo_set, 2),
     JS_CGETSET_MAGIC_DEF("lineWidth", _lz_num_get, _lz_num_set, 0),
     JS_CGETSET_MAGIC_DEF("globalAlpha", _lz_num_get, _lz_num_set, 1),
     JS_CGETSET_MAGIC_DEF("__w", _lz_num_get, NULL, 2),
     JS_CGETSET_MAGIC_DEF("__h", _lz_num_get, NULL, 3),
+    JS_CGETSET_MAGIC_DEF("miterLimit", _lz_num_get, _lz_num_set, 4),
+    JS_CGETSET_MAGIC_DEF("lineDashOffset", _lz_num_get, _lz_num_set, 5),
+    JS_CGETSET_MAGIC_DEF("shadowBlur", _lz_num_get, _lz_num_set, 6),
+    JS_CGETSET_MAGIC_DEF("shadowOffsetX", _lz_num_get, _lz_num_set, 7),
+    JS_CGETSET_MAGIC_DEF("shadowOffsetY", _lz_num_get, _lz_num_set, 8),
+    JS_CGETSET_MAGIC_DEF("imageSmoothingEnabled", _lz_num_get, _lz_num_set, 9),
+};
+static const JSCFunctionListEntry _lzp_metodos[] = {
+    JS_CFUNC_DEF("addColorStop", 2, _lzp_parada),
+};
+static const JSCFunctionListEntry _lzq_metodos[] = {
+    JS_CFUNC_DEF("setTransform", 0, _lzp_matriz),
+};
+static const JSCFunctionListEntry _lzi_metodos[] = {
+    JS_CGETSET_MAGIC_DEF("width", _lzi_medida, NULL, 0),
+    JS_CGETSET_MAGIC_DEF("height", _lzi_medida, NULL, 1),
 };
 
 /* __dashweb_lienzo(canvas, ancho, alto, "color de detrás"): su contexto 2D (el preludio lo guarda en el elemento) */
@@ -5139,22 +5115,30 @@ static JSValue _lz_ilegal(JSContext *ctx, JSValueConst this_val, int argc, JSVal
     return JS_ThrowTypeError(ctx, "Illegal constructor");
 }
 
-static void _jsdom_lienzo_clase(JSContext *ctx) {
-    static const JSClassDef clase = { "CanvasRenderingContext2D", _lz_finalizar };
+static void _lz_una_clase(JSContext *ctx, JSClassID *id, const char *nombre, JSClassFinalizer *fin, const JSCFunctionListEntry *m, int n) {
+    JSClassDef clase = { nombre, fin };
     JSValue proto, ctor, global;
     JSRuntime *rt = JS_GetRuntime(ctx);
-    JS_NewClassID(&_lz_clase);
-    if (!JS_IsRegisteredClass(rt, _lz_clase)) JS_NewClass(rt, _lz_clase, &clase);
+    JS_NewClassID(id);
+    if (!JS_IsRegisteredClass(rt, *id)) JS_NewClass(rt, *id, &clase);
     proto = JS_NewObject(ctx);
-    JS_SetPropertyFunctionList(ctx, proto, _lz_metodos, sizeof(_lz_metodos) / sizeof(_lz_metodos[0]));
-    /* (el constructor, en la ventana: getContext('2d') instanceof CanvasRenderingContext2D; html5test, 10 puntos;
-       tarea 76) */
-    ctor = JS_NewCFunction2(ctx, _lz_ilegal, "CanvasRenderingContext2D", 0, JS_CFUNC_constructor, 0);
+    JS_SetPropertyFunctionList(ctx, proto, m, n);
+    /* (el constructor, en la ventana: getContext('2d') instanceof CanvasRenderingContext2D; html5test, 10 puntos) */
+    ctor = JS_NewCFunction2(ctx, _lz_ilegal, nombre, 0, JS_CFUNC_constructor, 0);
     JS_SetConstructor(ctx, ctor, proto);
     global = JS_GetGlobalObject(ctx);
-    JS_DefinePropertyValueStr(ctx, global, "CanvasRenderingContext2D", ctor, JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE);
+    if (nombre[0] != '_') JS_DefinePropertyValueStr(ctx, global, nombre, ctor, JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE);
+    else JS_FreeValue(ctx, ctor);
     JS_FreeValue(ctx, global);
-    JS_SetClassProto(ctx, _lz_clase, proto);
+    JS_SetClassProto(ctx, *id, proto);
+}
+
+#define _LZ_CLASE(id, nombre, fin, m) _lz_una_clase(ctx, &id, nombre, fin, m, sizeof(m) / sizeof(m[0]))
+static void _jsdom_lienzo_clase(JSContext *ctx) {
+    _LZ_CLASE(_lz_clase, "CanvasRenderingContext2D", _lz_finalizar, _lz_metodos);
+    _LZ_CLASE(_lzp_clase, "CanvasGradient", _lzp_finalizar, _lzp_metodos);
+    _LZ_CLASE(_lzq_clase, "CanvasPattern", _lzp_finalizar, _lzq_metodos);
+    _LZ_CLASE(_lzi_clase, "__Imagen", _lzi_finalizar, _lzi_metodos);
 }
 void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
 {
@@ -5224,6 +5208,9 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_historia", JS_NewCFunction(m->ctx, _jsdom_historia, "__dashweb_historia", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_es_nodo", JS_NewCFunction(m->ctx, _jsdom_es_nodo, "__dashweb_es_nodo", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_base64", JS_NewCFunction(m->ctx, _jsdom_base64, "__dashweb_base64", 1));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_imagen_de", JS_NewCFunction(m->ctx, _lzi_de_nodo, "__dashweb_imagen_de", 1));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_letra_pide", JS_NewCFunction(m->ctx, _lz_letra_pide, "__dashweb_letra_pide", 3));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_puntos", JS_NewCFunction(m->ctx, _lzi_de_puntos, "__dashweb_puntos", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_png", JS_NewCFunction(m->ctx, _jsdom_png, "__dashweb_png", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_oculto", JS_NewCFunction(m->ctx, _jsdom_oculto_js, "__dashweb_oculto", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_pide_modulo", JS_NewCFunction(m->ctx, _jsdom_pide_modulo, "__dashweb_pide_modulo", 1));
@@ -5900,8 +5887,16 @@ static LONG _documento_desborde_c(_Dash_Nodo *doc, _Dash_Nodo *n, LONG lado) { r
 static int _documento_rodar_c(_Dash_Nodo *doc, _Dash_Nodo *n, LONG x, LONG y) { return documento_rodar(doc, n, x, y) ? 1 : 0; }
 static LONG _documento_rodado_c(_Dash_Nodo *n, LONG lado) { return (LONG)documento_rodado(n, lado); }
 static _Dash_Nodo *_documento_en_punto_c(_Dash_Nodo *doc, LONG x, LONG y, LONG desde) { return documento_en_punto(doc, x, y, desde); }
+static LONG _documento_lienzo_letra_c(const char *f, LONG peso, LONG cursiva, LONG tam) { return (LONG)documento_lienzo_letra((STRPTR)f, peso, cursiva, tam); }
+static LONG _documento_lienzo_version_c(void) { return (LONG)documento_lienzo_version(); }
+static LONG _documento_lienzo_imagen_c(_Dash_Nodo *doc, _Dash_Nodo *n) { return (LONG)documento_lienzo_imagen(doc, n); }
+static LONG _documento_lienzo_estado_c(_Dash_Nodo *doc, const char *f, LONG peso, LONG cursiva) { return (LONG)documento_lienzo_estado(doc, (STRPTR)f, peso, cursiva); }
 void _documento_enganchar(void)
 {
+    _lz_da_estado = _documento_lienzo_estado_c;
+    _lz_da_letra = _documento_lienzo_letra_c;
+    _lz_da_version = _documento_lienzo_version_c;
+    _lz_da_imagen = _documento_lienzo_imagen_c;
     jsdom_al_pedir_caja = _documento_por_js_c;
     jsdom_al_pedir_estilo = _documento_estilo_c;
     _doc_desborde = _documento_desborde_c;

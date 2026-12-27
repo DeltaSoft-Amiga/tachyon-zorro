@@ -95,6 +95,8 @@ struct Imagenes
     sitio: String = ""          # la caché: el de la página y cómo usarla (http_para_cache)
     uso_cache: Int = 0
     registradas: {String: String} = nil # las letras puestas ("familia|peso|estilo") -> su fichero
+    letras_ficheros: {String: String} = nil # la dirección de cada letra puesta -> su fichero
+    letras_gemelas: [String] = nil     # dirección y clave de las que comparten fichero con otra familia que aún no ha llegado
     lisas: {String: Int} = nil  # src -> el color de una baldosa de un solo color (-1, no lo es); "alfa " + src, su alfa
 end
 
@@ -964,6 +966,71 @@ func _imagenes_letra_puesta(im: Imagenes, p: Pedida)
         im.registradas = reg
     end
     im.registradas[p.fuente] = p.fichero
+    if im.letras_ficheros == nil
+        var ficheros: {String: String} = {}
+        im.letras_ficheros = ficheros
+    end
+    im.letras_ficheros[p.src] = p.fichero
+    if im.letras_gemelas != nil
+        i = 0
+        while i + 1 < im.letras_gemelas.length
+            if im.letras_gemelas[i] == p.src
+                clave = im.letras_gemelas[i + 1]
+                fuente_web_volver(clave, p.fichero)
+                im.registradas[clave] = p.fichero
+                im.letras_gemelas.remove(i + 1)
+                im.letras_gemelas.remove(i)
+                continue
+            end
+            i = i + 2
+        end
+    end
+end
+
+# Otra familia con el fichero de una ya pedida (dos @font-face con la misma dirección): no se baja otra vez. Si ya llegó,
+# a la cola como recién llegada, para que la página se maquete con ella
+func _imagenes_letra_gemela(im: Imagenes, src: String, clave: String)
+    if im.registradas != nil and im.registradas.has(clave)
+        return
+    end
+    familia = clave[:str_find(clave, "|") + 1]
+    if im.registradas != nil and im.letras_ficheros != nil and im.letras_ficheros.has(src)
+        fichero = im.letras_ficheros[src]
+        for k in im.registradas.keys()
+            if im.registradas[k] == fichero and str_starts(str_lower(k), str_lower(familia))
+                return
+            end
+        end
+        for p in im.cola
+            if p.fuente == clave
+                return
+            end
+        end
+        var sin: Carga = nil
+        pedida = Pedida(src, src, fichero, sin)
+        pedida.fuente = clave
+        pedida.llegada = true
+        im.cola.push(pedida)
+        return
+    end
+    for p in im.cola
+        if p.src == src and p.fuente != "" and str_starts(str_lower(p.fuente), str_lower(familia))
+            return
+        end
+    end
+    if im.letras_gemelas == nil
+        var gemelas: [String] = []
+        im.letras_gemelas = gemelas
+    end
+    i = 0
+    while i + 1 < im.letras_gemelas.length
+        if im.letras_gemelas[i] == src and im.letras_gemelas[i + 1] == clave
+            return
+        end
+        i = i + 2
+    end
+    im.letras_gemelas.push(src)
+    im.letras_gemelas.push(clave)
 end
 
 # Con imágenes decodificándose, lo que tarda suelta la CPU de vez en cuando (lib/ceder.dash) hasta medio segundo
@@ -1349,6 +1416,9 @@ func _imagenes_cara_de(im: Imagenes, k: String) -> CaraFuente
         return ninguna
     end
     for parte in css_partir(trozos[0], 44)
+        if fuente_web_generica(parte)
+            continue
+        end
         familia = str_lower(str_trim(str_replace(str_replace(parte, "\"", ""), "'", "")))
         cara = _imagenes_cara(im, familia, Int(trozos[1]), trozos[2], Int(trozos[3]))
         if cara != nil
@@ -1358,13 +1428,52 @@ func _imagenes_cara_de(im: Imagenes, k: String) -> CaraFuente
     return ninguna
 end
 
+# "familia|peso|estilo", y lo que sepa de pesos y anchos (fuente_web_registrar)
+func _imagenes_clave_letra(c: CaraFuente, caras: [CaraFuente]) -> String
+    # (una fuente variable, un fichero para varios pesos, dichos en un @font-face o en varios: del menor al mayor)
+    peso = c.peso
+    mayor = c.peso_max
+    for o in caras
+        if o.src == c.src and o.estilo == c.estilo and o.ancho == c.ancho
+            if o.peso < peso
+                peso = o.peso
+            end
+            if o.peso > mayor
+                mayor = o.peso
+            end
+            if o.peso_max > mayor
+                mayor = o.peso_max
+            end
+        end
+    end
+    r = c.familia + "|" + peso + "|" + c.estilo
+    if mayor > peso
+        r = r + "|" + mayor
+    end
+    if c.ancho > 0
+        if mayor <= peso
+            r = r + "|0"
+        end
+        hasta = c.ancho
+        if c.ancho_max > hasta
+            hasta = c.ancho_max
+        end
+        r = r + "|" + c.ancho + "|" + hasta
+    end
+    return r
+end
+
 # A la cola las de pedir que no lo estuvieran, hasta 8 (caras: todas las de la página)
 func _imagenes_encolar_fuentes(im: Imagenes, pedir: [CaraFuente], caras: [CaraFuente])
     n = 0
     iconos = 0
     for c in pedir
         src = css_fuente_src(c.src)
-        if src == "" or im.por_src.has(src)
+        if src == ""
+            continue
+        end
+        if im.por_src.has(src)
+            _imagenes_letra_gemela(im, src, _imagenes_clave_letra(c, caras))
             continue
         end
         # (las de iconos van aparte, hasta 4: en Xataka las 8 de letras dejaban fuera la de los favicons)
@@ -1381,36 +1490,7 @@ func _imagenes_encolar_fuentes(im: Imagenes, pedir: [CaraFuente], caras: [CaraFu
         im.ficheros.push(fichero)
         var sin: Carga = nil
         pedida = Pedida(src, src, fichero, sin)
-        # (una fuente variable, un fichero para varios pesos, dichos en un @font-face o en varios: del menor al mayor)
-        peso = c.peso
-        mayor = c.peso_max
-        for o in caras
-            if o.src == c.src and o.estilo == c.estilo and o.ancho == c.ancho
-                if o.peso < peso
-                    peso = o.peso
-                end
-                if o.peso > mayor
-                    mayor = o.peso
-                end
-                if o.peso_max > mayor
-                    mayor = o.peso_max
-                end
-            end
-        end
-        pedida.fuente = c.familia + "|" + peso + "|" + c.estilo
-        if mayor > peso
-            pedida.fuente = pedida.fuente + "|" + mayor
-        end
-        if c.ancho > 0
-            if mayor <= peso
-                pedida.fuente = pedida.fuente + "|0"
-            end
-            hasta = c.ancho
-            if c.ancho_max > hasta
-                hasta = c.ancho_max
-            end
-            pedida.fuente = pedida.fuente + "|" + c.ancho + "|" + hasta
-        end
+        pedida.fuente = _imagenes_clave_letra(c, caras)
         if url_es_data(src) and not _imagenes_data(im, pedida)
             continue
         end
@@ -1533,6 +1613,24 @@ end
 func imagenes_faltan_fuentes(im: Imagenes) -> Bool
     for p in im.cola
         if p.fuente != ""
+            return true
+        end
+    end
+    return false
+end
+
+# ¿La cara que toca a esas familias está aún en la cola?
+func imagenes_letra_por_llegar(im: Imagenes, familias: String, peso: Int, estilo: String) -> Bool
+    if im.caras == nil
+        return false
+    end
+    cara = _imagenes_cara_de(im, familias + "|" + peso + "|" + estilo + "|100")
+    if cara == nil
+        return false
+    end
+    src = css_fuente_src(cara.src)
+    for p in im.cola
+        if p.fuente != "" and p.src == src
             return true
         end
     end

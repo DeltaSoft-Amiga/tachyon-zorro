@@ -348,6 +348,11 @@ func _documento_con_on(n: Nodo) -> Bool
     return false
 end
 
+# (para quien ejecuta los scripts sin un Documento: tools/wpt_reftest.dash)
+func documento_enganchar()
+    _documento_enganchar()
+end
+
 func _documento_con_js(d: Documento)
     _documento_enganchar()
     _documentos_js.push(d)
@@ -568,6 +573,124 @@ end
 # Las letras de los textos de n (maqueta_letras)
 @export func documento_letras(doc: Nodo, n: Nodo) -> String
     return maqueta_letras(_documento_pagina_de(doc), n)
+end
+
+# Las letras de un <canvas> (src_c/lienzo_letras.c): el TTF de esa familia, en memoria, o, si no lo hay (las fuentes del
+# Amiga), la fuente abierta. Lo leído vale hasta que llegan o se van letras de la página
+@extern("lienzo") func lienzo_dar(i: Int, v: Int) -> Int
+@extern("lienzo") func lienzo_dar_imagen(puntos: Int, w: Int, h: Int, k: Int) -> Int
+var _lienzo_ttf: {String: Int} = {}
+var _lienzo_ttf_version: Int = -1
+
+@export func documento_lienzo_version() -> Int
+    return fuentes_web_version
+end
+
+@export func documento_lienzo_letra(familia: String, peso: Int, cursiva: Int, tam: Int) -> Int
+    if _lienzo_ttf_version != fuentes_web_version
+        _lienzo_ttf_version = fuentes_web_version
+        for k in _lienzo_ttf.keys()
+            if _lienzo_ttf[k] != 0
+                buffer_free(_lienzo_ttf[k])
+            end
+        end
+        _lienzo_ttf.clear()
+    end
+    fichero = maqueta_letra_fichero(familia, peso, cursiva != 0)
+    b = 0
+    if fichero != ""
+        if not _lienzo_ttf.has(fichero)
+            _lienzo_ttf[fichero] = _lienzo_leer(fichero)
+        end
+        b = _lienzo_ttf[fichero]
+    end
+    lienzo_dar(0, b)
+    if b != 0
+        if cursiva != 0 and not maqueta_letra_cursiva
+            lienzo_dar(1, 1)
+        end
+        return 1
+    end
+    lienzo_dar(2, maqueta_letra_abierta(familia, peso, cursiva != 0, tam))
+    lienzo_dar(3, maqueta_letra_estilo)
+    return 0
+end
+
+# document.fonts: 1, la página ya tiene esa letra; 2, es suya y está por llegar (y se pide); 0, no es suya. Sin familia, 2 si
+# queda alguna por llegar
+@export func documento_lienzo_estado(doc: Nodo, familia: String, peso: Int, cursiva: Int) -> Int
+    raiz = doc
+    marco = dom_marco_de_doc(doc)
+    if marco != nil
+        raiz = dom_raiz_pagina(marco.el)
+    end
+    for d in _documentos_js
+        if d.doc == raiz
+            estilo = "normal"
+            if cursiva != 0
+                estilo = "italic"
+            end
+            if familia != ""
+                fuente_web_nota(familia, peso, estilo, 100)
+            end
+            imagenes_notar_fuentes(d.im)
+            r = 0
+            if familia == ""
+                if imagenes_faltan_fuentes(d.im)
+                    r = 2
+                end
+            elif imagenes_letra_por_llegar(d.im, familia, peso, estilo)
+                r = 2
+            elif fuente_web_para_ancha(familia, peso, estilo, 16, 100) != 0
+                r = 1
+            end
+            return r
+        end
+    end
+    return 0
+end
+
+func _lienzo_leer(fichero: String) -> Int
+    n = file_size(fichero)
+    f = file_open(fichero, 1005)
+    if f == 0
+        return 0
+    end
+    b = 0
+    if n > 0
+        b = buffer_alloc(n + 4)
+    end
+    if b != 0 and file_read(f, b, n) != n
+        buffer_free(b)
+        b = 0
+    end
+    file_close(f)
+    return b
+end
+
+# Los puntos de una <img> que ya ha llegado (drawImage), a lienzo_dar_imagen; 1 si se tienen
+@export func documento_lienzo_imagen(doc: Nodo, n: Nodo) -> Int
+    raiz = doc
+    marco = dom_marco_de_doc(doc)
+    if marco != nil
+        raiz = dom_raiz_pagina(marco.el)
+    end
+    for d in _documentos_js
+        if d.doc == raiz
+            r = 0
+            q = imagenes_puntos(d.im, dom_img_src(n), 0, 0)
+            if q != 0
+                k = 3
+                if image_decoded_alpha(q)
+                    k = 4
+                end
+                r = lienzo_dar_imagen(image_decoded_pixels(q), image_decoded_width(q), image_decoded_height(q), k)
+                image_decoded_free(q)
+            end
+            return r
+        end
+    end
+    return 0
 end
 
 # Lo desplazado (lado 0, x; 1, y); con 2, si es de los que se desplazan (1) o no (0)
