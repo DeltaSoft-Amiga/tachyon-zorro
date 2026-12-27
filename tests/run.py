@@ -136,7 +136,7 @@ def build_video_lib() -> bool:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("filter", nargs="?")
+    ap.add_argument("filter", nargs="*")
     ap.add_argument("--no-emu", action="store_true")
     ap.add_argument("--memcheck", action="store_true")
     # (the tests with the same emulator config run in one session: it gets this plus 75 s per test)
@@ -152,7 +152,7 @@ def main():
 
     tests = sorted((ROOT / "tests").glob("test_*.dash"))
     if args.filter:
-        tests = [t for t in tests if args.filter in t.stem]
+        tests = [t for t in tests if any(f in t.stem for f in args.filter)]
     # the programs of src/ must compile too (they are not run: they wait for the user)
     programas = [] if args.filter else sorted((ROOT / "src").glob("*.dash"))
     BUILD.mkdir(parents=True, exist_ok=True)
