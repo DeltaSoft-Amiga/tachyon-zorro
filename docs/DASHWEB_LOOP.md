@@ -723,7 +723,7 @@ tarea, con el estilo de Dash.
       sugerencias y atajos de búsqueda en la dirección; d. [x] instalar desde Aminet (bajar, descomprimir y abrir el
       cajón); e. [x] marcar y copiar texto, copiar direcciones y guardar imagen, con el botón derecho (la imagen al portapapeles
       necesita Dash); f. [x] ventana de preferencias; g. [x] marcadores con carpetas, importar y exportar; h. [x]
-      favicon (la 74); i. [x] ventana privada y borrar datos; j. [ ] más ARexx y scripts en el menú; k. [ ] lector de
+      favicon (la 74); i. [x] ventana privada y borrar datos; j. [~] más ARexx (hecho) y scripts en el menú (espera a Dash); k. [ ] lector de
       RSS; l. [ ] JavaScript, imágenes y rastreadores por web (toca el motor); m. [ ] capturar la página entera
       (necesita Dash: dibujar fuera de la pantalla y leer los píxeles); n. [ ] imprimir (la 63 f; printer.device en
       Dash); ñ. [ ] traducir; o. [ ] contraseñas cifradas (la 63 g; AES, derivar la clave y un azar seguro en Dash).
@@ -11061,3 +11061,49 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - XHTML: `<div/>` se cierra, y los `<!-- -->` de un `<style>` se quitan (`_xhtml_cerrados` en lib/html5.dash).
 - css-flexbox (dibujos): de 720 a 733 de 886. Test: `test_maqueta_flex_huecos`.
 - Falta: tablas con `caption` como elementos flex, `align-self` que vuelve a encoger al ancho de su línea, elementos en línea en RTL sin invertir, y las de escritura vertical (44).
+
+### 2026-12-27 — Tipos cruzados en estilo.dash, y flex y display que no valen
+
+- `_estilo_vars_de` prometía un diccionario y devolvía una `Vars` (o un diccionario vacío, si el elemento no tenía `--x`): un cambio de la tanda de estilos que dashc no avisa y la vía por C sí. Corregido, con otros 12 avisos de esa vía. **Antes de cada commit con structs nuevos: `dash --check src/dashweb.dash --gcc`** (lo vio la sesión de WPT). Con `--memcheck`, 12 pruebas de estilo sin errores ni memoria sin soltar.
+- `flex: 0 0 4` (una base sin unidad que no es 0) y `display: flex inline-flex` no valen y se descartan (`_css_flex_vale`, `_css_display_vale` en lib/css.dash). `flex-basis`, igual. WPT, css-flexbox/flexbox_*: 188 → 193 de 206. Test nuevo: `test_css_flex_display`.
+- `test_documento_hojas_juntas` falló una vez con el equipo cargado y pasa sola 4 de 4: mide con esperas fijas y hay que darle margen.
+
+### 2026-12-27 — Tarea 82j, primera parte: más órdenes de ARexx
+
+- Órdenes nuevas del puerto TACHYON: WAIT, FIND, COPY, STATUS, BOOKMARK, SAVETEXT, SAVEPAGE, JAVASCRIPT, NEWWINDOW, CLOSETAB, TAB, GETTABS,
+  GETTAB, GETTEXT, GETSELECTION y GETSTATE. Las de antes siguen igual. Lo que no se pudo hacer da RC 5; lo que no existe o le falta algo, RC 10.
+- WAIT no contesta hasta que la página está entera (60 s como mucho, o los que se digan). Mientras, las órdenes de otros scripts esperan.
+- En cada vuelta del bucle se atienden todas las órdenes que haya: antes una, y con dos scripts a la vez la segunda esperaba a otro evento.
+- `lib/arexx.dash`: la orden y su resto, la lista de scripts de un cajón y cómo lanzarlos. A rx, una ruta con espacios entre comillas le parece
+  un programa y no un fichero: se le da `rx "call 'ruta'"`. Si RexxMast no está en marcha, se arranca.
+- Falta el menú Scripts: `mui_menu_add` y `mui_menu_extend` no compilan para Linux y Windows. Pedido a Dash.
+- Probado en el Amiga emulado, con RexxMast y rx de AmigaOS 3.2 y un script que pasa por casi todas las órdenes, con MUI 3.8 y MUI 5. Test:
+  `test_arexx`, en Linux y en el Amiga.
+
+### 2026-12-27 — Se ve cuándo una página está trabajando (lo contó Miguel, C= Amiga Factory)
+
+- En la comprobación de Google, pulsar la casilla parecía no hacer nada: su script tiene el procesador del Amiga varios segundos y la ventana no
+  cambiaba. Ahora, a los 0,7 s sale "La página está trabajando..." en la barra de estado y el puntero de espera sobre la página; al acabar, lo de
+  antes. Vale para lo que hace un clic, los temporizadores de la página y rehacerla después. Durante la carga no: ya está la barra de progreso.
+- `ceder_aviso_poner` (lib/ceder.dash): la misma llamada que mueve las descargas mientras corre el JavaScript. `clic()` la enciende (`js_red`)
+  alrededor del clic: de paso, las descargas siguen también ahí. Texto 642 (635-641, reservados para el menú Scripts).
+- Probado en el Amiga emulado con MUI 3.8 y MUI 5, con una página que gasta 20 s en el clic y 20 s en un temporizador. Test: `test_ceder_aviso`.
+  Sin probar: el puntero (el sistema de pruebas no trae los de Workbench) y la casilla de Google misma, que la pulsa una persona.
+
+### 2026-12-27 — Reparto de una carga entera, y lo que queda por acelerar
+
+CPU de una carga en Linux, en ms, con lo de estilos ya hecho (perfilador, espejo local):
+
+| Página | JavaScript | Estilo | Maqueta | Pintar | DOM pedido por JS | Leer CSS |
+|---|---|---|---|---|---|---|
+| Portada de GitHub | 1485 | 1442 | 1411 | 342 | 1028 | 406 |
+| Repositorio de GitHub | 1413 | 759 | 1378 | 1459 | 677 | 234 |
+| Wikipedia | 366 | 228 | 572 | 950 | 130 | 37 |
+| Menéame | 1361 | 314 | 1262 | 427 | 355 | 46 |
+
+- **Leer hojas**, escrito y probado (batería de Linux sin fallos nuevos, mismas huellas), sin subir: usa `str_find_any` y hace falta Dash main 24561f65. Portada de GitHub: 1993 → 1039 millones de instrucciones en Linux; en el Amiga emulado, 131 → 67 miles de millones (de 12,0 a 7,1 s).
+- **Maqueta**: ya pesa como el JavaScript. En Menéame, el 72 % la provoca un script que pide estilos con `getComputedStyle`. Solo pasa con medidas exactas (Linux y Windows): `documento_estilo_por_js` rehace la maqueta aunque pidan `display` o `color`. El Amiga calcula solo ese elemento.
+- **Página quieta** (hilo principal, ms de CPU por segundo): repositorio de GitHub 172, tachyon.freemem.space 132, Wikipedia 75, portada de GitHub 22, Menéame 18.
+- Barras grises de la tabla de ficheros del repositorio (animadas): a veces salen corridas a la derecha, fuera de la tabla. Ya pasaba en bef2e87.
+- El "Looks like something went wrong" de la portada y el "Unable to load page" del repositorio son del espejo local: en Chrome el repositorio también falla.
+- Al perfilar con libprofiler: activarlo solo en Tachyon, no en `stdbuf` (su reloj lo mata al arrancar). Lo que carga a `poll` del hilo de red no es verdad: ese hilo gasta 2 ms por segundo.
