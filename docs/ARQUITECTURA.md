@@ -181,7 +181,7 @@ lleva su recorte, su capa y el nodo de donde sale.
 
 - **Bloques:** márgenes (los de hermanos se funden), bordes, relleno, `width`/`min`/`max`, `height`, `box-sizing`,
   `margin: auto`, `aspect-ratio`, fondos, degradados, `box-shadow`, `border-radius`.
-- **Líneas:** `white-space`, `text-align` (sin `justify`), `text-indent`, `text-transform`, `letter-spacing`,
+- **Líneas:** `white-space`, `text-align` (también `justify`), `text-indent`, `text-transform`, `letter-spacing`,
   cortes de palabra, `text-overflow: ellipsis`, una `text-shadow`. Palabras seguidas con el mismo aspecto van en
   un solo dibujo. `inline-block` se mide maquetándolo aparte.
 - **Flex, grid** (áreas, `repeat`, `minmax`, `fr`) **y tablas** (`colspan`/`rowspan`, automáticas y fijas): cada hijo
@@ -382,7 +382,6 @@ Medidas en la máquina rtg emulada (68040 + JIT), las más recientes de la bitá
 
 Del código (comprobado para este documento):
 
-- `line-height` no se aplica; no hay `text-align: justify`.
 - Las animaciones CSS no corren en el navegador (`animacion.dash` sin usar).
 - El texto no rodea los flotantes; `overflow` no desplaza; `sticky` va como `relative`.
 - Sin `:hover`/`:focus`.

@@ -181,7 +181,7 @@ carries its clip, its layer and the node it comes from.
 
 - **Blocks:** margins (sibling margins collapse), borders, padding, `width`/`min`/`max`, `height`, `box-sizing`,
   `margin: auto`, `aspect-ratio`, backgrounds, gradients, `box-shadow`, `border-radius`.
-- **Lines:** `white-space`, `text-align` (no `justify`), `text-indent`, `text-transform`, `letter-spacing`,
+- **Lines:** `white-space`, `text-align` (`justify` too), `text-indent`, `text-transform`, `letter-spacing`,
   word breaking, `text-overflow: ellipsis`, one `text-shadow`. Consecutive words with the same look go in a single
   drawing item. `inline-block` is measured by laying it out separately.
 - **Flex, grid** (areas, `repeat`, `minmax`, `fr`) **and tables** (`colspan`/`rowspan`, auto and fixed): each child
@@ -387,7 +387,6 @@ Measured on the emulated rtg machine (68040 + JIT), the most recent figures from
 
 From the code (checked for this document):
 
-- `line-height` is not applied; there is no `text-align: justify`.
 - CSS animations do not run in the browser (`animacion.dash` unused).
 - Text does not wrap around floats; `overflow` does not scroll; `sticky` behaves as `relative`.
 - No `:hover`/`:focus`.

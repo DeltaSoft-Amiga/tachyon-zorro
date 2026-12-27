@@ -11769,3 +11769,20 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - Falta: el blanco de dentro de un elemento en línea con su fondo, `break-spaces`, y los márgenes de un contexto aparte junto a
   un flotante (new-fc-*).
 - Prueba: `test_css2_medidas`.
+
+### 2026-12-27 — text-align: justify, el blanco de dentro de un elemento en línea, e imágenes en bloque junto a un flotante
+
+- `text-align: justify` (y `align=justify`): lo que sobra de la línea se reparte entre los blancos (`_justificar`), con
+  `text-align-last` y `text-justify: none`. Cada palabra va en su dibujo; el subrayado y el tachado siguen de una a otra.
+- En `x<b> y </b>z`, el blanco de delante es de `<b>` y lo cubren su fondo y su caja (`Pieza.suyo`); uno solo (`<b> </b>`) con
+  fondo también se pinta. El borde o el relleno de un elemento en línea no separa dos blancos: cuentan como uno.
+- La línea no se corta entre un texto y el relleno de un elemento sin blanco en medio (`_pegado_a`), y sí detrás de `y </b>`. El
+  blanco del final cuelga aunque detrás quede ese relleno (`_ultima_de_verdad`).
+- Una imagen o un campo en bloque va al lado de un flotante si cabe con su ancho, y sus % son del contenedor. El margen de lo que
+  va al lado se monta sobre el flotante; con `width`, el de la derecha no cuenta. El sitio se busca donde cae el borde de
+  arriba con su margen ya junto.
+- WPT, dibujos: css1 112 → 116 de 156, CSS2/floats 75 → 77 de 94, floats-clear 155 → 156 de 186, text-align 40 → 45 de 70,
+  CSS2/text 89 → 90 de 100.
+- Falta: `word-spacing` y `letter-spacing` en %, `word-spacing` con espacios duros, `text-align: match-parent` y `justify-all`,
+  y en una línea justificada el hueco que crece dentro del fondo de un elemento que empieza en blanco.
+- Pruebas: `test_maqueta_junto_flotante`, `test_maqueta_justificada`.
