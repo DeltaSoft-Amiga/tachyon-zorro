@@ -30766,6 +30766,21 @@ static char *js_module_ask(JSContext *ctx, JSAtom base_module_name, JSAtom modul
     return cname;
 }
 
+/* Tachyon: whether a module of that (normalized) name is loaded already */
+int JS_IsModuleLoaded(JSContext *ctx, const char *module_name)
+{
+    JSAtom name = JS_NewAtom(ctx, module_name);
+    int r;
+
+    if (name == JS_ATOM_NULL) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return 0;
+    }
+    r = js_find_loaded_module(ctx, name) != NULL;
+    JS_FreeAtom(ctx, name);
+    return r;
+}
+
 static JSModuleDef *js_host_resolve_imported_module_atom(JSContext *ctx,
                                                          JSAtom base_module_name,
                                                          JSAtom module_name1,

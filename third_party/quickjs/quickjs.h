@@ -986,6 +986,8 @@ void JS_SetModuleLoaderFunc2(JSRuntime *rt,
                              void *opaque);
 /* Tachyon: func is called with the name of each module about to be loaded (see quickjs.c) */
 void JS_SetModuleAskFunc(JSRuntime *rt, void (*func)(JSContext *ctx, const char *module_name));
+/* Tachyon: whether a module of that (normalized) name is loaded already */
+int JS_IsModuleLoaded(JSContext *ctx, const char *module_name);
 /* return the import.meta object of a module */
 JSValue JS_GetImportMeta(JSContext *ctx, JSModuleDef *m);
 JSAtom JS_GetModuleName(JSContext *ctx, JSModuleDef *m);

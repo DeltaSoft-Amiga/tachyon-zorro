@@ -92,7 +92,8 @@ En `third_party/quickjs/quickjs.c` (segundo commit del repo, para ver el diff):
 14. `JS_SetModuleAskFunc` (`quickjs.h`, `quickjs.c`; 2026-12-26): antes de cargar el primer módulo de los que importa otro,
     QuickJS dice el nombre de todos los que faltan (`js_module_ask`), y también al llamar a `import()`. Así se piden a la vez
     (`jsdom_modulo_pedir`, lib/jsdom.dash); el cargador sigue siendo el de siempre, de uno en uno, y espera al suyo. Sin la
-    función puesta, nada cambia.
+    función puesta, nada cambia. `JS_IsModuleLoaded` (2026-12-27) dice si uno ya está, para no pedirlo otra vez cuando
+    la página lo nombra en un `<link rel=modulepreload>`.
 15. Compilar más deprisa (`js_salto.h`, `quickjs.c`; 2026-12-27). El bytecode que sale es el mismo, byte a byte.
     - Para saber si un `(` empieza una flecha, el analizador leía hasta su `)` y volvía atrás, y con paréntesis unos dentro
       de otros repasaba lo mismo muchas veces. `js_pz_buscar` recorre el texto una vez, guarda dónde cierra cada uno y qué

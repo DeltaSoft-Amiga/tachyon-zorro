@@ -3940,6 +3940,15 @@ static JSValue _jsdom_soporta(JSContext *ctx, JSValueConst this_val, int argc, J
     BOOL r;
     if (!a) return JS_EXCEPTION;
     if (magic) {
+/* __dashweb_pide_modulo(dirección): el de un <link rel=modulepreload> que mete la página, por adelantado */
+static JSValue _jsdom_pide_modulo(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    char *a = _jsdom_arg(ctx, argc, argv, 0);
+    if (!a) return JS_EXCEPTION;
+    if (jsdom_modulo_pedir && !JS_IsModuleLoaded(ctx, a)) jsdom_modulo_pedir((STRPTR)a);
+    free(a);
+    return JS_UNDEFINED;
+}
+
         b = _jsdom_arg(ctx, argc, argv, 1);
         if (!b) { _jsdom_soltar(a); return JS_EXCEPTION; }
         r = jsdom_valor_css_vale((STRPTR)a, (STRPTR)b);
@@ -4922,6 +4931,7 @@ LONG jsdom_temporizadores(LONG js)
     JSValue r;
     int32_t ms = -1;
     JSValue uno = JS_TRUE;
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_pide_modulo", JS_NewCFunction(m->ctx, _jsdom_pide_modulo, "__dashweb_pide_modulo", 1));
     int vueltas;
     if (!m || !m->extra) return -1;
     /* one timer per call, and the promises (run by _jsdom_llamar) between them, as between two HTML tasks; -2: more
