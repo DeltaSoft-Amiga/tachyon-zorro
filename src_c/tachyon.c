@@ -31,6 +31,7 @@ __declspec(dllimport) void __stdcall GetCurrentThreadStackLimits(ULONG_PTR *bajo
 #pragma weak dom_olvidar_toques
 #pragma weak jsdom_modulo_url
 #pragma weak jsdom_modulo_traer
+#pragma weak jsdom_modulo_pedir
 #pragma weak jsdom_red_tic
 #endif
 /* Lo que pasa a Dash como un Int (el motor de JavaScript, un lienzo y sus píxeles, un análisis de HTML): en el
@@ -979,6 +980,12 @@ static char *_js_mod_normalizar(JSContext *ctx, const char *base, const char *no
     if (!r || !*r) { JS_ThrowTypeError(ctx, "Failed to resolve module specifier \"%s\"", nombre); return NULL; }
     return js_strdup(ctx, (const char *)r);
 }
+/* (los que se van a cargar en seguida, ya: llegan todos a la vez) */
+static void _js_mod_pedir(JSContext *ctx, const char *nombre)
+{
+    (void)ctx;
+    if (jsdom_modulo_pedir) jsdom_modulo_pedir((STRPTR)nombre);
+}
 static JSModuleDef *_js_mod_cargar(JSContext *ctx, const char *nombre, void *opaque)
 {
     STRPTR t;
@@ -1628,7 +1635,10 @@ void js_limite(LONG js, LONG bytes)
 void js_modulos(LONG js)
 {
     _JsMotor *m = (_JsMotor *)js;
-    if (m && m->rt) JS_SetModuleLoaderFunc(m->rt, _js_mod_normalizar, _js_mod_cargar, NULL);
+    if (m && m->rt) {
+        JS_SetModuleLoaderFunc(m->rt, _js_mod_normalizar, _js_mod_cargar, NULL);
+        JS_SetModuleAskFunc(m->rt, _js_mod_pedir);
+    }
     _js_red_tic = (void (*)(void))jsdom_red_tic;
 }
 void js_red(LONG si)

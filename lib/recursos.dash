@@ -11,7 +11,11 @@
 #   r.traidos["http://.../a.css"]              # el texto (Latin-1); "" si no se pudo traer
 #   recursos_cancelar(r)
 
-import "estilo.dash"
+import "css.dash"
+import "dom.dash"
+import "http.dash"
+import "traza.dash"
+import "ceder.dash"
 
 const RECURSOS_A_LA_VEZ = 4
 
@@ -44,6 +48,9 @@ struct Recursos
     # la página es de internet (http o https): no lee ficheros del Amiga como hojas ni scripts (aviso de seguridad del 31/10/2026)
     remota: Bool = false
     sin_scripts: Bool = false  # una página ligera (lib/ligero.dash): solo sus hojas
+    # alguien espera parado a que lleguen (recursos_esperar): un intento por recurso, sin los de más ni las esperas que
+    # pide un servidor (429), que dejarían el programa quieto mucho rato
+    de_prisa: Bool = false
 end
 
 func recursos_nuevos() -> Recursos
@@ -182,7 +189,7 @@ func recursos_avanzar(r: Recursos) -> Int
             end
             p.desde = 0
         end
-        if p.carga == nil and not p.es_css and (hojas or http_aplazada(url_fuentes_latin1(p.direccion)))
+        if p.carga == nil and not p.es_css and not r.de_prisa and (hojas or http_aplazada(url_fuentes_latin1(p.direccion)))
             # (primero las hojas: la página se pinta con ellas, antes de sus scripts)
             i = i + 1
             continue
@@ -207,7 +214,7 @@ func recursos_avanzar(r: Recursos) -> Int
                 hecha = true
             end
             # (un certificado que no se pudo comprobar no cambia por intentarlo otra vez)
-            if hecha and p.carga.respuesta.error != "" and p.carga.respuesta.cert_host == "" and p.intentos < RECURSO_INTENTOS
+            if hecha and p.carga.respuesta.error != "" and p.carga.respuesta.cert_host == "" and p.intentos < RECURSO_INTENTOS and not r.de_prisa
                 traza("otra vez (" + p.carga.respuesta.error + "): " + p.direccion)
                 var otra: Carga = nil
                 p.carga = otra
@@ -217,7 +224,9 @@ func recursos_avanzar(r: Recursos) -> Int
             end
             if hecha
                 activas = activas - 1
-                p.desde = http_frenada(p.carga.respuesta, p.direccion, p.frenos)
+                if not r.de_prisa
+                    p.desde = http_frenada(p.carga.respuesta, p.direccion, p.frenos)
+                end
                 if p.desde != 0
                     p.frenos = p.frenos + 1
                     p.intentos = 0
@@ -258,6 +267,22 @@ func recursos_avanzar(r: Recursos) -> Int
         i = i + 1
     end
     return hechas
+end
+
+# Espera parado hasta que llegue algo o pase un momento, para lo que hace falta ya: las hojas que mete el JavaScript
+# (lib/estilo.dash) y los módulos que importa (lib/jsdom.dash). r, con de_prisa
+func recursos_esperar(r: Recursos)
+    prisa = red_prisa
+    red_prisa = true
+    hechas = recursos_avanzar(r)
+    red_prisa = prisa
+    if hechas == 0 and r.cola.length > 0
+        # (y lo demás de la página sigue bajando)
+        ceder_red_si_toca()
+        # (y la ventana, viva)
+        ceder_ventana_ya()
+        red_siesta()
+    end
 end
 
 func recursos_cancelar(r: Recursos)
