@@ -11367,6 +11367,31 @@ Valen las comparaciones de antes entre sí, no los segundos.
 - Falta: `style()`, cq dentro de la propia condición, seudoelementos sin `content` en `getComputedStyle`, animar `container-type` y
   escritura vertical. Test: `test_container`.
 
+### 2026-12-27 — SVG: `<pattern>`, `<marker>`, `<filter>`, `overflow: visible` y trazos fijos
+
+nanosvg no hace nada de esto; se resuelve al escribir el `<svg>` otra vez (`lib/imagenes.dash`), sin tocar nanosvg.
+
+- **`lib/svg_camino.dash`** (nuevo): transform de SVG a matriz, el `d` de un `<path>` a puntos y vértices con su dirección, y la
+  caja que ocupa. Test `test_svg_camino`.
+- **`<pattern>`**: baldosas (`<g transform="translate">`) en una capa recortada con la figura en blanco. Con `patternUnits`,
+  `patternContentUnits`, `patternTransform`, `viewBox` y `href`. Tope de 3000 baldosas (300 en el Amiga). Solo en `fill`.
+- **`<marker>`**: un grupo en cada vértice, con `orient` (`auto`, `auto-start-reverse`, grados), `refX/refY`, `viewBox`,
+  `markerUnits`, y `context-stroke`/`context-fill`.
+- **`<filter>`**: un programa detrás de la capa (`SVG_FILTRO`), que corre sobre sus píxeles: feGaussianBlur, feDropShadow,
+  feOffset, feFlood, feColorMatrix, feComponentTransfer (linear), feComposite, feMerge y feBlend, en lineal o en sRGB. La región
+  del filtro, como un recorte más. Lo que no se sabe (feTile, luces, feImage, feTurbulence, feMorphology) deja pasar su entrada.
+- `clipPathUnits`/`maskContentUnits: objectBoundingBox`; el recorte de un `<svg>` de dentro o de un `<symbol>`;
+  `vector-effect: non-scaling-stroke`; el color de reserva de `fill="url(#a) lime"`.
+- **`overflow: visible`** en un `<svg>` de la página: si algo se sale, un segundo dibujo con todo (`Nodo.svg_fuera`), que la
+  maqueta pone en su sitio al final (`_svgs_que_se_salen`); la caja sigue siendo la suya.
+- `capa_fundir` (`src_c/capas.c`): las 16 mezclas de Compositing 1, para feBlend; sirve para `mix-blend-mode`.
+- El corredor de dibujos rasteriza los `<svg>` al tamaño que les da la maqueta, como el navegador.
+
+Contra Chrome: de 9 casillas de SVG distintas a 1 (degradado radial repetido, bordes) en el lote viejo; en el nuevo (51), 9 con
+diferencias solo de suavizado. WPT filter-effects 107 -> 112 de 232, sin perder ninguna en css-images, css-masking,
+css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, subregiones de cada paso de un filtro,
+`filter="blur(5px)"` en un elemento de SVG y `filter: url()` en HTML.
+
 ### 2026-12-27 — Hojas del JavaScript por partes, la red sin esperas propias y AmiSSL ya abierta
 
 - **Hojas** (`lib/estilo.dash`): una hoja nueva, quitada, movida o repetida mira qué elementos casan con sus reglas y las suma a la
