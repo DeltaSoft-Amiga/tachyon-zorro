@@ -12380,3 +12380,15 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
   delante ("«Hola»"), parte por guiones, barras y puntos, y no por el apóstrofo; y no toca la letra de en medio cuando una
   etiqueta parte la palabra ("W<b>wide</b>", `_sigue_palabra` en lib/maqueta.dash). En `<pre>` no se hacía nunca.
 - WPT css-text/text-transform: 60 -> 65 de 103. Test: test_letras_transformar.
+
+### 2026-12-28 — La raya entre columnas
+
+- `column-rule`: la raya del último tramo llega hasta donde acaba la caja si tiene `height` o `min-height` (`_col_rayas` en
+  lib/maqueta.dash); antes, hasta donde llegaba el texto. Con `max-height`, o si acaba en un `column-span: all`, no.
+- Una caja con `height` y poco dentro ocupa también las columnas de lo que le queda vacío. Con un hueco que no deja sitio a
+  las columnas, cada una cae donde toca (ancho 0, no 1).
+- `outline` y `column-rule` con una palabra que no vale, o con dos veces lo mismo, no valen enteras.
+- WPT css-multicol: 221 -> 228 de 413. Queda: `column-span: all` dentro de otra caja (solo parte las columnas si es hijo
+  directo), columnas dentro de columnas, `column-height`/`column-wrap`. Test: test_maqueta_columnas_raya.
+- Apuntado: una letra de 16,8 px se pone a 17, y con una fuente de ancho fijo cada letra ocupa medio píxel de más (los dos
+  botones de dash.freemem.space no caben en una fila).
