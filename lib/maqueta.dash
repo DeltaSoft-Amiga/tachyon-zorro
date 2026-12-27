@@ -1594,6 +1594,7 @@ func _k(n: Nodo)
             n.k_pos = KP_STICKY
         end
     end
+    n.k_recorta = e.has("overflow") and e["overflow"] != "visible" or e.has("overflow-x") and e["overflow-x"] != "visible" or e.has("overflow-y") and e["overflow-y"] != "visible"
     n.k_caja = _con_transform(e)
     n.k_ctx = (n.k_caja or _con_contexto(e)) and n.nombre != "html" and n.nombre != "body"
     n.k_opaca = 1000
@@ -2586,43 +2587,85 @@ end
 
 # Tras ordenar los dibujos: sus barras (encima de lo suyo) y lo que estaba desplazado, como estaba
 func _rodillos_puestos(p: Pagina, doc: Nodo, nuevos: [Rodillo])
+    if nuevos.length == 0
+        return
+    end
+    letras = _rodillos_letras(p, nuevos)
+    k = 0
     for r in nuevos
         # (el tope, con su relleno; todo está aún sin desplazar)
+        x = 0
+        y = 0
         baj = _bajado_de(r.nodo)
         if baj != nil
             x = baj.x
             y = baj.y
             baj.x = 0
             baj.y = 0
-            maqueta_rodillo_medir(p, doc, r)
+        end
+        if not r.medido
+            r.medido = true
+            r.max_x = _mayor_de(_desborde_con(doc, r.nodo, 0, letras, k) - r.marca.ancho, 0)
+            r.max_y = _mayor_de(_desborde_con(doc, r.nodo, 1, letras, k) - r.marca.alto, 0)
+        end
+        if baj != nil
             baj.x = x
             baj.y = y
-        else
-            maqueta_rodillo_medir(p, doc, r)
         end
+        k = k + 5
     end
+    # (los que llevan barra, y detrás de qué dibujo: el último de lo suyo, buscado de una pasada, desde el final)
+    var con_barra: [Rodillo] = []
+    var ultimos: [Int] = []
     for r in nuevos
         # (unos pocos píxeles son la letra, algo más alta que su línea: sin barra)
         if (r.mano_x and r.max_x > 4 or r.mano_y and r.max_y > 4) and _val(r.nodo.estilo, "scrollbar-width", "auto") != "none" and not _invisible(r.nodo)
-            ultimo = -1
-            for i in (0..p.dibujos.length - 1)
-                if p.dibujos[i].rueda != nil and _rueda_en(p.dibujos[i].rueda, r) or p.dibujos[i].nodo == r.nodo
-                    ultimo = i
-                end
+            con_barra.push(r)
+            ultimos.push(-1)
+        end
+    end
+    faltan = con_barra.length
+    i = p.dibujos.length - 1
+    while i >= 0 and faltan > 0
+        d = p.dibujos[i]
+        k = 0
+        while k < ultimos.length
+            if ultimos[k] < 0 and (d.nodo == con_barra[k].nodo or d.rueda != nil and _rueda_en(d.rueda, con_barra[k]))
+                ultimos[k] = i
+                faltan = faltan - 1
             end
-            if ultimo >= 0
-                de = p.dibujos[ultimo]
-                if r.mano_y and r.max_y > 4
-                    r.tira_y = _tirador_nuevo(r, de)
-                    p.dibujos.insert(ultimo + 1, r.tira_y)
+            k = k + 1
+        end
+        i = i - 1
+    end
+    k = 0
+    while k < con_barra.length
+        r = con_barra[k]
+        ultimo = ultimos[k]
+        if ultimo >= 0
+            de = p.dibujos[ultimo]
+            cuantas = 0
+            if r.mano_y and r.max_y > 4
+                r.tira_y = _tirador_nuevo(r, de)
+                p.dibujos.insert(ultimo + 1, r.tira_y)
+                cuantas = cuantas + 1
+            end
+            if r.mano_x and r.max_x > 4
+                r.tira_x = _tirador_nuevo(r, de)
+                p.dibujos.insert(ultimo + 1, r.tira_x)
+                cuantas = cuantas + 1
+            end
+            _tiradores(r)
+            # (los de después se han corrido)
+            j = k + 1
+            while j < ultimos.length
+                if ultimos[j] > ultimo
+                    ultimos[j] = ultimos[j] + cuantas
                 end
-                if r.mano_x and r.max_x > 4
-                    r.tira_x = _tirador_nuevo(r, de)
-                    p.dibujos.insert(ultimo + 1, r.tira_x)
-                end
-                _tiradores(r)
+                j = j + 1
             end
         end
+        k = k + 1
     end
     for r in nuevos
         baj = _bajado_de(r.nodo)
@@ -2636,6 +2679,73 @@ func _rodillos_puestos(p: Pagina, doc: Nodo, nuevos: [Rodillo])
             maqueta_rodar(p, doc, r, x, y)
         end
     end
+end
+
+# Los textos que caben en la cuenta de cada uno (_desborda_sin), de una pasada: de cinco en cinco, si hay alguno, y lo
+# más a la izquierda, arriba, derecha y abajo. Cada uno buscaba los suyos por toda la página, dos veces
+func _rodillos_letras(p: Pagina, nuevos: [Rodillo]) -> [Int]
+    var r: [Int] = []
+    for q in nuevos
+        for k in (0..4)
+            r.push(0)
+        end
+    end
+    var t: Nodo = nil
+    var de: [Int] = []
+    for d in p.dibujos
+        if d.tipo == D_TEXTO and d.nodo != nil
+            if d.nodo != t
+                t = d.nodo
+                de.clear()
+                n = t
+                while n != nil
+                    recorta = n.tipo == DOM_ELEMENTO and _desborde_recorta(n)
+                    if recorta or n == t
+                        k = 0
+                        while k < nuevos.length
+                            if nuevos[k].nodo == n
+                                de.push(k * 5)
+                            end
+                            k = k + 1
+                        end
+                    end
+                    if recorta and n != t
+                        break
+                    end
+                    n = n.padre
+                end
+            end
+            for k in de
+                if r[k] == 0
+                    r[k] = 1
+                    r[k + 1] = d.x
+                    r[k + 2] = d.y
+                    r[k + 3] = d.x + d.ancho
+                    r[k + 4] = d.y + d.alto
+                else
+                    r[k + 1] = _menor_de(r[k + 1], d.x)
+                    r[k + 2] = _menor_de(r[k + 2], d.y)
+                    r[k + 3] = _mayor_de(r[k + 3], d.x + d.ancho)
+                    r[k + 4] = _mayor_de(r[k + 4], d.y + d.alto)
+                end
+            end
+        end
+    end
+    return r
+end
+
+# maqueta_desborde con sus textos ya buscados (letras[k], _rodillos_letras)
+func _desborde_con(doc: Nodo, n: Nodo, lado: Int, letras: [Int], k: Int) -> Int
+    var sin: Pagina = nil
+    r = maqueta_desborde(sin, doc, n, lado)
+    if letras[k] != 0
+        if _desborde_atras
+            r = _mayor_de(r, _desborde_cero - letras[k + 1 + lado])
+        else
+            r = _mayor_de(r, letras[k + 3 + lado] - _desborde_cero)
+        end
+    end
+    return r
 end
 
 const RODILLO_BARRA = 6
@@ -3141,20 +3251,22 @@ func _desborda_sin(t: Nodo, n: Nodo) -> Bool
 end
 
 func _desborde_recorta(n: Nodo) -> Bool
-    for k in ["overflow", "overflow-x", "overflow-y"]
-        v = _val(n.estilo, k, "visible")
-        if v != "visible"
-            return true
-        end
+    if n.estilo == nil
+        return false
     end
-    return false
+    _k(n)
+    return n.k_recorta
 end
 
 func _desborde_en(doc: Nodo, n: Nodo, lado: Int)
     for h in n.hijos
         if h.tipo == DOM_ELEMENTO
-            pos = _val(h.estilo, "position", "static")
-            if pos == "fixed"
+            if h.estilo == nil
+                _desborde_en(doc, h, lado)
+                continue
+            end
+            _k(h)
+            if h.k_pos == KP_FIXED
                 continue
             end
             if h.caja_pase == doc.caja_pase
@@ -3185,7 +3297,7 @@ func _desborde_en(doc: Nodo, n: Nodo, lado: Int)
                 if fuera
                     fin = 0
                 end
-                if n == _desborde_de and pos != "absolute" and _val(h.estilo, "display", "inline") != "inline"
+                if n == _desborde_de and h.k_pos != KP_ABSOLUTE and _val(h.estilo, "display", "inline") != "inline"
                     movida = maqueta_movida(h.estilo, lado, n.caja_w, n.caja_h)
                     if h.caja_mov != nil
                         # (los transform no cuentan para el relleno)
@@ -3210,7 +3322,7 @@ func _desborde_en(doc: Nodo, n: Nodo, lado: Int)
                     _desborde_max = fin
                 end
             end
-            if maqueta_overflow(h.estilo, lado) == "visible"
+            if not h.k_recorta or maqueta_overflow(h.estilo, lado) == "visible"
                 _desborde_en(doc, h, lado)
             end
         end
@@ -3258,14 +3370,11 @@ func _alto_abs(n: Nodo, dentro: Bool, tope: Int) -> Int
     abajo = 0
     t = tope
     if n.tipo == DOM_ELEMENTO and n.estilo != nil
-        if _val(n.estilo, "display", "") == "none"
+        _k(n)
+        if n.k_disp == KD_NONE or n.k_pos == KP_FIXED
             return 0
         end
-        pos = _val(n.estilo, "position", "static")
-        if pos == "fixed"
-            return 0
-        end
-        if pos == "absolute"
+        if n.k_pos == KP_ABSOLUTE
             dentro = true
         end
         if dentro and n.caja_h > 0
@@ -3274,7 +3383,10 @@ func _alto_abs(n: Nodo, dentro: Bool, tope: Int) -> Int
                 abajo = t
             end
         end
-        o = _val(n.estilo, "overflow", "visible")
+        o = "visible"
+        if n.k_recorta
+            o = _val(n.estilo, "overflow", "visible")
+        end
         if n.nombre == "html" or n.nombre == "body"
             # (su overflow es el de la ventana: no recorta la página; y lo que se sale de su alto cuenta)
             dentro = dentro or _alto_dicho(n)
@@ -3675,44 +3787,57 @@ func _antes_que(a: Dibujo, b: Dibujo) -> Bool
 end
 
 func _por_clave(l: [Dibujo]) -> [Dibujo]
-    if l.length <= 1
-        return l
-    end
-    # (lo normal es que ya esté en orden, entero o a trozos)
+    # (lo normal es que ya esté en orden, entero o a trozos: se buscan los trozos y se juntan de dos en dos)
+    var cortes: [Int] = [0]
+    fin = l.length
     i = 1
-    while i < l.length and not _antes_que(l[i], l[i - 1])
+    while i < fin
+        if _antes_que(l[i], l[i - 1])
+            cortes.push(i)
+        end
         i = i + 1
     end
-    if i == l.length
+    if cortes.length == 1
         return l
     end
-    mitad = l.length / 2
-    var a: [Dibujo] = []
-    var b: [Dibujo] = []
-    i = 0
-    while i < l.length
-        if i < mitad
-            a.push(l[i])
-        else
-            b.push(l[i])
+    cortes.push(fin)
+    while cortes.length > 2
+        var r: [Dibujo] = []
+        var c2: [Int] = []
+        k = 0
+        while k < cortes.length - 1
+            i = cortes[k]
+            c2.push(i)
+            fa = cortes[k + 1]
+            j = fa
+            fb = fa
+            if k + 2 < cortes.length
+                fb = cortes[k + 2]
+            end
+            while i < fa and j < fb
+                if _antes_que(l[j], l[i])
+                    r.push(l[j])
+                    j = j + 1
+                else
+                    r.push(l[i])
+                    i = i + 1
+                end
+            end
+            while i < fa
+                r.push(l[i])
+                i = i + 1
+            end
+            while j < fb
+                r.push(l[j])
+                j = j + 1
+            end
+            k = k + 2
         end
-        i = i + 1
+        c2.push(fin)
+        cortes = c2
+        l = r
     end
-    a = _por_clave(a)
-    b = _por_clave(b)
-    var r: [Dibujo] = []
-    i = 0
-    j = 0
-    while i < a.length or j < b.length
-        if j >= b.length or (i < a.length and not _antes_que(b[j], a[i]))
-            r.push(a[i])
-            i = i + 1
-        else
-            r.push(b[j])
-            j = j + 1
-        end
-    end
-    return r
+    return l
 end
 
 # Coloca un elemento de bloque en (x, y) con ese ancho; devuelve el alto que ocupa, márgenes incluidos
