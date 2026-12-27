@@ -11832,3 +11832,14 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - Al rehacer solo una caja, sus contornos (`outline`) y los de dentro se vuelven a poner: antes desaparecían.
 - WPT, dibujos: CSS2/lists 86 → 116 de 122, CSS2/borders 0-200 163 → 179 y 200-400 105 → 122 de 127, CSS2/fonts 74 → 79 de 101.
 - Prueba: `test_maqueta_listas_vacias`.
+
+### 2026-12-27 — Cajas ajustadas a su contenido con flotantes dentro
+
+- Una caja que se ajusta a su contenido (flotante, absoluta, `inline-block`...) con flotantes dentro se medía maquetándola y
+  contando lo que se salía de ellos: no valían su `width` ni su `max-width`. Ahora se suma lo que mide cada uno
+  (`_ancho_con_flotantes`): a lo más ancho, uno al lado de otro y el texto detrás, con otra fila en cada `clear`; a lo más
+  estrecho, el mayor. Con bloques entre ellos sigue como antes.
+- Un `<iframe>` absoluto con `top` y `bottom` no se estira.
+- La imagen de `content: url(...)` que no está o no ha llegado no ocupa sitio ni pinta un marco.
+- WPT, dibujos: CSS2/floats-clear 156 → 160 de 186, CSS2/positioning 0-200 172 → 174, CSS2/generated-content 0-200 176 → 179.
+- Prueba: `test_maqueta_ancho_flotantes`.

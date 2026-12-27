@@ -12625,7 +12625,8 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
     # se pone un height de un momento y se quita después (el estilo se vuelve a usar al maquetar otra vez)
     # (y un height en %: del alto del contenedor, que en un absoluto ya se sabe)
     alto_css = _val(e, "height", "auto")
-    estirado = tiene_t and tiene_b and alto_css == "auto" and not es_tabla and al == ""
+    # (un <iframe> no se estira: mide lo suyo)
+    estirado = tiene_t and tiene_b and alto_css == "auto" and not es_tabla and al == "" and n.nombre != "iframe"
     en_cien = _alto_en_cien(e)
     at = _px(e, "top", ch)
     ab = _px(e, "bottom", ch)
@@ -14098,10 +14099,57 @@ func _ancho_por_dentro(m: Maquetador, h: Nodo, ancho: Int) -> Int
     return _ancho_de_hijos(m, h, ancho, _hijos(h))
 end
 
+# Lo mismo con flotantes y, si acaso, texto: a lo más ancho, unos al lado de otros con el texto detrás (con clear, en otra fila);
+# a lo más estrecho, el mayor
+func _ancho_con_flotantes(m: Maquetador, h: Nodo, ancho: Int, hijos: [Nodo], con_texto: Bool) -> Int
+    var tramo: [Nodo] = []
+    izq = 0
+    der = 0
+    mayor = 0
+    for c in hijos
+        if c.tipo == DOM_TEXTO
+            tramo.push(c)
+        end
+        if c.tipo != DOM_ELEMENTO or _oculto(c) or c.k_pos == KP_ABSOLUTE or c.k_pos == KP_FIXED
+            continue
+        end
+        if c.k_flota == 0
+            tramo.push(c)
+            continue
+        end
+        w = _ancho_flotante(m, c, ancho)
+        if ancho <= 1
+            mayor = _mayor_de(mayor, w)
+            continue
+        end
+        borra = _val(c.estilo, "clear", "none")
+        if borra != "none"
+            mayor = _mayor_de(mayor, izq + der)
+            if borra != "right" and borra != "inline-end"
+                izq = 0
+            end
+            if borra != "left" and borra != "inline-start"
+                der = 0
+            end
+        end
+        if str_find(_val(c.estilo, "float", "left"), "right") >= 0 or _val(c.estilo, "float", "left") == "inline-end"
+            der = der + w
+        else
+            izq = izq + w
+        end
+    end
+    texto = 0
+    if con_texto
+        texto = _tramo_medir(m, h, tramo, ancho)
+    end
+    return _mayor_de(mayor, izq + der + texto)
+end
+
 func _ancho_de_hijos(m: Maquetador, h: Nodo, ancho: Int, hijos: [Nodo]) -> Int
     e = h.estilo
     bloques = false
     otros = false
+    flotan = false
     ws = _val(e, "white-space", "normal")
     blanco_vale = ws == "normal" or ws == "nowrap"
     for c in hijos
@@ -14116,8 +14164,12 @@ func _ancho_de_hijos(m: Maquetador, h: Nodo, ancho: Int, hijos: [Nodo]) -> Int
             if c.k_pos == KP_ABSOLUTE or c.k_pos == KP_FIXED
                 continue
             end
-            if c.k_flota != 0 or c.k_pos == KP_STICKY or (c.k_pos == KP_RELATIVE and (c.estilo.has("left") or c.estilo.has("right")))
+            if c.k_pos == KP_STICKY or (c.k_pos == KP_RELATIVE and (c.estilo.has("left") or c.estilo.has("right")))
                 return -1
+            end
+            if c.k_flota != 0
+                flotan = true
+                continue
             end
             if _va_en_linea(c)
                 # (con flotantes dentro, o con algo que se corre, a maquetarlo; con bloques, abierto)
@@ -14138,6 +14190,12 @@ func _ancho_de_hijos(m: Maquetador, h: Nodo, ancho: Int, hijos: [Nodo]) -> Int
                 bloques = true
             end
         end
+    end
+    if flotan
+        if bloques
+            return -1
+        end
+        return _ancho_con_flotantes(m, h, ancho, hijos, otros)
     end
     if otros
         if not bloques and _solo_en_linea(h)
@@ -17520,6 +17578,9 @@ func _piezas(m: Maquetador, n: Nodo, e_padre: {String: String}, piezas: [Pieza],
         return
     end
     if _es_media(n)
+        if _content_sin_imagen(n)
+            return
+        end
         medida = _media_medida(m, n, m.ancho_linea)
         w = medida[0]
         h = medida[1]
@@ -19134,6 +19195,11 @@ func _con_fuentes(n: Nodo) -> Bool
         end
     end
     return false
+end
+
+# ¿La imagen de un content: url(...) que no está o no ha llegado? No se ve: ni sitio ni marco
+func _content_sin_imagen(n: Nodo) -> Bool
+    return n.nombre == "img" and n.padre != nil and str_starts(n.padre.nombre, "::") and n.nat_w <= 0 and estilo_img_dim(n, "width") <= 0 and estilo_img_dim(n, "height") <= 0
 end
 
 # El tamaño natural de n (_es_media), sin CSS: [ancho, alto, sin proporción (1)]. ancho: el de la línea
