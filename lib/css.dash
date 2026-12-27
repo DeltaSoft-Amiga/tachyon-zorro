@@ -248,24 +248,18 @@ end
 
 # Posición del carácter c (código) en s desde i, fuera de comillas, paréntesis y corchetes; -1 si no está
 func _css_buscar(s: String, c: Int, desde: Int) -> Int
-    n = s.length
-    i = desde
+    interesan = "\"'\\()[]" + str_char(c)
+    i = str_find_any(s, interesan, desde)
     nivel = 0
-    comilla = 0
-    while i < n
+    while i >= 0
         x = str_code(s, i)
-        if comilla != 0
-            if x == 92
-                i = i + 1
-            elif x == comilla or x == 10 or x == 12 or x == 13
-                # una cadena sin cerrar acaba con la línea (bad-string de CSS Syntax): el "margin: 0px;\"" suelto de
-                # morph.zone se comía el resto de la hoja
-                comilla = 0
-            end
-        elif x == 92
+        if x == 92
             i = i + 1
         elif x == 34 or x == 39
-            comilla = x
+            i = _css_comilla(s, x, i)
+            if i < 0
+                return -1
+            end
         elif x == c and nivel == 0
             return i
         elif x == 40 or x == 91
@@ -275,35 +269,80 @@ func _css_buscar(s: String, c: Int, desde: Int) -> Int
                 nivel = nivel - 1
             end
         end
-        i = i + 1
+        i = str_find_any(s, interesan, i + 1)
     end
     return -1
+end
+
+# Dónde acaba la cadena que abre la comilla c de la posición i. Una sin cerrar acaba con la línea (bad-string de CSS
+# Syntax): el "margin: 0px;\"" suelto de morph.zone se comía el resto de la hoja. -1 si llega al final
+func _css_comilla(s: String, c: Int, i: Int) -> Int
+    acaban = "\"\\\n\f\r"
+    if c == 39
+        acaban = "'\\\n\f\r"
+    end
+    j = str_find_any(s, acaban, i + 1)
+    while j >= 0 and str_code(s, j) == 92
+        j = str_find_any(s, acaban, j + 2)
+    end
+    return j
+end
+
+# La "{" de la regla que empieza en i, y de paso dónde están las comas de su selector y si lleva un ";" (todo, fuera de
+# comillas y paréntesis): el selector se recorría cuatro veces. Con hasta_pc, se para también en el ";" (una regla @)
+var _css_comas: [Int] = []
+var _css_pc: Int = -1
+
+func _css_cabeza(s: String, i: Int, hasta_pc: Bool) -> Int
+    var comas: [Int] = []
+    _css_pc = -1
+    nivel = 0
+    p = str_find_any(s, "{,;\"'\\()[]", i)
+    while p >= 0
+        x = str_code(s, p)
+        if x == 123
+            if nivel == 0
+                break
+            end
+        elif x == 44
+            if nivel == 0
+                comas.push(p)
+            end
+        elif x == 59
+            if nivel == 0 and _css_pc < 0
+                _css_pc = p
+                if hasta_pc
+                    break
+                end
+            end
+        elif x == 92
+            p = p + 1
+        elif x == 34 or x == 39
+            p = _css_comilla(s, x, p)
+            if p < 0
+                break
+            end
+        elif x == 40 or x == 91
+            nivel = nivel + 1
+        elif nivel > 0
+            nivel = nivel - 1
+        end
+        p = str_find_any(s, "{,;\"'\\()[]", p + 1)
+    end
+    _css_comas = comas
+    return p
 end
 
 # La "}" que cierra la "{" de la posición i (bloques anidados); el final si no hay
 var _css_dentro: Bool = false      # el último bloque de _css_cierre tenía otro dentro (CSS anidado)
 
 func _css_cierre(s: String, i: Int) -> Int
-    n = s.length
     nivel = 0
     _css_dentro = false
-    comilla = 0
     j = i
-    while j < n
+    while j >= 0
         x = str_code(s, j)
-        if comilla != 0
-            if x == 92
-                j = j + 1
-            elif x == comilla or x == 10 or x == 12 or x == 13
-                # una cadena sin cerrar acaba con la línea (bad-string de CSS Syntax): el "margin: 0px;\"" suelto de
-                # morph.zone se comía el resto de la hoja
-                comilla = 0
-            end
-        elif x == 92
-            j = j + 1
-        elif x == 34 or x == 39
-            comilla = x
-        elif x == 123
+        if x == 123
             nivel = nivel + 1
             if nivel > 1
                 _css_dentro = true
@@ -313,10 +352,17 @@ func _css_cierre(s: String, i: Int) -> Int
             if nivel == 0
                 return j
             end
+        elif x == 92
+            j = j + 1
+        elif x == 34 or x == 39
+            j = _css_comilla(s, x, j)
+            if j < 0
+                break
+            end
         end
-        j = j + 1
+        j = str_find_any(s, "{}\"'\\", j + 1)
     end
-    return n
+    return s.length
 end
 
 # Trozos de s separados por el carácter c fuera de comillas y paréntesis
@@ -826,11 +872,22 @@ func _css_color_valido(v: String) -> Bool
     return true
 end
 
+# Las listas de un compuesto que no lleva clases, atributos o pseudoclases: siempre las mismas, que nadie cambia (al
+# añadir lo primero se pone una suya). Las hojas de GitHub tienen 25 000 compuestos, con tres listas cada uno
+var _sin_nombres: [String] = []
+var _sin_atributos: [SelAtributo] = []
+
+func _con_otro(l: [String], nombre: String) -> [String]
+    if l.length == 0
+        var nueva: [String] = [nombre]
+        return nueva
+    end
+    l.push(nombre)
+    return l
+end
+
 func _sel_simple_vacio() -> SelSimple
-    var clases: [String] = []
-    var atributos: [SelAtributo] = []
-    var pseudo: [String] = []
-    s = SelSimple("", "", clases, atributos, pseudo, "")
+    s = SelSimple("", "", _sin_nombres, _sin_atributos, _sin_nombres, "")
     s.espacio = _css_espacio_defecto
     return s
 end
@@ -1213,7 +1270,7 @@ func css_selector(texto: String) -> Selector
                 actual.id = nombre
                 ids = ids + 1
             else
-                actual.clases.push(nombre)
+                actual.clases = _con_otro(actual.clases, nombre)
                 clases = clases + 1
             end
             vacio = false
@@ -1229,13 +1286,18 @@ func css_selector(texto: String) -> Selector
                 var nada: Selector = nil
                 return nada
             end
-            actual.atributos.push(at)
+            if actual.atributos.length == 0
+                var con_at: [SelAtributo] = [at]
+                actual.atributos = con_at
+            else
+                actual.atributos.push(at)
+            end
             clases = clases + 1
             vacio = false
             i = fin + 1
         elif c == 38
             # (un & fuera de toda regla: lo mismo que :scope, sin peso; dentro de otra ya se cambió por su selector)
-            actual.pseudo.push("scope")
+            actual.pseudo = _con_otro(actual.pseudo, "scope")
             vacio = false
             i = i + 1
         elif c == 58
@@ -1321,7 +1383,7 @@ func css_selector(texto: String) -> Selector
                     end
                     actual.tras.push(nombre)
                 else
-                    actual.pseudo.push(nombre)
+                    actual.pseudo = _con_otro(actual.pseudo, nombre)
                 end
                 # :where() no cuenta; :is(), :not(), :has() cuentan lo de su argumento más específico (Selectors 4)
                 if str_starts(nombre, "where(")
@@ -2075,36 +2137,41 @@ func _css_bloque(hoja: HojaCSS, s: String, orden: Int, medios: [String]) -> Int
     n = s.length
     i = 0
     while i < n
-        while i < n and (str_code(s, i) == 32 or str_code(s, i) == 9 or str_code(s, i) == 10 or str_code(s, i) == 13)
+        c0 = 0
+        while i < n
+            c0 = str_code(s, i)
+            if not (c0 == 32 or c0 == 9 or c0 == 10 or c0 == 13)
+                break
+            end
             i = i + 1
         end
         if i >= n
             break
         end
         # <!-- y --> entre reglas no cuentan (CSS 2.1 4.1.1, CDO y CDC: <style><!-- ... --></style> de las páginas viejas)
-        if str_starts(s[i:i + 4], "<!--")
+        if c0 == 60 and str_starts(s[i:i + 4], "<!--")
             i = i + 4
             continue
         end
-        if str_starts(s[i:i + 3], "-->")
+        if c0 == 45 and str_starts(s[i:i + 3], "-->")
             i = i + 3
             continue
         end
         # y <![CDATA[ y ]]> de las páginas XHTML (el analizador XML los quita; dashweb las lee como HTML: las
         # referencias de Web Platform Tests en .xht perdían su primera regla; tarea 41b)
-        if str_starts(s[i:i + 9], "<![CDATA[")
+        if c0 == 60 and str_starts(s[i:i + 9], "<![CDATA[")
             i = i + 9
             continue
         end
-        if str_starts(s[i:i + 3], "]]>")
+        if c0 == 93 and str_starts(s[i:i + 3], "]]>")
             i = i + 3
             continue
         end
-        llave = _css_buscar(s, 123, i)
-        if _css_ambitos != nil and str_code(s, i) != 64
+        llave = _css_cabeza(s, i, c0 == 64)
+        if _css_ambitos != nil and c0 != 64
             # (dentro de un @scope, declaraciones sin selector: son de su raíz)
-            pc = _css_buscar(s, 59, i)
-            if llave < 0 or (pc >= 0 and pc < llave)
+            if llave < 0 or _css_pc >= 0
+                pc = _css_pc
                 if pc < 0
                     pc = n
                 end
@@ -2118,10 +2185,10 @@ func _css_bloque(hoja: HojaCSS, s: String, orden: Int, medios: [String]) -> Int
                 continue
             end
         end
-        if str_code(s, i) == 64
+        if c0 == 64
             # regla @: con bloque o hasta ";"
-            punto_coma = _css_buscar(s, 59, i)
-            if llave < 0 or (punto_coma >= 0 and punto_coma < llave)
+            if llave < 0 or _css_pc >= 0
+                punto_coma = _css_pc
                 if punto_coma < 0
                     punto_coma = n
                 end
@@ -2196,15 +2263,22 @@ func _css_bloque(hoja: HojaCSS, s: String, orden: Int, medios: [String]) -> Int
             if llave < 0
                 break
             end
+            comas = _css_comas
+            con_pc = _css_pc >= 0
             cierre = _css_cierre(s, llave)
             hoja.con_reglas = true
             # un ";" suelto (".a { } ; .b { }") es parte del selector de la regla siguiente, que entonces no vale y
             # no cuenta (CSS Syntax 3; Acid2: ".parser { m\argin: 2em; };" deja fuera ".parser { height: 3em }")
-            if _css_buscar(s[i:llave], 59, 0) >= 0
+            if con_pc
                 i = cierre + 1
                 continue
             end
-            partes = css_partir(s[i:llave], 44)
+            var partes: [String] = []
+            for coma in comas
+                partes.push(s[i:coma])
+                i = coma + 1
+            end
+            partes.push(s[i:llave])
             if _css_ambitos != nil
                 var de_ambito: [String] = []
                 for parte in partes
@@ -2520,10 +2594,25 @@ func css_regla_vale_con(r: Regla, ancho: Int) -> Bool
 end
 
 # ¿Puede valer con algún tamaño de ventana? (print, no: esas reglas ni se guardan)
+# (cada texto, una vez: las hojas de GitHub repiten los mismos en miles de bloques)
+var _mq_posibles: {String: Int} = {}
+
 func _css_media_posible(medios: String) -> Bool
+    sabido = _mq_posibles.get(medios, -1)
+    if sabido >= 0
+        return sabido == 1
+    end
     _mq_sin_medidas = true
     v = _css_media_pantalla(medios)
     _mq_sin_medidas = false
+    if _mq_posibles.length > 500
+        var otra: {String: Int} = {}
+        _mq_posibles = otra
+    end
+    _mq_posibles[medios] = 0
+    if v
+        _mq_posibles[medios] = 1
+    end
     return v
 end
 
