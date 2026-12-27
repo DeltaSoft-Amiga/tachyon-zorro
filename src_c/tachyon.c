@@ -252,7 +252,13 @@ static LONG _js_extra = 0;
    dice: daba "SyntaxError: invalid assignment left-hand side" en una l�nea correcta del preludio (un A1200 de 10 MB,
    test_maqueta_sola_flex; lo encarg� jefe-dash) */
 static ULONG _jm_sin_memoria = 0, _jm_marca = 0;
-static void _js_empieza(void) { _js_desde = _js_ms(); _js_avisado = 0; _js_extra = 0; _jm_marca = _jm_sin_memoria; }
+/* The limit counts from the last change the script made to the page (_js_obra, _jsdom_cambio): a long job that is building
+   the page goes on (YouTube's took more than 120 s on a PiStorm; cut half way, only its empty boxes were left) and a loop
+   that does nothing is cut as before. In all, no more than JS_VECES times the limit. js_parar: the user asked for it */
+#define JS_VECES 8
+static ULONG _js_obra = 0, _js_obra_vista = 0, _js_avance = 0, _js_corte = 0;
+static int _js_pedido = 0;
+static void _js_empieza(void) { _js_desde = _js_avance = _js_ms(); _js_obra_vista = _js_obra; _js_pedido = 0; _js_avisado = 0; _js_extra = 0; _jm_marca = _jm_sin_memoria; }
 /* El tiempo que la página ha tenido el JavaScript ocupado de un tirón (vueltas de JS_ATASCO ms o más: un script de
    900 KB en un PiStorm son 15 s; la prueba de trabajo de un reCAPTCHA, 50): mientras, no entran ni sus mensajes, ni
    sus respuestas, ni sus otros temporizadores. Los límites de espera de la página (setTimeout largos) no lo cuentan:
@@ -301,22 +307,27 @@ static int _js_interrumpir(JSRuntime *rt, void *o) {
             _js_red_t = _js_ms();
         }
     }
-    if (_js_tope <= 0)
+    if (_js_tope <= 0 && !_js_pedido)
         return 0;
-    t = _js_ms() - _js_desde;
-    if (t <= (ULONG)(_js_tope + _js_extra) * 1000UL)
-        return 0;
-    _js_cortado = 1;
-    if (!_js_avisado) {
-        _js_avisado = 1;
-        JS_SetInterruptCatchable(rt, 1);
-        return 1;
-    }
-    if (t > (ULONG)(_js_tope + _js_extra) * 1000UL + 5000UL) {
+    t = _js_ms();
+    if (_js_avisado) {
+        if (t - _js_corte <= 5000UL)
+            return 0;
         JS_SetInterruptCatchable(rt, 0);
         return 1;
     }
-    return 0;
+    if (_js_obra != _js_obra_vista) {
+        _js_obra_vista = _js_obra;
+        _js_avance = t;
+    }
+    if (!_js_pedido && t - _js_avance <= (ULONG)(_js_tope + _js_extra) * 1000UL &&
+        t - _js_desde <= (ULONG)(_js_tope * JS_VECES + _js_extra) * 1000UL)
+        return 0;
+    _js_cortado = 1;
+    _js_avisado = 1;
+    _js_corte = t;
+    JS_SetInterruptCatchable(rt, 1);
+    return 1;
 }
 
 #ifdef _JS_GUARDAS
@@ -1635,6 +1646,15 @@ void js_red(LONG si)
 {
     _js_red = si != 0;
 }
+/* The script that is running is cut at its next look (from the function of js_red: nothing else runs meanwhile) */
+void js_parar(void)
+{
+    _js_pedido = 1;
+}
+LONG js_faltas_memoria(void)
+{
+    return (LONG)_jm_sin_memoria;
+}
 STRPTR js_error(LONG js)
 {
     _JsMotor *m = (_JsMotor *)js;
@@ -2407,6 +2427,7 @@ static _JsDom *_jsdom_de(JSContext *ctx) { return (_JsDom *)JS_GetContextOpaque(
 /* A change to the DOM: counted (jsdom_cambios); what changed is noted by the Dash functions (dom_apuntar) */
 static void _jsdom_tocado(JSContext *ctx, _Dash_Nodo *n) {
     _jsdom_de(ctx)->cambios++;
+    _js_obra++;
 }
 
 static void _jsdom_crecer(_JsDom *d);
@@ -5287,7 +5308,8 @@ void _jsdom_responder(LONG js, LONG id, LONG estado, STRPTR razon, STRPTR cabece
        MB libres pero troceados: "out of memory" (lo vio el usuario con la 0.13.6). Luego la respuesta va sin cuerpo:
        nadie más la lee. */
     if (n > 0 && !(error && *error) && estado >= 200 && estado < 300) {
-        JSValue b[3], si;
+        JSValue b[4], si;
+        LONG leidos = _js_cache_js_leidos;
         int corre;
         b[0] = JS_NewInt32(m->ctx, id);
         b[1] = JS_NewInt32(m->ctx, n);
@@ -5314,7 +5336,8 @@ void _jsdom_responder(LONG js, LONG id, LONG estado, STRPTR razon, STRPTR cabece
                 JS_FreeValue(m->ctx, b[1]);
                 b[1] = JS_NewString(m->ctx, "Script error.");
             }
-            JS_FreeValue(m->ctx, _jsdom_llamar(m->ctx, "__dashweb_script_despues", 3, b));
+            b[3] = JS_NewInt32(m->ctx, _js_cache_js_leidos != leidos ? -1 - _js_compilado_ms : _js_compilado_ms);
+            JS_FreeValue(m->ctx, _jsdom_llamar(m->ctx, "__dashweb_script_despues", 4, b));
             JS_FreeValue(m->ctx, b[1]);
         }
     }

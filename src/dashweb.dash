@@ -175,6 +175,7 @@ struct Ventana
     cargando: Bool = false   # la barra en modo carga: "parar" en vez de "recargar" y el progreso a la vista
     barra_imagenes: Bool = false   # la barra de progreso a la vista por las imágenes que faltan (la página ya está)
     valor_barra: Int = -1
+    faltaban: Bool = false      # le faltaban imágenes en la vuelta anterior: al acabar, la página está entera
     con_atras: Bool = false     # los iconos de atrás y adelante, encendidos o apagados
     con_adelante: Bool = false
     empezada: Int = 0        # time_ms de cuando se pidió la página (para medir la carga entera)
@@ -565,16 +566,23 @@ func gasto_vuelta()
 end
 
 func ocupado_tic(t: Int) -> Int
-    if dw_ocupada != nil or dw_pintando or dw_vuelta == 0 or t - dw_vuelta < OCUPADO_MS
+    if dw_pintando or dw_vuelta == 0 or t - dw_vuelta < OCUPADO_MS
         return 0
     end
     w = activa()
-    if w == nil or w.cargando
+    if w == nil
+        return 0
+    end
+    # (Esc para el script: la ventana no atiende hasta que acabe, así que se mira el teclado)
+    if key_down(0x45) and mui_window_active(w.v.window)
+        js_parar()
+    end
+    if dw_ocupada != nil or w.cargando
         return 0
     end
     dw_ocupada = w
     dw_ocupada_antes = mui_get_text(w.v.estado)
-    dw_estado(w, tr(642, "The page is working..."))
+    dw_estado(w, tr(642, "The page is working (Esc stops it)"))
     mui_canvas_set_pointer(w.v.pagina, 4)
     return 0
 end
@@ -588,7 +596,7 @@ func ocupado_fin()
     dw_ocupada = ninguna
     if w.abierta
         mui_canvas_set_pointer(w.v.pagina, 0)
-        if mui_get_text(w.v.estado) == texto_de_control(tr(642, "The page is working..."))
+        if mui_get_text(w.v.estado) == texto_de_control(tr(642, "The page is working (Esc stops it)"))
             mui_set_text(w.v.estado, dw_ocupada_antes)
         end
     end
@@ -1245,7 +1253,7 @@ end
 # Mueve el indicador si algo está llegando (página, hojas, scripts, imágenes); si no, lo para
 func actualizar_giro(w: Ventana)
     nuevo = -1
-    if w.carga != nil or w.preparando != nil or scripts_pendientes(w) or descargas_activas() > 0 or (w.actual != nil and imagenes_pendientes(w.actual.im) > 0)
+    if w.carga != nil or w.preparando != nil or scripts_pendientes(w) or descargas_activas() > 0 or (w.actual != nil and imagenes_pendientes(w.actual.im) > 0) or guiones_pendientes(w) > 0
         # (el tic va cada 50 ms mientras algo llega: el led cambia cada 300)
         nuevo = (time_ms() / 300) % 2
     elif w.actual != nil and w.actual.error != ""
@@ -3113,6 +3121,54 @@ func scripts_pendientes(w: Ventana) -> Bool
     return w.actual != nil and w.carga == nil and w.preparando == nil and w.actual.scripts_luego
 end
 
+# Los <script> que ha metido la propia página y aún no han llegado
+const GUIONES_MS = 1000
+
+func guiones_pendientes(w: Ventana) -> Int
+    if w.actual == nil or w.actual.js == 0 or w.carga != nil or w.preparando != nil
+        return 0
+    end
+    return jsdom_scripts_pendientes(w.actual.js, GUIONES_MS)
+end
+
+# Lo que dice la barra de estado con la página ya puesta: lo que falta (primero sus programas: sin ellos, de muchas solo
+# se ve el hueco, y con YouTube decía "Listo" con unos cuadros vacíos; lo contó Miguel, C= Amiga Factory) o "Listo"
+var dw_faltas_memoria: Int = 0
+
+func estado_de_pagina(w: Ventana)
+    if w.actual == nil or w.carga != nil or w.preparando != nil
+        return
+    end
+    # (el JavaScript de esta página: el de las de detrás está parado)
+    n = js_faltas_memoria()
+    if n != dw_faltas_memoria
+        dw_faltas_memoria = n
+        if w.actual.js != 0 and not w.actual.js_a_medias
+            w.actual.js_a_medias = true
+            registro_anotar("low memory: a script of " + informe_sin_parametros(w.actual.direccion) + " did not fit; free memory " + mem_total() / 1024 + " KB")
+            if imagenes_pendientes(w.actual.im) == 0 and guiones_pendientes(w) == 0
+                dw_estado(w, tr(645, "Low memory: part of the page will not work"))
+            end
+        end
+    end
+    guiones = guiones_pendientes(w)
+    imgs = imagenes_pendientes(w.actual.im)
+    if guiones > 0
+        dw_estado(w, hueco(tr(644, "Preparing the page: %1 left"), "" + guiones))
+    elif imgs > 0
+        dw_estado(w, hueco(tr(118, "Images: %1 left"), "" + imgs))
+    elif not scripts_pendientes(w)
+        t = mui_get_text(w.v.estado)
+        if str_starts(t, str_split(tr(118, "Images: %1 left"), "%1")[0]) or str_starts(t, str_split(texto_de_control(tr(644, "Preparing the page: %1 left")), "%1")[0])
+            if w.actual.js_a_medias
+                dw_estado(w, tr(645, "Low memory: part of the page will not work"))
+            else
+                dw_estado(w, tr(40, "Ready"))
+            end
+        end
+    end
+end
+
 # Los scripts de la página que ya se ve: cuando han llegado todos, se ejecutan y se aplica lo que cambian
 func avanzar_scripts(w: Ventana)
     if not scripts_pendientes(w)
@@ -3861,8 +3917,8 @@ func tic(w: Ventana)
     # un script que no acababa (un bucle sin fin): cortado, y se dice (tarea 40c)
     if js_cortado()
         dw_estado(w, tr(117, "A script on the page took too long: stopped"))
-        Print "tachyon: un script de la página pasaba de 120 s y se cortó"
-        registro_anotar("a script took more than 120 s: stopped")
+        Print "tachyon: un script de la página tardaba demasiado y se cortó"
+        registro_anotar("a script took too long: stopped")
     end
     # (un alert() de la página, en la barra de estado: el de reCAPTCHA cuando no puede hablar con Google)
     aviso = js_aviso()
@@ -3884,10 +3940,11 @@ func tic(w: Ventana)
         end
         temporizadores(w)
     end
+    estado_de_pagina(w)
     if w.actual != nil and w.carga == nil and imagenes_pendientes(w.actual.im) > 0
-        dw_estado(w, hueco(tr(118, "Images: %1 left"), "" + imagenes_pendientes(w.actual.im)))
-    elif w.actual != nil and w.carga == nil and not scripts_pendientes(w) and str_starts(mui_get_text(w.v.estado), str_split(tr(118, "Images: %1 left"), "%1")[0])
-        dw_estado(w, tr(40, "Ready"))
+        w.faltaban = true
+    elif w.actual != nil and w.carga == nil and not scripts_pendientes(w) and w.faltaban
+        w.faltaban = false
         # (en la salida: para medir la página entera, con sus imágenes)
         kb_js = 0
         if w.actual.js != 0
@@ -3926,13 +3983,19 @@ func tic(w: Ventana)
     if w.actual != nil and w.carga == nil and documento_marcos_pendientes(w.actual) and documento_marcos(w.actual)
         mui_canvas_redraw(w.v.pagina)
     end
-    # las respuestas a los XMLHttpRequest y fetch del JavaScript (tarea 37e2)
-    if w.actual != nil and w.actual.js != 0 and w.carga == nil and jsdom_peticiones_avanzar(w.actual.js) > 0
-        if documento_al_dia(w.actual)
-            ajustar_barra(w)
-            mui_canvas_redraw(w.v.pagina)
+    # las respuestas a los XMLHttpRequest y fetch del JavaScript (tarea 37e2), y los scripts que mete la página
+    # (js_red: mientras corren, las demás descargas siguen y a los 0,7 s se dice que la página trabaja)
+    if w.actual != nil and w.actual.js != 0 and w.carga == nil
+        js_red(1)
+        hechas = jsdom_peticiones_avanzar(w.actual.js)
+        js_red(0)
+        if hechas > 0
+            if documento_al_dia(w.actual)
+                ajustar_barra(w)
+                mui_canvas_redraw(w.v.pagina)
+            end
+            temporizadores(w)
         end
-        temporizadores(w)
     end
     # una maqueta nueva: los IntersectionObserver otra vez
     if w.actual != nil and w.actual.pagina != nil and w.io_pagina != w.actual.pagina
