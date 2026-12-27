@@ -3005,6 +3005,12 @@ func _rodillo_mirar(m: Maquetador, n: Nodo, inicio: Int, cajas_ini: Int, x: Int,
     while i < m.pagina.dibujos.length
         d = m.pagina.dibujos[i]
         i = i + 1
+        if d.tipo == D_NADA and d.nodo == n and d.rueda == nil
+            # (las pistas de su rejilla que se salen, y detrás su relleno: _grid_se_sale)
+            sx = _mayor_de(sx, _rodillo_sale(d.x, d.ancho + maqueta_relleno(n.estilo, "right", n.caja_w), x, w, atras_x))
+            sy = _mayor_de(sy, _rodillo_sale(d.y, d.alto + maqueta_relleno(n.estilo, "bottom", n.caja_w), y, h, atras_y))
+            continue
+        end
         if d.rueda != nil or d.recorte or d.fijo or (d.tipo != D_TEXTO and d.tipo != D_IMAGEN and d.tipo != D_CONTROL and d.tipo != D_LIENZO)
             continue
         end
@@ -3290,22 +3296,36 @@ func _rodillos_letras(p: Pagina, nuevos: [Rodillo]) -> [Int]
                 end
             end
             for k in de
-                if r[k] == 0
-                    r[k] = 1
-                    r[k + 1] = d.x
-                    r[k + 2] = d.y
-                    r[k + 3] = d.x + d.ancho
-                    r[k + 4] = d.y + d.alto
-                else
-                    r[k + 1] = _menor_de(r[k + 1], d.x)
-                    r[k + 2] = _menor_de(r[k + 2], d.y)
-                    r[k + 3] = _mayor_de(r[k + 3], d.x + d.ancho)
-                    r[k + 4] = _mayor_de(r[k + 4], d.y + d.alto)
+                _rodillos_letra(r, k, d.x, d.y, d.x + d.ancho, d.y + d.alto)
+            end
+        elif d.tipo == D_NADA and d.nodo != nil
+            # (las pistas de su rejilla que se salen, _grid_se_sale, y detrás su relleno)
+            k = 0
+            while k < nuevos.length
+                n = d.nodo
+                if nuevos[k].nodo == n
+                    _rodillos_letra(r, k * 5, d.x, d.y, d.x + d.ancho + maqueta_relleno(n.estilo, "right", n.caja_w), d.y + d.alto + maqueta_relleno(n.estilo, "bottom", n.caja_w))
                 end
+                k = k + 1
             end
         end
     end
     return r
+end
+
+func _rodillos_letra(r: [Int], k: Int, x0: Int, y0: Int, x1: Int, y1: Int)
+    if r[k] == 0
+        r[k] = 1
+        r[k + 1] = x0
+        r[k + 2] = y0
+        r[k + 3] = x1
+        r[k + 4] = y1
+        return
+    end
+    r[k + 1] = _menor_de(r[k + 1], x0)
+    r[k + 2] = _menor_de(r[k + 2], y0)
+    r[k + 3] = _mayor_de(r[k + 3], x1)
+    r[k + 4] = _mayor_de(r[k + 4], y1)
 end
 
 # n o el primero de fuera que recorta; nil si ninguno
@@ -3808,7 +3828,17 @@ func maqueta_desborde(pagina: Pagina, doc: Nodo, n: Nodo, lado: Int) -> Int
     _desborde_en(doc, n, lado)
     if pagina != nil
         for dib in pagina.dibujos
-            if dib.tipo == D_TEXTO and dib.nodo != nil
+            if dib.tipo == D_NADA and dib.nodo == n
+                # (las pistas de su rejilla que se salen, _grid_se_sale)
+                fin = _desborde_hasta(dib.x, dib.ancho)
+                if lado == 1
+                    fin = _desborde_hasta(dib.y, dib.alto)
+                end
+                if _desborde_de != nil
+                    fin = fin + _desborde_relleno
+                end
+                _desborde_max = _mayor_de(_desborde_max, fin)
+            elif dib.tipo == D_TEXTO and dib.nodo != nil
                 fin = _desborde_hasta(dib.x, dib.ancho)
                 if lado == 1
                     fin = _desborde_hasta(dib.y, dib.alto)
@@ -28963,7 +28993,11 @@ func _grid_pistas(v: String, total: Int, gap: Int, e: {String: String}) -> [Pist
                 mide = 0
                 for p in trozo
                     if p.tmax == PISTA_FIJA
-                        mide = mide + p.vmax
+                        una_m = p.vmax
+                        if p.tmin == PISTA_FIJA and p.vmin > una_m
+                            una_m = p.vmin
+                        end
+                        mide = mide + una_m
                     elif p.tmin == PISTA_FIJA
                         mide = mide + p.vmin
                     end
@@ -29748,13 +29782,15 @@ func _grid_medir(pistas: [Pista], items: [GridHijo], columnas: Bool, total: Int,
                 end
             end
             if not cambio
+                # (cada una hasta donde caería su borde sin redondear: entre todas llenan lo que hay)
+                van_fr = 0
+                hecho = 0
                 for k in (0..n - 1)
                     if pistas[k].tmax == PISTA_FR and not fija[k]
-                        t = resto * pistas[k].vmax / sf
-                        if t < 0
-                            t = 0
-                        end
-                        pistas[k].base = t
+                        van_fr = van_fr + pistas[k].vmax
+                        hasta = _reparte_hasta(resto, van_fr, sf)
+                        pistas[k].base = _mayor_de(hasta - hecho, 0)
+                        hecho = hasta
                     end
                 end
                 break
@@ -29777,13 +29813,46 @@ func _grid_medir(pistas: [Pista], items: [GridHijo], columnas: Bool, total: Int,
             end
         end
         if cuantas > 0
+            van_a = 0
+            hecho = 0
             for p in pistas
                 if p.tmax == PISTA_AUTO
-                    p.base = p.base + libre / cuantas
+                    van_a = van_a + 1
+                    hasta = _reparte_hasta(libre, van_a, cuantas)
+                    p.base = p.base + hasta - hecho
+                    hecho = hasta
                 end
             end
         end
     end
+end
+
+# van de cada partes de total, al píxel más cercano
+func _reparte_hasta(total: Int, van: Int, partes: Int) -> Int
+    if total <= 0
+        return 0
+    end
+    q = total * van / partes
+    if (total * van - q * partes) * 2 >= partes
+        q = q + 1
+    end
+    return q
+end
+
+# Las pistas que se salen de una rejilla que se desplaza cuentan para lo que se desplaza, aunque no caiga nadie en ellas
+# (CSS Overflow 3 2.2): una caja que no pinta nada hasta donde llegan
+func _grid_se_sale(m: Maquetador, n: Nodo, x: Int, y: Int, cols: [Pista], filas: [Pista], ancho: Int, alto: Int)
+    if _midiendo > 0 or cols.length == 0 or filas.length == 0 or not _recorta(n.estilo)
+        return
+    end
+    w = cols[cols.length - 1].pos + cols[cols.length - 1].base
+    h = filas[filas.length - 1].pos + filas[filas.length - 1].base
+    if w <= ancho and (alto < 0 or h <= alto)
+        return
+    end
+    d = _dibujo(D_NADA, x, y, w, h, 0)
+    d.nodo = n
+    m.pagina.dibujos.push(d)
 end
 
 # Dónde empieza cada pista con justify/align-content; devuelve el tamaño total
@@ -30456,6 +30525,7 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
             _grid_colocar(cols, ancho, gap_c, _val(e, "justify-content", "normal"))
             _grid_medir(filas, items, false, alto_fijo, gap_f, true, m)
             _grid_colocar(filas, alto_fijo, gap_f, _val(e, "align-content", "normal"))
+            _grid_se_sale(m, n, x, y, cols, filas, ancho, alto_fijo)
             _grid_areas_abs(n, x, y, cols, filas, areas, lineas_c, lineas_f, explicitas_c, explicitas_f, ancho)
         end
         return _grid_fijas(filas, gap_f)
@@ -30774,6 +30844,7 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
             m.pagina.dibujos.push(d)
         end
     end
+    _grid_se_sale(m, n, x, y, cols, filas, ancho, alto_f)
     _grid_con_vacias(cols, vacias_c)
     _grid_con_vacias(filas, vacias_f)
     _grid_areas_abs(n, x, y, cols, filas, areas, lineas_c, lineas_f, explicitas_c, explicitas_f, ancho)

@@ -12157,3 +12157,13 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
 - `direction: rtl`: las columnas van en espejo, también lo absoluto que se coloca por líneas. Medido contra Chrome.
 - WPT: css-grid/grid-items 95 → 101 de 120, css-grid (raíz) 42 → 44 de 54, abspos 74 → 76 de 131, layout-algorithm 28 → 29 de 41;
   subgrid 43 → 42: falta pasar el alto fijo de la fila a través de varias subgrid anidadas al medir el ancho.
+
+### 2026-12-27 — La rejilla: `fr` sin perder píxeles y pistas que se salen
+
+- Las columnas `fr` y las `auto` que se estiran llenan justo el ancho (`_reparte_hasta`): cada una llega hasta donde caería su
+  borde sin redondear. Antes se cortaban los decimales y siete columnas en 200 px dejaban 4 px libres a la derecha.
+- Las `fr` que suman menos de 1 no llenan el sitio, y `minmax(50px, 25px)` cuenta 50 en `repeat(auto-fill, …)`.
+- Las pistas que se salen de una rejilla con `overflow` cuentan en `scrollWidth`/`scrollHeight` y sacan su barra, aunque no
+  haya nadie en ellas (`_grid_se_sale`: un D_NADA hasta donde llegan). Comprobado contra Chrome.
+- WPT: css-grid/grid-model 42 → 48 de 53, layout-algorithm 29 → 30, raíz 44 → 45, abspos 76 → 77. En grid-definition entra
+  grid-auto-repeat-minmax y sale grid-item-grid-container-percentage-rows-002 (medio píxel entre dos rejillas anidadas).
