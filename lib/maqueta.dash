@@ -1071,7 +1071,14 @@ end
 # -1 con la topaz, la de reserva: _poner_linea le deja 1 px arriba y 1 abajo
 func _lh_de(m: Maquetador, e: {String: String}, tam: Int, f: Int) -> Int
     if e.has("line-height")
-        lh = estilo_alto_linea(e["line-height"], tam)
+        lh = 0
+        if _maquetador != nil and _con_unidad_de_letra(e["line-height"]) and not cuentas_con_letra
+            cuentas_letra(_unidades_de_letra(e, tam, false))
+            lh = estilo_alto_linea(e["line-height"], tam)
+            cuentas_letra_fuera()
+        else
+            lh = estilo_alto_linea(e["line-height"], tam)
+        end
         if lh >= 0
             return lh
         end
@@ -1362,52 +1369,83 @@ func _px(e: {String: String}, prop: String, cien: Int) -> Int
         return v0
     end
     em = estilo_px(e["font-size"], 0, 0)
-    if str_ends(v, "ex") and fuentes_web != nil
-        # ex: la altura de la x de la fuente, si es de la web y la dice (Ahem: 0,8 em); si no, medio em
-        x = fuente_web_ex(e.get("font-family", ""))
-        if x > 0
-            return estilo_px(v, em * x / 500, cien)
-        end
-    end
-    if str_ends(v, "ch") and _maquetador != nil and str_find(v, "(") < 0
-        # ch: el ancho del 0 de su letra (con medio em, un párrafo de 62ch salía una décima parte más estrecho)
-        return estilo_px(v, _diez_ceros(e, em) * 2, cien) / 10
-    elif _maquetador != nil and str_find(v, "(") > 0 and str_find(v, "ch") > 0
-        return estilo_px(_cuenta_sin_ch(v, _diez_ceros(e, em)), em, cien)
+    if _maquetador != nil and _con_unidad_de_letra(v)
+        cuentas_letra(_unidades_de_letra(e, em, true))
+        r = estilo_px(v, em, cien)
+        cuentas_letra_fuera()
+        return r
     end
     return estilo_px(v, em, cien)
 end
 
-# Los ch de una cuenta (calc(100% - 3ch)), en px: diez, lo que miden diez ceros
-func _cuenta_sin_ch(v: String, diez: Int) -> String
-    r = ""
+# ¿Lleva una unidad que depende de su letra (ch, ex, cap, lh) o de la de <html>?
+func _con_unidad_de_letra(v: String) -> Bool
     n = v.length
-    i = 0
-    while i < n
-        c = str_code(v, i)
-        otra = i > 0 and _letra_o_num(str_code(v, i - 1))
-        if otra or not ((c >= 48 and c <= 57) or c == 46)
-            r = r + v[i:i + 1]
-            i = i + 1
-            continue
+    if n < 3
+        return false
+    end
+    c = str_code(v, n - 1)
+    if c == 104 or c == 120 or c == 112
+        d = str_code(v, n - 2)
+        if (c == 104 and (d == 99 or d == 108)) or (c == 120 and d == 101) or (c == 112 and d == 97)
+            return true
         end
-        k = i
-        while k < n and ((str_code(v, k) >= 48 and str_code(v, k) <= 57) or str_code(v, k) == 46)
-            k = k + 1
+    end
+    if c != 41
+        return false
+    end
+    return str_find(v, "ch") > 0 or str_find(v, "ex") > 0 or str_find(v, "lh") > 0 or str_find(v, "cap") > 0
+end
+
+# Lo que miden en px: ch, el ancho del 0 (con medio em, un párrafo de 62ch salía una décima parte más estrecho); ex y cap,
+# lo que dice su fuente si es de la web y, si no, las de Arial, Times y Courier; lh, su line-height
+func _unidades_de_letra(e: {String: String}, em: Int, con_lh: Bool) -> [Double]
+    r = _de_letra(e, em, con_lh)
+    if estilo_raiz != nil and estilo_raiz != e
+        for x in _de_letra(estilo_raiz, estilo_rem, con_lh)
+            r.push(x)
         end
-        if v[k:k + 2] == "ch" and (k + 2 >= n or not _letra_o_num(str_code(v, k + 2)))
-            r = r + str_from_double(str_to_double(v[i:k]) * Double(diez) / 10.0, 3) + "px"
-            i = k + 2
-        else
-            r = r + v[i:k]
-            i = k
+    else
+        for i in (0..3)
+            r.push(r[i])
         end
     end
     return r
 end
 
-func _letra_o_num(c: Int) -> Bool
-    return (c >= 48 and c <= 57) or (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or c == 45 or c == 95
+func _de_letra(e: {String: String}, em: Int, con_lh: Bool) -> [Double]
+    familia = _val(e, "font-family", "")
+    x = 0
+    may = 0
+    if fuentes_web != nil
+        x = fuente_web_ex(familia)
+        may = fuente_web_cap(familia)
+    end
+    if x == 0
+        nombre = _familia_del_sistema(familia)
+        x = 528
+        may = 688
+        if nombre == "times"
+            x = 459
+            may = 655
+        elif nombre == "courier"
+            may = 659
+        end
+    elif may == 0
+        may = 700
+    end
+    alto = Double(em) * 1.2
+    if con_lh and em > 0
+        f = _fuente_ancha(_maquetador, familia, em, _cara_de(e))
+        lh = _lh_de(_maquetador, e, em, f)
+        if lh < 0
+            font_use(f)
+            lh = font_height()
+        end
+        alto = Double(lh)
+    end
+    var r: [Double] = [Double(_diez_ceros(e, em)) / 10.0, Double(em * x) / 1000.0, Double(em * may) / 1000.0, alto]
+    return r
 end
 
 # Lo que miden diez ceros con la letra de e
@@ -6010,7 +6048,7 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
         if _alto_definido < 0
             _alto_definido = 0
         end
-        _alto_definido = _alto_con_topes(e, _alto_definido, bt + bb + pt + pb)
+        _alto_definido = _alto_con_topes_de(e, _alto_definido, bt + bb + pt + pb, alto_ref)
         if (n == _celda_curso and not _celda_curso_pc) or n == _flex_sin_definir
             _alto_definido = -1
         end
@@ -6063,7 +6101,7 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
             if alto_fijo < 0
                 alto_fijo = 0
             end
-            alto_fijo = _alto_con_topes(e, alto_fijo, bt + bb + pt + pb)
+            alto_fijo = _alto_con_topes_de(e, alto_fijo, bt + bb + pt + pb, alto_ref)
         end
         # (sus cajas se pintan enteras, como un inline-block)
         cat_antes = _cat_atomica
@@ -7691,7 +7729,7 @@ func _paradas(partes: [String], primera: Int) -> [Int]
             if tl == ""
                 continue
             end
-            if _es_longitud_css(tl)
+            if _es_longitud_css(tl) or str_starts(tl, "calc(")
                 sitios.push(tl)
             elif color == ""
                 color = str_trim(t)
@@ -7713,7 +7751,7 @@ func _paradas(partes: [String], primera: Int) -> [Int]
             elif str_ends(sitios[k], "%")
                 r.push(0)
                 r.push(estilo_px(sitios[k], 16, 10000))
-            else
+            elif not degradado_mezcla(r, sitios[k], 16)
                 r.push(1)
                 r.push(estilo_px(sitios[k], 16, 0))
             end
@@ -7740,6 +7778,9 @@ func _paradas_del_reves(p: [Int]) -> [Int]
         if p[i] == 1
             r.push(2)
             r.push(p[i + 1])
+        elif degradado_es_mezcla(p[i])
+            r.push(2 * DG_MEZCLA - p[i])
+            r.push(10000 - p[i + 1])
         else
             r.push(p[i])
             r.push(10000 - p[i + 1])
@@ -12581,9 +12622,9 @@ func _relativo(m: Maquetador, n: Nodo, antes: Int, contenedor: Int, alto_c: Int,
     elif _val(e, "right", "auto") != "auto"
         rx = -_px(e, "right", contenedor)
     end
-    if _val(e, "top", "auto") != "auto" and (alto_c >= 0 or not str_ends(e["top"], "%"))
+    if _val(e, "top", "auto") != "auto" and (alto_c >= 0 or str_find(e["top"], "%") < 0)
         ry = _px(e, "top", ref_y)
-    elif _val(e, "bottom", "auto") != "auto" and (alto_c >= 0 or not str_ends(e["bottom"], "%"))
+    elif _val(e, "bottom", "auto") != "auto" and (alto_c >= 0 or str_find(e["bottom"], "%") < 0)
         ry = -_px(e, "bottom", ref_y)
     end
     if rx == 0 and ry == 0
@@ -13462,6 +13503,18 @@ func _es_cuenta(v: String) -> Bool
 end
 
 # Una cuenta que lleva algún %: calc(100px + 50%)
+func _solo_cifras(v: String) -> Bool
+    i = 0
+    while i < v.length
+        c = str_code(v, i)
+        if c != 46 and (c < 48 or c > 57)
+            return false
+        end
+        i = i + 1
+    end
+    return v.length > 0
+end
+
 func _cuenta_con_pc(v: String) -> Bool
     return v.length > 6 and str_code(v, v.length - 1) == 41 and str_find(v, "%") >= 0
 end
@@ -17349,7 +17402,7 @@ func _alzado(m: Maquetador, n: Nodo) -> Int
         end
         lh = estilo_px(v, tam, tam)
     end
-    return estilo_px(va, tam, lh)
+    return _px(n.estilo, "vertical-align", lh)
 end
 
 # Lo que suben a n su vertical-align y los de los elementos en línea que lo llevan
@@ -23141,6 +23194,24 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
             end
         end
     end
+    # (un calc() con % en una celda de una tabla automática no cuenta: CSS Values 10.11; calc(50%) es 50%)
+    var sin_ancho: [Nodo] = []
+    var su_ancho: [String] = []
+    if not fijo
+        for cel in celdas
+            ce = cel.nodo.estilo
+            if ce.has("width") and _cuenta_con_pc(ce["width"])
+                w = ce["width"]
+                sin_ancho.push(cel.nodo)
+                su_ancho.push(w)
+                if str_starts(w, "calc(") and str_ends(w, "%)") and _solo_cifras(str_trim(w[5:w.length - 2]))
+                    ce["width"] = str_trim(w[5:w.length - 1])
+                else
+                    ce["width"] = "auto"
+                end
+            end
+        end
+    end
     for span in (1..ncols)
         for cel in celdas
             if cel.cols != span or (fijo and cel.fila > 0)
@@ -23227,6 +23298,12 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
                 end
             end
         end
+    end
+    i = 0
+    while i < sin_ancho.length
+        ce = sin_ancho[i].estilo
+        ce["width"] = su_ancho[i]
+        i = i + 1
     end
     # Una tabla sin width con columnas en % es lo justo para que quepan: que cada columna en % sea su parte del total, y
     # las demás, el resto (CSS 2.1 17.5.2.2, como los navegadores); el % era del contenedor, y el buscador de Google
@@ -26234,12 +26311,17 @@ end
 # height: calc(9/16*100vw) y max-height: calc(100vh - 169px), estiraba el reproductor al alto sin tope y tapaba
 # el título)
 func _alto_con_topes(e: {String: String}, alto: Int, bordes: Int) -> Int
+    return _alto_con_topes_de(e, alto, bordes, -1)
+end
+
+# Y los que van en %, de cien (-1: no se sabe y no cuentan)
+func _alto_con_topes_de(e: {String: String}, alto: Int, bordes: Int, cien: Int) -> Int
     resta = 0
     if e.has("box-sizing") and e["box-sizing"] == "border-box"
         resta = bordes
     end
-    if e.has("max-height") and _medida_puesta(e["max-height"])
-        maximo = _px(e, "max-height", 0) - resta
+    if e.has("max-height") and (_medida_puesta(e["max-height"]) or (cien >= 0 and _medida_en_cien(e["max-height"])))
+        maximo = _px(e, "max-height", _mayor_de(cien, 0)) - resta
         if maximo < 0
             maximo = 0
         end
@@ -26247,8 +26329,8 @@ func _alto_con_topes(e: {String: String}, alto: Int, bordes: Int) -> Int
             alto = maximo
         end
     end
-    if e.has("min-height") and _medida_puesta(e["min-height"])
-        minimo = _px(e, "min-height", 0) - resta
+    if e.has("min-height") and (_medida_puesta(e["min-height"]) or (cien >= 0 and _medida_en_cien(e["min-height"])))
+        minimo = _px(e, "min-height", _mayor_de(cien, 0)) - resta
         if alto < minimo
             alto = minimo
         end
@@ -28603,11 +28685,13 @@ func _radios(e: {String: String}, ancho: Int, alto: Int) -> Int
         return 0
     end
     # (un lado de 0: esa esquina, recta)
-    p = str_find(v, "/")
     var altos: [String] = nil
-    if p >= 0
-        altos = estilo_radios(v[p + 1:])
-        v = v[:p]
+    if str_find(v, "/") >= 0
+        mitades = css_partir(v, 47)         # (no la de una división: calc(1/32 * 100%))
+        v = mitades[0]
+        if mitades.length > 1
+            altos = estilo_radios(mitades[1])
+        end
     end
     var t: [String] = []
     for x in css_partir(str_trim(v), 32)
@@ -29616,6 +29700,20 @@ func maqueta_entra_vacia(p: Pagina, doc: Nodo, n: Nodo) -> Bool
         w = a.caja_w - _borde(a.estilo, "left") - _borde(a.estilo, "right") - _px(a.estilo, "padding-left", a.caja_w) - _px(a.estilo, "padding-right", a.caja_w)
         if antes != nil and antes.caja_pase == doc.caja_pase
             y = antes.caja_y + antes.caja_h + _px(antes.estilo, "margin-bottom", a.caja_w)
+        end
+        # (con su ancho, el suyo: se mide así cuánto es 1em, 10ch o un tanto por ciento)
+        dentro = w
+        for k in ["width", "max-width", "min-width"]
+            t = _val(n.estilo, k, "auto")
+            if t != "auto" and t != "none"
+                if not _medida_puesta(t) and not _medida_en_cien(t)
+                    return false
+                end
+                v = _px(n.estilo, k, dentro)
+                if k == "width" or (k == "max-width" and v < w) or (k == "min-width" and v > w)
+                    w = _mayor_de(v, 0)
+                end
+            end
         end
     end
     n.caja_x = x

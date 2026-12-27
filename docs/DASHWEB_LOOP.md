@@ -11735,3 +11735,17 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - Falta en linebox: un elemento en línea vacío con `line-height` hace línea (empty-inline-003), `ex` con la altura de
   verdad de la x, y una caja en línea dentro de un inline-block con line-height más bajo que su letra.
 - Prueba: `test_maqueta_linea_vertical`.
+
+### 2026-12-27 — Unidades de la letra y calc() con % donde faltaba
+
+- `ch`, `ex`, `cap`, `lh` y las de `<html>` (`rch`, `rex`, `rcap`, `rlh`) salen de su letra: el ancho del 0, las alturas de la x y
+  de las mayúsculas (tabla OS/2 si la fuente es de la web; si no, las de Arial, Times y Courier) y su `line-height`. La maqueta
+  las pone con `cuentas_letra` para un valor (`_px` de `lib/maqueta.dash`) y lo ya calculado de `calc()` no se guarda con ellas.
+  `rch` se leía como `ch` y daba la décima parte. Un `font-size` en esas unidades usa medidas fijas de la letra del padre, porque
+  el estilo se calcula antes de abrir las fuentes.
+- `calc()` con % y px a la vez: en las paradas de un degradado (clase `DG_MEZCLA`), en `min-height` y `max-height` para lo que
+  ven los de dentro, en `top`/`bottom` relativos sin alto conocido (no cuentan) y en las celdas de una tabla automática (como
+  `auto`; `calc(50%)` es `50%`). Los radios con una división dentro (`calc(1/32 * 100%)`) se partían por la barra.
+- Un elemento vacío que entra con JavaScript después de medir sale con su `width` y sus topes, no con el ancho del padre.
+- WPT, dibujos: css-values 71 → 77 de 148, CSS2/linebox 167 → 172 de 188, css-position 65 → 66 de 92. `calc-ch-ex-lang` pasa a
+  fallar por 1 px con la letra fija del corredor. Falta `attr()` con tipos, que es el grupo más grande que queda en css-values.
