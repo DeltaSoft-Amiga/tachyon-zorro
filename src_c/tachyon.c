@@ -858,6 +858,9 @@ LONG js_nuevo(void)
         JS_SetMemoryLimit(m->rt, _js_memoria_tope());
         JS_SetHostPromiseRejectionTracker(m->rt, _js_rechazo, NULL);
         JS_SetInterruptHandler(m->rt, _js_interrumpir, NULL);
+        /* las funciones largas de los scripts de más de 4 KB, al llamarlas por primera vez (quickjs/js_perezosa.h): una
+           página llama a una parte de lo que trae. TACHYON_JS_ENTERO (variable de entorno), todo de una vez */
+        JS_SetLazyFunctions(m->rt, getenv("TACHYON_JS_ENTERO") ? 0 : 4096);
 #ifdef JS_PERFIL
         _jp_empezar(m->rt);
 #endif

@@ -74,6 +74,19 @@ In `third_party/quickjs/quickjs.c` (second commit of the repo, to see the diff):
     QuickJS gives the name of every one still missing (`js_module_ask`), and also when `import()` is called. That way they are
     requested at the same time (`jsdom_modulo_pedir`, lib/jsdom.dash); the loader is the same as before, one by one, each
     waiting for its own. Without the function set, nothing changes.
+12. Faster compilation (`js_salto.h`, `quickjs.c`; 2026-12-27). The resulting bytecode is the same, byte for byte.
+    - To know whether a `(` starts an arrow function, the parser read up to its `)` and went back, so nested parentheses were
+      read many times over. `js_pz_buscar` goes through the text once, remembers where each one closes and what it holds, and
+      leaves anything unclear to the original code.
+    - `get_line_col_cached` keeps a mark every 512 bytes instead of counting from the last position.
+    - Short integers are read without `js_atof`.
+13. Functions compiled on their first call (`js_perezosa.h`; 2026-12-27), with `JS_SetLazyFunctions(rt, bytes)` in scripts of
+    that size or more (0, off, is the default; Tachyon asks for 4096). Of a long function, the parameters are read, the body is
+    skipped, and its text and the outer variables it names are kept; when called, it is compiled and takes its place. One
+    visible difference: a syntax error inside a function is thrown when it is called, not when the script is read.
+    - Compiled at once: those under 200 bytes, those called right away, and those with `eval`, a `with` around them, `super` or
+      private names from outside, or characters the scanner does not know.
+    - `TACHYON_JS_ENTERO` (environment variable) turns it off, to compare.
 
 ## Problems found
 

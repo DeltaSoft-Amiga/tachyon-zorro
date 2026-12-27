@@ -93,6 +93,19 @@ En `third_party/quickjs/quickjs.c` (segundo commit del repo, para ver el diff):
     QuickJS dice el nombre de todos los que faltan (`js_module_ask`), y también al llamar a `import()`. Así se piden a la vez
     (`jsdom_modulo_pedir`, lib/jsdom.dash); el cargador sigue siendo el de siempre, de uno en uno, y espera al suyo. Sin la
     función puesta, nada cambia.
+15. Compilar más deprisa (`js_salto.h`, `quickjs.c`; 2026-12-27). El bytecode que sale es el mismo, byte a byte.
+    - Para saber si un `(` empieza una flecha, el analizador leía hasta su `)` y volvía atrás, y con paréntesis unos dentro
+      de otros repasaba lo mismo muchas veces. `js_pz_buscar` recorre el texto una vez, guarda dónde cierra cada uno y qué
+      lleva dentro, y si algo no está claro lo deja al de antes.
+    - `get_line_col_cached` guarda marcas cada 512 bytes en vez de contar desde la última posición.
+    - Los enteros cortos se leen sin pasar por `js_atof`.
+16. Funciones que se compilan en su primera llamada (`js_perezosa.h`; 2026-12-27), con `JS_SetLazyFunctions(rt, bytes)` en los
+    scripts de ese tamaño o más (0, apagado, es lo que hay si nadie lo pide; Tachyon pide 4096). De una función larga se leen
+    los parámetros, se salta el cuerpo y se guardan su texto y las variables de fuera que nombra; al llamarla se compila y
+    ocupa su sitio. Diferencia que se nota: un error de sintaxis dentro de una función sale al llamarla y no al leer el script.
+    - Van enteras las de menos de 200 bytes, las que se llaman al momento, y las que llevan `eval`, un `with` alrededor,
+      `super` o nombres privados de fuera, o letras que el buscador no entiende.
+    - `TACHYON_JS_ENTERO` (variable de entorno) lo apaga, para comparar.
 
 ## Problemas encontrados
 

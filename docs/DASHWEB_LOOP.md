@@ -11203,3 +11203,27 @@ El banco `carga` compara ahora también, con `c`, las imágenes conocidas con la
 - El corredor de dibujos (`tools/wpt_reftest.dash`) usa ya el lector de HTML del navegador, no el antiguo: las páginas sin doctype no salían en modo antiguo. Por eso bajan tres de css-flexbox en XHTML (un `<td>` suelto que HTML tira): el navegador ya las leía así.
 - css-position (dibujos), de 57 a 65 de 92; css-sizing, de 129 a 134 de 214; css-flexbox, 747 de 886. Test: `test_maqueta_alto_antiguo`.
 - Falta: `min-height` y `max-height` en % del modo antiguo, `z-index` en filas relativas, absolutos dentro de elementos en línea en RTL, y `max-content` con `padding` en % (intrinsic-percent-replaced-012).
+
+### 2026-12-27 — Compilar el JavaScript: solo lo que se llama, y más deprisa
+
+El reparto en el Amiga decía que casi todo el tiempo de los scripts era compilarlos (fuse.js y gtag en Menéame, 10 s). Dos cambios
+en QuickJS (docs/quickjs_amiga.md, 15 y 16):
+
+- El compilador, tres veces más rápido con el mismo bytecode: los paréntesis se miran una vez, la línea y la columna salen de marcas cada
+  512 bytes, y los enteros cortos se leen directos. Portada de GitHub (2,3 MB) en Linux, 228 → 73 ms.
+- Las funciones largas de los scripts de más de 4 KB se compilan en su primera llamada (`js_perezosa.h`). El mismo script, 32 ms, y
+  la cuarta parte de memoria en Wikipedia y Menéame. `TACHYON_JS_ENTERO` lo apaga.
+
+| En el Amiga emulado (68040 con JIT) | Antes | Ahora |
+|---|---:|---:|
+| Menéame, scripts | 22,7 s | 14,3 s |
+| Menéame, primera vista | 31,7 s | 23,1 s |
+| Repositorio de GitHub, scripts | 45,3 s | 22,3 s |
+| Repositorio de GitHub, primera vista | 70,6 s | 48,7 s |
+| Repositorio de GitHub, memoria libre en la primera vista | 66,0 MB | 72,8 MB |
+
+- Pruebas: bytecode idéntico con las perezosas apagadas (340 scripts reales y test262). Test262 entero ejecutado con todas las funciones
+  perezosas: las únicas diferencias (1186 de 84396) son errores de sintaxis que ahora salen al llamar a la función. Otra vez entero con
+  AddressSanitizer: ningún error de memoria. Las cuatro páginas acaban con los mismos dibujos. Test nuevo, `test_js_perezosas`.
+- Batería de Linux, los 20 de siempre; en el Amiga con JIT, `js_`, `jsdom_` y `acid` bien; Acid3 100/100.
+- Hay que rehacer la libqjs y el pegamento.
