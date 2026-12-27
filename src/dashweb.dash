@@ -524,6 +524,42 @@ var dw_pintando: Bool = false       # dentro del dibujo de un lienzo no se toca 
 var dw_ocupada: Ventana = nil
 var dw_ocupada_antes: String = ""
 
+# Lo que gasta la página (la traza, cada GASTO_CADA_MS): de los ms que han pasado, cuántos estuvo Tachyon trabajando, y de
+# esos, en pintar, en las animaciones de CSS y en el JavaScript (temporizadores). Quieta, casi 0. Y cada tecla, paso de rueda o
+# movimiento del ratón, lo que tardó en quedar atendido, con lo pintado (también lo que hace el tic siguiente: "evento scroll")
+const GASTO_CADA_MS = 5000
+var dw_gasto_t0: Int = 0
+var dw_gasto_ms: Int = 0
+var dw_gasto_vueltas: Int = 0
+var dw_gasto_pintar: Int = 0
+var dw_gasto_animar: Int = 0
+var dw_gasto_js: Int = 0
+var dw_gasto_evento: Int = 0        # el último suceso atendido (ID_TIC: el temporizador)
+
+func gasto_vuelta()
+    if not traza_activa or dw_vuelta == 0
+        return
+    end
+    t = time_ms()
+    dw_gasto_ms = dw_gasto_ms + t - dw_vuelta
+    dw_gasto_vueltas = dw_gasto_vueltas + 1
+    if dw_gasto_evento != ID_TIC and dw_gasto_evento != ID_RANGO
+        traza("suceso " + dw_gasto_evento + " atendido en " + (t - dw_vuelta) + " ms")
+    end
+    if t - dw_gasto_t0 < GASTO_CADA_MS
+        return
+    end
+    if dw_gasto_t0 != 0
+        traza("gasto: " + dw_gasto_ms + " ms de " + (t - dw_gasto_t0) + " en " + dw_gasto_vueltas + " vueltas (pintar " + dw_gasto_pintar + ", animar " + dw_gasto_animar + ", temporizadores " + dw_gasto_js + ")")
+    end
+    dw_gasto_t0 = t
+    dw_gasto_ms = 0
+    dw_gasto_vueltas = 0
+    dw_gasto_pintar = 0
+    dw_gasto_animar = 0
+    dw_gasto_js = 0
+end
+
 func ocupado_tic(t: Int) -> Int
     if dw_ocupada != nil or dw_pintando or dw_vuelta == 0 or t - dw_vuelta < OCUPADO_MS
         return 0
@@ -1097,25 +1133,33 @@ end
 # La zona de dibujo de cada ventana (MUI llama a una función sin decir de qué zona: una por ventana)
 func pinta0(x: Int, y: Int, ancho: Int, alto: Int)
     dw_pintando = true
+    t0 = time_ms()
     pinta_en(0, x, y, ancho, alto)
+    dw_gasto_pintar = dw_gasto_pintar + time_ms() - t0
     dw_pintando = false
 end
 
 func pinta1(x: Int, y: Int, ancho: Int, alto: Int)
     dw_pintando = true
+    t0 = time_ms()
     pinta_en(1, x, y, ancho, alto)
+    dw_gasto_pintar = dw_gasto_pintar + time_ms() - t0
     dw_pintando = false
 end
 
 func pinta2(x: Int, y: Int, ancho: Int, alto: Int)
     dw_pintando = true
+    t0 = time_ms()
     pinta_en(2, x, y, ancho, alto)
+    dw_gasto_pintar = dw_gasto_pintar + time_ms() - t0
     dw_pintando = false
 end
 
 func pinta3(x: Int, y: Int, ancho: Int, alto: Int)
     dw_pintando = true
+    t0 = time_ms()
     pinta_en(3, x, y, ancho, alto)
+    dw_gasto_pintar = dw_gasto_pintar + time_ms() - t0
     dw_pintando = false
 end
 
@@ -3494,6 +3538,7 @@ func temporizadores(w: Ventana)
         js_red(1)
         espera = jsdom_temporizadores(w.actual.js)
         js_red(0)
+        dw_gasto_js = dw_gasto_js + time_ms() - t0
         w.actual.ms_temporizadores = w.actual.ms_temporizadores + time_ms() - t0
         w.actual.desde = w.desde
         w.actual.alto_vista = mui_height(w.v.pagina)
@@ -3567,6 +3612,7 @@ func animar_ventana(w: Ventana)
     w.actual.desde = w.desde
     w.actual.alto_vista = mui_height(w.v.pagina)
     w.animando = documento_animar(w.actual)
+    dw_gasto_animar = dw_gasto_animar + time_ms() - w.fotograma
     repintar_cambiado(w)
 end
 
@@ -3604,9 +3650,11 @@ func avisar_desplazamiento(w: Ventana)
     t0 = time_ms()
     jsdom_desplazado(w.actual.js)
     intersecciones(w, true)
+    w.actual.desde = w.desde
+    w.actual.alto_vista = mui_height(w.v.pagina)
     if documento_al_dia(w.actual)
         ajustar_barra(w)
-        mui_canvas_redraw(w.v.pagina)
+        repintar_cambiado(w)
     end
     if traza_activa
         traza("evento scroll (desde " + w.desde + ") en " + (time_ms() - t0) + " ms")
@@ -3648,9 +3696,12 @@ func raton(w: Ventana)
     else
         documento_raton(w.actual, -1, -1, -1)
     end
+    # (solo la zona que cambia: un enlace que se subraya no repinta la página)
+    w.actual.desde = w.desde
+    w.actual.alto_vista = mui_height(w.v.pagina)
     if documento_al_dia(w.actual)
         ajustar_barra(w)
-        mui_canvas_redraw(w.v.pagina)
+        repintar_cambiado(w)
     end
     # (lo que el JavaScript haya programado al moverse el ratón)
     temporizadores(w)
@@ -6152,6 +6203,7 @@ Main
             # también despierta con la señal de las tareas: la de la red (lib/red.dash) avisa al recibir algo, y las
             # que decodifican imágenes al acabar (0: una de ellas)
             ocupado_fin()
+            gasto_vuelta()
             ev = mui_wait_event_signals(task_signal() | rexx_signal())
             dw_vuelta = time_ms()
             # (las órdenes de ARexx, que despiertan el bucle por su señal (D84): la que pide un botón va en lugar del
@@ -6172,6 +6224,7 @@ Main
             if ev == 0
                 ev = ID_TIC
             end
+            dw_gasto_evento = ev
             if ev == ID_TIC or ev == ID_RANGO
                 # mui_timer es uno solo: sirve a todas las ventanas
                 for t in dw_ventanas

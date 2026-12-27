@@ -508,6 +508,8 @@ struct Hojas
     # sin clave al final era el elemento con todo lo suyo: en Wikipedia, el cuerpo del artículo, 673 elementos)
     invalida_hijos: {String: Int} = nil
     invalida_hermanos: {String: Int} = nil     # los de la parte de justo antes de un + o ~
+    invalida_vecinos: {String: {String: Int}} = nil   # y las claves de los hermanos de después que pueden cambiar
+    estados: {String: Int} = nil                # los rasgos de :hover y :focus (_estilo_rasgos)
     con_hover: Bool = false                     # algún selector nombra :hover (lib/documento.dash lo mira)
     # lo que declaran las reglas que cumple un elemento (_ganadoras_hechas), de este índice (ind_num): se queda
     # entre una vuelta y otra (tarea 76: un elemento que solo hereda algo nuevo no busca sus reglas otra vez)
@@ -2698,6 +2700,7 @@ func _estilo_usos(h: Hojas, sel: Selector)
         # cubren las claves de .x (antes, cualquier clase de un selector con + o ~ rehacía al padre con todo lo suyo, y
         # la de <html>, el estilo entero: ".ve-not-available .a + .b" en Wikipedia, 2,4 s; tarea 80c)
         a_hermanos = false
+        dentro_hermanos = false
         if con_hermanos
             if k < ultima and (sel.partes[k + 1].combinador == CSS_ADYACENTE or sel.partes[k + 1].combinador == CSS_HERMANO)
                 a_hermanos = true
@@ -2705,6 +2708,7 @@ func _estilo_usos(h: Hojas, sel: Selector)
             for ps in parte.simple.pseudo
                 if str_find(ps, "(") >= 0 and (str_find(ps, "+") >= 0 or str_find(ps, "~") >= 0 or str_find(ps, " of ") >= 0)
                     a_hermanos = true
+                    dentro_hermanos = true
                 end
             end
         end
@@ -2752,8 +2756,25 @@ func _estilo_usos(h: Hojas, sel: Selector)
             end
         end
         for r in rasgos
+            if str_code(r, 0) == 58
+                h.estados[r] = 1
+            end
             if a_hermanos
                 h.invalida_hermanos[r] = 1
+                # (de qué hermanos se trata: los que tienen la clave de la parte de después; "", cualquiera)
+                if not h.invalida_vecinos.has(r)
+                    var hv: {String: Int} = {}
+                    h.invalida_vecinos[r] = hv
+                end
+                kv = ""
+                if k < ultima and ult_hermano <= k + 1 and not dentro_hermanos
+                    kv = _clave(sel.partes[k + 1].simple)
+                    if kv == "*"
+                        kv = ""
+                    end
+                end
+                var de_v2: {String: Int} = h.invalida_vecinos[r]
+                de_v2[kv] = 1
             end
             if k < ultima
                 if not h.invalida.has(r)
@@ -3178,6 +3199,15 @@ func _has_dentro(a: HasAncla, t: String)
                 j = j + 1
             end
             rp = _rasgo_de_pseudo(t[i + 1:j])
+            if _es_estado(rp) and nivel == 0
+                # (el ratón y el foco, solo si pueden estar en esa parte: "a:hover" es ":hovera"; _estilo_rasgos)
+                for k in ahora.keys()
+                    if str_code(k, 0) != 91
+                        rp = rp + k
+                        break
+                    end
+                end
+            end
             if rp != ""
                 a.rasgos[rp] = 1
             end
@@ -3535,8 +3565,15 @@ end
 
 # Las clases, el id y los atributos de una parte de un selector (".c", "#id", "[atr"), también los de dentro de
 # :not(), :is()...
+# El de :hover y el de :focus van con la clave de la parte (":hover.menu" de ".menu:hover a"): el ratón pasa por el elemento
+# y por todos los de fuera, y cada uno mira solo las reglas que lo pueden nombrar (_rasgos_de_estado). Antes todos rehacían
+# lo de todas: mover el ratón por Wikipedia era el estilo de media página una vez por cada nivel (1,4 s en el Amiga)
 func _estilo_rasgos(si: SelSimple) -> [String]
     var r: [String] = []
+    suya = _clave(si)
+    if suya == "*"
+        suya = ""
+    end
     for c in si.clases
         r.push("." + c)
     end
@@ -3548,10 +3585,38 @@ func _estilo_rasgos(si: SelSimple) -> [String]
     end
     for ps in si.pseudo
         rp = _rasgo_de_pseudo(ps)
+        if _es_estado(rp)
+            # (sin clave propia, la de cada alternativa de su :is(): ":is(.a,.b):hover x")
+            var otras: [String] = nil
+            if suya == "" and si.pseudo.length > 1
+                otras = _claves_dentro(si)
+            end
+            if otras != nil
+                for k in otras
+                    if str_code(k, 0) == 91
+                        otras = nil
+                        break
+                    end
+                end
+            end
+            if otras != nil
+                for k in otras
+                    r.push(rp + k)
+                end
+                rp = ""
+            else
+                rp = rp + suya
+            end
+        end
         if rp != ""
             r.push(rp)
         end
         if str_find(ps, "(") >= 0
+            # (dentro de los paréntesis puede ser otro elemento, uno de fuera: ":is(.a:hover .b)")
+            de_dentro = suya
+            if str_find(ps, " ") >= 0 or str_find(ps, ">") >= 0 or str_find(ps, "+") >= 0 or str_find(ps, "~") >= 0
+                de_dentro = ""
+            end
             n = ps.length
             i = 0
             while i < n
@@ -3575,6 +3640,13 @@ func _estilo_rasgos(si: SelSimple) -> [String]
                         j = j + 1
                     end
                     rp2 = _rasgo_de_pseudo(ps[i + 1:j])
+                    if _es_estado(rp2)
+                        ck = _clave_en(ps, i)
+                        if ck == ""
+                            ck = de_dentro
+                        end
+                        rp2 = rp2 + ck
+                    end
                     if rp2 != ""
                         r.push(rp2)
                     end
@@ -3583,6 +3655,100 @@ func _estilo_rasgos(si: SelSimple) -> [String]
                     i = i + 1
                 end
             end
+        end
+    end
+    return r
+end
+
+# La clave de la parte de un selector que lleva lo de la posición i de t, un texto con paréntesis: la primera .clase, #id o
+# etiqueta desde el combinador, la coma o el paréntesis de antes (en "is(.a .b:has(.c):hover,.d)", la de :hover es .b); ""
+# si no tiene
+func _clave_en(t: String, i: Int) -> String
+    nivel = 0
+    j = i - 1
+    while j >= 0
+        c = str_code(t, j)
+        if c == 41 or c == 93
+            nivel = nivel + 1
+        elif c == 40 or c == 91
+            if nivel == 0
+                break
+            end
+            nivel = nivel - 1
+        elif nivel == 0 and (c == 32 or c == 44 or c == 62 or c == 43 or c == 126)
+            break
+        end
+        j = j - 1
+    end
+    j = j + 1
+    primera = true
+    while j < i
+        c = str_code(t, j)
+        if c == 40 or c == 91
+            nivel = nivel + 1
+            j = j + 1
+        elif c == 41 or c == 93
+            nivel = nivel - 1
+            j = j + 1
+        elif nivel == 0 and (c == 46 or c == 35 or (primera and _estilo_letra(c)))
+            k = j + 1
+            while k < i and _estilo_letra(str_code(t, k))
+                k = k + 1
+            end
+            if c != 46 and c != 35
+                return str_lower(t[j:k])
+            end
+            return t[j:k]
+        elif nivel == 0 and c == 58
+            j = j + 1
+            while j < i and (_estilo_letra(str_code(t, j)) or str_code(t, j) == 58)
+                j = j + 1
+            end
+        else
+            j = j + 1
+        end
+        primera = false
+    end
+    return ""
+end
+
+# ¿Un estado que cambia el ratón o el foco? (sus rasgos llevan la clave de su parte)
+func _es_estado(r: String) -> Bool
+    return r == ":hover" or r == ":focus" or r == ":focus-within"
+end
+
+# (para los :has()) el estado en n, con todas las claves que puede llevar
+func _has_estado(n: Nodo, estado: String, rasgos: {String: Int})
+    rasgos[estado] = 1
+    rasgos[estado + n.nombre] = 1
+    if dom_id(n) != ""
+        rasgos[estado + "#" + dom_id(n)] = 1
+    end
+    for c in dom_clases(n)
+        rasgos[estado + "." + c] = 1
+    end
+end
+
+# Los rasgos de un :hover o un :focus en n: el de las partes sin clave y los de las que llevan su etiqueta, su id o una de
+# sus clases, si alguna regla los nombra
+func _rasgos_de_estado(n: Nodo, estado: String, hojas: Hojas) -> [String]
+    var r: [String] = []
+    if hojas.estados == nil
+        return r
+    end
+    if hojas.estados.has(estado)
+        r.push(estado)
+    end
+    if hojas.estados.has(estado + n.nombre)
+        r.push(estado + n.nombre)
+    end
+    id = dom_id(n)
+    if id != "" and hojas.estados.has(estado + "#" + id)
+        r.push(estado + "#" + id)
+    end
+    for c in dom_clases(n)
+        if hojas.estados.has(estado + "." + c)
+            r.push(estado + "." + c)
         end
     end
     return r
@@ -3691,6 +3857,10 @@ func _indice_vacio(h: Hojas)
     h.via_claves = vc
     var invh: {String: Int} = {}
     h.invalida_hermanos = invh
+    var invv: {String: {String: Int}} = {}
+    h.invalida_vecinos = invv
+    var est: {String: Int} = {}
+    h.estados = est
     var indice: {String: ListaReglas} = {}
     h.indice = indice
     var pend: {String: [Entrada]} = {}
@@ -4021,6 +4191,8 @@ func _indice_crecer(h: Hojas) -> Bool
     h.invalida_hijos = v.invalida_hijos
     h.via_claves = v.via_claves
     h.invalida_hermanos = v.invalida_hermanos
+    h.invalida_vecinos = v.invalida_vecinos
+    h.estados = v.estados
     h.indice = v.indice
     h.pend = v.pend
     h.usos_pend = v.usos_pend
@@ -6930,6 +7102,7 @@ func estilo_aplicar_partes(doc: Nodo, hojas: Hojas, toques: [Toque]) -> Bool
 end
 
 func _estilo_aplicar_partes_ya(doc: Nodo, hojas: Hojas, toques: [Toque]) -> Bool
+    t0_partes = time_ms()
     estilo_modo_de(doc)
     _memo_olvidar()
     if hojas.indice == nil or hojas.indice_ancho != css_vista_ancho() or hojas.invalida == nil or hojas.has_anclas == nil
@@ -7031,6 +7204,9 @@ func _estilo_aplicar_partes_ya(doc: Nodo, hojas: Hojas, toques: [Toque]) -> Bool
             return false
         end
         t0_toque = time_ms()
+        if traza_activa and orden[0] == t and t0_toque - t0_partes > 20
+            traza("  " + (t0_toque - t0_partes) + " ms preparando el estilo por partes")
+        end
         propios0 = _estilo_propios_n
         heredados0 = _estilo_heredados_n
         _entero_por = ""
@@ -7046,7 +7222,7 @@ func _estilo_aplicar_partes_ya(doc: Nodo, hojas: Hojas, toques: [Toque]) -> Bool
             end
             return false
         end
-        if traza_activa and time_ms() - t0_toque > 100
+        if traza_activa and time_ms() - t0_toque > 20
             traza("  " + (time_ms() - t0_toque) + " ms (:has " + (time_ms() - t1_toque) + "): " + t.tipo + " " + t.nombre + " en " + n.nombre + "." + dom_atributo(n, "class") + " (" + (_estilo_propios_n - propios0) + " con sus reglas, " + (_estilo_heredados_n - heredados0) + " solo heredan)")
         end
     end
@@ -7272,14 +7448,16 @@ func _estilo_toque(t: Toque, hojas: Hojas) -> Bool
             if n.nombre == "html"
                 return true
             end
-            rasgos.push(":hover")
+            rasgos = _rasgos_de_estado(n, t.nombre, hojas)
         elif t.nombre == ":focus" or t.nombre == ":focus-within"
             # (en el que tiene el foco cambian los dos; en los de arriba, solo :focus-within: "a:focus + b" rehacía
             # entera la página de github.com con cada clic en un enlace)
+            rasgos = _rasgos_de_estado(n, ":focus-within", hojas)
             if t.nombre == ":focus"
-                rasgos.push(":focus")
+                for r in _rasgos_de_estado(n, ":focus", hojas)
+                    rasgos.push(r)
+                end
             end
-            rasgos.push(":focus-within")
         elif hojas.atributos_usados.has(t.nombre)
             rasgos.push("[" + t.nombre)
         end
@@ -7288,12 +7466,29 @@ func _estilo_toque(t: Toque, hojas: Hojas) -> Bool
         end
         for r in rasgos
             if hojas.invalida_hermanos.has(r)
-                # (los hermanos de <body> o <head>: solo el otro, que no tiene nada que ver; con <html>, todo)
-                if n.padre != nil and n.padre.nombre == "html"
-                    return _estilo_subarbol(n, hojas)
+                var vecinos: {String: Int} = hojas.invalida_vecinos[r]
+                if vecinos.has("")
+                    # (los hermanos de <body> o <head>: solo el otro, que no tiene nada que ver; con <html>, todo)
+                    if n.padre != nil and n.padre.nombre == "html"
+                        return _estilo_subarbol(n, hojas)
+                    end
+                    _entero_por = r + " con + o ~"
+                    return _estilo_subarbol(n.padre, hojas)
                 end
-                _entero_por = r + " con + o ~"
-                return _estilo_subarbol(n.padre, hojas)
+                # (solo los hermanos de después que puede nombrar la regla, con todo lo suyo. Antes, el padre con todo lo suyo:
+                # ":hover + .x" en las hojas de GitHub rehacía la página una vez por cada elemento que lleva el ratón encima)
+                if n.padre != nil
+                    pasado = false
+                    for h in n.padre.hijos
+                        if h == n
+                            pasado = true
+                        elif pasado and h.tipo == DOM_ELEMENTO and _estilo_tiene_clave(h, vecinos)
+                            if not _estilo_subarbol(h, hojas)
+                                return false
+                            end
+                        end
+                    end
+                end
             end
         end
         solo = _estilo_solo(n, hojas)
@@ -7608,11 +7803,11 @@ func _estilo_has(t: Toque, hojas: Hojas) -> Bool
         elif t.nombre == "id"
             rasgos["#" + t.antes] = 1
             rasgos["#" + t.despues] = 1
-        elif t.nombre == ":hover"
-            rasgos[":hover"] = 1
-        elif t.nombre == ":focus" or t.nombre == ":focus-within"
-            rasgos[t.nombre] = 1
-            rasgos[":focus-within"] = 1
+        elif t.nombre == ":hover" or t.nombre == ":focus-within"
+            _has_estado(n, t.nombre, rasgos)
+        elif t.nombre == ":focus"
+            _has_estado(n, ":focus", rasgos)
+            _has_estado(n, ":focus-within", rasgos)
         else
             rasgos["[" + t.nombre] = 1
         end
@@ -8943,6 +9138,8 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
     if comparar and viejo != nil and estilo_mismo(viejo, e, hojas.base)
         # (se queda el de antes, con lo que le apuntaron la maqueta y las imágenes)
         e = viejo
+    elif viejo != nil and viejo.has("-dw-bc")
+        e = _estilo_juntas(viejo, e)
     end
     n.estilo = e
     n.vars = vars
@@ -9000,6 +9197,63 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
             end
         end
     end
+end
+
+# Una tabla con los bordes juntos y sus celdas llevan en su estilo los bordes que les dio la maqueta, y los suyos aparte
+# ("-dw-o-...", _colapsar_bordes de lib/maqueta.dash). Si los del estilo nuevo e son los mismos que decía el de antes,
+# sigue con los de la maqueta: solo cambia lo demás. Antes contaban siempre como cambiados, y pasar el ratón por una
+# celda de una tabla rehacía lo de dentro de la tabla y su maqueta
+var _juntas_claves: [String] = nil
+func _estilo_juntas(viejo: {String: String}, e: {String: String}) -> {String: String}
+    if _juntas_claves == nil
+        var c: [String] = []
+        for l in ["top", "right", "bottom", "left"]
+            c.push("border-" + l + "-width")
+            c.push("border-" + l + "-style")
+            c.push("border-" + l + "-color")
+            c.push("padding-" + l)
+        end
+        _juntas_claves = c
+    end
+    for k in _juntas_claves
+        o = viejo.get("-dw-o-" + k, "-")
+        if e.get(k, "-") != o
+            return e
+        end
+    end
+    for k in ["display", "border-collapse", "font-size", "border-spacing"]
+        if e.get(k, "") != viejo.get(k, "")
+            return e
+        end
+    end
+    if e.get("color", "") != viejo.get("color", "")
+        # (un borde sin color propio lleva el del texto)
+        for l in ["top", "right", "bottom", "left"]
+            if e.has("border-" + l + "-style") and e["border-" + l + "-style"] != "none"
+                c = str_lower(e.get("border-" + l + "-color", ""))
+                if c == "" or c == "currentcolor"
+                    return e
+                end
+            end
+        end
+    end
+    var r: {String: String} = {}
+    for k in e.keys()
+        r[k] = e[k]
+    end
+    for k in _juntas_claves
+        r["-dw-o-" + k] = viejo.get("-dw-o-" + k, "-")
+        if viejo.has(k)
+            r[k] = viejo[k]
+        elif r.has(k)
+            r.remove(k)
+        end
+    end
+    r["-dw-bc"] = "1"
+    if viejo.has("-dw-bc-pase")
+        r["-dw-bc-pase"] = viejo["-dw-bc-pase"]
+    end
+    return r
 end
 
 # ¿Puede tener n un ::before o ::after? (alguna regla de pseudoelemento lleva su etiqueta, su id o una de sus clases;
