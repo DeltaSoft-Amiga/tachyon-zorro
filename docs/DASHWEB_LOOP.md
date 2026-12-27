@@ -11161,3 +11161,35 @@ Un cambio pequeño del JavaScript rehacía la página entera en Menéame y en Gi
 - Pruebas: `test_maqueta_sola_varias` (28 casos, parcial contra entera). Batería de Linux sin fallos nuevos, pruebas de maqueta, documento e imágenes en el Amiga con JIT, y Acid3 100/100.
 - Sigue entera: la primera tras los scripts (estilo entero) y dos cambios de GitHub, uno con `min-height` fuera y otro en una fila flex sin ancho propio.
 - De los 0,2 s, casi todo es repasar la página: `imagenes_pedir` (42 %) y mirar de qué caja es cada dibujo (22 %). Banco: `tests/bench/cambio.dash`.
+
+### 2026-12-27 — Un cambio pequeño solo mira lo que cambia
+
+Con la maqueta parcial hecha, casi todo el tiempo de un cambio pequeño era repasar la página (`tests/bench/cambio.dash`):
+
+- Las imágenes se buscan en lo que entró o cambió de estilo o de atributos (`imagenes_pedir_cambios`), no por toda la página. Los `<svg>`, igual, en las cajas rehechas (`_documento_vistas_de`).
+- De qué caja es cada dibujo se mira una vez por caja y repaso (`_de_limite`), no subiendo por todas en cada dibujo.
+- `:has()`: al vaciar un elemento (innerHTML, textContent) se apunta qué elementos salieron (`Toque.vaciado`), y solo se rehacen los `:has()` que los nombran. Además, `_estilo_solo` calcula cada elemento una vez por vuelta. Un texto del README de GitHub rehacía 233 estilos.
+- Filas flex donde lo de dentro puede cambiar los anchos (el repositorio de GitHub, `flex: 1 1 100%` con `flex-wrap`): se reparten otra vez, solo midiendo, y si salen los mismos la caja se maqueta sola (`_flex_anchos_siguen`; el reparto en líneas es ahora `_flex_lineas`).
+- Fallo arreglado: una tabla con `border-collapse: collapse` rehecha sola no volvía a juntar los bordes de las celdas que cambiaban de estilo.
+
+| Un cambio pequeño | Antes | Ahora |
+|---|---:|---:|
+| Menéame, Amiga emulado | 278 ms | 108 ms |
+| Wikipedia, Amiga emulado | 714 ms | 210 ms |
+| README de GitHub, Linux | 116 ms | 2 ms |
+
+El banco `carga` compara ahora también, con `c`, las imágenes conocidas con las de toda la página y, con `h`, el estilo de cada elemento con el calculado entero. Sin diferencias en las cinco páginas. Tests: `test_estilo_has_vaciado` y cuatro casos más en `test_maqueta_sola_varias`.
+
+### 2026-12-27 — Leer hojas de estilo más deprisa
+
+- Se saltan de golpe los trozos sin nada que mirar con `str_find_any` (lib/css.dash, lib/texto.dash). **Hace falta Dash main 8af89d17 o posterior.**
+- Al hacer el índice, la condición de un `@media` se mira una vez para todas sus reglas seguidas.
+- Traer y leer las hojas en Linux (millones de instrucciones): portada de GitHub 1995 → 1042, repositorio 1077 → 704, Menéame 226 → 215. Mismas huellas de estilo en las seis páginas.
+
+### 2026-12-27 — a.href, en C
+
+- Leer `a.href` (y `src`, `action`) analizaba la dirección de la página y la del enlace en JavaScript. Las normales las junta ahora el C (`__dashweb_url_facil` en src_c/tachyon.c) y las raras siguen por el analizador. En Linux, de 15,7 a 0,6 µs.
+- El script de Cloudflare que protege los correos (1,2 KB, en muchas webs) lee el de todos los enlaces: en Menéame, con 800, tardaba 2,3 s en el Amiga.
+- `new URL(x, base)` guarda la última base analizada: `a.hostname` y compañía, tres veces más rápidos.
+- Test: `test_jsdom_href_facil` (410 casos contra el analizador). WPT url: ninguna subprueba peor.
+- Hay que rehacer el pegamento.
