@@ -11581,6 +11581,12 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - La batería entera del Amiga con JIT del commit unido (146f991, Dash 5ed58aeb): 476 de 478. Las dos que quedaban eran de la prueba, no del
   navegador: `test_video_trozos` decodificaba más de 2 s sin mirar la red y la tarea de la red, que en las pruebas se apaga a los 2 s sin tráfico
   (en el navegador, 60), cerraba la descarga a medias; y `test_http_preconectar` contaba con que la conexión adelantada aún se estuviera abriendo.
+- **Acentos en las páginas de Tachyon, en Linux y Windows** (probando los paquetes): Descargas, Marcadores, Historial y los avisos de error salían sin
+  las letras con acento. `tr()` da allí el catálogo en UTF-8, y desde que Dash dibuja cada letra la primera vez que se escribe (`dash_fontweb_ready`), esa
+  función mira bytes sueltos y la "ú" de dos bytes no se dibujaba nunca. `documento_propio` (`lib/documento.dash`) pasa a Latin-1 lo que hace Tachyon
+  mismo; `test_documento_propio`. En el Amiga no pasaba.
+- **El idioma para las webs, en Linux y Windows**: "español" llega en UTF-8, `actualizar_ascii` no lo conocía y `Accept-Language` decía en-US desde la
+  0.14.1. También con el francés y el portugués.
 
 ### 2026-12-27 — Los módulos de JavaScript van como un `fetch` de la página
 
