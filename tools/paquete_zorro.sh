@@ -23,7 +23,7 @@ X
 cp -r "$R/iconos" "$T/iconos"
 (cd "$T" && for ct in "$R"/catalogos/*.ct; do PYTHONPATH=$DASH python3 "$DASH/tools/catalogo.py" catalog "$ct" > /dev/null; done)
 { cat <<X
-This is Tachyon as it comes with Zorro: 0.14.2-beta of FreeMEM with changes by
+This is Tachyon as it comes with Zorro: 0.14.3-beta of FreeMEM with changes by
 DeltaSoft-Amiga (all alphabets, YouTube, light pages, speed, memory; built
 through C). Faults
 of this version are not the author's. Its source:
