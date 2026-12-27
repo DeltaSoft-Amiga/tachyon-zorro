@@ -124,6 +124,7 @@ VENDOR = r"""
     function espera() { return new Promise(function (r) { setTimeout(r, 0); }); }
     function mover(x, y) {
         var n = document.elementFromPoint(x, y);
+        if (n && n !== debajo) __dashweb_alta(n, 9);
         __dashweb_raton(n, debajo, x, y);
         debajo = n; px = x; py = y;
         return n;
@@ -183,8 +184,9 @@ VENDOR = r"""
             } else if (a.type == 'pointerDown') {
                 if (a.button) throw new Error('action_sequence: botón ' + a.button + ' no implementado');
                 abajo = debajo;
+                if (abajo) __dashweb_despachar(abajo, 'aprieta');
             } else if (a.type == 'pointerUp') {
-                if (abajo && abajo === debajo) __dashweb_despachar(abajo, 'click');
+                if (abajo) __dashweb_despachar(debajo || document.documentElement, 'suelta');
                 abajo = null;
             }
         }

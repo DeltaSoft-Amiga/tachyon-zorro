@@ -3472,6 +3472,9 @@ func programar()
             if w.actual != nil and w.actual.doc != nil and (dom_atributo(w.actual.doc, "ir") != "" or dom_atributo(w.actual.doc, "historia") != "")
                 espera = 1
             end
+            if dw_apretado != nil and w.actual == dw_apretado_doc and (espera < 0 or espera > 20)
+                espera = 20
+            end
             if w.aviso_scroll and (espera < 0 or espera > 30)
                 espera = 30
             end
@@ -3863,6 +3866,10 @@ func raton(w: Ventana)
         end
         return
     end
+    if dw_apretado != nil and w.actual == dw_apretado_doc
+        apretado_seguir(w, false)
+        return
+    end
     if mui_canvas_pointer_inside(w.v.pagina)
         x = mui_canvas_pointer_x(w.v.pagina)
         y = mui_canvas_pointer_y(w.v.pagina)
@@ -3875,6 +3882,10 @@ func raton(w: Ventana)
     else
         documento_raton(w.actual, -1, -1, -1)
     end
+    raton_hecho(w)
+end
+
+func raton_hecho(w: Ventana)
     # (solo la zona que cambia: un enlace que se subraya no repinta la página)
     w.actual.desde = w.desde
     w.actual.alto_vista = mui_height(w.v.pagina)
@@ -3940,6 +3951,7 @@ func memoria_recortar()
 end
 
 func tic(w: Ventana)
+    apretado_seguir(w, false)
     insp_al_dia(w)
     cajas_a_su_hora(w)
     memoria_recortar()
@@ -4251,19 +4263,172 @@ func clic(w: Ventana)
     if n == nil
         return
     end
+    if w.actual.js != 0 and not clic_al_apretar(w, n)
+        # (con JavaScript, el clic es al soltar, y entre medias la página puede seguir al ratón)
+        apretar(w, n)
+        return
+    end
     seguir = true
     if w.actual.js != 0
-        js_red(1)
-        seguir = jsdom_clic(w.actual.js, n)
-        js_red(0)
-        if documento_al_dia(w.actual)
-            ajustar_barra(w)
-            mui_canvas_redraw(w.v.pagina)
-        end
-        temporizadores(w)
-        foco_al_dia(w)
-        envio_del_js(w)
+        seguir = clic_js(w, n, "click")
     end
+    clic_hacer(w, n, seguir, true)
+end
+
+# Lo que lleva Tachyon mientras se tira de él, o se abre ya al apretar: el clic entero, en el momento
+func clic_al_apretar(w: Ventana, n: Nodo) -> Bool
+    c = formulario_control_de(n)
+    if c == nil
+        c = n
+    end
+    return c.nombre == "select" or formulario_barra(c) == 1 or documento_video_de(n) != nil or documento_video_en(w.actual, mui_canvas_mouse_x(w.v.pagina), mui_canvas_mouse_y(w.v.pagina) + w.desde) != nil
+end
+
+func clic_js(w: Ventana, n: Nodo, que: String) -> Bool
+    js_red(1)
+    seguir = jsdom_evento(w.actual.js, n, que)
+    js_red(0)
+    if documento_al_dia(w.actual)
+        ajustar_barra(w)
+        mui_canvas_redraw(w.v.pagina)
+    end
+    temporizadores(w)
+    foco_al_dia(w)
+    envio_del_js(w)
+    return seguir
+end
+
+# El botón, apretado en una página con JavaScript: dónde, en qué documento y dónde estaba el ratón la última vez
+var dw_apretado: Nodo = nil
+var dw_apretado_doc: Documento = nil
+var dw_apretado_x: Int = 0
+var dw_apretado_y: Int = 0
+var dw_apretado_x0: Int = 0         # dónde se apretó
+var dw_apretado_y0: Int = 0
+var dw_apretado_hora: Int = -1      # la última vez que se movió desde entonces; -1, ninguna
+var dw_apretado_lejos: Bool = false # y si ha salido de donde se apretó
+
+func apretar(w: Ventana, n: Nodo)
+    d = w.actual
+    dw_apretado = n
+    dw_apretado_doc = d
+    dw_apretado_x = mui_canvas_mouse_x(w.v.pagina)
+    dw_apretado_y = mui_canvas_mouse_y(w.v.pagina)
+    dw_apretado_x0 = dw_apretado_x
+    dw_apretado_y0 = dw_apretado_y
+    dw_apretado_hora = -1
+    dw_apretado_lejos = false
+    if clic_js(w, n, "aprieta") and w.actual == d and formulario_control_de(n) == nil and documento_enlace(d, n) == "" and dom_marco_de_doc(dom_raiz_pagina(n)) == nil
+        marcado_pulsar(w)
+    end
+    programar()
+end
+
+# ¿Sigue apretado? En el Amiga el lienzo solo avisa si se ha movido: se mira el botón (con un ratón USB no se ve apretado, y
+# el clic es en el momento). En Linux y Windows no avisa nunca: quieto, lo dice mui_canvas_button; una vez movido, está suelto
+# cuando el puntero va por su lado, o si fue solo un temblor de la mano y se paró
+func boton_apretado(w: Ventana) -> Bool
+    if os_name() == "AmigaOS"
+        return mouse_button(0)
+    end
+    if mui_canvas_button(w.v.pagina) == 1
+        return true
+    end
+    x = mui_canvas_mouse_x(w.v.pagina)
+    y = mui_canvas_mouse_y(w.v.pagina)
+    if dw_apretado_hora < 0 or mui_canvas_pointer_x(w.v.pagina) != x or mui_canvas_pointer_y(w.v.pagina) != y
+        return false
+    end
+    return dw_apretado_lejos or time_ms() - dw_apretado_hora < 150
+end
+
+# Mientras está apretado: lo que se mueve el ratón, a la página, y cuando se suelta, el clic
+func apretado_seguir(w: Ventana, suelto: Bool)
+    if dw_apretado == nil
+        return
+    end
+    if w.actual == nil or w.actual != dw_apretado_doc or w.carga != nil
+        # (de otra ventana; si ya no lo enseña ninguna, o se va, se olvida)
+        delante = false
+        for o in dw_ventanas
+            if o.abierta and o.actual == dw_apretado_doc and o.carga == nil
+                delante = true
+            end
+        end
+        if not delante
+            apretado_olvidar()
+        end
+        return
+    end
+    x = mui_canvas_mouse_x(w.v.pagina)
+    y = mui_canvas_mouse_y(w.v.pagina)
+    if x != dw_apretado_x or y != dw_apretado_y
+        dw_apretado_x = x
+        dw_apretado_y = y
+        dw_apretado_hora = time_ms()
+        if not cerca(x, dw_apretado_x0) or not cerca(y, dw_apretado_y0)
+            dw_apretado_lejos = true
+        end
+        xp = x
+        if x < 0 or y < 0 or x >= mui_width(w.v.pagina) or y >= mui_height(w.v.pagina)
+            # (fuera: a <html>, con el sitio de verdad)
+            jsdom_fuera_x = x
+            xp = -1
+        end
+        documento_raton(w.actual, xp, y + w.desde, y)
+        raton_hecho(w)
+    end
+    if dw_apretado != nil and w.actual == dw_apretado_doc and (suelto or not boton_apretado(w))
+        soltar(w, x, y)
+    end
+end
+
+func apretado_olvidar()
+    var nadie: Nodo = nil
+    var ninguno: Documento = nil
+    dw_apretado = nadie
+    dw_apretado_doc = ninguno
+    jsdom_apretado = false
+    dom_apretar(nadie)
+end
+
+func soltar(w: Ventana, x: Int, y: Int)
+    antes = dw_apretado
+    apretado_olvidar()
+    arrastre_fin()
+    w.sel_tira = false
+    n = maqueta_nodo_bajo(w.actual.doc, w.actual.pagina, x, y, w.desde)
+    while n != nil and (n.tipo != DOM_ELEMENTO or str_starts(n.nombre, "::"))
+        n = n.padre
+    end
+    if n == nil or x < 0 or y < 0
+        for h in w.actual.doc.hijos
+            if h.tipo == DOM_ELEMENTO
+                n = h
+            end
+        end
+    end
+    d = w.actual
+    seguir = clic_js(w, n, "suelta")
+    if w.actual != d
+        return
+    end
+    # (el clic es de lo más hondo que lleva dentro lo apretado y lo soltado)
+    while n != nil
+        p = antes
+        while p != nil and p != n
+            p = p.padre
+        end
+        if p != nil
+            clic_hacer(w, n, seguir, false)
+            return
+        end
+        n = n.padre
+    end
+end
+
+# Lo que hace un clic en n cuando la página no se lo queda (seguir): marcar, si aún no se ha empezado (marca)
+func clic_hacer(w: Ventana, n: Nodo, seguir: Bool, marca: Bool)
     # (el vídeo de la página de YouTube va con el reproductor de Tachyon aunque el JavaScript del suyo cancele el clic)
     de_pagina = documento_video_en(w.actual, mui_canvas_mouse_x(w.v.pagina), mui_canvas_mouse_y(w.v.pagina) + w.desde)
     if not seguir and de_pagina == nil
@@ -4318,7 +4483,8 @@ func clic(w: Ventana)
     if r == FORM_FOCO
         foco = n
     end
-    if foco != w.foco
+    # (con JavaScript, el foco ya lo ha puesto él, y puede haberlo llevado a otro sitio)
+    if foco != w.foco and w.actual.js == 0
         w.foco = foco
         mui_canvas_redraw(w.v.pagina)
     end
@@ -4343,7 +4509,7 @@ func clic(w: Ventana)
             else
                 navegar(w, destino)
             end
-        elif dom_marco_de_doc(dom_raiz_pagina(n)) == nil
+        elif marca and dom_marco_de_doc(dom_raiz_pagina(n)) == nil
             marcado_pulsar(w)
         end
     end
@@ -5372,6 +5538,7 @@ var dw_marco_tirado: MarcoEn = nil
 var dw_marco_cogido: Int = 0
 
 func arrastre(w: Ventana)
+    apretado_seguir(w, mui_canvas_drag(w.v.pagina) != 1)
     if w.actual == nil or w.actual.pagina == nil or mui_canvas_drag(w.v.pagina) != 1
         arrastre_fin()
         w.sel_tira = false

@@ -11690,3 +11690,21 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
   `initCompositionEvent`; las constantes `DOM_KEY_LOCATION_*` y `DOM_DELTA_*`.
 - Crear y despachar cuesta lo mismo que antes (20 000 de cada, en Linux).
 - WPT: uievents 71 → 172 de 174, dom/nodes (0-60) 2686 → 2725 de 2897.
+
+### 2026-12-27 — Apretar y soltar el ratón, `:active` y arrastrar
+
+- **El clic entero iba al apretar el botón**: `mousedown`, `mouseup` y `click` seguidos. Nada de lo que se arrastra en una web
+  funcionaba (deslizadores, mapas, dibujar, paneles que se estiran). En una página con JavaScript, ahora `apretar` manda
+  `pointerdown` y `mousedown`; `apretado_seguir`, los movimientos con `buttons: 1`, también fuera de la página; y `soltar`,
+  `pointerup`, `mouseup` y `click`, en lo más hondo que lleva dentro los dos sitios. El enlace, el botón de enviar y lo demás, al
+  soltar. Sin JavaScript, los `<select>`, los deslizadores y los vídeos siguen yendo al apretar (`clic_al_apretar`).
+- `preventDefault` de `mousedown` deja sin foco y sin marcar texto.
+- `setPointerCapture` de verdad, con `gotpointercapture` y `lostpointercapture`.
+- **`:active`** (`dom_apretar`, lib/dom.dash). Como `:hover` y `:focus-within`, no pasa de un `<dialog>` o un popover abierto.
+- Con JavaScript, el foco del campo solo lo pone él: un botón que lleva el foco a un campo lo perdía en el mismo clic.
+- Cuándo se suelta (`boton_apretado`): en el Amiga, el lienzo avisa si se ha movido; si no, `mouse_button(0)`. Con un ratón USB no se
+  ve apretado: el clic es en el momento, como antes. En Linux y Windows el lienzo de Dash no avisa: quieto lo dice
+  `mui_canvas_button`; tras arrastrar, se nota al mover el puntero otra vez.
+- WPT: css/selectors +60 (0-24 167 → 186 de 272, 24-48 99 → 133, 90-180 336 → 343 de 364), popovers (0-40) 1150 → 1171.
+- Falta: el botón derecho (`contextmenu`), el del medio, y arrastrar y soltar de HTML (`draggable`).
+- Prueba: `test_jsdom_apretar`.
