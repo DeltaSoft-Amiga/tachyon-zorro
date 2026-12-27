@@ -111,7 +111,14 @@ func _animacion_atajo(a: Animacion, item: String)
             continue
         end
         c = str_code(t, 0)
-        if str_find(t, "(") >= 0
+        if str_find(t, "(") >= 0 and str_starts(str_lower(t), "calc(")
+            if tiempos == 0
+                a.duracion = _ms(t)
+            else
+                a.retardo = _ms(t)
+            end
+            tiempos = tiempos + 1
+        elif str_find(t, "(") >= 0
             a.curva = t
         elif ((c >= 48 and c <= 57) or c == 46 or c == 45) and (str_ends(t, "s") or str_ends(t, "ms"))
             if tiempos == 0
@@ -181,8 +188,105 @@ func _animacion_suelta(a: Animacion, e: {String: String}, i: Int)
     end
 end
 
+# Un tiempo con calc() en ms: "calc(var(--i) * 100ms)", ya con la variable puesta. Los números sin unidad, tal cual
+var _ms_t: String = ""
+var _ms_i: Int = 0
+
+func _ms_calc(t: String) -> Int
+    _ms_t = str_lower(t)
+    _ms_i = 0
+    v = _ms_suma()
+    if v < 0.0
+        return 0 - Int(0.5 - v)
+    end
+    return Int(v + 0.5)
+end
+
+func _ms_letra() -> Int
+    while _ms_i < _ms_t.length and str_code(_ms_t, _ms_i) <= 32
+        _ms_i = _ms_i + 1
+    end
+    if _ms_i >= _ms_t.length
+        return 0
+    end
+    return str_code(_ms_t, _ms_i)
+end
+
+func _ms_suma() -> Float
+    v = _ms_por()
+    c = _ms_letra()
+    while c == 43 or c == 45
+        _ms_i = _ms_i + 1
+        if c == 43
+            v = v + _ms_por()
+        else
+            v = v - _ms_por()
+        end
+        c = _ms_letra()
+    end
+    return v
+end
+
+func _ms_por() -> Float
+    v = _ms_uno()
+    c = _ms_letra()
+    while c == 42 or c == 47
+        _ms_i = _ms_i + 1
+        q = _ms_uno()
+        if c == 42
+            v = v * q
+        elif q != 0.0
+            v = v / q
+        end
+        c = _ms_letra()
+    end
+    return v
+end
+
+func _ms_uno() -> Float
+    c = _ms_letra()
+    if c == 45
+        _ms_i = _ms_i + 1
+        return 0.0 - _ms_uno()
+    elif c == 43
+        _ms_i = _ms_i + 1
+        return _ms_uno()
+    elif c == 99 and str_starts(_ms_t[_ms_i:], "calc(")
+        _ms_i = _ms_i + 4
+        c = 40
+    end
+    if c == 40
+        _ms_i = _ms_i + 1
+        v = _ms_suma()
+        if _ms_letra() == 41
+            _ms_i = _ms_i + 1
+        end
+        return v
+    end
+    d = _ms_i
+    while _ms_i < _ms_t.length and (str_code(_ms_t, _ms_i) == 46 or (str_code(_ms_t, _ms_i) >= 48 and str_code(_ms_t, _ms_i) <= 57))
+        _ms_i = _ms_i + 1
+    end
+    if d == _ms_i
+        # (algo que no se entiende: se acaba)
+        _ms_i = _ms_t.length
+        return 0.0
+    end
+    v = Float(mezcla_milesimas(_ms_t[d:_ms_i])) / 1000.0
+    if str_starts(_ms_t[_ms_i:_ms_i + 2], "ms")
+        _ms_i = _ms_i + 2
+    elif _ms_i < _ms_t.length and str_code(_ms_t, _ms_i) == 115
+        _ms_i = _ms_i + 1
+        v = v * 1000.0
+    end
+    return v
+end
+
 # "1.5s", "200ms" -> ms
 func _ms(t: String) -> Int
+    if str_ends(t, ")")
+        return _ms_calc(t)
+    end
     if str_ends(t, "ms")
         return mezcla_milesimas(t[:t.length - 2]) / 1000
     end
@@ -282,9 +386,9 @@ func animacion_curva(curva: String, x: Int) -> Int
     elif c == "ease-in-out"
         return _bezier(420, 0, 580, 1000, x)
     elif c == "step-start"
-        return _pasos(1, true, x)
+        return _pasos(1, 1, x)
     elif c == "step-end"
-        return _pasos(1, false, x)
+        return _pasos(1, 0, x)
     end
     p = str_find(c, "(")
     if p > 0 and str_ends(c, ")")
@@ -292,27 +396,141 @@ func animacion_curva(curva: String, x: Int) -> Int
         if str_starts(c, "cubic-bezier") and args.length == 4
             return _bezier(mezcla_milesimas(args[0]), mezcla_milesimas(args[1]), mezcla_milesimas(args[2]), mezcla_milesimas(args[3]), x)
         elif str_starts(c, "steps") and args.length >= 1
-            al_empezar = args.length > 1 and (str_trim(args[1]) == "start" or str_trim(args[1]) == "jump-start")
-            return _pasos(Int(str_trim(args[0])), al_empezar, x)
+            modo = 0
+            if args.length > 1
+                salto = str_trim(args[1])
+                if salto == "start" or salto == "jump-start"
+                    modo = 1
+                elif salto == "jump-both"
+                    modo = 2
+                elif salto == "jump-none"
+                    modo = 3
+                end
+            end
+            return _pasos(Int(str_trim(args[0])), modo, x)
+        elif str_starts(c, "linear(") and args.length >= 2
+            return _lineal(c, args, x)
         end
     end
     return x
 end
 
-func _pasos(n: Int, al_empezar: Bool, x: Int) -> Int
-    if n < 1
+# steps(): modo 0, salta al acabar cada paso; 1, al empezarlo; 2, jump-both; 3, jump-none (CSS Easing 1, 2.3)
+func _pasos(n: Int, modo: Int, x: Int) -> Int
+    if n < 1 or (modo == 3 and n < 2)
         return x
     end
-    paso = x * n / 1000
-    if al_empezar and x * n % 1000 != 0
+    # (x viene truncado a milésimas: 2/3 es 666, y ya es el paso siguiente)
+    paso = (x * n + n - 1) / 1000
+    saltos = n
+    if modo == 1 or modo == 2
         paso = paso + 1
-    elif al_empezar and x == 0
-        paso = 0
     end
-    if paso > n
-        paso = n
+    if modo == 2
+        saltos = n + 1
+    elif modo == 3
+        saltos = n - 1
     end
-    return paso * 1000 / n
+    if paso > saltos
+        paso = saltos
+    end
+    # (hacia arriba: 1/3 de 90 px son 30, no 29)
+    return (paso * 1000 + saltos - 1) / saltos
+end
+
+# linear(0, 0.5 25% 75%, 1): los puntos de la última leída, x e y por mil (CSS Easing 2, 2.2)
+var _lineal_cual: String = ""
+var _lineal_x: [Int] = []
+var _lineal_y: [Int] = []
+
+func _lineal(c: String, args: [String], x: Int) -> Int
+    if c != _lineal_cual
+        _lineal_leer(args)
+        _lineal_cual = c
+    end
+    n = _lineal_x.length
+    if n < 2
+        return x
+    end
+    k = 1
+    while k < n - 1 and _lineal_x[k] <= x
+        k = k + 1
+    end
+    x0 = _lineal_x[k - 1]
+    x1 = _lineal_x[k]
+    if x1 <= x0
+        return _lineal_y[k]
+    end
+    return _lineal_y[k - 1] + (_lineal_y[k] - _lineal_y[k - 1]) * (x - x0) / (x1 - x0)
+end
+
+func _lineal_leer(args: [String])
+    var xs: [Int] = []
+    var ys: [Int] = []
+    for g in args
+        y = 0
+        cuantos = 0
+        for t in css_partir(str_trim(g), 32)
+            u = str_trim(t)
+            if u == ""
+                continue
+            elif str_ends(u, "%")
+                xs.push(mezcla_milesimas(u[:u.length - 1]) / 100)
+                cuantos = cuantos + 1
+            else
+                y = mezcla_milesimas(u)
+            end
+        end
+        if cuantos == 0
+            xs.push(-1000000)
+            cuantos = 1
+        end
+        while cuantos > 0
+            ys.push(y)
+            cuantos = cuantos - 1
+        end
+    end
+    n = xs.length
+    if n > 1
+        if xs[0] == -1000000
+            xs[0] = 0
+        end
+        if xs[n - 1] == -1000000
+            xs[n - 1] = 1000
+        end
+        # (ninguno va antes que el de delante; los que no dicen el suyo, repartidos)
+        mayor = xs[0]
+        k = 1
+        while k < n
+            if xs[k] != -1000000
+                if xs[k] < mayor
+                    xs[k] = mayor
+                end
+                mayor = xs[k]
+            end
+            k = k + 1
+        end
+        k = 1
+        while k < n
+            if xs[k] == -1000000
+                fin = k
+                while xs[fin] == -1000000
+                    fin = fin + 1
+                end
+                de = xs[k - 1]
+                tramos = fin - k + 1
+                j = k
+                while j < fin
+                    xs[j] = de + (xs[fin] - de) * (j - k + 1) / tramos
+                    j = j + 1
+                end
+                k = fin
+            end
+            k = k + 1
+        end
+    end
+    _lineal_x = xs
+    _lineal_y = ys
 end
 
 # cubic-bezier(x1, y1, x2, y2) en x, todo por mil: el t de la curva con ese x (por bisección) y su y
@@ -399,7 +617,16 @@ func animacion_valor_con(a: Animacion, propiedad: String, p: Int, propio: String
         return despues
     end
     # (la curva, en este tramo: steps(1) entre 0 % y 50 % se queda en el primero, como el cursor que parpadea)
-    return animacion_mezcla(antes, despues, animacion_curva(a.curva, (p - antes_pos) * 1000 / (despues_pos - antes_pos)))
+    r = animacion_mezcla(antes, despues, animacion_curva(a.curva, (p - antes_pos) * 1000 / (despues_pos - antes_pos)))
+    if r.length > 1 and str_code(r, 0) == 45 and _sin_negativos(propiedad)
+        # (una curva que se pasa por debajo: lo que no puede ser negativo se queda en 0)
+        return "0px"
+    end
+    return r
+end
+
+func _sin_negativos(p: String) -> Bool
+    return p == "width" or p == "height" or p == "font-size" or p == "opacity" or str_starts(p, "min-") or str_starts(p, "max-") or str_starts(p, "padding-") or (str_starts(p, "border-") and (str_ends(p, "-width") or str_ends(p, "-radius")))
 end
 
 func _decl_valor(decl: [Declaracion], propiedad: String) -> String

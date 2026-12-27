@@ -11899,3 +11899,15 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - `@import "x.css"` con la condición en otra línea: la dirección acaba en la comilla que cierra.
 - WPT: css-cascade 35 → 37 de 49, css-animations (JavaScript, 0-40) 176 → 179 de 241.
 - Tests: `test_maqueta_contorno_capas`, `test_css_importante_anima`.
+
+### 2026-12-27 — Curvas y tiempos de las animaciones
+
+- Tiempos con `calc()` en animation-delay y animation-duration, sueltos y en el atajo (`_ms_calc`, lib/mezcla.dash), y con
+  `var()` también en una animación en pausa (`_animacion_pausada` va antes de calcular el estilo). Las animaciones
+  escalonadas con `calc(var(--i) * 100ms)` salían todas a la vez.
+- `steps()` con jump-both y jump-none, y el primer paso de `start` y `step-start` desde el principio.
+- `linear()` con sus puntos, en las hojas y en `element.animate`.
+- Una curva que se pasa por debajo de cero deja width, height, padding... en 0 (daba un valor que no valía).
+- Una curva mal escrita anula la declaración (`_css_curvas_valen`).
+- WPT: css-easing 62 → 112 de 156.
+- Test: `test_animacion_curvas`.
