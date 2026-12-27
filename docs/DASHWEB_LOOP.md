@@ -11538,3 +11538,24 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - Tests: `test_jsdom_busca_recordada`, `test_maqueta_sola_corre`, `test_rejilla_primera_linea`, `test_svg_cabe`,
   `test_contadores_veces`, `test_js_textos_directos`. Batería de Linux: 427 de 447, los 20 de siempre. Amiga con
   JIT, lo tocado: 133 de 133 de JavaScript y contadores, 115 de 115 de maqueta. Acid3, sin un punto distinto.
+
+### 2026-12-27 — Textos que crecen, `:has()`, y los repasos de la página entera
+
+- **`s += x` fuera de una variable local** (`js_suma_en`, QuickJS): crecía en su sitio solo si `s` era local. Con una variable de una función de
+  fuera, una global, un campo o un elemento, se copiaba el texto entero en cada suma. DuckDuckGo acumula así 1,5 MB: su carga en Linux, de 6,05 a
+  0,76 s de CPU.
+- **`:has()`** (`_vistas_*`, `lib/estilo.dash`): por cada elemento que podía tener un `:has()` se recorría todo lo de dentro. Ahora hay una lista de las
+  clases, ids y atributos que existen en el documento, y un `:has()` que nombra algo que no está no se busca. La lista pasa de unas hojas a otras. Con
+  la versión que hace las dos cuentas, las 40 webs del barrido dan lo mismo. Amazon: cada cambio pequeño, de 18 a 3,3 ms; `elementFromPoint`, en
+  toda la carga, de 1732 a 181 ms.
+- **Repasos de la página entera tras cada maqueta** (`lib/maqueta.dash`, `lib/documento.dash`): `opacity`, el alto con lo absoluto, el orden, los
+  `<svg>` y los enlaces visitados. El artículo "España" de Wikipedia tiene 15.000 elementos y se maqueta 35 veces al cargar. Un enlace que no acaba
+  como ninguno de los visitados no compone su dirección.
+- **Una caja dentro de una rejilla se maqueta sola** (`GRID_FIRME`, `_grid_firme`) si su columna no sale de lo que lleva dentro: `12rem`,
+  `minmax(0, 1fr)`. Los artículos de Wikipedia van en dos rejillas así, y cada foto de una galería que cambiaba de ancho era la página entera. Si la
+  caja cambia de alto, aún es la página entera.
+- Wikipedia "España", Linux: de 22.953 a 17.452 millones de instrucciones.
+- Falta: con una rejilla fuera, correr lo de después cuando la caja cambia de alto; el recorte de `overflow` con `ini_contenido` a 0 (WPT
+  table-height-algorithm-032); un `outline` visible que aparece rehace su maqueta. Pedir Brotli no compensa.
+- Tests: `test_js_crece`, `test_estilo_has_vistas`, `test_maqueta_sola_rejilla`, `test_documento_visitados`. Batería de Linux: 433 de 453, los 20 de
+  siempre. Amiga con JIT, lo tocado: 200 de 200. Acid3 y las fotos de las 40 webs del barrido, sin cambios.

@@ -18363,6 +18363,72 @@ typedef enum {
 #endif
 
 /* argv[] is modified if (flags & JS_CALL_FLAG_COPY_ARGV) = 0. */
+/* Tachyon: la variable o la propiedad donde la instrucción de pc va a guardar lo que salga de sumar sp[-2] y sp[-1], si es
+   justo donde está el texto sp[-2] (s += x con s de una función de fuera, o this.s += x); NULL si no. Lo que hace CPython */
+static no_inline JSValue *js_suma_en(JSValue *sp, const uint8_t *pc, JSValue *var_buf, JSVarRef **var_refs)
+{
+    JSValue *pv;
+
+    switch (*pc) {
+    case OP_put_loc0: case OP_put_loc1: case OP_put_loc2: case OP_put_loc3:
+        pv = &var_buf[*pc - OP_put_loc0];
+        break;
+    case OP_set_loc0: case OP_set_loc1: case OP_set_loc2: case OP_set_loc3:
+        pv = &var_buf[*pc - OP_set_loc0];
+        break;
+    case OP_put_loc8: case OP_set_loc8:
+        pv = &var_buf[pc[1]];
+        break;
+    case OP_put_loc: case OP_set_loc: case OP_put_loc_check: case OP_set_loc_check:
+        pv = &var_buf[get_u16(pc + 1)];
+        break;
+    case OP_put_var_ref0: case OP_put_var_ref1: case OP_put_var_ref2: case OP_put_var_ref3:
+        pv = var_refs[*pc - OP_put_var_ref0]->pvalue;
+        break;
+    case OP_set_var_ref0: case OP_set_var_ref1: case OP_set_var_ref2: case OP_set_var_ref3:
+        pv = var_refs[*pc - OP_set_var_ref0]->pvalue;
+        break;
+    case OP_put_var_ref: case OP_set_var_ref: case OP_put_var_ref_check:
+        pv = var_refs[get_u16(pc + 1)]->pvalue;
+        break;
+    case OP_put_var:
+        {
+            JSVarRef *r = var_refs[get_u16(pc + 1)];
+            if (r->is_const)
+                return NULL;
+            pv = r->pvalue;
+        }
+        break;
+    case OP_put_field:
+        {
+            JSShapeProperty *prs;
+            JSProperty *pr;
+            if (JS_VALUE_GET_TAG(sp[-3]) != JS_TAG_OBJECT)
+                return NULL;
+            prs = find_own_property(&pr, JS_VALUE_GET_OBJ(sp[-3]), get_u32(pc + 1));
+            if (!prs || (prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE | JS_PROP_LENGTH)) != JS_PROP_WRITABLE)
+                return NULL;
+            pv = &pr->u.value;
+        }
+        break;
+    case OP_put_array_el:
+        {
+            JSObject *p;
+            if (JS_VALUE_GET_TAG(sp[-4]) != JS_TAG_OBJECT || JS_VALUE_GET_TAG(sp[-3]) != JS_TAG_INT)
+                return NULL;
+            p = JS_VALUE_GET_OBJ(sp[-4]);
+            if (p->class_id != JS_CLASS_ARRAY || !p->fast_array || JS_VALUE_GET_INT(sp[-3]) < 0 ||
+                JS_VALUE_GET_INT(sp[-3]) >= p->u.array.count)
+                return NULL;
+            pv = &p->u.array.u.values[JS_VALUE_GET_INT(sp[-3])];
+        }
+        break;
+    default:
+        return NULL;
+    }
+    return JS_VALUE_GET_TAG(*pv) == JS_VALUE_GET_TAG(sp[-2]) && JS_VALUE_GET_PTR(*pv) == JS_VALUE_GET_PTR(sp[-2]) ? pv : NULL;
+}
+
 static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                                JSValueConst this_obj, JSValueConst new_target,
                                int argc, JSValue *argv, int flags)
@@ -20395,7 +20461,21 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                     }
                     sp[-2] = __JS_NewFloat64(ctx, d1 + d2);
                     sp--;
-                } else if (JS_IsString(op1) && JS_IsString(op2)) {
+                } else if (JS_IsString(op1) && (JS_IsString(op2) || JS_VALUE_GET_TAG(op2) == JS_TAG_INT)) {
+                    JSValue *pv;
+                    if (js_rc(JS_VALUE_GET_PTR(op1))->ref_count == 2 && (pv = js_suma_en(sp, pc, var_buf, var_refs))) {
+                        /* Tachyon: el texto lo tienen la pila y la variable a la que vuelve: crece en ella, sin copiarse */
+                        sf->cur_pc = pc;
+                        JS_FreeValue(ctx, op1);
+                        sp[-2] = JS_UNDEFINED;
+                        sp--;
+                        if (js_anadir_texto(ctx, pv, op2))
+                            goto exception;
+                        sp[-1] = JS_DupValue(ctx, *pv);
+                        BREAK;
+                    }
+                    if (JS_VALUE_GET_TAG(op2) == JS_TAG_INT)
+                        goto add_slow_case;
                     sp[-2] = JS_ConcatString(ctx, op1, op2);
                     sp--;
                     if (JS_IsException(sp[-1]))
