@@ -59,6 +59,8 @@ def main():
     ap.add_argument("--fases", action="store_true", help="run tests/bench/fases.dash instead (no window)")
     ap.add_argument("--programa", default="src/visor.dash", help="the program to run (e.g. src/dashweb.dash, "
                     "with --sistema ~/.cache/dash-emu/sys31muiweb)")
+    ap.add_argument("--hecho", metavar="FILE", help="an Amiga executable already built (a published version), instead of "
+                    "--programa; it does not close by itself: use TRAZA=PROGDIR:traza.txt and --guardar")
     ap.add_argument("--sistema", metavar="DIR", help="emulated system (default $DASH_EMU_SYS; with fonts: "
                     "tools/emu_sys_fuentes.sh)")
     ap.add_argument("--workbench", action="store_true",
@@ -148,7 +150,7 @@ def main():
     fuentes = list((ROOT / "src_c").glob("*.c")) + list((ROOT / "lib").glob("*.dash")) + \
         list((ROOT / "src").glob("*.dash")) + [ROOT / "lib" / "jsdom_preludio.js", ROOT / "tools" / "build_pegamento.sh", DASH / "dashc" / "dashc"]
     vieja = not lib.exists() or lib.stat().st_mtime < max(f.stat().st_mtime for f in fuentes if f.exists())
-    if vieja or not hecha.exists() or hecha.read_text().strip() != linea:
+    if not args.hecho and (vieja or not hecha.exists() or hecha.read_text().strip() != linea):
         r = subprocess.run([str(ROOT / "tools" / "build_pegamento.sh")], capture_output=True, text=True,
                            env=dict(os.environ, DASH=str(DASH), DASH_LINEA=linea))
         if r.returncode != 0:
@@ -160,11 +162,14 @@ def main():
             env["DASH_PROFILE"] = "1"
         if args.mapa:
             env["DASHC_MAPA"] = "1"
-        r = subprocess.run([str(DASH / "dash"), "--fpu"] + (["--gcc"] if args.gcc else []) + (["--memcheck"] if args.memcheck else []) + (["--debug"] if args.depurar else []) + [str(ROOT / ("tests/bench/fases.dash" if args.fases else args.programa)), "-o", str(exe)],
-                           cwd=ROOT, env=env, capture_output=True, text=True)
-        if r.returncode != 0:
-            sys.exit("compile failed:\n" + r.stdout + r.stderr)
-        if args.mapa:
+        if args.hecho:
+            shutil.copy(args.hecho, exe)
+        else:
+            r = subprocess.run([str(DASH / "dash"), "--fpu"] + (["--gcc"] if args.gcc else []) + (["--memcheck"] if args.memcheck else []) + (["--debug"] if args.depurar else []) + [str(ROOT / ("tests/bench/fases.dash" if args.fases else args.programa)), "-o", str(exe)],
+                               cwd=ROOT, env=env, capture_output=True, text=True)
+            if r.returncode != 0:
+                sys.exit("compile failed:\n" + r.stdout + r.stderr)
+        if args.mapa and not args.hecho:
             Path(args.mapa).write_text(r.stderr)
         size = exe.stat().st_size
         if args.depurar and args.guardar:
@@ -248,7 +253,8 @@ def main():
                 # PiStorm es la del propio chip)
                 config = Path(tmp) / "coffin.uae.in"
                 config.write_text((DASH / "tools" / "coffin" / "coffin.uae.in").read_text()
-                                  .replace("fpu_strict=true", "fpu_strict=false").replace("cpu_compatible=true", "cpu_compatible=false"))
+                                  .replace("fpu_strict=true", "fpu_strict=false").replace("cpu_compatible=true", "cpu_compatible=false")
+                                  .replace("z3mem_size=256", f"z3mem_size={args.memoria or 256}"))
                 out = run_programs(programs, timeout=args.segundos + 90, kickstart=rom, emulator="amiberry", disk=disco,
                                    amiberry_config=config, screenshot=shot,
                                    keep=args.guardar, background=fondo or None, args=prog_args, on_disk=al_disco)[0]
