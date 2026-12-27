@@ -1106,7 +1106,7 @@ func _carga_conectar(c: Carga)
         libre = _http_libre(u.host, url_port(u), u.esquema == "https")
         if libre != nil
             c.conexion = libre
-            c.reusada = true
+            c.reusada = libre.fase == 0
             return
         end
     end
@@ -1143,7 +1143,7 @@ func http_avanzar(c: Carga) -> Bool
             if libre != nil
                 red_cerrar(c.conexion)
                 c.conexion = libre
-                c.reusada = true
+                c.reusada = libre.fase == 0
                 return false
             end
             _http_cerrar_una_libre()
@@ -1173,6 +1173,14 @@ func http_avanzar(c: Carga) -> Bool
             c.hecha = true
             return true
         end
+    end
+    if not c.enviada and not c.reusada and c.conexion.t_dns >= 0 and c.conexion.t_tls > c.conexion.t_tcp
+        # (lo que cuesta un saludo TLS aquí; solo si se fue mirando mientras se abría: si no, sale de menos)
+        ms = c.conexion.t_tls - c.conexion.t_tcp
+        if _http_tls_ms >= 0
+            ms = (_http_tls_ms + ms) / 2
+        end
+        _http_tls_ms = ms
     end
     if not c.enviada and c.conexion.encolado
         # (salió sola al abrirse: _carga_adelantar; la siguiente por esta conexión se manda como siempre)
@@ -1654,6 +1662,10 @@ func _http_libre(host: String, puerto: Int, con_tls: Bool) -> Conexion
         end
         if x.host == host and x.puerto == puerto and x.con_tls == con_tls
             _http_libres.remove(i)
+            # (una adelantada que aún se abre, http_preconectar: vale, y quien la toma la termina de abrir)
+            if x.fase != 0 and red_abrir_avanzar(x) >= 0
+                return x
+            end
             # si el servidor ya la cerró (o mandó algo sin pedirlo), no vale
             if red_recibir_ya(x) != 0
                 red_cerrar(x)
@@ -1710,6 +1722,48 @@ func http_aplazada(direccion: String) -> Bool
             return false
         end
     end
+    return true
+end
+
+# Abrir por adelantado la conexión cifrada con el servidor de esa dirección, para lo que la página va a pedirle luego
+# (sus scripts, sus imágenes): el nombre, la conexión y el saludo TLS, de 100 a 300 ms, se van mientras la página espera
+# sus hojas, que el procesador está parado. No se manda nada; queda entre las libres y la primera petición a ese
+# servidor la usa aunque aún se esté abriendo. No si ya hay una, si sobran abiertas ni en un procesador en el que el saludo
+# cuesta caro (HTTP_TLS_CARO; se mira lo que tardó el último). true si la abrió
+const HTTP_TLS_CARO = 600
+const HTTP_ADELANTAR_MAX = 4
+var _http_tls_ms: Int = -1
+
+func http_preconectar(direccion: String) -> Bool
+    if not http_seguir or not str_starts(direccion, "https:") or _http_tls_ms < 0 or _http_tls_ms > HTTP_TLS_CARO
+        return false
+    end
+    if _http_libres == nil
+        var nuevas: [Conexion] = []
+        _http_libres = nuevas
+    end
+    u = url_parse(direccion)
+    abriendo = 0
+    for x in _http_libres
+        if x.host == u.host and x.puerto == url_port(u) and x.con_tls
+            return false
+        end
+        if x.fase != 0
+            abriendo = abriendo + 1
+        end
+    end
+    if abriendo >= HTTP_ADELANTAR_MAX or _http_libres.length >= HTTP_LIBRES_MAX
+        return false
+    end
+    c = red_abrir_empezar(u.host, url_port(u), true, 15000)
+    if c.cerrada or c.fase == 3
+        red_cerrar(c)
+        return false
+    end
+    if traza_activa
+        traza("conexión adelantada con " + u.host)
+    end
+    _http_libres.push(c)
     return true
 end
 
