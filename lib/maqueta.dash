@@ -1769,6 +1769,7 @@ func maquetar(doc: Nodo, ancho: Int) -> Pagina
     _abs_temporal = 0
     _abs_hasta(0)
     _est_hasta(0)
+    _grid_zonas.clear()
     _rel_hasta(0)
     _maqueta_pases = _maqueta_pases + 1
     _maqueta_pase = _maqueta_pases
@@ -4898,7 +4899,7 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
             if (es_caja or _val(h.estilo, "position", "absolute") == "fixed") and not _fijo_espera(h, n)
                 _abs_cw = pw
                 _abs_ch = ph
-                _absoluto(m, h, ox, oy, ow, oh, opl, opt)
+                _abs_en_zona(m, h, ox, oy, ow, oh, opl, opt)
             else
                 _abs_apuntar(m, h, x + ml + bl + pl, y + mt + bt + pt, pw, ph)
             end
@@ -13171,6 +13172,45 @@ func _abs_apuntar(m: Maquetador, h: Nodo, px: Int, py: Int, pw: Int, ph: Int)
     _abs_marca.push(marca)
 end
 
+# _absoluto respecto a su caja o, si su padre es un grid y dice su sitio, a esa zona
+func _abs_en_zona(m: Maquetador, h: Nodo, ox: Int, oy: Int, ow: Int, oh: Int, pl: Int, pt: Int)
+    if _grid_zonas.length == 0
+        _absoluto(m, h, ox, oy, ow, oh, pl, pt)
+        return
+    end
+    x0 = ox
+    y0 = oy
+    x1 = ox + ow
+    y1 = oy + oh
+    i = _grid_zonas.length - 1
+    while i >= 0
+        z = _grid_zonas[i]
+        if z.nodo == h
+            if z.x0 != GRID_SIN
+                x0 = z.x0
+            end
+            if z.x1 != GRID_SIN
+                x1 = z.x1
+            end
+            if z.y0 != GRID_SIN
+                y0 = z.y0
+            end
+            if z.y1 != GRID_SIN
+                y1 = z.y1
+            end
+            # (sin top ni left, al principio de la zona, o donde la alinee en ella)
+            pl = x0 - ox
+            pt = y0 - oy
+            _abs_cw = _mayor_de(x1 - x0, 0)
+            _abs_ch = _mayor_de(y1 - y0, 0)
+            _grid_zonas.remove(i)
+            i = 0
+        end
+        i = i - 1
+    end
+    _absoluto(m, h, x0, y0, _mayor_de(x1 - x0, 0), _mayor_de(y1 - y0, 0), pl + ox - x0, pt + oy - y0)
+end
+
 # Pone el que espera en el puesto k respecto a su caja (ox, oy, ow, oh)
 func _abs_poner(m: Maquetador, k: Int, ox: Int, oy: Int, ow: Int, oh: Int)
     h = _abs_pend[k]
@@ -13188,7 +13228,7 @@ func _abs_poner(m: Maquetador, k: Int, ox: Int, oy: Int, ow: Int, oh: Int)
     end
     _abs_cw = _abs_pw[k]
     _abs_ch = _abs_ph[k]
-    _absoluto(m, h, ox, oy, ow, oh, sx - ox, sy - oy)
+    _abs_en_zona(m, h, ox, oy, ow, oh, sx - ox, sy - oy)
 end
 
 # Los que esperan a una fila o un grupo de filas de la tabla t con position: relative (que no se maquetan como un bloque)
@@ -23439,7 +23479,41 @@ func _grid_es_nombre(v: String) -> Bool
 end
 
 # El sitio de un elemento en un eje: [inicio, fin] (-1: auto) y su span
-func _grid_sitio(e: {String: String}, eje: String, lineas: Int, areas: {String: [Int]}, nombres: {String: [Int]}, fila: Bool) -> [Int]
+# La línea a la que llega un "span nombre" (o "span 2 nombre") desde otra, hacia delante (1) o hacia atrás (-1); las de
+# después de las escritas valen todas. -1: sin nombre
+func _grid_span_nombre(v: String, desde: Int, paso: Int, lineas: Int, nombres: {String: [Int]}) -> Int
+    nombre = ""
+    faltan = 1
+    for t in css_partir(str_trim(v[4:]), 32)
+        if _grid_entero(str_trim(t))
+            faltan = _mayor_de(Int(str_trim(t)), 1)
+        elif str_trim(t) != ""
+            nombre = str_trim(t)
+        end
+    end
+    if nombre == ""
+        return -1
+    end
+    l = desde
+    while faltan > 0
+        l = l + paso
+        if l < 0
+            return 0
+        end
+        if l >= lineas
+            faltan = faltan - 1
+        elif nombres != nil and nombres.has(nombre)
+            for x in nombres[nombre]
+                if x == l
+                    faltan = faltan - 1
+                end
+            end
+        end
+    end
+    return l
+end
+
+func _grid_extremos(e: {String: String}, eje: String, areas: {String: [Int]}, fila: Bool) -> [String]
     ini = _val(e, "grid-" + eje + "-start", "auto")
     fin = _val(e, "grid-" + eje + "-end", "auto")
     if e.has("grid-" + eje)
@@ -23472,11 +23546,32 @@ func _grid_sitio(e: {String: String}, eje: String, lineas: Int, areas: {String: 
             end
             if partes.length > k + 2
                 fin = str_trim(partes[k + 2])
+            elif partes.length > k and _grid_es_nombre(ini)
+                fin = ini
             end
         end
     end
+    return [ini, fin]
+end
+
+func _grid_sitio(e: {String: String}, eje: String, lineas: Int, areas: {String: [Int]}, nombres: {String: [Int]}, fila: Bool) -> [Int]
+    ex = _grid_extremos(e, eje, areas, fila)
+    ini = ex[0]
+    fin = ex[1]
     a = _grid_linea(ini, lineas, areas, nombres, false, fila)
     b = _grid_linea(fin, lineas, areas, nombres, true, fila)
+    # (span col, o span 2 col: hasta la línea de ese nombre)
+    if a[0] < 0 and b[0] >= 0 and str_starts(str_lower(ini), "span")
+        l = _grid_span_nombre(ini, b[0], -1, lineas, nombres)
+        if l >= 0
+            a = [l, 1]
+        end
+    elif b[0] < 0 and a[0] >= 0 and str_starts(str_lower(fin), "span")
+        l = _grid_span_nombre(fin, a[0], 1, lineas, nombres)
+        if l >= 0
+            b = [l, 1]
+        end
+    end
     if a[0] >= 0 and b[0] >= 0
         if b[0] < a[0]
             # (al revés, se cambian)
@@ -23961,50 +24056,21 @@ func _grid_colocar(pistas: [Pista], total: Int, gap: Int, alineacion: String) ->
     return pistas[n - 1].pos + pistas[n - 1].base
 end
 
-func _grid_pista_auto(v: String, total: Int, e: {String: String}) -> Pista
+# La pista implícita número k (de 0) de grid-auto-rows/columns: con varias medidas, por turno
+func _grid_pista_auto(v: String, total: Int, e: {String: String}, k: Int) -> Pista
     var ps: [Pista] = _grid_pistas(v, total, 0, e)
     if ps.length == 0
         return Pista()
     end
-    q = Pista(ps[0].tmin, ps[0].vmin, ps[0].tmax, ps[0].vmax)
-    q.cabe = ps[0].cabe
+    una = ps[k % ps.length]
+    q = Pista(una.tmin, una.vmin, una.tmax, una.vmax)
+    q.cabe = una.cabe
     return q
 end
 
-# Coloca el contenido grid de n en (x, y) con ese ancho (alto_fijo: el alto del contenido, o -1); su alto
-func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, alto_min: Int, alto_max: Int) -> Int
+# Los elementos de la rejilla n, cada uno en su sitio (sin medir nada)
+func _grid_items(n: Nodo, explicitas_c: Int, explicitas_f: Int, areas: {String: [Int]}, lineas_c: {String: [Int]}, lineas_f: {String: [Int]}) -> [GridHijo]
     e = n.estilo
-    gap_f = 0
-    gap_c = 0
-    # (al medirlo, los % y auto-fill no tienen de qué: como sin saber el ancho)
-    mide = _grid_mide
-    _grid_mide = 0
-    total_c = ancho
-    if mide > 0
-        total_c = -1
-    end
-    if _val(e, "row-gap", "normal") != "normal"
-        gap_f = _px(e, "row-gap", ancho)
-    end
-    if _val(e, "column-gap", "normal") != "normal"
-        gap_c = _px(e, "column-gap", _mayor_de(total_c, 0))
-    end
-    var cols: [Pista] = _grid_pistas(_val(e, "grid-template-columns", "none"), total_c, gap_c, e)
-    var lineas_c: {String: [Int]} = _grid_lineas
-    var filas: [Pista] = _grid_pistas(_val(e, "grid-template-rows", "none"), alto_fijo, gap_f, e)
-    var lineas_f: {String: [Int]} = _grid_lineas
-    areas = _grid_areas(_val(e, "grid-template-areas", ""))
-    for nombre in areas.keys()
-        a = areas[nombre]
-        while filas.length < a[1]
-            filas.push(_grid_pista_auto(_val(e, "grid-auto-rows", "auto"), alto_fijo, e))
-        end
-        while cols.length < a[3]
-            cols.push(_grid_pista_auto(_val(e, "grid-auto-columns", "auto"), total_c, e))
-        end
-    end
-    explicitas_c = cols.length
-    explicitas_f = filas.length
     por_columnas = str_starts(_val(e, "grid-auto-flow", "row"), "column")
     var items: [GridHijo] = []
     for h in _flex_hijos(n)
@@ -24018,13 +24084,6 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
         it.f1 = sf[1]
         it.span_f = sf[2]
         items.push(it)
-    end
-    if items.length == 0
-        # (sin nadie, sus pistas con medida ocupan igual)
-        if mide > 0
-            _grid_mide_w = _grid_fijas(cols, gap_c)
-        end
-        return _grid_fijas(filas, gap_f)
     end
     # colocación: primero los que tienen sitio, luego los demás por orden (con dense, cada uno busca desde el principio)
     dense = str_find(_val(e, "grid-auto-flow", "row"), "dense") >= 0
@@ -24140,13 +24199,361 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
         end
         _grid_ocupar(ocupado, it)
     end
+    return items
+end
+
+# subgrid (CSS Grid 2, 9): el grid de dentro usa las pistas del de fuera que ocupa. El de fuera mide lo de dentro como
+# si fuera suyo (_grid_con_dentro) y luego le pasa las medidas (_grid_sub)
+struct GridSub
+    nodo: Nodo
+    n_c: Int = 0            # cuántas pistas ocupa
+    n_f: Int = 0
+    cols: [Int] = nil       # lo que miden; nil: aún no se sabe, o en ese eje no es un subgrid
+    filas: [Int] = nil
+    gap_c: Int = 0
+    gap_f: Int = 0
+    lineas_c: {String: [Int]} = nil
+    lineas_f: {String: [Int]} = nil
+end
+
+var _grid_sub: GridSub = nil
+# lo que pide cada elemento del último grid maquetado, para las filas del de fuera
+var _grid_ultimo: Nodo = nil
+var _grid_ultimos: [GridHijo] = nil
+
+func _es_subgrid(n: Nodo, eje: String) -> Bool
+    e = n.estilo
+    if e == nil or not e.has("grid-template-" + eje) or not str_starts(str_lower(str_trim(e["grid-template-" + eje])), "subgrid")
+        return false
+    end
+    d = _val(e, "display", "block")
+    return d == "grid" or d == "inline-grid"
+end
+
+# Los nombres de las líneas del de fuera (y los bordes de sus áreas) entre desde y hasta, contados desde ahí; y los de
+# detrás de subgrid ([a] [b c]), uno por línea
+func _grid_sub_lineas(e: {String: String}, eje: String, lineas: {String: [Int]}, areas: {String: [Int]}, desde: Int, hasta: Int) -> {String: [Int]}
+    var r: {String: [Int]} = nil
+    if lineas != nil
+        for nl in lineas.keys()
+            for l in lineas[nl]
+                if l >= desde and l <= hasta
+                    r = _grid_nombrar(r, nl, l - desde)
+                end
+            end
+        end
+    end
+    k = 0
+    if eje == "columns"
+        k = 2
+    end
+    for nl in areas.keys()
+        a = areas[nl]
+        if a[k] < hasta and a[k + 1] > desde
+            r = _grid_nombrar(r, nl + "-start", _mayor_de(a[k], desde) - desde)
+            r = _grid_nombrar(r, nl + "-end", _menor_de(a[k + 1], hasta) - desde)
+        end
+    end
+    v = _val(e, "grid-template-" + eje, "")
+    if str_find(v, "[") >= 0
+        linea = 0
+        for t in css_partir(str_replace(str_replace(v, "[", " ["), "]", "] "), 32)
+            tt = str_trim(t)
+            if str_starts(tt, "[")
+                for nl in css_partir(str_trim(tt[1:tt.length - 1]), 32)
+                    if str_trim(nl) != "" and linea <= hasta - desde
+                        r = _grid_nombrar(r, str_trim(nl), linea)
+                    end
+                end
+                linea = linea + 1
+            end
+        end
+    end
+    return r
+end
+
+# Lo que le sobra a una pista de fuera a cada lado de un hueco, si el del subgrid es más estrecho (o le falta)
+func _grid_sub_hueco(e: {String: String}, p: String, gap_fuera: Int) -> Int
+    if _val(e, p, "normal") == "normal"
+        return 0
+    end
+    return (gap_fuera - _px(e, p, 0)) / 2
+end
+
+# Lo absoluto que es hijo de un grid posicionado: su caja es la zona que diga (CSS Grid 9.1); los lados en auto, los de la
+# caja del grid
+struct GridZona
+    nodo: Nodo
+    x0: Int
+    y0: Int
+    x1: Int
+    y1: Int
+end
+
+var _grid_zonas: [GridZona] = []
+const GRID_SIN = -1000000
+
+func _grid_borde_abs(v: String, pistas: [Pista], areas: {String: [Int]}, lineas: {String: [Int]}, cuantas: Int, fin: Bool, fila: Bool) -> Int
+    if v == "" or str_lower(v) == "auto" or str_starts(str_lower(v), "span")
+        return GRID_SIN
+    end
+    if _grid_entero(v) and Int(v) < 0 - cuantas - 1
+        # (antes de la primera: como si no la dijera)
+        return GRID_SIN
+    end
+    l = _grid_linea(v, cuantas + 1, areas, lineas, fin, fila)[0]
+    if l < 0 or l > pistas.length or pistas.length == 0
+        return GRID_SIN
+    end
+    if l == pistas.length or (fin and l > 0)
+        return pistas[l - 1].pos + pistas[l - 1].base
+    end
+    return pistas[l].pos
+end
+
+func _grid_areas_abs(n: Nodo, x: Int, y: Int, cols: [Pista], filas: [Pista], areas: {String: [Int]}, lineas_c: {String: [Int]}, lineas_f: {String: [Int]}, explicitas_c: Int, explicitas_f: Int)
+    if _midiendo > 0 or not _caja_de_absolutos(n)
+        return
+    end
+    for h in _hijos(n)
+        if h.tipo != DOM_ELEMENTO or h.estilo == nil or not _fuera_del_flujo(h) or (h.k_pos == KP_FIXED and _caja_de_fijos(h) != n)
+            continue
+        end
+        e = h.estilo
+        z = GridZona(h, GRID_SIN, GRID_SIN, GRID_SIN, GRID_SIN)
+        c = _grid_extremos(e, "column", areas, false)
+        f = _grid_extremos(e, "row", areas, true)
+        z.x0 = _grid_borde_abs(c[0], cols, areas, lineas_c, explicitas_c, false, false)
+        z.x1 = _grid_borde_abs(c[1], cols, areas, lineas_c, explicitas_c, true, false)
+        z.y0 = _grid_borde_abs(f[0], filas, areas, lineas_f, explicitas_f, false, true)
+        z.y1 = _grid_borde_abs(f[1], filas, areas, lineas_f, explicitas_f, true, true)
+        if z.x0 != GRID_SIN
+            z.x0 = z.x0 + x
+        end
+        if z.x1 != GRID_SIN
+            z.x1 = z.x1 + x
+        end
+        if z.y0 != GRID_SIN
+            z.y0 = z.y0 + y
+        end
+        if z.y1 != GRID_SIN
+            z.y1 = z.y1 + y
+        end
+        _grid_zonas.push(z)
+    end
+end
+
+# Lo que ocupan el margen, el borde y el relleno de un lado
+func _grid_bordes(e: {String: String}, lado: String) -> Int
+    return _px(e, "margin-" + lado, 0) + _borde(e, lado) + _px(e, "padding-" + lado, 0)
+end
+
+# Lo que el grid de fuera le da al elemento it; con medidas, cuando ya se sabe lo que miden sus pistas
+func _grid_sub_para(it: GridHijo, cols: [Pista], filas: [Pista], gap_c: Int, gap_f: Int, areas: {String: [Int]}, lineas_c: {String: [Int]}, lineas_f: {String: [Int]}, con_c: Bool, con_f: Bool) -> GridSub
+    e = it.nodo.estilo
+    s = GridSub(it.nodo)
+    s.n_c = it.c1 - it.c0
+    s.n_f = it.f1 - it.f0
+    s.gap_c = gap_c
+    s.gap_f = gap_f
+    if _es_subgrid(it.nodo, "columns")
+        s.lineas_c = _grid_sub_lineas(e, "columns", lineas_c, areas, it.c0, it.c1)
+        if con_c
+            s.cols = _grid_sub_medidas(cols, it.c0, it.c1, _grid_bordes(e, "left"), _grid_bordes(e, "right"))
+            if s.n_c > 1
+                s.gap_c = cols[it.c0 + 1].pos - cols[it.c0].pos - cols[it.c0].base
+            end
+        end
+    end
+    if _es_subgrid(it.nodo, "rows")
+        s.lineas_f = _grid_sub_lineas(e, "rows", lineas_f, areas, it.f0, it.f1)
+        if con_f
+            s.filas = _grid_sub_medidas(filas, it.f0, it.f1, _grid_bordes(e, "top"), _grid_bordes(e, "bottom"))
+            if s.n_f > 1
+                s.gap_f = filas[it.f0 + 1].pos - filas[it.f0].pos - filas[it.f0].base
+            end
+        end
+    end
+    return s
+end
+
+func _grid_sub_medidas(pistas: [Pista], desde: Int, hasta: Int, antes: Int, despues: Int) -> [Int]
+    var r: [Int] = []
+    for k in (desde..hasta - 1)
+        v = pistas[k].base
+        if k == desde
+            v = v - antes
+        end
+        if k == hasta - 1
+            v = v - despues
+        end
+        r.push(_mayor_de(v, 0))
+    end
+    return r
+end
+
+# Las pistas de un subgrid: las que le da el de fuera, con su hueco (si pide otro, la diferencia se reparte a los
+# lados), o tantas auto si aún no se saben
+func _grid_sub_pistas(medidas: [Int], cuantas: Int, gap_fuera: Int, gap: Int) -> [Pista]
+    var r: [Pista] = []
+    if medidas == nil
+        for k in (1..cuantas)
+            r.push(Pista())
+        end
+        return r
+    end
+    n = medidas.length
+    for k in (0..n - 1)
+        v = medidas[k]
+        if k > 0
+            v = v + (gap_fuera - gap) / 2
+        end
+        if k < n - 1
+            v = v + (gap_fuera - gap) - (gap_fuera - gap) / 2
+        end
+        v = _mayor_de(v, 0)
+        r.push(Pista(PISTA_FIJA, v, PISTA_FIJA, v))
+    end
+    return r
+end
+
+# Los elementos para medir las columnas: en vez de un subgrid, los suyos, en las columnas de fuera y con lo que ocupan
+# los bordes del subgrid si están en su primera o su última
+func _grid_con_dentro(m: Maquetador, items: [GridHijo], areas: {String: [Int]}, lineas_c: {String: [Int]}, lineas_f: {String: [Int]}, gap_c: Int) -> [GridHijo]
+    hay = false
+    for it in items
+        hay = hay or _es_subgrid(it.nodo, "columns")
+    end
+    if not hay
+        return items
+    end
+    var r: [GridHijo] = []
+    var nada: [Pista] = nil
+    for it in items
+        if not _es_subgrid(it.nodo, "columns")
+            r.push(it)
+            continue
+        end
+        e = it.nodo.estilo
+        s = _grid_sub_para(it, nada, nada, 0, 0, areas, lineas_c, lineas_f, false, false)
+        suyas = _grid_areas(_val(e, "grid-template-areas", ""))
+        n_f = s.n_f
+        var sus_f: {String: [Int]} = s.lineas_f
+        if not _es_subgrid(it.nodo, "rows")
+            n_f = _grid_pistas(_val(e, "grid-template-rows", "none"), -1, 0, e).length
+            sus_f = _grid_lineas
+        end
+        var hijos: [GridHijo] = _grid_items(it.nodo, s.n_c, n_f, suyas, s.lineas_c, sus_f)
+        hueco = _grid_sub_hueco(e, "column-gap", gap_c)
+        for h in _grid_con_dentro(m, hijos, suyas, s.lineas_c, sus_f, gap_c - hueco * 2)
+            if h.minimo < 0
+                h.minimo = _ancho_flotante(m, h.nodo, 1)
+                h.maximo = _ancho_flotante(m, h.nodo, FLEX_GRANDE)
+            end
+            mas = 0 - hueco
+            if h.c0 == 0
+                mas = _grid_bordes(e, "left")
+            end
+            if h.c1 >= s.n_c
+                mas = mas + _grid_bordes(e, "right")
+            else
+                mas = mas - hueco
+            end
+            h.minimo = h.minimo + mas
+            h.maximo = h.maximo + mas
+            h.c0 = _menor_de(h.c0 + it.c0, it.c1 - 1)
+            h.c1 = _menor_de(h.c1 + it.c0, it.c1)
+            r.push(h)
+        end
+    end
+    return r
+end
+
+# Coloca el contenido grid de n en (x, y) con ese ancho (alto_fijo: el alto del contenido, o -1); su alto
+func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, alto_min: Int, alto_max: Int) -> Int
+    e = n.estilo
+    gap_f = 0
+    gap_c = 0
+    # (al medirlo, los % y auto-fill no tienen de qué: como sin saber el ancho)
+    mide = _grid_mide
+    _grid_mide = 0
+    total_c = ancho
+    if mide > 0
+        total_c = -1
+    end
+    if _val(e, "row-gap", "normal") != "normal"
+        gap_f = _px(e, "row-gap", ancho)
+    end
+    if _val(e, "column-gap", "normal") != "normal"
+        gap_c = _px(e, "column-gap", _mayor_de(total_c, 0))
+    end
+    var cols: [Pista] = _grid_pistas(_val(e, "grid-template-columns", "none"), total_c, gap_c, e)
+    var lineas_c: {String: [Int]} = _grid_lineas
+    var filas: [Pista] = _grid_pistas(_val(e, "grid-template-rows", "none"), alto_fijo, gap_f, e)
+    var lineas_f: {String: [Int]} = _grid_lineas
+    var sub: GridSub = nil
+    if _grid_sub != nil and _grid_sub.nodo == n
+        sub = _grid_sub
+    end
+    sub_c = _es_subgrid(n, "columns")
+    sub_f = _es_subgrid(n, "rows")
+    if sub_c
+        cols = []
+        lineas_c = nil
+        if sub != nil
+            if _val(e, "column-gap", "normal") == "normal"
+                gap_c = sub.gap_c
+            end
+            cols = _grid_sub_pistas(sub.cols, sub.n_c, sub.gap_c, gap_c)
+            lineas_c = sub.lineas_c
+        end
+    end
+    if sub_f
+        filas = []
+        lineas_f = nil
+        if sub != nil
+            if _val(e, "row-gap", "normal") == "normal"
+                gap_f = sub.gap_f
+            end
+            filas = _grid_sub_pistas(sub.filas, sub.n_f, sub.gap_f, gap_f)
+            lineas_f = sub.lineas_f
+        end
+    end
+    escritas_c = cols.length
+    escritas_f = filas.length
+    areas = _grid_areas(_val(e, "grid-template-areas", ""))
+    for nombre in areas.keys()
+        a = areas[nombre]
+        while filas.length < a[1]
+            filas.push(_grid_pista_auto(_val(e, "grid-auto-rows", "auto"), alto_fijo, e, filas.length - escritas_f))
+        end
+        while cols.length < a[3]
+            cols.push(_grid_pista_auto(_val(e, "grid-auto-columns", "auto"), total_c, e, cols.length - escritas_c))
+        end
+    end
+    explicitas_c = cols.length
+    explicitas_f = filas.length
+    var items: [GridHijo] = _grid_items(n, explicitas_c, explicitas_f, areas, lineas_c, lineas_f)
+    if items.length == 0
+        # (sin nadie, sus pistas con medida ocupan igual)
+        if mide > 0
+            _grid_mide_w = _grid_fijas(cols, gap_c)
+        elif _midiendo == 0
+            _grid_medir(cols, items, true, ancho, gap_c, true, m)
+            _grid_colocar(cols, ancho, gap_c, _val(e, "justify-content", "normal"))
+            _grid_medir(filas, items, false, alto_fijo, gap_f, true, m)
+            _grid_colocar(filas, alto_fijo, gap_f, _val(e, "align-content", "normal"))
+            _grid_areas_abs(n, x, y, cols, filas, areas, lineas_c, lineas_f, explicitas_c, explicitas_f)
+        end
+        return _grid_fijas(filas, gap_f)
+    end
     # pistas implícitas
     for it in items
         while cols.length < it.c1
-            cols.push(_grid_pista_auto(_val(e, "grid-auto-columns", "auto"), total_c, e))
+            cols.push(_grid_pista_auto(_val(e, "grid-auto-columns", "auto"), total_c, e, cols.length - escritas_c))
         end
         while filas.length < it.f1
-            filas.push(_grid_pista_auto(_val(e, "grid-auto-rows", "auto"), alto_fijo, e))
+            filas.push(_grid_pista_auto(_val(e, "grid-auto-rows", "auto"), alto_fijo, e, filas.length - escritas_f))
         end
     end
     # auto-fit: las columnas repetidas que quedan vacías miden 0 (aquí: las del final sin nadie)
@@ -24163,7 +24570,7 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
     end
     if mide > 0
         # (1: lo que piden a lo estrecho; 2: a lo ancho, hasta el límite de cada una)
-        _grid_medir(cols, items, true, 0 - 3 + mide, gap_c, false, m)
+        _grid_medir(cols, _grid_con_dentro(m, items, areas, lineas_c, lineas_f, gap_c), true, 0 - 3 + mide, gap_c, false, m)
         suma = gap_c * (cols.length - 1)
         for p in cols
             if mide == 2 and p.tmax != PISTA_FR and p.limite > p.base
@@ -24188,7 +24595,7 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
             end
         end
     end
-    _grid_medir(cols, items, true, ancho, gap_c, jc == "normal" or jc == "stretch", m)
+    _grid_medir(cols, _grid_con_dentro(m, items, areas, lineas_c, lineas_f, gap_c), true, ancho, gap_c, jc == "normal" or jc == "stretch", m)
     if una
         for it in items
             if _flex_pide_alto(it.nodo)
@@ -24200,6 +24607,7 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
     _grid_colocar(cols, ancho, gap_c, jc)
     # cada elemento maquetado al ancho de su área (o al suyo si no se estira): su alto
     ji = _val(e, "justify-items", "normal")
+    var items_f: [GridHijo] = []
     for it in items
         area = cols[it.c1 - 1].pos + cols[it.c1 - 1].base - cols[it.c0].pos
         js = _val(it.nodo.estilo, "justify-self", "auto")
@@ -24218,14 +24626,44 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
         it.ancho_ext = w
         fh = FlexHijo(it.nodo)
         fh.llena = w == area and (js == "normal" or js == "stretch") and not auto_h
+        var sub_antes: GridSub = _grid_sub
+        es_sub = _es_subgrid(it.nodo, "columns") or _es_subgrid(it.nodo, "rows")
+        if es_sub
+            _grid_sub = _grid_sub_para(it, cols, filas, gap_c, gap_f, areas, lineas_c, lineas_f, true, false)
+            _grid_ultimo = nil
+        end
         it.alto = _flex_maquetar(m, fh, w, area, -1, -1)
+        _grid_sub = sub_antes
         it.dibujos = fh.dibujos
         it.caj0 = fh.caj0
         it.caj1 = fh.caj1
+        if es_sub and _grid_ultimo == it.nodo and _es_subgrid(it.nodo, "rows") and _grid_ultimos.length > 0
+            # (las filas las piden los de dentro)
+            hueco = _grid_sub_hueco(it.nodo.estilo, "row-gap", gap_f)
+            for h in _grid_ultimos
+                q = GridHijo(h.nodo)
+                q.alto = h.alto
+                if h.f0 == 0
+                    q.alto = q.alto + _grid_bordes(it.nodo.estilo, "top")
+                else
+                    q.alto = q.alto - hueco
+                end
+                if h.f1 >= it.f1 - it.f0
+                    q.alto = q.alto + _grid_bordes(it.nodo.estilo, "bottom")
+                else
+                    q.alto = q.alto - hueco
+                end
+                q.f0 = _menor_de(h.f0 + it.f0, it.f1 - 1)
+                q.f1 = _menor_de(h.f1 + it.f0, it.f1)
+                items_f.push(q)
+            end
+        else
+            items_f.push(it)
+        end
     end
     # filas
     ac = _val(e, "align-content", "normal")
-    _grid_medir(filas, items, false, alto_fijo, gap_f, ac == "normal" or ac == "stretch", m)
+    _grid_medir(filas, items_f, false, alto_fijo, gap_f, ac == "normal" or ac == "stretch", m)
     alto_f = alto_fijo
     if alto_fijo < 0
         # sin height, las filas se reparten su min-height si no llegan a él (y las fr, el max-height si se pasan): la
@@ -24253,7 +24691,7 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
             alto_f = alto_max
         end
         if alto_f >= 0
-            _grid_medir(filas, items, false, alto_f, gap_f, ac == "normal" or ac == "stretch", m)
+            _grid_medir(filas, items_f, false, alto_f, gap_f, ac == "normal" or ac == "stretch", m)
         end
     end
     total_f = _grid_colocar(filas, alto_f, gap_f, ac)
@@ -24295,7 +24733,7 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
             it.caj1 = fh.caj1
             _alto_definido = ad
         end
-        if (al == "stretch" or (al == "normal" and not _es_media(it.nodo) and (_val(ne, "aspect-ratio", "auto") == "auto" or _val(ne, "width", "auto") == "auto"))) and _val(ne, "height", "auto") == "auto" and it.alto != area_h or (_con_algun_pc(ne, "height") and not _es_media(it.nodo))
+        if (al == "stretch" or (al == "normal" and not _es_media(it.nodo) and (_val(ne, "aspect-ratio", "auto") == "auto" or _val(ne, "width", "auto") == "auto"))) and _val(ne, "height", "auto") == "auto" and (it.alto != area_h or _es_subgrid(it.nodo, "rows")) or (_con_algun_pc(ne, "height") and not _es_media(it.nodo))
             mv = _px(ne, "margin-top", area_w) + _px(ne, "margin-bottom", area_w)
             bpv = _borde(ne, "top") + _borde(ne, "bottom") + _px(ne, "padding-top", area_w) + _px(ne, "padding-bottom", area_w)
             h = area_h - mv - bpv
@@ -24309,7 +24747,12 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
             if h >= 0
                 h = _alto_con_topes(ne, h, bpv)
                 fh = FlexHijo(it.nodo)
+                var sub_antes: GridSub = _grid_sub
+                if _es_subgrid(it.nodo, "columns") or _es_subgrid(it.nodo, "rows")
+                    _grid_sub = _grid_sub_para(it, cols, filas, gap_c, gap_f, areas, lineas_c, lineas_f, true, true)
+                end
                 it.alto = _flex_maquetar(m, fh, it.ancho_ext, area_w, it.ancho_ext - _px(ne, "margin-left", area_w) - _px(ne, "margin-right", area_w) - _borde(ne, "left") - _borde(ne, "right") - _px(ne, "padding-left", area_w) - _px(ne, "padding-right", area_w), h)
+                _grid_sub = sub_antes
                 it.dibujos = fh.dibujos
                 it.caj0 = fh.caj0
                 it.caj1 = fh.caj1
@@ -24345,6 +24788,11 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
             _mover(d, x + dx, y + dy)
             m.pagina.dibujos.push(d)
         end
+    end
+    _grid_areas_abs(n, x, y, cols, filas, areas, lineas_c, lineas_f, explicitas_c, explicitas_f)
+    if sub_f
+        _grid_ultimo = n
+        _grid_ultimos = items_f
     end
     if alto_f >= 0
         return alto_f

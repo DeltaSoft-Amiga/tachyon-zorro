@@ -11304,3 +11304,11 @@ Valen las comparaciones de antes entre sí, no los segundos.
   - `<figure>` lleva 40 px a los lados.
 - WPT, dibujos: css-grid/placement 12 a 15 de 17, layout-algorithm 24 a 28 de 41, alignment 51 a 55 de 125, grid-items 145 a 146 de 181. Se pierde stretch-grid-item-text-input-overflow, que Chrome tampoco pasa: antes la referencia salía igual de mal.
 - Test: `test_maqueta_grid_lineas`. Falta: `subgrid` y lo absoluto con `grid-column` o `grid-row`, que va a su área.
+
+### 2026-12-27 — subgrid, y lo absoluto dentro de un grid
+
+- `grid-template-columns: subgrid` y `grid-template-rows: subgrid`, en uno o en los dos ejes y uno dentro de otro. El grid de fuera mide sus columnas con los elementos de dentro del subgrid (`_grid_con_dentro`) y sus filas con lo que han medido en la primera pasada (`_grid_ultimos`); luego le da las medidas (`_grid_sub`), con los bordes y el hueco descontados, y los nombres de sus líneas. La colocación está ahora en `_grid_items`.
+- Lo absoluto que es hijo de un grid posicionado va respecto a su zona (`grid-area`, `grid-column`, `grid-row`); los lados que no dice, al borde del relleno. Sin `top` ni `left`, al principio de la zona o donde lo alinee (`_grid_zonas`, `_abs_en_zona`).
+- `grid-auto-columns: 10px 20px` se repite por turno, y `span nombre` llega a la línea de ese nombre.
+- WPT, dibujos: css-grid/subgrid 44 de 101 (antes, 11 de las 56 últimas; en las 45 primeras el programa se cerraba, en item-percentage-height-001), css-grid/abspos 32 a 74 de 131. Test: `test_maqueta_subgrid`; 208 casos sueltos comparados con Chrome.
+- Falta: `getComputedStyle` de un subgrid ("subgrid [a] []"), baseline entre subgrids y escritura vertical.
