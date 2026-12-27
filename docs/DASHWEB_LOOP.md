@@ -11291,3 +11291,16 @@ Valen las comparaciones de antes entre sí, no los segundos.
 - Una fila o un grupo de filas con `position: relative` también es la caja de lo de dentro (`_abs_de_filas`).
 - Los dibujos de WPT (position, sizing, tables, flexbox, grid) no cambian: casi ninguna prueba lo mira. Test: `test_maqueta_absolutos_fuera`, con los casos comparados con Chrome.
 - Falta: un `<span>` relative partido por un bloque vacío (position-absolute-in-inline-003) y los partidos entre columnas.
+
+### 2026-12-27 — Rejilla: líneas con nombre, dense, márgenes auto y mínimos, comparando casos con Chrome
+
+- Un comparador de casos sueltos (la caja de cada elemento en Chrome y en Tachyon) sobre unos 170 patrones habituales de flex, grid, flotantes, tablas y absolutos. Lo que salía distinto:
+  - `grid-template-*` con líneas con nombre (`[centro-start] 1fr [centro-end]`, también dentro de `repeat()`, en el atajo `grid-template` y pegadas a las medidas) y su uso: `grid-column: centro`, `col 2`, `nav-start` de un área. Un nombre que no hay es la primera línea de después de las escritas (`_grid_lineas`, `_grid_linea_nombre`).
+  - `grid-auto-flow: dense`; y sin él, el que pide una columna anterior baja a la fila siguiente (`test_maqueta_grid` esperaba lo contrario).
+  - `min-height` y `max-height` de la rejilla reparten sus filas: cabecera, cuerpo `1fr` y pie con `min-height: 100vh`.
+  - Los márgenes `auto` de un elemento de la rejilla; y en un flex con `row-reverse` o `column-reverse` iban al lado contrario.
+  - Una pista `1fr` o `auto` con algo de `overflow` distinto de `visible`, o con `min-width: 0`, puede ser más pequeña que su contenido (`_grid_minimo_auto`).
+  - `minmax(30px, auto)` en una fila sin alto fijo crece hasta lo de dentro; las filas en % se calculan sobre el alto que sale; `fit-content(100px)` no pasa de su contenido.
+  - `<figure>` lleva 40 px a los lados.
+- WPT, dibujos: css-grid/placement 12 a 15 de 17, layout-algorithm 24 a 28 de 41, alignment 51 a 55 de 125, grid-items 145 a 146 de 181. Se pierde stretch-grid-item-text-input-overflow, que Chrome tampoco pasa: antes la referencia salía igual de mal.
+- Test: `test_maqueta_grid_lineas`. Falta: `subgrid` y lo absoluto con `grid-column` o `grid-row`, que va a su área.
