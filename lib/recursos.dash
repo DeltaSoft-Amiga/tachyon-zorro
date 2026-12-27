@@ -28,6 +28,7 @@ struct Pedido
     intentos: Int = 0
     frenos: Int = 0            # las veces que el servidor pidió esperar (http_frenada) y hasta cuándo
     desde: Int = 0
+    supuesta: Bool = false     # vista en el <head> antes de leer el HTML (recursos_adelantar), aún sin confirmar
 end
 
 # Una hoja o un script que tarda más que esto llegando a menos de RECURSO_GOTAS bytes/s se da por atascado (además
@@ -80,6 +81,7 @@ func recursos_pedir(r: Recursos, direccion: String, es_css: Bool, nivel: Int)
     end
     for p in r.cola
         if p.direccion == direccion
+            p.supuesta = false
             return
         end
     end
@@ -116,6 +118,80 @@ func recursos_del_documento(r: Recursos, doc: Nodo, base: String)
     b = url_parse(base)
     r.remota = b.esquema == "http" or b.esquema == "https"
     _recursos_en(r, doc, b)
+    # (las que se adelantaron y la página no pide: fuera)
+    i = 0
+    while i < r.cola.length
+        p = r.cola[i]
+        if p.supuesta
+            if p.carga != nil
+                http_cancelar(p.carga)
+            end
+            r.cola.remove(i)
+        else
+            i = i + 1
+        end
+    end
+end
+
+# Las hojas del <head>, pedidas antes de leer el HTML: leer una página grande le lleva al Amiga unos 300 ms, y mientras
+# la tarea de la red abre las conexiones y trae las hojas, que es lo que se espera para pintar. Es un repaso por encima
+# de los primeros RECURSOS_CABEZA bytes, hasta el <body>: lo que no acierte lo arregla recursos_del_documento, que va
+# después (pide las que falten y suelta las que sobren). html: el cuerpo tal como llegó
+const RECURSOS_CABEZA = 131072
+
+func recursos_adelantar(r: Recursos, html: String, direccion: String)
+    base = url_parse(direccion)
+    if base.esquema != "http" and base.esquema != "https"
+        return
+    end
+    fin = str_find(html, "<body")
+    if fin < 0
+        fin = html.length
+    end
+    if fin > RECURSOS_CABEZA
+        fin = RECURSOS_CABEZA
+    end
+    t = html_tokenizador(html[:fin])
+    callado = false            # dentro de un <noscript> o una <template>
+    tok = html_siguiente(t)
+    while tok != nil
+        n = tok.nombre
+        if tok.tipo == HT_INICIO and (n == "noscript" or n == "template")
+            callado = true
+        elif tok.tipo == HT_FIN and (n == "noscript" or n == "template")
+            callado = false
+        elif (tok.tipo == HT_FIN and n == "head") or (tok.tipo == HT_INICIO and n == "body")
+            break
+        elif tok.tipo == HT_INICIO and n == "base" and html_atributo(tok, "href") != ""
+            b = url_resolve(base, html_atributo(tok, "href"))
+            if b.esquema != "http" and b.esquema != "https"
+                return
+            end
+            base = b
+        elif tok.tipo == HT_INICIO and n == "link" and not callado and str_find(str_lower(html_atributo(tok, "rel")), "stylesheet") >= 0
+            href = html_atributo(tok, "href")
+            if href != "" and not url_es_data(href)
+                u = url_resolve(base, href)
+                d = url_text(u)
+                nueva = u.esquema == "http" or u.esquema == "https"
+                for p in r.cola
+                    if p.direccion == d
+                        nueva = false
+                    end
+                end
+                if nueva
+                    var sin: Carga = nil
+                    p = Pedido(d, true, 0, sin)
+                    p.supuesta = true
+                    r.cola.push(p)
+                end
+            end
+        end
+        tok = html_siguiente(t)
+    end
+    if r.cola.length > 0
+        recursos_avanzar(r)
+    end
 end
 
 # Solo sus hojas de fuera (las de un <iframe>, que sus scripts los pide el JavaScript); las que falten, a la cola

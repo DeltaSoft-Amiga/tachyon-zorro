@@ -120,7 +120,7 @@ class Handler(socketserver.StreamRequestHandler):
             return
         if path.startswith("/tarda/"):     # N.css and N.js after 1.5 s; varios.js imports four of them; cuenta: how many
             import time                    # were asked and how many at the same time, and starts again
-            nombre = path[7:]
+            nombre = path[7:].split("?")[0]
             if nombre == "cuenta":
                 data = f"{TARDA[1]} pedidas, {TARDA[2]} a la vez".encode()
                 TARDA[:] = [0, 0, 0]
