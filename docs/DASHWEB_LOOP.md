@@ -12422,3 +12422,6 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
 - Al cambiar de lado un `@media` con la ventana, el estilo se rehace y sus fondos se piden otra vez (`documento_maquetar`): los
   de un `style=""` con dirección relativa dejaban de pintarse. Test: test_documento_fondo_ancho.
 - Queda: una tabla flotante con `width` más estrecho que lo de dentro reserva solo su `width`.
+- Si la última versión publicada no trae el fichero de este sistema, "Buscar versiones nuevas" lo dice (texto 726) en vez de
+  "está al día" (`actualizar_sin_fichero`). Comprobado con la 0.14.4 de AmigaOS 4 desde su icono: pide Tachyon-os4.gz y su
+  firma, nunca Tachyon.gz, y lo instalado es PowerPC.
