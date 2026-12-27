@@ -1265,6 +1265,12 @@ func _documento_svg_tamanos(d: Documento, n: Nodo)
 end
 
 func _documento_vistas(d: Documento)
+    var todo: [Nodo] = [d.doc]
+    _documento_vistas_de(d, todo, true)
+end
+
+# Lo mismo tras maquetar solo esas cajas: los <svg> de fuera siguen igual (con_svg: puede haber cambiado alguno)
+func _documento_vistas_de(d: Documento, cajas: [Nodo], con_svg: Bool)
     if iconos_sin_dibujo
         iconos_sin_dibujo = false
         if d.hojas != nil and not d.im.iconos_fuera
@@ -1272,7 +1278,9 @@ func _documento_vistas(d: Documento)
             imagenes_pedir_fuentes(d.im, estilo_caras(d.hojas))
         end
     end
-    _documento_svg_tamanos(d, d.doc)
+    for b in cajas
+        _documento_svg_tamanos(d, b)
+    end
     # las animaciones de CSS de esta maqueta (sus dibujos son otros: se recogen otra vez; el reloj sigue)
     if d.anim_t0 == 0
         d.anim_t0 = time_ms()
@@ -1280,7 +1288,24 @@ func _documento_vistas(d: Documento)
     if d.hojas != nil
         d.anims = animaciones_pagina(d.pagina, d.hojas)
         var svgs: [SvgAnimado] = []
-        _documento_svgs(d, d.doc, svgs)
+        if con_svg or d.svgs == nil
+            _documento_svgs(d, d.doc, svgs)
+        else
+            for s in d.svgs
+                fuera = _dentro_de_nodo(s.svg, d.doc)
+                for b in cajas
+                    if _dentro_de_nodo(s.svg, b)
+                        fuera = false
+                    end
+                end
+                if fuera
+                    svgs.push(s)
+                end
+            end
+            for b in cajas
+                _documento_svgs(d, b, svgs)
+            end
+        end
         d.svgs = svgs
         # su primer fotograma ya, antes de pintar (si no, se veía un momento su estado final: la curva entera)
         if svgs.length > 0
@@ -1381,6 +1406,21 @@ func documento_animado(d: Documento) -> Bool
 end
 
 # Los <svg> ya puestos como imagen con animaciones en lo de dentro
+# ¿Cambió algún <svg>, o algo de dentro de uno?
+func _documento_con_svg(d: Documento, toques: [Toque], cambios: [EstiloCambio]) -> Bool
+    for t in toques
+        if t.nodo != nil and (t.nodo.nombre == "svg" or _documento_en_svg(t.nodo))
+            return true
+        end
+    end
+    for c in cambios
+        if c.viejo != nil and (c.nodo.nombre == "svg" or _documento_en_svg(c.nodo))
+            return true
+        end
+    end
+    return false
+end
+
 func _documento_svgs(d: Documento, n: Nodo, r: [SvgAnimado])
     if n.tipo != DOM_ELEMENTO and n.tipo != DOM_DOCUMENTO
         return
@@ -1764,6 +1804,45 @@ end
 # Lo tocado que puede mover algo, ya con los estilos nuevos: los estilos que cambiaron (como si les hubieran cambiado el
 # style) y lo demás menos los atributos que no se maquetan (un data-* que el CSS no nombra no cambia ningún estilo: los
 # anuncios de Menéame se apuntan cinco y obligaban a maquetar la caja que lleva a todos)
+# Las imágenes de lo que cambió: lo que entra, con lo de dentro, y lo que cambió de estilo o de atributos, solo ello;
+# false si no se sabe qué cambió
+func _documento_pedir_imagenes(d: Documento, toques: [Toque], cambios: [EstiloCambio]) -> Bool
+    var hondos: [Nodo] = []
+    var solos: [Nodo] = []
+    for t in toques
+        n = t.nodo
+        if n == nil or t.tipo == TOQUE_TODO
+            return false
+        end
+        if t.tipo == TOQUE_VECINO or t.tipo == TOQUE_SALE or n.tipo != DOM_ELEMENTO
+            continue
+        end
+        # (dentro de un <svg>, su imagen; un <source>, la de su <picture>)
+        a = n
+        while a != nil and a.nombre != "svg" and a.nombre != "picture"
+            a = a.padre
+        end
+        if a != nil
+            hondos.push(a)
+        elif not _dentro_de_nodo(n, d.doc)
+            # (en una sombra, o fuera del documento)
+            if dom_hay_sombras
+                return false
+            end
+        elif t.tipo == TOQUE_ATRIBUTO
+            solos.push(n)
+        else
+            hondos.push(n)
+        end
+    end
+    for c in cambios
+        # (un <svg> que estaba en algo que no se veía ya se pidió: solo cuenta su propio display)
+        solos.push(c.nodo)
+    end
+    imagenes_pedir_cambios(d.im, d.doc, documento_base(d), hondos, solos)
+    return true
+end
+
 func _documento_mueven(d: Documento, toques: [Toque], cambios: [EstiloCambio]) -> [Toque]
     var r: [Toque] = []
     var vacias: [Nodo] = []
@@ -1907,6 +1986,7 @@ func _documento_maquetar_solas(d: Documento, toques: [Toque], cambios: [EstiloCa
     end
     bloques = 0
     dicho = ""
+    var hechas: [Nodo] = []
     while cajas.length > 0
         limite = cajas[0]
         cajas.remove(0)
@@ -1933,6 +2013,7 @@ func _documento_maquetar_solas(d: Documento, toques: [Toque], cambios: [EstiloCa
             end
             return false
         end
+        hechas.push(limite)
         # (las que quedaban dentro de esta, hechas)
         k = 0
         while k < cajas.length
@@ -1968,7 +2049,7 @@ func _documento_maquetar_solas(d: Documento, toques: [Toque], cambios: [EstiloCa
         end
     end
     d.zona = not d.zona_entera
-    _documento_vistas(d)
+    _documento_vistas_de(d, hechas, _documento_con_svg(d, toques, cambios))
     d.maqueta_fin = time_ms()
     d.maqueta_ms = d.maqueta_fin - t0
     d.n_maquetas = d.n_maquetas + 1
@@ -2103,7 +2184,9 @@ func _documento_al_dia(d: Documento) -> Bool
         return true
     end
     t1 = time_ms()
-    imagenes_pedir(d.im, d.doc, documento_base(d))
+    if not (solas and parte and _documento_pedir_imagenes(d, toques, estilo_cambios))
+        imagenes_pedir(d.im, d.doc, documento_base(d))
+    end
     if traza_activa
         traza("estilo en " + (t1 - t0) + " ms; buscar imágenes en " + (time_ms() - t1) + " ms")
     end

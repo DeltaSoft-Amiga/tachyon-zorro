@@ -240,7 +240,13 @@ struct Limite
     fvacio: Bool = false
     fflot: [Flotante] = nil   # los flotantes de fuera que rodean sus líneas (_flot_fuera); nil, ninguno
     fuera: Nodo = nil   # el de la caja que lleva a esta (sigue valiendo si el JavaScript quita del documento lo de dentro)
+    mirada: Int = 0     # en qué repaso de los dibujos se miró si está dentro de la que se maqueta, y qué salió (_de_limite)
+    dentro: Bool = false
 end
+
+# El repaso de los dibujos de ahora: cada uno que pregunta con _de_limite por todos suma uno antes
+var _limite_repaso: Int = 0
+var _limite_por_arbol: Bool = false
 
 var _pagina_num: Int = 0
 # Apuntar los bloques en el flujo que aíslan sus márgenes (se puede apagar para medir)
@@ -3847,10 +3853,75 @@ func _flex_firme(x: Nodo, a: Nodo) -> Bool
     if str_starts(_val(a.estilo, "flex-direction", "row"), "column")
         return _val(a.estilo, "flex-wrap", "nowrap") == "nowrap" and (medida or al == "normal" or al == "stretch")
     end
-    if _val(e, "min-width", "auto") == "auto" and maqueta_overflow(e, 0) == "visible"
+    if (medida or _val(e, "flex-basis", "auto") != "auto") and (_val(e, "min-width", "auto") != "auto" or maqueta_overflow(e, 0) != "visible")
+        return true
+    end
+    # (se mira al ir a maquetarla, con lo de dentro ya olvidado: _maqueta_rehacer)
+    if _flex_por_mirar == nil
+        _flex_por_mirar = []
+    end
+    _flex_por_mirar.push(a)
+    return true
+end
+
+# Las filas flex de fuera de la caja que se rehace cuyos anchos hay que volver a repartir
+var _flex_por_mirar: [Nodo] = nil
+
+# Una fila flex donde lo de dentro puede contar en los anchos (el contenido del repositorio de GitHub, flex: 1 1 100% sin
+# min-width): se reparten otra vez, solo midiendo, y siguen si dan los que ya tienen. Así el README se maqueta solo
+func _flex_anchos_siguen(a: Nodo, b: Nodo) -> Bool
+    e = a.estilo
+    envolver = _val(e, "flex-wrap", "nowrap") != "nowrap"
+    if _alto_puesto(e) or str_ends(_val(e, "padding-left", "0"), "%") or str_ends(_val(e, "padding-right", "0"), "%")
         return false
     end
-    return medida or _val(e, "flex-basis", "auto") != "auto"
+    if envolver and (str_starts(e["flex-wrap"], "wrap-") or str_ends(_val(e, "flex-direction", "row"), "-reverse") or _val(e, "direction", "ltr") == "rtl")
+        return false
+    end
+    ancho = a.caja_w - _borde(e, "left") - _borde(e, "right") - _px(e, "padding-left", 0) - _px(e, "padding-right", 0)
+    if a.caja_w <= 0 or ancho <= 0
+        return false
+    end
+    var dibs: [Dibujo] = []
+    m = Maquetador(Pagina(dibs, ancho, 0, 0), _fuentes_abiertas, _topaz)
+    var items: [FlexHijo] = []
+    for h in _flex_hijos(a)
+        if (h.caja_pase != a.caja_pase and h != b) or _es_media(h) or _flex_plegado(h)
+            return false
+        end
+        it = FlexHijo(h)
+        _flex_base(m, it, true, ancho, -1, not envolver and _flex_alineacion(h, e) == "stretch", -1)
+        if it.minimo == -2 and it.fijo and envolver
+            _flex_minimo(m, it, true, ancho, -1)
+            it.hip = _flex_limitar(it, it.base)
+        end
+        items.push(it)
+    end
+    if items.length == 0
+        return false
+    end
+    gap = 0
+    if _val(e, "column-gap", "normal") != "normal"
+        gap = _px(e, "column-gap", ancho)
+    end
+    cabe = -1
+    if envolver
+        cabe = ancho
+    end
+    for l in _flex_lineas(items, cabe, gap)
+        _flex_resolver(m, items, l.ini, l.fin, ancho, gap, true, ancho, -1)
+    end
+    for i in (0..items.length - 1)
+        it = items[i]
+        if it.meta + it.bp != it.nodo.caja_w
+            return false
+        end
+        # (y en la misma línea que estaba: cada una empieza otra vez por la izquierda)
+        if i > 0 and (it.linea != items[i - 1].linea) != (it.nodo.caja_x <= items[i - 1].nodo.caja_x)
+            return false
+        end
+    end
+    return true
 end
 
 # Un ancla (de un bloque en el flujo): width en px (y min- y max-width sin poner o en px), sin ir fija a la ventana
@@ -22143,6 +22214,29 @@ func _flex_cruz_plegados(m: Maquetador, plegados: [FlexHijo], fila: Bool, ancho:
     return c
 end
 
+# Los elementos en líneas, según lo que pide cada uno (romper: lo que cabe en una; -1, todos en la misma)
+func _flex_lineas(items: [FlexHijo], romper: Int, gap: Int) -> [FlexLinea]
+    var lineas: [FlexLinea] = []
+    ini = 0
+    usado = 0
+    for i in (0..items.length - 1)
+        it = items[i]
+        ext = it.hip + it.bp + it.mi + it.mf
+        if romper >= 0 and i > ini and usado + gap + ext > romper
+            lineas.push(FlexLinea(ini, i))
+            ini = i
+            usado = 0
+        end
+        if i > ini
+            usado = usado + gap
+        end
+        usado = usado + ext
+        it.linea = lineas.length
+    end
+    lineas.push(FlexLinea(ini, items.length))
+    return lineas
+end
+
 func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, alto_min: Int, alto_max: Int) -> Int
     e = n.estilo
     _flex_ejes(e)
@@ -22226,25 +22320,10 @@ func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
             principal = alto_min
         end
     end
-    # líneas
-    var lineas: [FlexLinea] = []
-    ini = 0
-    usado = 0
-    for i in (0..items.length - 1)
-        it = items[i]
-        ext = it.hip + it.bp + it.mi + it.mf
-        if envolver and romper >= 0 and i > ini and usado + gap + ext > romper
-            lineas.push(FlexLinea(ini, i))
-            ini = i
-            usado = 0
-        end
-        if i > ini
-            usado = usado + gap
-        end
-        usado = usado + ext
-        it.linea = lineas.length
+    if not envolver
+        romper = -1
     end
-    lineas.push(FlexLinea(ini, items.length))
+    lineas = _flex_lineas(items, romper, gap)
     # tamaño principal de cada uno
     for l in lineas
         if principal >= 0
@@ -24167,6 +24246,28 @@ end
 # (por las cajas que lo llevan, no por el árbol: lo que el JavaScript acaba de quitar ya no cuelga de b)
 func _de_limite(p: Pagina, d: Dibujo, b: Nodo) -> Bool
     x = d.lim
+    if x == nil
+        return d.nodo != nil and _dentro_de(d.nodo, b)
+    end
+    # (los dibujos de una misma caja dicen lo mismo: se sube por las de fuera una vez)
+    suya = _limite_en(p, x)
+    if suya == nil
+        return _de_limite_subir(p, d, b)
+    end
+    if suya.mirada != _limite_repaso
+        _limite_por_arbol = false
+        suya.dentro = _de_limite_subir(p, d, b)
+        if _limite_por_arbol
+            # (depende también del nodo del dibujo: no vale para los demás)
+            return suya.dentro
+        end
+        suya.mirada = _limite_repaso
+    end
+    return suya.dentro
+end
+
+func _de_limite_subir(p: Pagina, d: Dibujo, b: Nodo) -> Bool
+    x = d.lim
     while x != nil
         if x == b
             return true
@@ -24174,6 +24275,7 @@ func _de_limite(p: Pagina, d: Dibujo, b: Nodo) -> Bool
         lx = _limite_en(p, x)
         if lx == nil
             # (no quedó apuntada: por el árbol)
+            _limite_por_arbol = true
             return _dentro_de(x, b) or (d.nodo != nil and _dentro_de(d.nodo, b))
         end
         x = lx.fuera
@@ -24225,6 +24327,7 @@ end
 # Sus dibujos en la página
 func maqueta_dibujos_de(p: Pagina, b: Nodo) -> [Dibujo]
     var r: [Dibujo] = []
+    _limite_repaso = _limite_repaso + 1
     for d in p.dibujos
         if _de_limite(p, d, b)
             r.push(d)
@@ -24238,6 +24341,10 @@ func _limite_olvidar(n: Nodo)
     n.cl_pase = 0
     n.caja_pase = 0
     n.caja_bloque = 0
+    # (una tabla con los bordes juntos: otra vez, que sus celdas pueden tener otro estilo)
+    if n.estilo != nil and n.estilo.has("-dw-bc-pase")
+        n.estilo.remove("-dw-bc-pase")
+    end
     for h in _vistos(n)
         if h.tipo == DOM_ELEMENTO
             _limite_olvidar(h)
@@ -24381,6 +24488,7 @@ func _limite_poner(p: Pagina, b: Nodo, nuevos: [Dibujo], ctx: Nodo, tramo: [Int]
     var suyas: [ClaveCtx] = []
     _ctx_de = nil
     i = 0
+    _limite_repaso = _limite_repaso + 1
     for d in p.dibujos
         es = i >= ini and i < fin and _de_limite(p, d, b)
         de_b.push(es)
@@ -24535,6 +24643,7 @@ func _ctx_tramo(p: Pagina, ctx: Nodo, b: Nodo, suelto: Bool) -> [Int]
     i = 0
     var ult: Nodo = nil
     ult_es = false
+    _limite_repaso = _limite_repaso + 1
     for d in p.dibujos
         es = false
         if d.en_ctx != nil
@@ -24818,12 +24927,14 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     x_antes = b.caja_x
     # (con una caja flex o grid fuera, solo con un ancla y sin cambiar de alto: lo de después no se corre)
     anclado = false
+    _flex_por_mirar = nil
     if l.flujo and not _flujo_cadena(b)
         if not _flujo_anclado(b)
             return nada
         end
         anclado = true
     end
+    _limite_repaso = _limite_repaso + 1
     for d in p.dibujos
         # (lo animado de dentro se vuelve a enganchar con lo nuevo: animaciones_pagina)
         if d.anim != nil and (d.anim == b or _queda_fuera(d.anim, b)) and _de_limite(p, d, b)
@@ -24888,6 +24999,14 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     m2.blanco = l.blanco
     _numerar_nuevos(b)
     _limite_olvidar(b)
+    _bc_hechas_pase = ""
+    if _flex_por_mirar != nil
+        for f in _flex_por_mirar
+            if not _flex_anchos_siguen(f, b)
+                return nada
+            end
+        end
+    end
     cat = _cat_atomica
     fondo = _cat_fondo
     ad = _alto_definido
@@ -25345,6 +25464,7 @@ func _correr_puede(p: Pagina, b: Nodo, ytop: Int, yb: Int, dy: Int, pase: Int) -
     end
     var ult: Nodo = nil
     ult_que = 0
+    _limite_repaso = _limite_repaso + 1
     for d in p.dibujos
         if d.rueda != nil
             # (lo de una caja que se desplaza va con su hueco: _correr)
@@ -25753,6 +25873,7 @@ func maqueta_quitar_puede(p: Pagina, doc: Nodo, b: Nodo, viejo: {String: String}
     ytop = b.caja_y
     yb = b.caja_y + b.caja_h
     # (lo suyo, dentro de su caja: un flotante suyo que asoma por debajo apartaba lo de después)
+    _limite_repaso = _limite_repaso + 1
     for d in p.dibujos
         if not d.sombra and d.difuso == 0 and (d.y < ytop or d.y + d.alto > yb) and _de_limite(p, d, b)
             return _quit_no("algo suyo se sale de su caja: " + _quit_quien(d))
@@ -25771,6 +25892,7 @@ func maqueta_quitar(p: Pagina, doc: Nodo, b: Nodo)
     dy = _quit_dy
     yb = b.caja_y + b.caja_h
     var quedan: [Dibujo] = []
+    _limite_repaso = _limite_repaso + 1
     for d in p.dibujos
         if not _de_limite(p, d, b)
             quedan.push(d)
