@@ -18,6 +18,7 @@ import "../lib/marcadores.dash"
 import "../lib/marcadores_pagina.dash"
 import "../lib/iconos_web.dash"
 import "../lib/borrar_datos.dash"
+import "../lib/arexx.dash"
 import "../lib/actualizar.dash"
 import "../lib/buscadores.dash"
 import "../lib/ventana_ajustes.dash"
@@ -3149,6 +3150,9 @@ func programar()
             end
         end
     end
+    if dw_rexx_espera >= 0 and (espera < 0 or espera > 100)
+        espera = 100
+    end
     # (las descargas, de todas las ventanas: lo que llega y la página tachyon:descargas al día)
     if (descargas_activas() > 0 or dw_act_carga != nil or dw_act_bajada != nil or dw_act_cat != nil or dw_cat_propio != nil) and (espera < 0 or espera > 250)
         espera = 250
@@ -5404,14 +5408,23 @@ func abiertas() -> Int
 end
 
 # La ventana que está usando el usuario (la activa); si no hay, la primera abierta
-# El puerto ARexx (tarea 63b, como en Amelinium): ADDRESS TACHYON. Órdenes, sin mirar mayúsculas: OPEN dirección
-# (también OPENURL; las dos, en una pestaña nueva si no se quitó en Herramientas, tarea 81b), GOTOURL dirección (en
-# la pestaña que se ve), NEWTAB [dirección], GETURL, GETTITLE, BACK, FORWARD, RELOAD, STOP, HOME, READER (el
-# modo lectura), VERSION y QUIT.
-# GETURL, GETTITLE y VERSION dan RESULT (OPTIONS RESULTS en el script); lo que no conoce, RC 10. Van a la ventana
-# activa; su señal (rexx_signal, D84) despierta el bucle aunque Tachyon esté quieto. (MUI abre también el suyo,
-# TACHYON.1, con sus órdenes de serie: QUIT, HIDE, SHOW, INFO...)
+# El puerto ARexx (tareas 63b y 82j): ADDRESS TACHYON. Órdenes, sin mirar mayúsculas; van a la ventana activa:
+#   OPEN u OPENURL dirección     en una pestaña nueva, si no se quitó en Preferencias (tarea 81b)
+#   GOTOURL dirección            en la que se ve
+#   NEWTAB [dirección], NEWWINDOW [dirección], CLOSETAB, TAB n (la primera es 1)
+#   BACK, FORWARD, RELOAD, STOP, HOME, READER (el modo lectura), QUIT
+#   WAIT [segundos]              no contesta hasta que la página está entera; RC 5 si no llega a tiempo (60 s)
+#   FIND texto                   RESULT: cuántas veces sale
+#   COPY texto (al portapapeles), STATUS texto (a la barra de estado), BOOKMARK (la página, a marcadores)
+#   SAVETEXT fichero, SAVEPAGE fichero
+#   JAVASCRIPT código            en la página; RESULT: lo que da
+#   GETURL, GETTITLE, GETTEXT, GETSELECTION, GETTABS (cuántas), GETTAB (cuál), GETSTATE (LOADING o READY), VERSION: RESULT
+# RESULT necesita OPTIONS RESULTS en el script. Lo que no conoce o le falta algo, RC 10; lo que no se pudo hacer, RC 5. Su
+# señal (rexx_signal, D84) despierta el bucle aunque Tachyon esté quieto. (MUI abre también el suyo, TACHYON.1, con sus
+# órdenes de serie: QUIT, HIDE, SHOW, INFO...)
 const PUERTO_AREXX = "TACHYON"
+const REXX_TEXTO_MAX = 65000    # una cadena de ARexx no pasa de 65535
+var dw_rexx_espera: Int = -1    # WAIT: hasta cuándo esperar (time_ms); -1, nadie espera
 var dw_rexx_evento: Int = 0     # el botón que pidió una orden (atrás, recargar...): el bucle lo hace como si se pulsara
 
 # El modo lectura (tarea 63c, como en Amelinium): lib/lectura.dash saca el artículo de la página que se ve y se abre
@@ -5457,44 +5470,110 @@ func con_esquema(d: String) -> String
     return d
 end
 
+# ¿Falta algo de la página que se ve?
+func trayendo_pagina(w: Ventana) -> Bool
+    return w.carga != nil or w.preparando != nil or scripts_pendientes(w) or (w.actual != nil and (imagenes_pendientes(w.actual.im) > 0 or documento_marcos_pendientes(w.actual)))
+end
+
+# El texto de toda la página, como al marcarla entera
+func texto_de_pagina(w: Ventana) -> String
+    if w.actual == nil or w.actual.pagina == nil
+        return ""
+    end
+    s = seleccion_nueva()
+    if not seleccion_todo(s, w.actual.pagina)
+        return ""
+    end
+    return seleccion_texto(s, w.actual.pagina)
+end
+
+func rexx_texto(t: String)
+    if t.length > REXX_TEXTO_MAX
+        rexx_reply(0, t[:REXX_TEXTO_MAX])
+    else
+        rexx_reply(0, t)
+    end
+end
+
+func rexx_bien(bien: Bool)
+    if bien
+        rexx_reply(0, "")
+    else
+        rexx_reply(5, "")
+    end
+end
+
 func arexx_atender()
-    o = str_trim(rexx_get())
-    if o == ""
+    if dw_rexx_espera >= 0
+        # (el script sigue parado en su WAIT; las órdenes de otros esperan también)
+        w = activa()
+        if w == nil
+            dw_rexx_espera = -1
+            rexx_reply(20, "")
+        elif dw_rexx_evento == 0 and not trayendo_pagina(w)
+            dw_rexx_espera = -1
+            rexx_reply(0, "")
+        elif time_ms() > dw_rexx_espera
+            dw_rexx_espera = -1
+            rexx_reply(5, "")
+        end
         return
     end
-    verbo = str_upper(o)
-    resto = ""
-    p = str_find(o, " ")
-    if p > 0
-        verbo = str_upper(o[:p])
-        resto = str_trim(o[p + 1:])
+    # (todas las que haya, que la señal es una sola; la que pide un botón, primero que se haga)
+    while dw_rexx_evento == 0 and dw_rexx_espera < 0
+        o = str_trim(rexx_get())
+        if o == ""
+            return
+        end
+        arexx_orden(arexx_verbo(o), arexx_resto(o))
     end
-    if resto.length >= 2 and str_starts(resto, "\"") and str_ends(resto, "\"")
-        resto = resto[1:resto.length - 1]
-    end
+end
+
+func arexx_orden(verbo: String, resto: String)
     w = activa()
     if w == nil
         rexx_reply(20, "")
         return
     end
-    if resto != ""
-        resto = con_esquema(resto)
+    if resto == "" and (verbo == "OPEN" or verbo == "OPENURL" or verbo == "GOTOURL" or verbo == "TAB" or verbo == "FIND" or verbo == "COPY" or verbo == "STATUS" or verbo == "SAVETEXT" or verbo == "SAVEPAGE" or verbo == "JAVASCRIPT")
+        rexx_reply(10, "")
+        return
     end
-    if verbo == "OPEN" or verbo == "OPENURL" or verbo == "GOTOURL"
-        if resto == ""
-            rexx_reply(10, "")
-            return
-        end
-        # OPEN y OPENURL son las de otros programas (DefBrowser y openurl.library mandan OPEN "%u"): en una pestaña
-        # nueva, salvo que se quite en Herramientas (tarea 81b; lo pidió Ferrán García). GOTOURL, como en IBrowse,
-        # siempre en la que se ve
-        if verbo != "GOTOURL" and preferencia(FICHERO_PREFERENCIAS, "externas_pestana") != "no"
-            nueva_pestana(w, resto)
+    destino = resto
+    if destino != ""
+        destino = con_esquema(destino)
+    end
+    if verbo == "GOTOURL"
+        navegar(w, destino)
+    elif verbo == "OPEN" or verbo == "OPENURL"
+        # Las de otros programas (DefBrowser y openurl.library mandan OPEN "%u"): en una pestaña nueva, salvo que se quite en
+        # Herramientas (tarea 81b; lo pidió Ferrán García). GOTOURL, como en IBrowse, siempre en la que se ve
+        if preferencia(FICHERO_PREFERENCIAS, "externas_pestana") != "no"
+            nueva_pestana(w, destino)
         else
-            navegar(w, resto)
+            navegar(w, destino)
         end
     elif verbo == "NEWTAB"
-        nueva_pestana(w, resto)
+        nueva_pestana(w, destino)
+    elif verbo == "NEWWINDOW"
+        if destino == ""
+            destino = pagina_inicio()
+        end
+        rexx_bien(nueva_ventana(destino) != nil)
+        return
+    elif verbo == "TAB"
+        n = str_to_int(resto, 0)
+        if n < 1 or n > _pestanas(w).length
+            rexx_reply(5, "")
+            return
+        end
+        elegir_pestana(w, n - 1)
+    elif verbo == "GETTABS"
+        rexx_reply(0, "" + _pestanas(w).length)
+        return
+    elif verbo == "GETTAB"
+        rexx_reply(0, "" + (w.pestana + 1))
+        return
     elif verbo == "GETURL"
         u = ""
         if w.actual != nil
@@ -5509,11 +5588,93 @@ func arexx_atender()
         end
         rexx_reply(0, t)
         return
+    elif verbo == "GETTEXT"
+        rexx_texto(texto_de_pagina(w))
+        return
+    elif verbo == "GETSELECTION"
+        t = ""
+        if w.sel != nil and w.actual != nil and w.actual.pagina != nil
+            t = seleccion_texto(w.sel, w.actual.pagina)
+        end
+        rexx_texto(t)
+        return
+    elif verbo == "GETSTATE"
+        if trayendo_pagina(w)
+            rexx_reply(0, "LOADING")
+        else
+            rexx_reply(0, "READY")
+        end
+        return
+    elif verbo == "WAIT"
+        s = str_to_int(resto, 0)
+        if s < 1 or s > 3600
+            s = 60
+        end
+        dw_rexx_espera = time_ms() + s * 1000
+        arexx_atender()
+        programar()
+        return
     elif verbo == "VERSION"
         rexx_reply(0, "Tachyon " + DASHWEB_VERSION)
         return
     elif verbo == "READER"
         leer_pagina(w)
+    elif verbo == "FIND"
+        mui_set_text(w.v.busca_texto, texto_de_control(resto))
+        buscar_abrir(w)
+        n = 0
+        if w.busca != nil
+            n = w.busca.hallados.length
+        end
+        rexx_reply(0, "" + n)
+        return
+    elif verbo == "COPY"
+        rexx_bien(clip_write_text(latin1_to_utf8(resto)))
+        return
+    elif verbo == "STATUS"
+        dw_estado(w, resto)
+    elif verbo == "BOOKMARK"
+        if w.actual == nil
+            rexx_reply(5, "")
+            return
+        end
+        if not marcadores_tiene(FICHERO_MARCADORES, w.actual.direccion)
+            marcador_alternar(w)
+        end
+        rexx_bien(marcadores_tiene(FICHERO_MARCADORES, w.actual.direccion))
+        return
+    elif verbo == "SAVETEXT"
+        t = texto_de_pagina(w)
+        rexx_bien(t != "" and file_write_text(resto, t + "\n"))
+        return
+    elif verbo == "SAVEPAGE"
+        rexx_bien(w.actual != nil and w.actual.doc != nil and w.actual.fuente != "" and documento_guardar(w.actual, resto))
+        return
+    elif verbo == "JAVASCRIPT"
+        if w.actual == nil or w.actual.doc == nil or w.carga != nil
+            rexx_reply(5, "")
+            return
+        end
+        documento_asegurar_js(w.actual)
+        if w.actual.js == 0
+            rexx_reply(5, "")
+            return
+        end
+        t = js_evaluar(w.actual.js, resto, "arexx")
+        mal = js_error(w.actual.js) != ""
+        if documento_al_dia(w.actual)
+            ajustar_barra(w)
+            mui_canvas_redraw(w.v.pagina)
+        end
+        programar()
+        if mal
+            rexx_reply(5, "")
+        else
+            rexx_texto(t)
+        end
+        return
+    elif verbo == "CLOSETAB"
+        dw_rexx_evento = ID_CERRAR_PESTANA
     elif verbo == "BACK"
         dw_rexx_evento = ID_ATRAS
     elif verbo == "FORWARD"
