@@ -12167,3 +12167,12 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
   haya nadie en ellas (`_grid_se_sale`: un D_NADA hasta donde llegan). Comprobado contra Chrome.
 - WPT: css-grid/grid-model 42 → 48 de 53, layout-algorithm 29 → 30, raíz 44 → 45, abspos 76 → 77. En grid-definition entra
   grid-auto-repeat-minmax y sale grid-item-grid-container-percentage-rows-002 (medio píxel entre dos rejillas anidadas).
+
+### 2026-12-27 — Los campos y botones con el ancho en `calc()`, `min()` o `clamp()`
+
+- `width: calc(100% - 20px)` en un `<input>`, `<button>`, `<select>`, `<textarea>`, `<progress>` o casilla se perdía (salía su
+  ancho de fábrica) y `min(100%, 250px)` daba 8 px. Ahora cuenta como cualquier %, en bloque, absoluto, flex y rejilla.
+- En un flex o una rejilla el % se aplicaba dos veces, y sin su relleno ni su borde: la caja anónima del control lleva ahora la
+  medida entera (`-dw-llena`) y el control la llena. También se nota con % normales.
+- Test: `test_maqueta_campo_calc`, con las cifras de Chrome. WPT: css-position 66 → 69 de 92.
+- Queda: un elemento de rejilla con `width: 100%` y relleno (content-box) no se sale de su celda, y debería.

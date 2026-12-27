@@ -14800,7 +14800,7 @@ func _ancho_flex(m: Maquetador, h: Nodo, ancho: Int) -> Int
             it = FlexHijo(c)
             _flex_base(m, it, true, ancho, alto, cruz >= 0 and _flex_alineacion(c, e) == "stretch", cruz)
             # (en % del sitio de mentira: lo de su contenido)
-            en_pc = _con_pc(c.estilo, "flex-basis") or (_con_pc(c.estilo, "width") and _val(c.estilo, "flex-basis", "auto") == "auto")
+            en_pc = _con_pc(c.estilo, "flex-basis") or ((_con_pc(c.estilo, "width") or _con_algun_pc(c.estilo, "width")) and _val(c.estilo, "flex-basis", "auto") == "auto")
             if en_pc and not _es_media(c)
                 it.base = _flex_contenido_ancho(m, it, true) - it.mi - it.mf - it.bp
                 it.fijo = false
@@ -19422,9 +19422,17 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
         end
         if e.has("width") and _medida_puesta(e["width"])
             w = _mayor_de(_px(e, "width", 0) + mas_w, 0)
+        elif _con_algun_pc(e, "width") and m.ancho_linea > 1 and m.ancho_linea < FLEX_GRANDE and _midiendo == 0
+            w = _mayor_de(_px(e, "width", m.ancho_linea) + mas_w, 0)
         end
         if e.has("height") and _medida_puesta(e["height"])
             h = _mayor_de(_px(e, "height", 0) + mas_h, 0)
+        elif _con_algun_pc(e, "height") and _alto_cien() >= 0
+            h = _mayor_de(_px(e, "height", _alto_cien()) + mas_h, 0)
+            if _forzado != nil and _forzado.hijos.length == 1 and _forzado.hijos[0] == n
+                # (en su caja anónima, que ya lleva su %: toda ella)
+                h = _alto_cien()
+            end
         end
         b = h
     elif tipo == "color" and n.nombre == "input"
@@ -19463,6 +19471,8 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
     # su width de la página en px (o el que le da un flex: _flex_maquetar lo pone en px), con su relleno y su borde si
     # no es border-box: el campo con flex: 1 del buscador de la página de inicio se quedaba en sus 20 letras (tarea 45f)
     ancho_css = _val(e, "width", "auto")
+    # (en %, también dentro de calc(): width: calc(100% - 20px))
+    ancho_cien = str_find(ancho_css, "%") >= 0
     if _forzado != nil and _forzado.hijos.length == 1 and _forzado.hijos[0] == n and tipo != "checkbox" and tipo != "radio" and ancho_css == "auto" and _midiendo == 0 and m.ancho_linea > 1 and m.ancho_linea < FLEX_GRANDE and barra < 2 and _padre_grid(n)
         # en un grid, el ancho de su columna (con justify-self: center y demás, su caja ya viene de lo suyo)
         w = m.ancho_linea - _px(e, "margin-left", 0) - _px(e, "margin-right", 0)
@@ -19471,12 +19481,18 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
         # (en un flex en columna, de su ancho: los formularios con los campos uno debajo de otro)
         w = m.ancho_linea - _px(e, "margin-left", 0) - _px(e, "margin-right", 0)
         _algo_estirado = true
-    elif _forzado != nil and _forzado_w >= 0 and _forzado.hijos.length == 1 and _forzado.hijos[0] == n and tipo != "checkbox" and tipo != "radio" and not _padre_grid(n) and (_val(e, "flex-grow", "0") != "0" or _val(e, "flex-shrink", "1") != "1" or _val(e, "flex-basis", "auto") != "auto" or (str_ends(ancho_css, "%") and _forzado_w < FLEX_GRANDE / 2))
+    elif _forzado != nil and _forzado_w >= 0 and _forzado.hijos.length == 1 and _forzado.hijos[0] == n and tipo != "checkbox" and tipo != "radio" and not _padre_grid(n) and (_val(e, "flex-grow", "0") != "0" or _val(e, "flex-shrink", "1") != "1" or _val(e, "flex-basis", "auto") != "auto" or (ancho_cien and _forzado_w < FLEX_GRANDE / 2))
         # el elemento de un flex (en su caja anónima) que crece o encoge: del ancho que le dio el flex, menos sus
         # márgenes
         w = _forzado_w - _px(e, "margin-left", 0) - _px(e, "margin-right", 0)
         _algo_estirado = true
-    elif tipo != "checkbox" and tipo != "radio" and ancho_css != "auto" and not str_ends(ancho_css, "%")
+    elif ancho_cien and _midiendo == 0 and m.ancho_linea > 1 and m.ancho_linea < FLEX_GRANDE and _forzado != nil and _forzado.hijos.length == 1 and _forzado.hijos[0] == n and _forzado.estilo.has("-dw-llena")
+        # (su caja anónima ya lleva su %: toda ella)
+        w = _mayor_de(m.ancho_linea - _px(e, "margin-left", 0) - _px(e, "margin-right", 0), 0)
+        if tipo != "checkbox" and tipo != "radio"
+            _algo_estirado = true
+        end
+    elif tipo != "checkbox" and tipo != "radio" and ancho_css != "auto" and not ancho_cien
         wc = _px(e, "width", 0) + _lados_control(n, e)
         if wc > 0
             w = wc
@@ -27281,8 +27297,20 @@ func _flex_hijos(n: Nodo) -> [Nodo]
                 end
             end
             # (con su ancho en %, también, que es el de la línea del flex; y puede encoger: CSS Sizing 5.2.2)
-            if str_ends(_val(h.estilo, "width", "auto"), "%") and h.nombre != "iframe" and h.nombre != "svg" and h.nombre != "canvas"
+            if _con_algun_pc(h.estilo, "width") and h.nombre != "iframe" and h.nombre != "svg" and h.nombre != "canvas"
                 caja.estilo["width"] = h.estilo["width"]
+                if _es_control(h)
+                    # (toda la caja: su relleno, su borde y sus márgenes; y él, toda ella: _control)
+                    mas = _px(h.estilo, "margin-left", 0) + _px(h.estilo, "margin-right", 0)
+                    tp = str_lower(dom_atributo(h, "type"))
+                    if h.nombre != "input" or (tp != "checkbox" and tp != "radio")
+                        mas = mas + _lados_control(h, h.estilo)
+                    end
+                    if mas != 0
+                        caja.estilo["width"] = "calc(" + h.estilo["width"] + " + " + mas + "px)"
+                    end
+                    caja.estilo["-dw-llena"] = "1"
+                end
                 caja.estilo["min-width"] = "0"
             elif h.estilo.has("min-width") and _es_cero(h.estilo["min-width"])
                 caja.estilo["min-width"] = "0"
@@ -28318,7 +28346,7 @@ func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
     if fila
         principal = ancho
         # (midiendo su max-content, sin sitio que repartir: cada uno con lo suyo)
-        if _midiendo_max and (_val(e, "width", "auto") == "auto" or (ancho >= FLEX_GRANDE / 2 and str_ends(e["width"], "%")))
+        if _midiendo_max and (_val(e, "width", "auto") == "auto" or (ancho >= FLEX_GRANDE / 2 and str_find(e["width"], "%") >= 0))
             principal = -1
         end
     end
