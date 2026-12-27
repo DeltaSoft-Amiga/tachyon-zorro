@@ -1,0 +1,141 @@
+# Test: con qué cookies pide sus cosas la página de un <iframe>. La del mismo sitio, con las de la página, todas y siempre
+# (sus hojas se pedían también sin ellas); una con sandbox sin allow-same-origin no es del sitio y va sin ninguna: su hoja,
+# lo que importa, sus imágenes, su fondo, el marco de dentro y sus enlaces. Si es la página quien lleva ese marco a otra
+# dirección, con ellas. Uno de otra web no pide nada, y un enlace suyo va sin ellas. Quitar luego el atributo no cambia el que ya estaba.
+# emu-server: http.py 40987
+# memcheck
+# expect-out: la suya: hoja con, import con, fondo con, img con, dentro con, enlace con
+# expect-out: sandbox: hoja sin, import sin, fondo sin, img sin, dentro sin, enlace sin
+# expect-out: sandbox con scripts: hoja sin, import sin, fondo sin, img sin, dentro sin, enlace sin
+# expect-out: sandbox del mismo origen: hoja con, import con, fondo con, img con, dentro con, enlace con
+# expect-out: srcdoc con sandbox: hoja sin, import no, fondo no, img sin, dentro sin, enlace no
+# expect-out: otra web: hoja no, import no, fondo no, img no, dentro no, enlace sin
+# expect-out: sandbox quitado después: hoja sin, import sin, fondo sin, img sin, dentro sin, enlace sin
+# expect-out: la página lo lleva a otra: con
+# expect-out: memcheck: vivos 0 objetos y 0 strings (escapados 0 y 0), errores 0
+
+import "../lib/documento.dash"
+
+const BASE = "http://127.0.0.1:40987"
+const OTRA = "http://localhost:40987"
+
+func pedidos() -> String
+    return http_get(BASE + "/datos/pedidos", 10000).cuerpo + "\n"
+end
+
+func vuelta(d: Documento)
+    jsdom_peticiones_avanzar(d.js)
+    jsdom_temporizadores(d.js)
+    documento_imagenes(d)
+    documento_marcos(d)
+    documento_al_dia(d)
+    time_delay(1)
+end
+
+# Con las cookies de la sesión, sin ninguna, de las dos formas o no se pidió
+func como(t: String, nombre: String) -> String
+    con = false
+    sin = false
+    for l in str_split(t, "\n")
+        if str_starts(l, "GET " + nombre + " [] ")
+            sin = true
+        elif str_starts(l, "GET " + nombre + " [lax=1; strict=2] ")
+            con = true
+        elif str_starts(l, "GET " + nombre + " ")
+            return l
+        end
+    end
+    if con and sin
+        return "con y sin"
+    end
+    if con
+        return "con"
+    end
+    if sin
+        return "sin"
+    end
+    return "no"
+end
+
+func abrir(marco: String) -> Documento
+    r = respuesta_vacia(BASE + "/p.html")
+    r.url = BASE + "/p.html"
+    r.estado = 200
+    r.tipo = "text/html"
+    r.cuerpo = "<!DOCTYPE html><html><body>" + marco + "</body></html>"
+    d = documento_empezar(r.url, r)
+    while not documento_avanzar(d)
+        time_delay(1)
+    end
+    documento_maquetar(d, 600)
+    return d
+end
+
+func probar(titulo: String, marco: String, m: String, luego: String)
+    d = abrir(marco)
+    t = ""
+    calma = 0
+    k = 0
+    # (hasta que lleva un rato sin pedir nada)
+    while calma < 5 and k < 100
+        for i in (1..10)
+            vuelta(d)
+        end
+        mas = pedidos()
+        if mas == "\n"
+            calma = calma + 1
+        else
+            calma = 0
+        end
+        t = t + mas
+        k = k + 1
+        if k == 1 and luego != ""
+            js_evaluar(d.js, luego, "t.js")
+        end
+    end
+    js_evaluar(d.js, "var m = document.querySelector('iframe').contentDocument, a = m && m.querySelector('a'); if (a) a.click(); 0", "t.js")
+    for i in (1..60)
+        vuelta(d)
+    end
+    t = t + pedidos()
+    r = ""
+    for n in ["hoja", "import", "fondo", "img", "dentro", "enlace"]
+        if r != ""
+            r = r + ", "
+        end
+        r = r + n + " " + como(t, m + "-" + n)
+    end
+    Print titulo + ": " + r
+    documento_liberar(d)
+end
+
+func lleno(de: String, m: String) -> String
+    return " src='" + de + "/datos/lleno?" + BASE + "/datos/" + m + "-'></iframe>"
+end
+
+Main
+    u = url_parse(BASE + "/")
+    cookies_poner(u, "lax=1; Path=/; SameSite=Lax", true)
+    cookies_poner(u, "strict=2; Path=/; SameSite=Strict", true)
+    probar("la suya", "<iframe" + lleno(BASE, "a"), "a", "")
+    probar("sandbox", "<iframe sandbox" + lleno(BASE, "b"), "b", "")
+    probar("sandbox con scripts", "<iframe sandbox='allow-scripts allow-forms'" + lleno(BASE, "c"), "c", "")
+    probar("sandbox del mismo origen", "<iframe sandbox='allow-forms\tAllow-Same-Origin'" + lleno(BASE, "d"), "d", "")
+    s = BASE + "/datos/e-"
+    probar("srcdoc con sandbox", "<iframe sandbox srcdoc=\"<link rel=stylesheet href='" + s + "hoja'><img src='" + s + "img' width=9 height=9><iframe src='" + s + "dentro'></iframe>\"></iframe>", "e", "")
+    probar("otra web", "<iframe" + lleno(OTRA, "f"), "f", "")
+    probar("sandbox quitado después", "<iframe sandbox" + lleno(BASE, "g"), "g", "setTimeout(function () { document.querySelector('iframe').removeAttribute('sandbox'); }, 0)")
+    d = abrir("<iframe sandbox src='/datos/h-pagina'></iframe>")
+    for i in (1..40)
+        vuelta(d)
+    end
+    js_evaluar(d.js, "document.querySelector('iframe').contentWindow.location = '/datos/h2-pagina'", "t.js")
+    for i in (1..60)
+        vuelta(d)
+    end
+    Print "la página lo lleva a otra: " + como(pedidos(), "h2-pagina")
+    documento_liberar(d)
+    cookies_borrar("")
+    http_cerrar_libres()
+    red_terminar()
+end

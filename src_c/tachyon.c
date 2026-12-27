@@ -125,6 +125,39 @@ LONG temporal_vivo(LONG marca) {
 #endif
 }
 
+/* ==== lib/privado.dash ==== */
+/* a file (crear 1) or a drawer (2) of the program that only its owner can read or change; made empty if it is not there
+   (0: only if it is). Only Linux and macOS have other users in the permissions of a file; elsewhere, nothing to do */
+#if !defined(__amigaos__) && !defined(_WIN32)
+#include <sys/stat.h>
+#endif
+LONG privado_poner(const char *nombre, LONG crear) {
+#if defined(__amigaos__) || defined(_WIN32)
+    return 1;
+#else
+    char real[1024];
+    struct stat st;
+    BPTR l = Lock((CONST_STRPTR)nombre, ACCESS_READ), f;
+    LONG bien;
+    if (!l) {
+        mode_t antes;
+        if (!crear) return 0;
+        antes = umask(077);
+        if (crear == 2) l = CreateDir((CONST_STRPTR)nombre);
+        else if ((f = Open((CONST_STRPTR)nombre, MODE_NEWFILE))) {
+            Close(f);
+            l = Lock((CONST_STRPTR)nombre, ACCESS_READ);
+        }
+        umask(antes);
+        if (!l) return 0;
+    }
+    bien = NameFromLock(l, (STRPTR)real, sizeof real) && stat(real, &st) == 0;
+    UnLock(l);
+    if (!bien) return 0;
+    return !(st.st_mode & 077) || chmod(real, st.st_mode & 0700) == 0;
+#endif
+}
+
 #include "fuente_var.c"
 
 /* ==== lib/js.dash ==== */
