@@ -33,6 +33,14 @@ end
 @export func jsdom_selector(raiz: Nodo, texto: String, todos: Bool) -> [Nodo]
     var r: [Nodo] = []
     leido = _jsdom_leer(texto)
+    guardar = raiz.tipo == DOM_DOCUMENTO and _jsdom_guardable(leido)
+    if guardar
+        ya = _jsdom_recordado(leido, raiz, todos)
+        if ya != nil
+            return ya
+        end
+    end
+    jsdom_busquedas = jsdom_busquedas + 1
     if leido.busca == nil
         leido.busca = _jsdom_buscas(leido.sels)
     end
@@ -63,6 +71,9 @@ end
             end
             estilo_anfitrion_poner(antes_anf)
             estilo_ambito(antes)
+            if guardar
+                _jsdom_recordar(leido, r, todos)
+            end
             return r
         end
     end
@@ -78,7 +89,83 @@ end
     end
     estilo_anfitrion_poner(antes_anf)
     estilo_ambito(antes)
+    if guardar
+        _jsdom_recordar(leido, r, todos)
+    end
     return r
+end
+
+# Lo que encontró la última vez en el documento cada selector de solo nombres y atributos, mientras no cambie nada de lo
+# que mira (dom_version_sel). amigatronics.com busca las mismas cinco clases cien veces por segundo con la página quieta, y
+# recorrerla entera cada vez era el 40 % de lo que gastaba. Con otra versión u otro documento se empieza de cero
+var _jsdom_rec: [SelLeido] = []
+var _jsdom_rec_version: Int = -1
+var _jsdom_rec_doc: Nodo = nil
+const JSDOM_REC_MAX = 64      # selectores
+const JSDOM_REC_LARGO = 200   # y elementos de cada uno
+var jsdom_busquedas: Int = 0  # las hechas de verdad, sin las recordadas (para las pruebas)
+
+func _jsdom_guardable(leido: SelLeido) -> Bool
+    if leido.guardable < 0
+        leido.guardable = 1
+        if leido.host
+            leido.guardable = 0
+        end
+        for s in leido.sels
+            if not s.sencillo
+                leido.guardable = 0
+            end
+            for p in s.partes
+                if p.simple.espacio != ""
+                    leido.guardable = 0
+                end
+                for a in p.simple.atributos
+                    if a.nombre == "style"
+                        leido.guardable = 0
+                    end
+                end
+            end
+        end
+    end
+    return leido.guardable == 1
+end
+
+func _jsdom_recordado(leido: SelLeido, doc: Nodo, todos: Bool) -> [Nodo]
+    v = dom_version_sel()
+    if v != _jsdom_rec_version or doc != _jsdom_rec_doc
+        _jsdom_rec_soltar()
+        _jsdom_rec_version = v
+        _jsdom_rec_doc = doc
+    end
+    if todos
+        return leido.rec
+    end
+    return leido.rec_uno
+end
+
+func _jsdom_recordar(leido: SelLeido, r: [Nodo], todos: Bool)
+    if r.length > JSDOM_REC_LARGO or _jsdom_rec.length >= JSDOM_REC_MAX
+        return
+    end
+    if todos
+        leido.rec = r
+    else
+        leido.rec_uno = r
+    end
+    _jsdom_rec.push(leido)
+end
+
+func _jsdom_rec_soltar()
+    if _jsdom_rec.length > 0
+        var nada: [Nodo] = nil
+        for l in _jsdom_rec
+            l.rec = nada
+            l.rec_uno = nada
+        end
+        _jsdom_rec.clear()
+    end
+    var nadie: Nodo = nil
+    _jsdom_rec_doc = nadie
 end
 
 # El anfitrión de la sombra en que está n, si alguno de los selectores lleva :host; todo lo de dentro de n tiene el mismo
@@ -394,8 +481,14 @@ func _jsdom_tipo_nuevo(n: Nodo, antes: Bool)
 end
 
 @export func jsdom_poner_atributo(n: Nodo, nombre: String, valor: String)
-    dom_olvidar_atributos(n)
     clave = str_lower(nombre)
+    # (con el valor que ya tiene no cambia nada: amigatronics.com pone lo mismo cien veces por segundo, y cada una hacía
+    # volver a buscar sus elementos en toda la página)
+    if n.unicode == nil and _jsdom_ya_vale(n, clave, valor)
+        return
+    end
+    antes = dom_version
+    dom_olvidar_atributos(n)
     if clave == "type" and n.nombre == "input"
         guardaba = dom_campo_modo_valor(n)
         _jsdom_poner_atributo(n, clave, valor)
@@ -404,6 +497,18 @@ end
         return
     end
     _jsdom_poner_atributo(n, clave, valor)
+    if clave == "style"
+        dom_sin_sel = dom_sin_sel + (dom_version - antes)
+    end
+end
+
+func _jsdom_ya_vale(n: Nodo, clave: String, valor: String) -> Bool
+    for a in n.atributos
+        if a.nombre == clave
+            return a.valor == valor
+        end
+    end
+    return false
 end
 
 func _jsdom_poner_atributo(n: Nodo, clave: String, valor: String)
@@ -1136,6 +1241,9 @@ struct SelLeido
     host: Bool            # alguno lleva :host (o :host(), :host-context()): hay que saber el anfitrión
     busca: [BuscaSel] = nil   # lo que mira querySelector antes de comprobarlo entero (la primera vez que se usa)
     ind: BuscaInd = nil       # y, si son muchos, por lo que pide cada uno
+    guardable: Int = -1       # 1 si lo que encuentra se puede recordar (_jsdom_guardable)
+    rec: [Nodo] = nil         # lo que encontró en el documento: todos
+    rec_uno: [Nodo] = nil     # y solo el primero
 end
 
 # Los ya leídos, por su texto: las webs preguntan lo mismo muchísimas veces (la página de un repositorio de GitHub, cinco
@@ -1178,6 +1286,7 @@ end
 
 # Suelta los selectores leídos (al cambiar de página)
 func jsdom_selectores_soltar()
+    _jsdom_rec_soltar()
     var nada: {String: SelLeido} = nil
     _jsdom_leidos = nada
     _jsdom_leidos_n = 0
