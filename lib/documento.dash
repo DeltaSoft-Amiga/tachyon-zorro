@@ -2005,8 +2005,15 @@ func _documento_pedir_imagenes(d: Documento, toques: [Toque], cambios: [EstiloCa
         if n == nil or t.tipo == TOQUE_TODO
             return false
         end
-        if t.tipo == TOQUE_VECINO or t.tipo == TOQUE_SALE or n.tipo != DOM_ELEMENTO
+        if t.tipo == TOQUE_VECINO or t.tipo == TOQUE_SALE
             continue
+        end
+        if n.tipo != DOM_ELEMENTO
+            # (lo que se mete en una sombra: con su anfitrión)
+            if not dom_es_sombra(n)
+                continue
+            end
+            n = n.padre
         end
         # (dentro de un <svg>, su imagen; un <source>, la de su <picture>)
         a = n
@@ -2016,10 +2023,8 @@ func _documento_pedir_imagenes(d: Documento, toques: [Toque], cambios: [EstiloCa
         if a != nil
             hondos.push(a)
         elif not _dentro_de_nodo(n, d.doc)
-            # (en una sombra, o fuera del documento)
-            if dom_hay_sombras
-                return false
-            end
+            # (entró y ya salió)
+            continue
         elif t.tipo == TOQUE_ATRIBUTO
             solos.push(n)
         else
@@ -2034,20 +2039,38 @@ func _documento_pedir_imagenes(d: Documento, toques: [Toque], cambios: [EstiloCa
     return true
 end
 
+# (los absolutos o fijos que se van o se esconden: sin maqueta, se quitan sus dibujos)
+var _mueven_fuera: [Nodo] = nil
+
 func _documento_mueven(d: Documento, toques: [Toque], cambios: [EstiloCambio]) -> [Toque]
     var r: [Toque] = []
     var vacias: [Nodo] = []
+    var fuera: [Nodo] = []
+    _mueven_fuera = fuera
     for t in toques
-        if t.nodo != nil and t.tipo == TOQUE_ATRIBUTO and t.nodo.nombre != "svg" and not _documento_en_svg(t.nodo) and not _documento_atributo_mueve(t.nombre)
+        if t.nodo != nil and t.tipo == TOQUE_ATRIBUTO and t.nodo.nombre != "svg" and not _documento_en_svg(t.nodo) and _documento_atributo_pide(t.nodo, t.nombre) != ATRIBUTO_MUEVE
             continue
         end
         # (un hermano del que entra o sale: si le cambió el estilo está en la otra lista, y lo que se mueve, con el que entra)
         if t.tipo == TOQUE_VECINO
             continue
         end
-        # (uno que salió y no se veía, como los <script> que se quitan al cargar)
-        if t.tipo == TOQUE_SALE and t.quitado != nil and (t.quitado.tipo == DOM_COMENTARIO or (t.quitado.estilo != nil and _val_estilo(t.quitado.estilo, "display", "") == "none"))
-            continue
+        if t.tipo == TOQUE_SALE and t.quitado != nil
+            q = t.quitado
+            # (uno que salió y no se veía, como los <script> que se quitan al cargar)
+            if q.tipo == DOM_COMENTARIO or (q.estilo != nil and _val_estilo(q.estilo, "display", "") == "none")
+                continue
+            end
+            if q.tipo == DOM_ELEMENTO and q.padre == nil
+                # (entró y salió antes de tener estilo: el <div> con que se mide la barra de desplazamiento)
+                if q.estilo == nil or not q.estilo.has("display")
+                    continue
+                end
+                if _documento_fuera_del_flujo(q.estilo) and not _documento_aparte_de(d, q)
+                    fuera.push(q)
+                    continue
+                end
+            end
         end
         if t.tipo == TOQUE_ENTRA and t.nodo != nil
             if t.nodo.tipo == DOM_COMENTARIO
@@ -2063,11 +2086,26 @@ func _documento_mueven(d: Documento, toques: [Toque], cambios: [EstiloCambio]) -
     for c in cambios
         # (uno que no tenía estilo es nuevo, y ya está lo que lo trajo; de no verse a no verse, nada; dentro de algo que
         # no se ve, tampoco, y si acaba de dejar de verse, ese está también en la lista)
-        if c.viejo == nil or (_val_estilo(c.viejo, "display", "") == "none" and _val_estilo(c.nodo.estilo, "display", "") == "none")
+        if c.viejo == nil or not c.viejo.has("display") or (_val_estilo(c.viejo, "display", "") == "none" and _val_estilo(c.nodo.estilo, "display", "") == "none")
             continue
         end
         if c.nodo.padre == nil or _documento_sin_caja(c.nodo.padre)
             continue
+        end
+        if not c.pseudo and not c.letra
+            dice = _documento_cambio_dice(c.viejo, c.nodo.estilo)
+            if dice == CAMBIO_NADA
+                continue
+            end
+            if dice == CAMBIO_DISPLAY and maqueta_entra_vacia(d.pagina, d.doc, c.nodo)
+                # (un <microsoft-analytics> vacío que pasa a ser un bloque: nada)
+                vacias.push(c.nodo)
+                continue
+            end
+            if _val_estilo(c.nodo.estilo, "display", "") == "none" and _documento_fuera_del_flujo(c.viejo) and not _documento_aparte_de(d, c.nodo)
+                fuera.push(c.nodo)
+                continue
+            end
         end
         vacia = false
         for v in vacias
@@ -2078,6 +2116,45 @@ func _documento_mueven(d: Documento, toques: [Toque], cambios: [EstiloCambio]) -
         end
         if not vacia
             r.push(Toque(TOQUE_ATRIBUTO, c.nodo, "", "", ""))
+        end
+    end
+    return r
+end
+
+# ¿Está n en una caja maquetada aparte, o la lleva dentro? (sus dibujos no están en la página)
+func _documento_aparte_de(d: Documento, n: Nodo) -> Bool
+    if d.aparte != nil
+        for b in d.aparte
+            if _dentro_de_nodo(n, b) or _dentro_de_nodo(b, n)
+                return true
+            end
+        end
+    end
+    return false
+end
+
+# Qué cambia de un estilo a otro: nada que se coloque ni se pinte (scroll-padding-top, cursor...), solo de en línea a
+# bloque, o cualquier otra cosa
+const CAMBIO_NADA = 0
+const CAMBIO_DISPLAY = 1
+const CAMBIO_ALGO = 2
+func _documento_cambio_dice(viejo: {String: String}, nuevo: {String: String}) -> Int
+    r = CAMBIO_NADA
+    for k in nuevo.keys()
+        if not viejo.has(k) or viejo[k] != nuevo[k]
+            if k == "display" and viejo.has(k) and viejo[k] == "inline" and nuevo[k] == "block"
+                # (un absoluto o fijo es un bloque diga lo que diga)
+                if not (_documento_fuera_del_flujo(viejo) and _documento_fuera_del_flujo(nuevo))
+                    r = CAMBIO_DISPLAY
+                end
+            elif not _documento_invisible(k)
+                return CAMBIO_ALGO
+            end
+        end
+    end
+    for k in viejo.keys()
+        if not nuevo.has(k) and not _documento_invisible(k)
+            return CAMBIO_ALGO
         end
     end
     return r
@@ -2228,7 +2305,12 @@ func _documento_maquetar_solas(d: Documento, toques: [Toque], cambios: [EstiloCa
     if cajas == nil
         return false
     end
+    if _mueven_fuera.length > 0
+        _documento_quitar_dibujos(d, _mueven_fuera)
+        _mueven_fuera.clear()
+    end
     if cajas.length == 0
+        _documento_zona_controles(d, toques)
         d.zona = not d.zona_entera
         d.lig_fin = time_ms()
         d.lig_ms = d.lig_fin - t0
@@ -2266,6 +2348,7 @@ func _documento_maquetar_solas(d: Documento, toques: [Toque], cambios: [EstiloCa
     if not _documento_rehacer_cajas(d, cajas)
         return false
     end
+    _documento_zona_controles(d, toques)
     d.zona = not d.zona_entera
     _documento_vistas_de(d, _solas_hechas, _documento_con_svg(d, toques, cambios))
     d.maqueta_fin = time_ms()
@@ -2389,6 +2472,7 @@ func _documento_al_dia(d: Documento) -> Bool
                 end
             end
         end
+        _documento_zona_controles(d, toques)
         d.zona = not d.zona_entera
         d.lig_fin = time_ms()
         d.lig_ms = d.lig_fin - t0
@@ -2454,10 +2538,85 @@ var _lig_vuelta: Int = 0
 
 # ¿Pueden ser cambios sin maqueta? Solo atributos que actúan por el estilo (class, style, id, data-*, aria-*...) y
 # textos cambiados (TOQUE_CONTENIDO, que _documento_texto_igual mira después)
-# ¿Un atributo que cambia lo que se maqueta o se pinta? (los demás, como name o lang, sin maqueta si el CSS no los
-# nombra; tarea 37h2)
-func _documento_atributo_mueve(k: String) -> Bool
-    return k == "src" or k == "srcset" or k == "width" or k == "height" or k == "value" or k == "type" or k == "colspan" or k == "rowspan" or k == "size" or k == "rows" or k == "cols" or k == "hidden" or k == "open" or k == "checked" or k == "selected" or k == "alt" or k == "dir" or k == "align" or k == "valign" or k == "bgcolor" or k == "color" or k == "face" or k == "border" or k == "cellpadding" or k == "cellspacing" or k == "nowrap" or k == "poster" or k == "data" or k == "placeholder" or k == "start" or k == "reversed" or k == "multiple" or k == "disabled" or k == "viewbox" or k == "d" or k == "points" or k == "href" or k == "max" or k == "min" or k == "low" or k == "high" or k == "optimum"
+# Qué pide un atributo que cambia en n: nada (lo demás de él, si el CSS lo nombra, son estilos que cambian), pintar otra
+# vez el control (la marca, el valor y el gris de disabled los lee el pintor del elemento) o maquetar (tarea 37h2). Cada
+# uno, solo en los elementos en que vale: un disabled en un <a>, o un src en un <script>, no mueven nada
+const ATRIBUTO_NADA = 0
+const ATRIBUTO_PINTA = 1
+const ATRIBUTO_MUEVE = 2
+func _documento_atributo_pide(n: Nodo, k: String) -> Int
+    q = n.nombre
+    # (los que hacen de id, clase o dato: la mayoría)
+    if k == "class" or k == "style" or k == "id" or str_starts(k, "data-") or str_starts(k, "aria-")
+        return ATRIBUTO_NADA
+    end
+    if k == "checked"
+        # (también lo que se elige en un <select>: lib/jsdom.dash)
+        if q == "input"
+            return ATRIBUTO_PINTA
+        elif q == "select" or q == "option"
+            return ATRIBUTO_MUEVE
+        end
+    elif k == "disabled"
+        if q == "input" or q == "button" or q == "select" or q == "textarea"
+            return ATRIBUTO_PINTA
+        elif q == "option" or q == "optgroup" or q == "fieldset"
+            return ATRIBUTO_MUEVE
+        end
+    elif k == "value"
+        if q == "input"
+            tipo = str_lower(dom_atributo(n, "type"))
+            if tipo == "submit" or tipo == "button" or tipo == "reset" or n.estilo == nil or n.estilo.has("field-sizing")
+                return ATRIBUTO_MUEVE
+            end
+            return ATRIBUTO_PINTA
+        elif q == "textarea" or q == "select" or q == "progress" or q == "meter"
+            return ATRIBUTO_PINTA
+        elif q == "li" or q == "option"
+            return ATRIBUTO_MUEVE
+        end
+    elif k == "placeholder"
+        if q == "input" or q == "textarea"
+            return ATRIBUTO_PINTA
+        end
+    elif k == "max" or k == "min" or k == "low" or k == "high" or k == "optimum"
+        if q == "input" or q == "progress" or q == "meter"
+            return ATRIBUTO_PINTA
+        end
+    elif k == "src" or k == "type"
+        if q != "script" and q != "link" and q != "style" and (k == "src" or q == "input" or q == "ol" or q == "ul" or q == "li" or q == "object" or q == "embed")
+            return ATRIBUTO_MUEVE
+        end
+    elif k == "size" or k == "rows" or k == "cols" or k == "multiple"
+        if q == "input" or q == "select" or q == "textarea" or q == "font" or q == "hr" or q == "frameset" or q == "basefont"
+            return ATRIBUTO_MUEVE
+        end
+    elif k == "open"
+        if q == "details" or q == "dialog"
+            return ATRIBUTO_MUEVE
+        end
+    elif k == "hidden"
+        # (en los demás es su display: un estilo que cambia)
+        if q == "option" or q == "optgroup"
+            return ATRIBUTO_MUEVE
+        end
+    elif k == "srcset" or k == "width" or k == "height" or k == "colspan" or k == "rowspan" or k == "selected" or k == "alt" or k == "dir" or k == "align" or k == "valign" or k == "bgcolor" or k == "color" or k == "face" or k == "border" or k == "cellpadding" or k == "cellspacing" or k == "nowrap" or k == "poster" or k == "data" or k == "start" or k == "reversed" or k == "viewbox" or k == "d" or k == "points"
+        return ATRIBUTO_MUEVE
+    end
+    return ATRIBUTO_NADA
+end
+
+# Los controles que solo hay que pintar otra vez, a la zona que se repinta
+func _documento_zona_controles(d: Documento, toques: [Toque])
+    for t in toques
+        if t.tipo == TOQUE_ATRIBUTO and t.nodo != nil and _documento_atributo_pide(t.nodo, t.nombre) == ATRIBUTO_PINTA
+            for dib in d.pagina.dibujos
+                if dib.nodo == t.nodo
+                    _documento_zona(d, dib)
+                end
+            end
+        end
+    end
 end
 
 # ¿Está dentro de un <svg> (no el <svg> mismo)? Lo de dentro no se maqueta: es parte de su imagen
@@ -2552,7 +2711,7 @@ func _documento_puede_ligero(d: Documento, toques: [Toque]) -> Bool
             k = t.nombre
             # (uno que nombra el CSS, como title en Wikipedia, solo cambia su estilo, y eso se mira en
             # _documento_sin_maqueta; tarea 76)
-            if _documento_atributo_mueve(k)
+            if _documento_atributo_pide(t.nodo, k) == ATRIBUTO_MUEVE
                 if traza_activa and k == "src"
                     traza("src: " + dom_atributo(t.nodo, "src")[:80])
                 end
@@ -2625,6 +2784,7 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
     end
     var dxs: [Int] = []
     var dys: [Int] = []
+    var fondos: [Dibujo] = []
     var quitar: Nodo = nil
     for c in cambios
         n = c.nodo
@@ -2671,9 +2831,17 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
         end
         # (uno absoluto que cambia de left y top: se corre)
         corre = _documento_corrido(d, c.viejo, n)
+        # (otro color de fondo donde ya había uno: el botón bajo el ratón)
+        var fondo: Dibujo = nil
+        if n.estilo.has("background-color") and c.viejo.has("background-color") and c.viejo["background-color"] != n.estilo["background-color"]
+            fondo = _documento_su_fondo(d, n, c.viejo)
+            if fondo != nil
+                fondos.push(fondo)
+            end
+        end
         # (primero si cambia y luego si es de las que no mueven: 3600 cambios de visibility de html5test, 1,3 s)
         for k in n.estilo.keys()
-            if (not c.viejo.has(k) or c.viejo[k] != n.estilo[k]) and not _documento_ligera_de(k, c.viejo, n.estilo) and not (corre != nil and (k == "left" or k == "top")) and not (k == "color" and _documento_color_ligero(n, c.viejo))
+            if (not c.viejo.has(k) or c.viejo[k] != n.estilo[k]) and not _documento_ligera_de(k, c.viejo, n.estilo) and not (corre != nil and (k == "left" or k == "top")) and not (k == "color" and _documento_color_ligero(n, c.viejo)) and not (k == "background-color" and fondo != nil)
                 viejo = "(nada)"
                 if c.viejo.has(k)
                     viejo = c.viejo[k]
@@ -2742,6 +2910,16 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
     if fuera.length > 0
         _documento_quitar_dibujos(d, fuera)
     end
+    for dib in fondos
+        dib.color = css_color_opaco(dib.nodo.estilo["background-color"])
+        _documento_zona(d, dib)
+        # (las letras translúcidas de dentro, mezcladas con él)
+        for otro in d.pagina.dibujos
+            if (otro.tipo == D_TEXTO or otro.tipo == D_ICONO or otro.tipo == D_LINEA) and _dentro_de_nodo(otro.nodo, dib.nodo)
+                maqueta_opacar(d.pagina, otro)
+            end
+        end
+    end
     if cambios.length == 0
         return true
     end
@@ -2776,8 +2954,8 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
         i = i + 1
     end
     for dib in d.pagina.dibujos
-        # (un color nuevo: el de sus letras, sus iconos y su subrayado)
-        if dib.nodo != nil and dib.nodo.lig_color == marca and (dib.tipo == D_TEXTO or dib.tipo == D_ICONO or (dib.tipo == D_LINEA and dib.estilo == 7))
+        # (un color nuevo: el de sus letras, sus iconos y su subrayado; el margen de una casilla es un texto sin alto)
+        if dib.nodo != nil and dib.nodo.lig_color == marca and ((dib.tipo == D_TEXTO and dib.alto > 0) or dib.tipo == D_ICONO or (dib.tipo == D_LINEA and dib.estilo == 7))
             col = maqueta_color_con_filtros(dib.nodo, maqueta_color_letras(dib.nodo.estilo))
             if dib.color != col and col >= 0
                 dib.color = col
@@ -2785,6 +2963,8 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
                 maqueta_opacar(d.pagina, dib)
                 _documento_zona(d, dib)
             end
+        elif dib.tipo == D_CONTROL and dib.nodo != nil and dib.nodo.lig_color == marca
+            _documento_zona(d, dib)
         end
         dx = 0
         dy = 0
@@ -2828,16 +3008,45 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
     return true
 end
 
+# El dibujo del fondo liso de n, si con pintarlo de otro color basta: uno solo, el de su caja, y los dos igual de opacos.
+# nil: no se sabe (sin fondo antes, una tabla, la raíz, un recorte, un degradado encima...)
+func _documento_su_fondo(d: Documento, n: Nodo, viejo: {String: String}) -> Dibujo
+    var nada: Dibujo = nil
+    e = n.estilo
+    disp = _val_estilo(e, "display", "inline")
+    if n.nombre == "html" or n.nombre == "body" or not (disp == "block" or disp == "flex" or disp == "grid" or disp == "list-item" or disp == "flow-root" or disp == "inline-block" or disp == "inline-flex")
+        return nada
+    end
+    alfa = css_alfa(viejo["background-color"])
+    antes = css_color_opaco(viejo["background-color"])
+    if alfa <= 0 or antes < 0 or css_alfa(e["background-color"]) != alfa or css_color_opaco(e["background-color"]) < 0
+        return nada
+    end
+    if _val_estilo(e, "background-image", "none") != "none" or _val_estilo(e, "background-clip", "border-box") != "border-box" or _val_estilo(e, "-webkit-background-clip", "border-box") != "border-box" or mascara_clave(e) != "" or _val_estilo(e, "opacity", "1") != "1"
+        return nada
+    end
+    r = nada
+    for dib in d.pagina.dibujos
+        if dib.nodo == n and (dib.tipo == D_RECT or dib.tipo == D_REDONDO) and dib.color == antes and dib.anim == nil and not dib.sombra
+            if r != nil or dib.x != n.caja_x or dib.y != n.caja_y or dib.ancho != n.caja_w or dib.alto != n.caja_h or (dib.tipo == D_REDONDO and dib.estilo > 0)
+                return nada
+            end
+            r = dib
+        end
+    end
+    return r
+end
+
 # ¿Un color nuevo que solo pinta otra cosa en sus dibujos? Sus letras, iconos y subrayado (si es suyo y del color del
-# texto) lo toman; nada más lo usa: ni bordes sin color propio, ni sombras, ni currentColor, ni marcas de lista, ni
-# controles (el índice de Wikipedia cambia el color del apartado en el que se está al bajar: 1 s de maqueta cada vez;
+# texto) lo toman; nada más lo usa: ni bordes sin color propio, ni sombras, ni currentColor, ni marcas de lista (el índice de Wikipedia cambia el color del apartado en el que se está al bajar: 1 s de maqueta cada vez;
 # tarea 76)
 func _documento_color_ligero(n: Nodo, viejo: {String: String}) -> Bool
     e = n.estilo
     if css_color(_val_estilo(e, "color", "")) < 0 or css_color(_val_estilo(viejo, "color", "")) < 0
         return false
     end
-    if n.nombre == "input" or n.nombre == "button" or n.nombre == "select" or n.nombre == "textarea" or n.nombre == "svg" or n.nombre == "hr" or n.nombre == "img"
+    # (un control toma el color al pintarse: el gris de uno con disabled)
+    if n.nombre == "svg" or n.nombre == "hr" or n.nombre == "img"
         return false
     end
     if e.has("-webkit-text-fill-color") or _val_estilo(e, "text-shadow", "none") != "none" or _val_estilo(e, "display", "") == "list-item" or _val_estilo(e, "outline-style", "none") != "none" or _val_estilo(e, "outline", "none") != "none"
@@ -2942,12 +3151,28 @@ func _documento_fuera_del_flujo(e: {String: String}) -> Bool
 end
 
 # Quita de la página los dibujos de esos nodos y de lo de dentro
+func _documento_quitar_cajas(n: Nodo)
+    n.caja_pase = 0
+    n.caja_bloque = 0
+    n.cl_pase = 0
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO
+            _documento_quitar_cajas(h)
+        end
+    end
+    if n.sombra != nil
+        _documento_quitar_cajas(n.sombra)
+    end
+end
+
 func _documento_quitar_dibujos(d: Documento, nodos: [Nodo])
     # (lo que sale deja su sitio por repintar)
     _lig_vuelta = _lig_vuelta + 1
     marca = _lig_vuelta
     for n in nodos
         n.lig_fuera = marca
+        # (y ya no tienen caja: un popover cerrado mide 0)
+        _documento_quitar_cajas(n)
     end
     var quedan: [Dibujo] = []
     for dib in d.pagina.dibujos
@@ -2973,7 +3198,8 @@ end
 # ¿No tiene caja (display: none él o uno de fuera)? Entonces entrar o cambiar no mueve nada
 func _documento_sin_caja(n: Nodo) -> Bool
     p = n
-    while p != nil and p.tipo == DOM_ELEMENTO
+    # (lo de una sombra, en su anfitrión: el texto de un <tool-tip> escondido de GitHub)
+    while p != nil and (p.tipo == DOM_ELEMENTO or dom_es_sombra(p))
         if p.estilo != nil and p.estilo.has("display") and p.estilo["display"] == "none"
             return true
         end
@@ -3054,7 +3280,25 @@ func _documento_ligera_de(k: String, viejo: {String: String}, nuevo: {String: St
 end
 
 func _documento_ligera(k: String) -> Bool
-    return k == "view-transition-name" or k == "view-transition-class" or k == "transform" or k == "translate" or k == "opacity" or k == "visibility" or k == "will-change" or str_starts(k, "transition") or k == "pointer-events" or k == "cursor" or k == "-webkit-transform" or str_starts(k, "-webkit-transition")
+    return k == "transform" or k == "translate" or k == "opacity" or k == "visibility" or k == "will-change" or k == "-webkit-transform" or _documento_invisible(k)
+end
+
+# Las que ni se colocan ni se pintan: se leen del elemento cuando hacen falta (el puntero, al desplazar...)
+func _documento_invisible(k: String) -> Bool
+    c = str_code(k, 0)
+    if c == 45
+        # (-webkit-user-select, -moz-user-select, -webkit-tap-highlight-color...)
+        return str_starts(k, "-webkit-transition") or str_ends(k, "-user-select") or k == "-webkit-tap-highlight-color" or k == "-webkit-touch-callout" or k == "-webkit-overflow-scrolling" or str_ends(k, "-font-smoothing") or k == "-webkit-print-color-adjust" or k == "-ms-overflow-style"
+    elif c == 115
+        return str_starts(k, "scroll-")
+    elif c == 116
+        return str_starts(k, "transition") or k == "touch-action"
+    elif c == 118
+        return str_starts(k, "view-transition")
+    elif c == 111
+        return str_starts(k, "overscroll-") or k == "orphans"
+    end
+    return k == "cursor" or k == "pointer-events" or k == "user-select" or k == "widows" or k == "print-color-adjust" or k == "forced-color-adjust" or k == "interpolate-size"
 end
 
 func _documento_con_hijos(n: Nodo) -> Bool
