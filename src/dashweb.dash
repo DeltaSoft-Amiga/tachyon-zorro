@@ -3285,13 +3285,29 @@ func pegar(w: Ventana)
         end
         mui_set_text(w.v.url, nuevo)
         mui_set_string_pos(w.v.url, p + letras)
-    elif (activo == 0 or activo == w.v.pagina) and w.foco != nil
+    elif activo == 0 or activo == w.v.pagina
         # (la página no es un objeto activo de MUI: con ella, el de la ventana es 0)
-        campo = w.foco
-        pegado = clip_read_text()
-        if js_campo(w, campo, "campo:antes:insertFromPaste:" + pegado) and w.foco == campo and formulario_pegar(campo, utf8_to_latin1(pegado)) == FORM_CAMBIO
-            campo_cambiado(w, campo, "insertFromPaste:" + pegado)
-        end
+        pagina_pegar(w)
+    end
+end
+
+# Un aviso del portapapeles a la página (paste, cut, copy): false si se ha encargado ella
+func pagina_portapapeles(w: Ventana, aviso: String) -> Bool
+    if w.actual == nil or w.actual.doc == nil
+        return true
+    end
+    return js_campo(w, w.actual.doc, aviso)
+end
+
+# Pegar en la página: primero lo ve ella (paste; un editor web pega a su manera), y luego va al campo con el foco
+func pagina_pegar(w: Ventana)
+    pegado = clip_read_text()
+    if not pagina_portapapeles(w, "campo:pegar:" + pegado) or w.foco == nil
+        return
+    end
+    campo = w.foco
+    if formulario_escribible(campo) and js_campo(w, campo, "campo:antes:insertFromPaste:" + pegado) and w.foco == campo and formulario_pegar(campo, utf8_to_latin1(pegado)) == FORM_CAMBIO
+        campo_cambiado(w, campo, "insertFromPaste:" + pegado)
     end
 end
 
@@ -3302,13 +3318,25 @@ func campo_cambiado(w: Ventana, campo: Nodo, aviso: String)
     js_campo(w, campo, "campo:escrito:" + aviso)
 end
 
-# El campo de la página donde se escribe, al portapapeles y vacío (solo si el texto ha llegado): ¿se cortó?
-func campo_cortar(campo: Nodo) -> Bool
-    copia = formulario_copiable(campo)
-    if copia == "" or not clip_write_text(latin1_to_utf8(copia))
+# Lo marcado del campo donde se escribe, al portapapeles y fuera de él (solo si ha llegado): ¿se cortó?
+func campo_cortar(w: Ventana) -> Bool
+    if not pagina_portapapeles(w, "campo:cortar") or w.foco == nil
         return false
     end
-    return formulario_cortar(campo) == FORM_CAMBIO
+    campo = w.foco
+    c = formulario_cursor(campo)
+    if c.i == c.f or not formulario_escribible(campo)
+        return false
+    end
+    copia = formulario_copiable(campo)
+    if copia == "" or not js_campo(w, campo, "campo:antes:deleteByCut:") or w.foco != campo or not clip_write_text(latin1_to_utf8(copia))
+        return false
+    end
+    if formulario_cortar(campo) != FORM_CAMBIO
+        return false
+    end
+    campo_cambiado(w, campo, "deleteByCut:")
+    return true
 end
 
 # Copiar y cortar del menú Edición: con el cursor en la barra de la dirección o en la de buscar, lo que tenga (MUI no dice
@@ -3335,9 +3363,11 @@ func menu_copiar(w: Ventana, cortar: Bool)
     elif not cortar
         copiar_marcado(w)
     elif w.foco == nil or w.actual == nil
-        dw_estado(w, tr(662, "Only what you typed in a field can be cut"))
-    elif campo_cortar(w.foco)
-        campo_cambiado(w, w.foco, "deleteByCut:")
+        # (un editor de la página puede cortar a su manera)
+        if pagina_portapapeles(w, "campo:cortar")
+            dw_estado(w, tr(662, "Only what you typed in a field can be cut"))
+        end
+    elif campo_cortar(w)
         dw_estado(w, tr(580, "Copied"))
     end
 end
@@ -7734,6 +7764,15 @@ Main
                     copiar_marcado(w)
                 elif tecla == 0x20 and (mui_canvas_qualifiers(w.v.pagina) & 10) != 0 and w.foco == nil
                     marcar_todo(w)
+                elif w.foco == nil and (mui_canvas_qualifiers(w.v.pagina) & 10) != 0 and (tecla == 0x34 or tecla == 0x32 or tecla == 0x33)
+                    # (sin un campo con el foco, solo la página: los editores que se pintan ellos)
+                    if tecla == 0x34
+                        pagina_pegar(w)
+                    elif tecla == 0x32
+                        campo_cortar(w)
+                    else
+                        pagina_portapapeles(w, "campo:copiar")
+                    end
                 elif tecla >= 0 and w.foco != nil and not tecla_de_pagina(w.foco, tecla)
                     campo = w.foco
                     aviso = "insertText:"
@@ -7742,21 +7781,16 @@ Main
                     # el DOM en Latin-1
                     atajo = (mui_canvas_qualifiers(w.v.pagina) & 10) != 0 and (tecla == 0x34 or tecla == 0x33 or tecla == 0x32)
                     if atajo and tecla == 0x34
-                        aviso = "insertFromPaste:"
-                        pegado = clip_read_text()
-                        if js_campo(w, campo, "campo:antes:" + aviso + pegado) and w.foco == campo
-                            r = formulario_pegar(campo, utf8_to_latin1(pegado))
-                        end
+                        pagina_pegar(w)
                     elif atajo and tecla == 0x33
-                        copia = formulario_copiable(w.foco)
-                        if copia != ""
-                            clip_write_text(latin1_to_utf8(copia))
+                        if pagina_portapapeles(w, "campo:copiar") and w.foco == campo
+                            copia = formulario_copiable(campo)
+                            if copia != ""
+                                clip_write_text(latin1_to_utf8(copia))
+                            end
                         end
                     elif atajo
-                        if campo_cortar(w.foco)
-                            r = FORM_CAMBIO
-                            aviso = "deleteByCut:"
-                        end
+                        campo_cortar(w)
                     elif (tecla == 0x31 or tecla == 0x15) and (mui_canvas_qualifiers(w.v.pagina) & 10) != 0
                         # (Z deshace; con Mayúsculas, o Y, rehace)
                         hecho = campo_deshacer(w, tecla == 0x15 or (mui_canvas_qualifiers(w.v.pagina) & 1) != 0)

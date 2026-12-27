@@ -12325,3 +12325,14 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
 - La `<legend>` se coloca con el `text-align` que hereda y con sus márgenes `auto`.
 - WPT: linebox 173 -> 175 (vertical-align-baseline-004a/005a), CSS2/text 90 -> 91 (text-indent-012); lo demás, igual.
 - Test nuevo: `test_maqueta_caja_letra`.
+
+### 2026-12-27 — `copy`, `cut` y `paste` llegan a la página
+
+- Al copiar, cortar o pegar con el teclado o el menú, la página recibe primero el suceso (de confianza, en lo que tiene el foco o,
+  sin foco, donde está lo marcado) y puede encargarse ella con `preventDefault`: es lo que usan los editores web. Después van
+  `beforeinput` y el cambio, como en Chrome. `pagina_portapapeles`, `pagina_pegar` y `campo_cortar` (src/dashweb.dash); los avisos
+  `campo:copiar`, `campo:cortar` y `campo:pegar:TEXTO` del preludio.
+- Lo que hay en el portapapeles solo lo ve la página en `paste`, cuando pega quien usa el navegador. `navigator.clipboard.readText()`
+  sigue denegado.
+- Cortar sin nada marcado no hace nada (vaciaba el campo). Copiar sin nada marcado sigue cogiendo el campo entero.
+- WPT: clipboard-apis/events 0 -> 1 de 1. Test nuevo: `test_jsdom_portapapeles`.
