@@ -115,7 +115,7 @@ class Handler(socketserver.StreamRequestHandler):
             time.sleep(1.5)
             self.wfile.write(b"b" * 1000)
             return
-        if path.startswith("/tarda/"):     # N.css and N.js after 0.3 s; varios.js imports four of them; cuenta: how many
+        if path.startswith("/tarda/"):     # N.css and N.js after 1.5 s; varios.js imports four of them; cuenta: how many
             import time                    # were asked and how many at the same time, and starts again
             nombre = path[7:]
             if nombre == "cuenta":
@@ -127,7 +127,7 @@ class Handler(socketserver.StreamRequestHandler):
                 TARDA[0] += 1
                 TARDA[1] += 1
                 TARDA[2] = max(TARDA[2], TARDA[0])
-            time.sleep(0.3)
+            time.sleep(1.5)                # (0.3 was not enough for a slow Amiga to ask for the four)
             with CERROJO:
                 TARDA[0] -= 1
             n, _, tipo = nombre.partition(".")
