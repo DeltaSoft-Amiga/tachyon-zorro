@@ -12364,3 +12364,11 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
   grid-items, igual.
 - Visto y sin hacer: `aspect-ratio` en campos y botones, y `<iframe>` sin `src` (Chrome le deja 300x150 en blanco; aquí, nada).
 - Test: test_maqueta_svg_flex.
+
+### 2026-12-27 — Cajas que encogen con bloques y flotantes dentro
+
+- Una caja absoluta, fija o flotante con algo centrado y algo con `float: right` medía hasta el centro de la ventana: sin cuenta
+  propia, se maquetaba a todo lo ancho y se medía lo dibujado. Ahora `_ancho_bloques_y_flotantes` (lib/maqueta.dash) lo cuenta
+  sin maquetar, como Chrome: los flotantes se suman a las líneas y a los bloques que se apartan de ellos, y a los demás no.
+- Era la barra de compartir de amigatronics.com, que salía encima del texto en cuanto la página la tocaba.
+- WPT CSS2: floats, floats-clear, positioning, visudet y css-sizing, igual. Test: test_maqueta_encoge_flotantes.
