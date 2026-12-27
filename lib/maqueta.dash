@@ -2011,6 +2011,10 @@ func _k(n: Nodo)
     # (<foreignObject>: la caja de referencia de lo que lleva, y un contexto suyo; un <image> de SVG, para ir encima del dibujo)
     n.k_caja = _con_transform(e) or n.nombre == "foreignobject" or (n.en_svg and n.nombre == "image")
     n.k_ctx = (n.k_caja or _con_contexto(e)) and n.nombre != "html" and n.nombre != "body"
+    if not n.k_ctx and e.has("will-change") and _cambiara(e, "z-index") and n.nombre != "html" and n.nombre != "body"
+        # (z-index solo cuenta en lo posicionado y en los elementos de un flex o un grid)
+        n.k_ctx = n.k_pos != KP_STATIC or _padre_flex(n)
+    end
     n.k_opaca = 1000
     if e.has("opacity") and e["opacity"] != "1"
         n.k_opaca = _opacidad(e["opacity"])
@@ -2066,7 +2070,35 @@ func _con_contexto(e: {String: String}) -> Bool
     if e.has("isolation") and e["isolation"] == "isolate"
         return true
     end
+    if e.has("will-change") and e["will-change"] != "auto"
+        for p in ["opacity", "position", "clip-path", "mask", "mask-image", "mask-border", "mix-blend-mode", "isolation", "view-transition-name", "offset-path"]
+            if _cambiara(e, p)
+                return true
+            end
+        end
+    end
     return _con_algo(e, "clip-path") or _con_algo(e, "mask-image") or (e.has("mix-blend-mode") and e["mix-blend-mode"] != "normal")
+end
+
+# ¿Nombra will-change la propiedad p? (CSS Will Change 1, 3)
+func _cambiara(e: {String: String}, p: String) -> Bool
+    if not e.has("will-change")
+        return false
+    end
+    v = str_lower(e["will-change"])
+    i = str_find(v, p)
+    while i >= 0
+        fin = i + p.length
+        if (i == 0 or str_code(v, i - 1) <= 32 or str_code(v, i - 1) == 44) and (fin >= v.length or str_code(v, fin) <= 32 or str_code(v, fin) == 44)
+            return true
+        end
+        v = v[fin:]
+        i = str_find(v, p)
+        if i == 0
+            i = -1
+        end
+    end
+    return false
 end
 
 func _con_transform(e: {String: String}) -> Bool
@@ -2079,7 +2111,7 @@ func _con_transform(e: {String: String}) -> Bool
     end
     if e.has("will-change")
         v = e["will-change"]
-        if v != "auto" and (str_find(v, "transform") >= 0 or str_find(v, "filter") >= 0 or str_find(v, "perspective") >= 0 or v == "translate" or v == "scale" or v == "rotate")
+        if v != "auto" and (str_find(v, "transform") >= 0 or str_find(v, "filter") >= 0 or str_find(v, "perspective") >= 0 or _cambiara(e, "translate") or _cambiara(e, "scale") or _cambiara(e, "rotate") or _cambiara(e, "contain") or _cambiara(e, "offset-path"))
             return true
         end
     end
@@ -2410,7 +2442,14 @@ func _contorno(m: Maquetador, n: Nodo)
     color = _val(e, "outline-color", "currentcolor")
     rgb = 1052688
     alfa = 255
-    if tipo != "auto" or (color != "currentcolor" and color != "auto")
+    acento = ""
+    if tipo == "auto" and (color == "currentcolor" or color == "auto")
+        acento = _color_de_acento(n)
+    end
+    if acento != ""
+        rgb = css_color_opaco(acento)
+        alfa = css_alfa(acento)
+    elif tipo != "auto" or (color != "currentcolor" and color != "auto")
         if str_lower(color) == "currentcolor" or color == "auto" or color == "invert"
             color = _val(e, "color", "black")
         end
@@ -2444,13 +2483,14 @@ func _contorno(m: Maquetador, n: Nodo)
     end
     _cuantos_contornos = _cuantos_contornos + 1
     fuera = _px(e, "outline-offset", 0)
-    x = n.caja_x - fuera - g
-    y = n.caja_y - fuera - g
-    w = n.caja_w + (fuera + g) * 2
-    h = n.caja_h + (fuera + g) * 2
-    if w < g * 2 or h < g * 2
-        return
+    if _val(e, "outline-offset", "") == "inset"
+        fuera = 0 - g
     end
+    # (hacia dentro, nunca más estrecho que sus dos rayas, y centrado; CSS UI 4, 3.5)
+    w = _mayor_de(n.caja_w + (fuera + g) * 2, g * 2)
+    h = _mayor_de(n.caja_h + (fuera + g) * 2, g * 2)
+    x = n.caja_x + (n.caja_w - w) / 2
+    y = n.caja_y + (n.caja_h - h) / 2
     var partes: [Dibujo] = []
     radios = _radios(e, n.caja_w, n.caja_h)
     if radios != 0 and tipo != "dashed" and tipo != "dotted"
@@ -2465,6 +2505,11 @@ func _contorno(m: Maquetador, n: Nodo)
     else
         _contorno_lados(partes, x, y, w, h, g, rgb)
         if tipo == "dashed" or tipo == "dotted"
+            # (los de los lados, de esquina a esquina, como los de un borde)
+            for k in (2..3)
+                partes[k].y = y
+                partes[k].alto = h
+            end
             i = 0
             for d in partes
                 d.borde = BORDE_RAYAS
@@ -2500,9 +2545,47 @@ func _contorno(m: Maquetador, n: Nodo)
                 d.rx1 = ref.rx1
                 d.ry1 = ref.ry1
             end
+        else
+            _recorte_de_fuera(d, n)
         end
         m.pagina.dibujos.push(d)
     end
+end
+
+# El recorte de un contorno de quien no pinta nada más: la caja de relleno del primero de fuera que recorta
+func _recorte_de_fuera(d: Dibujo, n: Nodo)
+    a = n.padre
+    while a != nil and a.tipo == DOM_ELEMENTO and a.nombre != "body" and a.nombre != "html"
+        _k(a)
+        if a.k_recorta and a.k_disp != KD_INLINE
+            d.recorte = true
+            d.rx0 = a.caja_x + _borde(a.estilo, "left")
+            d.ry0 = a.caja_y + _borde(a.estilo, "top")
+            d.rx1 = a.caja_x + a.caja_w - _borde(a.estilo, "right") - 1
+            d.ry1 = a.caja_y + a.caja_h - _borde(a.estilo, "bottom") - 1
+            return
+        end
+        a = a.padre
+    end
+end
+
+# El accent-color que le llega a n (se hereda), o ""
+func _color_de_acento(n: Nodo) -> String
+    p = n
+    while p != nil and p.tipo == DOM_ELEMENTO
+        if p.estilo != nil and p.estilo.has("accent-color") and p.estilo["accent-color"] != "inherit"
+            v = p.estilo["accent-color"]
+            if v == "auto"
+                return ""
+            end
+            if str_lower(v) == "currentcolor"
+                return _val(p.estilo, "color", "black")
+            end
+            return v
+        end
+        p = p.padre
+    end
+    return ""
 end
 
 func _contorno_lados(partes: [Dibujo], x: Int, y: Int, w: Int, h: Int, g: Int, rgb: Int)
@@ -5428,6 +5511,24 @@ func _bloque_de_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedo
             if q.k_pos == KP_RELATIVE and (_flota(n) != "" or _es_bloque(n))
                 _relativo(m, q, antes, contenedor, _alto_definido, cajas0)
             end
+            if q.k_pos == KP_RELATIVE or q.k_pos == KP_STICKY or q.k_ctx
+                # (y va en su capa, como lo de sus líneas: _apilar_linea)
+                zq = 0
+                if q.k_pos != KP_STATIC and _val(q.estilo, "z-index", "auto") != "auto"
+                    zq = Int(q.estilo["z-index"])
+                end
+                k = antes
+                while k < m.pagina.dibujos.length
+                    dib = m.pagina.dibujos[k]
+                    if dib.pos == 0
+                        dib.pos = q.orden
+                    end
+                    if dib.capa == 0
+                        dib.capa = zq
+                    end
+                    k = k + 1
+                end
+            end
             q = q.padre
         end
     end
@@ -6011,15 +6112,21 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
         # (el de un <table> es el de su caja con los bordes: box-sizing: border-box en la hoja del navegador, como en los
         # demás; el de un display: table de otro elemento, no)
         es_tabla = e["display"] == "table" or e["display"] == "inline-table"
+        solo_bordes = false
         if e.has("box-sizing") and e["box-sizing"] == "border-box"
+            # (con menos ancho que sus bordes y rellenos, mide lo que ellos)
+            solo_bordes = w > 0 and w <= bl + br + pl + pr and not es_tabla
             w = w - bl - br - pl - pr
+            if solo_bordes
+                w = 0
+            end
         end
         if es_tabla and (w <= 0 or (str_ends(e["width"], "-content") and _tabla_fija(e)))
             # (más estrecha que sus bordes: la tabla crece hasta lo que piden sus columnas; con 0 era auto, todo el
             # sitio; WPT separated-border-model-004d)
             w = 0
         end
-        if (w > 0 or (w == 0 and (_es_cero(e["width"]) or es_tabla or _es_cuenta(e["width"]) or str_ends(e["width"], "-content")))) and w <= interior
+        if (w > 0 or (w == 0 and (solo_bordes or _es_cero(e["width"]) or es_tabla or _es_cuenta(e["width"]) or str_ends(e["width"], "-content")))) and w <= interior
             # margin: auto a los dos lados centra; solo a la izquierda, o en RTL sin auto a la derecha, va a la
             # derecha (CSS 2.1 10.3.3: lo que sobra, al margen izquierdo; con el contenedor en RTL se ignora el izquierdo: WPT
             # block-in-inline-margins-002a)
@@ -10807,12 +10914,12 @@ func _dar_opacidad(m: Maquetador, n: Nodo, antes: Int)
         # (la suya va ya en su imagen)
         mil = 1000
     end
-    # (la de los elementos en línea que lo llevan: <a> con opacity alrededor de una imagen)
-    if n.k_disp == KD_INLINE
+    # (la de los elementos en línea que lo llevan: <a> con opacity alrededor de una imagen o de un bloque)
+    if not _hijo_de_caja(n)
         a = n.padre
         while a != nil and a.tipo == DOM_ELEMENTO
             _k(a)
-            if a.k_disp != KD_INLINE
+            if a.k_disp != KD_INLINE or _hijo_de_caja(a) or _fuera_del_flujo(a) or _flota(a) != ""
                 break
             end
             mil = mil * a.k_opaca / 1000
@@ -17335,7 +17442,7 @@ func _caja_de_absolutos(n: Nodo) -> Bool
         return true
     end
     _k(n)
-    return n.k_pos != KP_STATIC or n.k_caja
+    return n.k_pos != KP_STATIC or n.k_caja or (n.k_ctx and _cambiara(n.estilo, "position"))
 end
 
 # ¿Espera h, un fixed, a que lo ponga otra caja de más arriba que n?

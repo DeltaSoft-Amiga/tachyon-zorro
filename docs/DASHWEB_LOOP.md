@@ -11877,3 +11877,25 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
   UTF-16). Medidas por primera vez: bidi-text 60/105, sec5 22/23, values 8/18, zindex 10/10, ui 8/10, visufx 5/6, box 2/9,
   cascade 5/8, stacking-context 0/3, colors 16/17.
 - Prueba: `test_css_sintaxis`.
+
+### 2026-12-27 — Bloques dentro de un elemento en línea, contornos hacia dentro y will-change
+
+- Un bloque dentro de un elemento en línea lleva la opacidad de este, y va en su capa si es relative, sticky o hace
+  contexto (`_dar_opacidad`, `_bloque_de_ya`).
+- Contornos: con `outline-offset` negativo nunca bajan de sus dos rayas y van centrados; `outline-offset: inset`; el de
+  color automático, con `accent-color`; el de quien no pinta nada más lo recorta el primero de fuera que recorta; los de
+  puntos y rayas, con los lados de esquina a esquina.
+- `will-change`: hace contexto de apilado con lo que lo haría (opacity, position, z-index, mask, clip-path...) y caja de los
+  absolutos con position; de los fixed, con contain y offset-path (`_cambiara` mira nombres enteros).
+- `float` y `clear` con `inline-start` e `inline-end`: el lado se resuelve en el estilo con el direction del de fuera; lo que
+  se lee con getComputedStyle va en `-dw-l-float` y `-dw-l-clear`.
+- `box-sizing: border-box` con menos ancho que sus bordes: mide lo que ellos (se tomaba por auto).
+- El `background` del `style` de la raíz de un SVG de fichero: un `<rect>` debajo de todo.
+- WPT: css-ui 67 → 104 de 120, css-will-change 23 → 41 de 45, css-logical 1 → 5 de 5, stacking-context 0 → 2 de 3. Medidas
+  por primera vez, sin tocar: css-shapes (shape-outside no está), css-properties-values-api 126/785, css-easing 62/156.
+- Analizar hojas de 38 y 144 KB tarda lo mismo que antes de los cambios de sintaxis de hoy.
+- Un `!important` de la página gana a la animación (las propiedades que lo llevan se apuntan en `-dw-imp` y
+  `estilo_cuadros` las quita de los fotogramas), y uno dentro de `@keyframes` no cuenta.
+- `@import "x.css"` con la condición en otra línea: la dirección acaba en la comilla que cierra.
+- WPT: css-cascade 35 → 37 de 49, css-animations (JavaScript, 0-40) 176 → 179 de 241.
+- Tests: `test_maqueta_contorno_capas`, `test_css_importante_anima`.
