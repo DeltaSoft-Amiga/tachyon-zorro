@@ -723,10 +723,12 @@ tarea, con el estilo de Dash.
       sugerencias y atajos de búsqueda en la dirección; d. [x] instalar desde Aminet (bajar, descomprimir y abrir el
       cajón); e. [x] marcar y copiar texto, copiar direcciones y guardar imagen, con el botón derecho (la imagen al portapapeles
       necesita Dash); f. [x] ventana de preferencias; g. [x] marcadores con carpetas, importar y exportar; h. [x]
-      favicon (la 74); i. [x] ventana privada y borrar datos; j. [~] más ARexx (hecho) y scripts en el menú (espera a Dash); k. [ ] lector de
-      RSS; l. [ ] JavaScript, imágenes y rastreadores por web (toca el motor); m. [ ] capturar la página entera
+      favicon (la 74); i. [x] ventana privada y borrar datos; j. [~] más ARexx (hecho) y scripts en el menú (espera a Dash); k. [x] lector de
+      RSS; l. [~] JavaScript e imágenes por web (hecho; los rastreadores, no: se bloquean en todas); m. [ ] capturar la página entera
       (necesita Dash: dibujar fuera de la pantalla y leer los píxeles); n. [ ] imprimir (la 63 f; printer.device en
       Dash); ñ. [ ] traducir; o. [ ] contraseñas cifradas (la 63 g; AES, derivar la clave y un azar seguro en Dash).
+      p. [x] (2026-12-27) menús Edición, Pestañas y Ayuda, cambiar de pestaña con el teclado, duplicar y cerrar las
+      demás, ver el código de la página y ayuda dentro del programa.
 - [ ] 81. **Avisos de Ferrán García en el grupo Dash Amiga (los pasó freememlang-46 el 2026-12-01).** Van con su
       nombre (regla de reconocimiento). (a) 2026-11-28: https://ko-fi.com/post/Sculptor-for-Amiga-W8B12BF4YC no carga
       entera: se ve el principio y el final, falta lo de en medio, y "se queda pillado descargando 7 imágenes que
@@ -11469,7 +11471,8 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - En el Amiga, con la página puesta y nada que hacer, el programa duerme hasta que pase algo: lo que se haga "a ratos" tiene que contar
   como pendiente en la espera del bucle, también la primera vez.
 - Probado con el programa entero en Linux (3.000 restos) y en el Amiga emulado con MUI 3.8 (20). `tests/test_temporal_viejos.dash`, en los
-  dos. Batería de Linux: 404 de 429, los 20 de siempre y cinco que pasan sueltos (la máquina iba cargada). Sin probar en Windows.
+  dos. Batería de Linux: 404 de 429, los 20 de siempre y cinco que pasan sueltos (la máquina iba cargada). En Windows 11,
+  con dos Tachyon abiertos: 500 restos fuera en tres segundos y los del otro, en su sitio.
 
 ### 2026-12-27 — La maqueta copia lo que no cambia, los scripts se compilan una vez, y la prueba de "No soy un robot"
 
@@ -11685,6 +11688,67 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
   `top.location`.
 - Test: `test_marco_formulario`. Linux: 453 de 473, los 20 fallos de siempre. Amiga (emulador, JIT): 493 de 497; las 4 que
   fallaron no conectaron con su servidor (puertos compartidos con otra batería) y pasan repetidas aparte.
+
+### 2026-12-27 — Tarea 82p: menús Edición, Pestañas y Ayuda, y lo que faltaba en ellos
+
+- **Los menús, repartidos otra vez** (`src/navegador.dashui`): Proyecto, Edición, Navegar, Pestañas, Marcadores, Herramientas y Ayuda. Pegar y Buscar
+  en la página pasan a Edición; las pestañas salen de Proyecto; Acerca de, Buscar actualizaciones, Enviar informe y el registro de red van a Ayuda.
+  Caben en 640 píxeles también en castellano.
+- **Edición** (`menu_copiar`): copiar y cortar, de la barra de la dirección, la de buscar o la página. Van sin tecla en el menú: en el escritorio, los
+  atajos de los menús se miran antes que el campo donde se escribe, y con Ctrl+C en el menú no se copiaba lo marcado en la barra. MUI no dice qué parte
+  de un campo está marcada: del menú se copia entero.
+- Pegar con el menú en un campo de la página no avisaba a su JavaScript (evento input): `campo_cambiado`, el mismo camino que al escribir.
+- **Pestañas**: siguiente y anterior (Amiga-. y Amiga-,; también Ctrl+Tab y Ctrl+Mayúsculas+Tab sobre la página), Amiga-1 a Amiga-8 (por la tecla, no por
+  la letra: en un teclado francés los números van con Mayúsculas), duplicar (con su historial) y cerrar las demás (Amiga-Z las reabre).
+  En el escritorio los botones no llevan negrita y no se sabía cuál era la de delante: lleva un punto.
+- **Navegar, Código de la página** (`lib/codigo.dash`, `tachyon:codigo`): el HTML tal como llegó, en una pestaña nueva, del que ya se guarda para
+  "Guardar página como..." (o del fichero, si es del disco). Como mucho 256 KB, y 128 en el Amiga. No cuenta como página propia (`tachyon_destino_permitido`).
+- **Ayuda** (`lib/ayuda.dash`, `tachyon:ayuda`; tecla Help, y F1 en el escritorio): las teclas, con los mismos textos que los menús, y unos consejos.
+- Los números de evento nuevos van desde 200. Textos 650-682, en los nueve idiomas (los ocho que no son el castellano, sin revisar por quien los hable).
+- Test: `test_codigo`. Probado en Linux y en el Amiga emulado con MUI 3.8 y MUI 5.
+
+### 2026-12-27 — Tarea 82l: apagar el JavaScript y las imágenes de una web
+
+- **Menú Herramientas**: "JavaScript en esta web" e "Imágenes en esta web", con su marca. Al pulsarlas se apunta la web (`lib/sitios.dash`,
+  PROGDIR:Tachyon.sitios; www.a.es y blog.a.es son la misma, como en la caché) y la página se trae otra vez de la caché. "Webs con ajustes propios"
+  (`tachyon:sitios`) las enseña y las deja como las demás; también en Borrar datos, sin marcar de serie. En Preferencias, "Ejecutar el JavaScript de
+  las páginas" (`javascript=no`), y entonces la marca lo enciende solo en esa web. Una ventana privada los respeta y no los guarda.
+- **Cómo se apaga** (`sin_js_limpiar`, `lib/sin_js.dash`): el árbol recién leído se deja como el de una página que no trae scripts. Fuera los
+  `<script>`, los `on...`, los enlaces `javascript:` y los `modulepreload`; lo de cada `<noscript>` se lee como HTML y se queda en su sitio. El resto del
+  motor no se entera: QuickJS no arranca. Con un `<iframe>` sí (los marcos los trae el preludio), pero ni la página ni sus marcos ejecutan nada.
+- Enganches: `documento_sin_js` y `documento_sin_imagenes` (`lib/documento.dash`, valen para una página), `jsdom_marco` (`lib/jsdom.dash`) y
+  `Imagenes.apagadas` (`lib/imagenes.dash`: las de la red fallan sin pedirse, también los fondos y las de `new Image()`; las letras y los `<svg>`, no).
+- **Lo que se gana** (Amiga emulado, 68040 con JIT, MUI 3.8, los dos a la vez): es.wikipedia.org/wiki/Amiga, de 16,4 a 6,8 s; el repositorio de
+  Tachyon en GitHub, 22,7 s, y con JavaScript seguía trabajando a los 45. Se ven igual, salvo el aviso de donaciones de la Wikipedia, que ya no sale.
+- `texto_a_html_ascii` junta los trozos de mil en mil: con 256 KB de letras de fuera de ASCII no cabía en el Amiga de las pruebas.
+- Una `<img>` que no llega no enseña su `alt` (solo el hueco), y con las imágenes apagadas se echa en falta: es de la maqueta.
+- Test: `test_sin_js`. Textos 683-699, en los nueve idiomas. Probado en Linux y en el Amiga emulado con MUI 3.8 y MUI 5.
+
+### 2026-12-27 — Tarea 82k: lector de noticias (RSS y Atom)
+
+- **Abrir un RSS** (`noticias_pagina`, `src/dashweb.dash`) enseña una página con sus noticias y un botón para seguirlo; antes salía el XML en bruto.
+  Vale con el tipo que sea (hay webs que lo sirven como text/html) si empieza como RSS 2.0, RSS 1.0 o Atom. Guardar la página y ver su código dan el
+  RSS tal como llegó.
+- **Marcadores, Noticias de esta web**: abre el que anuncia la página (`<link rel=alternate>`; el de los comentarios, solo si no hay otro).
+- **Marcadores, Noticias** (`tachyon:noticias`, también en la página de inicio): las de todas las webs mezcladas por fecha, 60 y "Ver más"; las de una
+  sola; sin leer en negrita y con su cuenta; añadir por la dirección del RSS o de la web ("www.osnews.com": se busca en su HTML), quitar, marcar como
+  leídas, e importar y exportar OPML.
+- Al abrirla se miran las que llevan más de 30 minutos, de una en una, cuando no se carga ninguna página y preguntando con If-None-Match. Si una falla,
+  se dice y se queda lo que había. En una ventana privada solo si se pide, y no se guarda nada. Borrar el historial las deja todas como leídas.
+- **El lector** (`lib/noticias.dash`) recorre las etiquetas, sin árbol: CDATA, entidades dobles, juegos de letras, fechas RFC 822 e ISO 8601 con su zona.
+  30 noticias por web, y no más de 3 MB de RSS. Los textos se guardan ya como HTML con solo ASCII y sin etiquetas, y los enlaces, solo http y https:
+  un RSS no puede meter nada en una página de Tachyon. El botón Seguir solo vale en la página que se ha hecho con ese mismo RSS (`destino_permitido`).
+- Una web que no dice las fechas (amiga-news.de): las primeras van sin fecha y repartidas, para no tapar a las demás; las que lleguen luego, de cuando
+  llegaron.
+- PROGDIR:Tachyon.noticias: una línea por web y por noticia, con tabuladores. Se escribe a los 3 s y al salir.
+- Test: `test_noticias`. Textos 700-725, en los nueve idiomas. Probado en Linux y en el Amiga emulado con MUI 3.8 y MUI 5, con OSnews, amiga-news.de,
+  freemem.space y las versiones de Tachyon en GitHub: 78 noticias, la página en 0,34 s en el Amiga.
+- **Código de la página, en el Amiga**: con una de 417 KB la ventana se quedaba parada más de 20 s. El analizador (`_h5_juntar`, `src_c/tachyon.c`)
+  copia el texto entero con cada trozo, y hay uno por entidad: 16 KB de código, 1677 ms. En un `<span>` por KB (`_codigo_trozos`), 212 ms.
+  Le pasa a cualquier página con un texto largo y entidades: queda para el motor.
+- **Sin probar todavía** (82p, 82l y 82k): Windows, DashOS, AmigaOS 4 y un Amiga de verdad. Antes de la versión en la que entren.
+- **Encima de la 0.14.4**: `Tachyon.sitios` y `Tachyon.noticias`, solo para su dueño, como los demás (`lib/privado.dash`). Se borran al quedarse
+  vacíos y se vuelven a crear, así que los permisos se ponen al escribirlos, no en `datos_privados`. Batería de Linux: 456 de 476, los 20 de siempre.
 
 ### 2026-12-27 — Mezclas con lo de detrás: mix-blend-mode, background-blend-mode y backdrop-filter
 

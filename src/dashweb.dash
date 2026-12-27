@@ -37,6 +37,10 @@ import "../lib/seleccion.dash"
 import "../lib/sesion.dash"
 import "../lib/control.dash"
 import "../lib/sugerencias.dash"
+import "../lib/codigo.dash"
+import "../lib/sitios.dash"
+import "../lib/noticias.dash"
+import "../lib/ayuda.dash"
 import "../lib/desplegable.dash"
 
 # desde el icono del Workbench, lo que escribe (console.log de las páginas, «entera en») no abre una consola
@@ -127,6 +131,20 @@ const MAX_PESTANAS = 8
 # y los del programa
 const ID_TIC = 11         # el temporizador: las cargas en curso y los setTimeout/setInterval de las páginas
 const ID_RANGO = 12       # la barra, después de maquetar en el dibujo (el ancho cambió)
+# (los siguientes, desde 200: por debajo de 160 quedan muy pocos libres)
+const ID_CORTAR = 200          # menú Edición: lo escrito en la barra de la dirección o en el campo de la página
+const ID_PESTANA_SIG = 201     # menú Pestañas (Amiga-.): la siguiente; también Ctrl+Tab sobre la página
+const ID_PESTANA_ANT = 202     # (Amiga-,) y la anterior: Ctrl+Mayúsculas+Tab. Amiga-1 a Amiga-8, la de ese número
+const ID_DUPLICAR = 203        # otra pestaña con la misma página y su historial
+const ID_CERRAR_OTRAS = 204
+const ID_CODIGO = 205          # menú Navegar: el HTML de la página tal como llegó (lib/codigo.dash)
+const ID_AYUDA = 206           # menú Ayuda, y la tecla Help (F1 en el escritorio): lib/ayuda.dash
+const ID_NOTICIAS_WEB = 94     # menú Marcadores: las noticias de esta web, y las de las que se siguen (lib/noticias.dash)
+const ID_NOTICIAS = 95
+const ID_SITIO_JS = 208        # menú Herramientas: el JavaScript de esta web, sus imágenes (lib/sitios.dash)
+const ID_SITIO_IMG = 209
+const ID_SITIOS = 210          # y las que tienen algo cambiado (tachyon:sitios)
+const ID_COPIAR_MENU = 207     # menú Edición: copiar; el del botón derecho (ID_COPIAR) es siempre de la página
 const ID_CERRADA = 100    # + número de ventana: su botón de cerrar
 const ID_RATON = 120      # + número de ventana: el ratón se movió sobre su página (o salió; D63, tarea 37f3)
 const ID_ARRASTRE = 150   # + número de ventana: el ratón se mueve sobre su página con el botón pulsado, o lo suelta
@@ -150,6 +168,8 @@ const FICHERO_DESCARGAS = "PROGDIR:Tachyon.descargas"
 const FICHERO_SESION = "PROGDIR:Tachyon.sesion"       # las pestañas abiertas (lib/sesion.dash)
 # los certificados que no se pudieron comprobar y el usuario aceptó tras avisarle (lib/certificados.dash)
 const FICHERO_CERTIFICADOS = "PROGDIR:Tachyon.certificados"
+const FICHERO_SITIOS = "PROGDIR:Tachyon.sitios"       # lo apagado en cada web (lib/sitios.dash)
+const FICHERO_NOTICIAS = "PROGDIR:Tachyon.noticias"   # las webs que se siguen y sus noticias (lib/noticias.dash)
 const CAJON_ICONOS = "PROGDIR:Tachyon.iconos"      # los de las webs de los marcadores
 
 # Una ventana del navegador y lo que tiene
@@ -219,6 +239,9 @@ struct Ventana
     sel_hora: Int = 0        # cuándo se pulsó (para el doble clic)
     sel_dicha: String = ""   # lo marcado que ya sabe el JavaScript de la página, y lo de la vuelta anterior
     sel_antes: String = ""
+    noticias: FuenteNoticias = nil   # el RSS que se ve como página, para seguirlo sin traerlo otra vez
+    noticias_web: String = ""        # en tachyon:noticias: solo las de esa web, y cuántas como mucho
+    noticias_mas: Int = 60
     busca_cuenta: Bool = false # su "3 de 12", por poner al día (no se toca MUI mientras se pinta)
     busca: Busqueda = nil      # la barra de buscar en la página, abierta (nil: cerrada)
     # las sugerencias de la barra de la dirección, pintadas encima de la página (nil: cerradas)
@@ -509,6 +532,7 @@ func dw_inicio() -> String
     h = h + "<button type=submit>" + tr(142, "Search") + "</button></form></div>"
     h = h + "<div class=rejilla>"
     h = h + "<a href=\"tachyon:marcadores\"><b>" + tr(143, "Bookmarks") + "</b>" + tr(144, "Your saved pages") + "</a>"
+    h = h + "<a href=\"tachyon:noticias\"><b>" + tr(700, "News") + "</b>" + tr(702, "From the sites you follow") + "</a>"
     h = h + "<a href=\"tachyon:cookies\"><b>Cookies</b>" + tr(145, "What each site stores") + "</a>"
     h = h + "<a href=\"tachyon:historial\"><b>" + tr(146, "History") + "</b>" + tr(147, "What you have seen") + "</a>"
     h = h + "<a href=\"tachyon:buscadores\"><b>" + tr(148, "Search engine") + "</b>" + tr(149, "Which one to search with") + "</a>"
@@ -620,6 +644,7 @@ end
 # El candado (cerrado con HTTPS, abierto con HTTP, sin él en las páginas tachyon:) y la estrella (llena si la página
 # está en marcadores) de la barra de la dirección; solo se tocan si cambian
 func indicadores(w: Ventana)
+    sitios_marcas(w)
     dir = ""
     if w.actual != nil
         dir = w.actual.direccion
@@ -778,6 +803,8 @@ func datos_cargar()
     end
     datos_privados()
     visitadas_cargar()
+    dw_js_de_serie = preferencia(FICHERO_PREFERENCIAS, "javascript") != "no"
+    sitios_cargar(FICHERO_SITIOS)
     if dw_privada
         js_cache_apagar()
         dw_certificados_t = temporal_nuevo("cert", "")
@@ -854,12 +881,173 @@ func sesiones_borrar(dominio: String)
     vivas_olvidar()
 end
 
+# === Las noticias de las webs que se siguen (lib/noticias.dash; tarea 82k) ===
+
+const NOTICIAS_CADA = 30            # minutos: al abrir la página, se miran las que llevan más
+const NOTICIAS_GUARDAR_MS = 3000
+var dw_noticias_cuando: Int = 0     # desde cuándo hay algo por guardar (0: nada), y la última vez que se rehizo la página
+var dw_noticias_pagina: Int = 0
+
+# Si lo que ha llegado es un RSS, su cuerpo pasa a ser una página con sus noticias; da el RSS, o "" si no lo es
+func noticias_pagina(w: Ventana, r: Respuesta) -> String
+    w.noticias = nil
+    if r.error != "" or r.estado < 200 or r.estado >= 300 or not noticias_es(r.tipo, r.cuerpo)
+        return ""
+    end
+    f = noticias_leer(noticias_utf8(r.cuerpo, r.juego), r.url)
+    if f == nil
+        return ""
+    end
+    noticias_cargar(FICHERO_NOTICIAS)
+    fuente = r.cuerpo
+    w.noticias = f
+    r.cuerpo = documento_propio(noticias_html_fuente(f, noticias_de(f.direccion) != nil))
+    r.tipo = "text/html"
+    r.juego = "iso-8859-1"
+    return fuente
+end
+
+# tachyon:noticias, después de hacer lo que pida la dirección
+func noticias_atender(w: Ventana, direccion: String) -> String
+    noticias_cargar(FICHERO_NOTICIAS)
+    p = str_find(direccion, "?")
+    q = str_find(direccion, "=")
+    accion = ""
+    if p >= 0 and q > p
+        accion = direccion[p + 1:q]
+    end
+    valor = direccion_parametro(direccion, accion)
+    aviso = ""
+    if accion != "mas" and accion != "leidas" and accion != "actualizar"
+        w.noticias_web = ""
+    end
+    w.noticias_mas = 60
+    if accion == "web"
+        w.noticias_web = valor
+    elif accion == "mas"
+        w.noticias_mas = Int(valor)
+    elif accion == "seguir" and w.noticias != nil and w.noticias.direccion == valor
+        noticias_seguir(w.noticias)
+        w.noticias_web = valor
+    elif accion == "quitar"
+        noticias_quitar(valor)
+    elif accion == "leidas"
+        noticias_leidas(valor)
+    elif accion == "anadir"
+        if not noticias_anadir(valor)
+            aviso = hueco(tr(722, "%1 is not an address"), valor)
+        end
+    elif accion == "importar"
+        aviso = noticias_importar()
+    elif accion == "exportar"
+        ruta = pedir_ruta("Tachyon.opml")
+        if ruta != ""
+            aviso = hueco(tr(164, "Can't save %1"), ruta)
+            if file_write_text(ruta, noticias_a_opml())
+                aviso = hueco(tr(167, "Saved in %1"), ruta)
+            end
+        end
+    end
+    if accion == "actualizar"
+        noticias_pedir(0)
+    elif not dw_privada
+        # (en una privada, solo si se pide: preguntar a todas las webs que se siguen dice quién es)
+        noticias_pedir(NOTICIAS_CADA)
+    end
+    return noticias_html(w.noticias_web, w.noticias_mas, aviso)
+end
+
+func noticias_importar() -> String
+    ruta = dialog_file_at(tr(719, "Sites to follow (OPML)"), "", false, preferencia(FICHERO_PREFERENCIAS, "cajon_abrir"), "")
+    if ruta == ""
+        return ""
+    end
+    preferencia_poner(FICHERO_PREFERENCIAS, "cajon_abrir", dialog_cajon(ruta))
+    texto = file_read_text(ruta)
+    if texto == nil
+        return hueco(tr(615, "Can't read %1"), ruta)
+    end
+    n = noticias_de_opml(noticias_utf8(texto, ""))
+    if n < 0
+        return hueco(tr(721, "%1 is not a list of sites (OPML)"), ruta)
+    end
+    return hueco(tr(720, "New sites: %1"), "" + n)
+end
+
+# Menú Marcadores, "Noticias de esta web": el RSS que anuncia la página
+func noticias_de_esta(w: Ventana)
+    d = ""
+    if w.actual != nil and w.actual.doc != nil and str_starts(w.actual.direccion, "http")
+        d = noticias_enlace_de(w.actual.doc, documento_base(w.actual))
+    end
+    if d == ""
+        dw_estado(w, tr(717, "This page does not say where its news are (RSS)"))
+        return
+    end
+    navegar(w, d)
+end
+
+func noticias_a_disco()
+    dw_noticias_cuando = 0
+    if dw_privada
+        noticias_cambiadas = false
+    elif noticias_cambiadas and not noticias_guardar()
+        w = activa()
+        if w != nil
+            dw_estado(w, hueco(tr(164, "Can't save %1"), "Tachyon.noticias"))
+        end
+    end
+end
+
+# De una en una, cuando no se está cargando ninguna página; la que las enseña, al día cada 3 s y al acabar
+func noticias_tic()
+    if noticias_cambiadas
+        if dw_noticias_cuando == 0
+            dw_noticias_cuando = time_ms()
+        elif noticias_pendientes() == 0 and time_ms() - dw_noticias_cuando >= NOTICIAS_GUARDAR_MS
+            noticias_a_disco()
+        end
+    end
+    if noticias_pendientes() == 0
+        return
+    end
+    for w in dw_ventanas
+        if w.abierta and (w.carga != nil or w.preparando != nil or w.cargando)
+            return
+        end
+    end
+    if not noticias_avanzar()
+        return
+    end
+    quedan = noticias_pendientes()
+    rehacer = quedan == 0 or time_ms() - dw_noticias_pagina > 3000
+    for w in dw_ventanas
+        if w.abierta and w.actual != nil and w.actual.direccion == "tachyon:noticias"
+            if rehacer
+                dw_noticias_pagina = time_ms()
+                desde = w.desde
+                mostrar(w, documento_de_tachyon("tachyon:noticias", noticias_html(w.noticias_web, w.noticias_mas, "")), "")
+                w.desde = desde
+                ajustar_barra(w)
+                mui_canvas_redraw(w.v.pagina)
+            end
+            if quedan > 0
+                dw_estado(w, hueco(tr(718, "Looking for news: %1 sites left"), "" + quedan))
+            end
+        end
+    end
+end
+
 # tachyon:borrar, después de borrar lo que pida la dirección
 func datos_borrar(direccion: String) -> String
     aviso = ""
     if direccion_parametro(direccion, "hacer") == "1"
         if direccion_parametro(direccion, "historial") == "1"
             historial_borrar(FICHERO_HISTORIAL)
+            # (cuáles se han leído también cuenta por dónde se ha pasado: todas igual)
+            noticias_cargar(FICHERO_NOTICIAS)
+            noticias_leidas("")
+            noticias_a_disco()
             visitadas_cargar()
             dw_cerradas.clear()
             iconos_limpiar(CAJON_ICONOS, marcadores_direcciones(FICHERO_MARCADORES))
@@ -879,6 +1067,10 @@ func datos_borrar(direccion: String) -> String
         if direccion_parametro(direccion, "certificados") == "1"
             certificados_olvidar(certificados_donde(), "")
             http_cerrar_libres()
+        end
+        if direccion_parametro(direccion, "sitios") == "1"
+            sitios_olvidar("")
+            sitios_guardar()
         end
         aviso = tr(634, "Done: what you chose has been cleared.")
     end
@@ -2054,6 +2246,7 @@ func abrir(w: Ventana, direccion: String)
     end
     if not str_starts(direccion, "tachyon:")
         registro_anotar("open " + informe_sin_parametros(direccion))
+        noticias_abierta(direccion)
         dw_ultima_pagina = direccion
     end
     if str_starts(direccion, "http://") or str_starts(direccion, "https://")
@@ -2137,6 +2330,18 @@ func abrir(w: Ventana, direccion: String)
             h = "<html><head><title>" + tr(170, "Reader view") + "</title></head><body><p>" + tr(171, "Open a page and choose Reader view in the Navigate menu.") + "</p></body></html>"
         end
         d = documento_de_tachyon("tachyon:lectura", h)
+    elif direccion == "tachyon:codigo"
+        # (al recargarla, la misma: la de otra pestaña puede ser de otra página)
+        h = dw_codigo_html
+        if w.actual != nil and w.actual.direccion == "tachyon:codigo"
+            h = w.actual.fuente
+        end
+        if h == ""
+            h = codigo_nada_html()
+        end
+        d = documento_de_tachyon("tachyon:codigo", h)
+    elif direccion == "tachyon:ayuda"
+        d = documento_de_tachyon("tachyon:ayuda", ayuda_html())
     elif str_starts(direccion, "tachyon:historial")
         # ?borrar (todo), ?quitar=dirección (todas sus visitas; va la última, con lo que lleve) y ?buscar=texto
         if str_starts(direccion, "tachyon:historial?borrar")
@@ -2201,10 +2406,87 @@ func abrir(w: Ventana, direccion: String)
         end
         dw_informe = informe_texto(DASHWEB_VERSION, http_idiomas, dw_ultima_pagina)
         d = documento_de_tachyon("tachyon:informe", informe_html(dw_informe))
+    elif str_starts(direccion, "tachyon:noticias")
+        d = documento_de_tachyon("tachyon:noticias", noticias_atender(w, direccion))
+    elif str_starts(direccion, "tachyon:sitios")
+        # ?olvidar=web: la deja como las demás
+        p = str_find(direccion, "?olvidar=")
+        if p >= 0
+            sitios_olvidar(direccion[p + 9:])
+            sitios_a_disco(w)
+        end
+        d = documento_de_tachyon("tachyon:sitios", sitios_html())
     else
+        documento_sin_js = not dw_js_de_serie and not str_starts(direccion, "tachyon:")
         d = documento_abrir(direccion)
+        documento_sin_js = false
     end
     mostrar(w, d, direccion)
+end
+
+# Lo que dice la preferencia "javascript" (sí, si no se ha tocado): lo de las webs que no tienen lo suyo
+var dw_js_de_serie: Bool = true
+
+func sitios_a_disco(w: Ventana)
+    if not dw_privada and not sitios_guardar()
+        dw_estado(w, hueco(tr(164, "Can't save %1"), "Tachyon.sitios"))
+    end
+end
+
+# Las dos marcas del menú Herramientas, como estén en la web que se ve
+func sitios_marcas(w: Ventana)
+    js = dw_js_de_serie
+    img = true
+    if w.actual != nil
+        js = sitios_js(w.actual.direccion, js)
+        img = sitios_img(w.actual.direccion)
+    end
+    mui_set_value(w.v.sitio_js, js)
+    mui_set_value(w.v.sitio_img, img)
+end
+
+# Se ha pulsado una de ellas: se apunta y la página se trae otra vez
+func sitio_cambiar(w: Ventana, que: String)
+    sitio = ""
+    if w.actual != nil
+        sitio = sitio_de(w.actual.direccion)
+    end
+    if sitio == ""
+        sitios_marcas(w)
+        dw_estado(w, tr(696, "Only for web sites"))
+        return
+    end
+    aviso = ""
+    if que == "js"
+        si = not sitios_js(w.actual.direccion, dw_js_de_serie)
+        sitios_poner(w.actual.direccion, "js", si, dw_js_de_serie)
+        aviso = tr(692, "%1: JavaScript off")
+        if si
+            aviso = tr(693, "%1: JavaScript on")
+        end
+    else
+        si = not sitios_img(w.actual.direccion)
+        sitios_poner(w.actual.direccion, "img", si, true)
+        aviso = tr(694, "%1: images off")
+        if si
+            aviso = tr(695, "%1: images on")
+        end
+    end
+    sitios_a_disco(w)
+    # (las guardadas para volver atrás son de antes del cambio)
+    vivas_olvidar()
+    for o in dw_ventanas
+        if o.abierta
+            sitios_marcas(o)
+        end
+    end
+    w.uso_cache = CACHE_AUNQUE_VIEJA
+    if w.visto >= 0 and w.visto < w.pasos.length
+        abrir(w, w.pasos[w.visto])
+    else
+        abrir(w, w.actual.direccion)
+    end
+    dw_estado(w, hueco(aviso, sitio))
 end
 
 # POST: como abrir, pero la carga manda el cuerpo
@@ -2316,7 +2598,17 @@ func avanzar_carga(w: Ventana)
             documento_uso_cache = w.carga_uso
         end
         w.carga_uso = CACHE_NORMAL
+        rss = noticias_pagina(w, c.respuesta)
+        documento_sin_js = not sitios_js(c.respuesta.url, dw_js_de_serie)
+        documento_sin_imagenes = not sitios_img(c.respuesta.url) and not str_starts(str_lower(c.respuesta.tipo), "image/")
         w.preparando = documento_empezar(w.carga_dir, c.respuesta)
+        # (si no llegó a leer un HTML, que no le toque a la siguiente)
+        documento_sin_js = false
+        documento_sin_imagenes = false
+        if rss != ""
+            # (guardar la página o ver su código: lo que llegó)
+            w.preparando.fuente = rss
+        end
         if w.actual != nil
             # (las hojas iguales a las de la página de antes no se leen otra vez)
             w.preparando.hojas_vecinas = w.actual.hojas
@@ -2998,9 +3290,88 @@ func pegar(w: Ventana)
         campo = w.foco
         pegado = clip_read_text()
         if js_campo(w, campo, "campo:antes:insertFromPaste:" + pegado) and w.foco == campo and formulario_pegar(campo, utf8_to_latin1(pegado)) == FORM_CAMBIO
-            campo_repintar(w, campo)
-            js_campo(w, campo, "campo:escrito:insertFromPaste:" + pegado)
+            campo_cambiado(w, campo, "insertFromPaste:" + pegado)
         end
+    end
+end
+
+# Lo escrito, pegado o cortado en un campo de la página: se ve, y lo sabe su JavaScript
+func campo_cambiado(w: Ventana, campo: Nodo, aviso: String)
+    # (solo el campo: antes, cada letra repintaba la ventana entera)
+    campo_repintar(w, campo)
+    js_campo(w, campo, "campo:escrito:" + aviso)
+end
+
+# El campo de la página donde se escribe, al portapapeles y vacío (solo si el texto ha llegado): ¿se cortó?
+func campo_cortar(campo: Nodo) -> Bool
+    copia = formulario_copiable(campo)
+    if copia == "" or not clip_write_text(latin1_to_utf8(copia))
+        return false
+    end
+    return formulario_cortar(campo) == FORM_CAMBIO
+end
+
+# Copiar y cortar del menú Edición: con el cursor en la barra de la dirección o en la de buscar, lo que tenga (MUI no dice
+# qué parte está marcada); si no, lo de la página. Van sin tecla en el menú: en el escritorio los atajos de los menús se
+# miran antes que el campo, y Ctrl+C dejaría de copiar lo marcado en la barra
+func menu_copiar(w: Ventana, cortar: Bool)
+    activo = mui_active_object(w.v.window)
+    if activo != 0 and (activo == w.v.url or activo == w.v.busca_texto)
+        t = mui_get_text(activo)
+        if not control_en_utf8()
+            t = latin1_to_utf8(t)
+        end
+        if t == "" or not clip_write_text(t)
+            dw_estado(w, tr(581, "Couldn't copy it"))
+            return
+        end
+        if cortar
+            mui_set_text(activo, "")
+            if activo == w.v.busca_texto
+                buscar_texto(w)
+            end
+        end
+        dw_estado(w, tr(580, "Copied"))
+    elif not cortar
+        copiar_marcado(w)
+    elif w.foco == nil or w.actual == nil
+        dw_estado(w, tr(662, "Only what you typed in a field can be cut"))
+    elif campo_cortar(w.foco)
+        campo_cambiado(w, w.foco, "deleteByCut:")
+        dw_estado(w, tr(580, "Copied"))
+    end
+end
+
+# El código de la página, tal como llegó, en una pestaña nueva (o aquí mismo si ya no caben más)
+func ver_codigo(w: Ventana)
+    d = w.actual
+    fuente = ""
+    if d != nil and d.doc != nil and not str_starts(d.direccion, "tachyon:")
+        fuente = d.fuente
+        ruta = url_fichero(d.direccion)
+        if fuente == "" and ruta != "NIL:" and file_exists(ruta)
+            # (de una página del disco no se guarda copia)
+            t = file_read_text(ruta)
+            if t != nil
+                fuente = t
+            end
+        end
+    end
+    if fuente == ""
+        dw_estado(w, tr(663, "There's no source to show for this page"))
+        return
+    end
+    juego = ""
+    for a in d.doc.atributos
+        if a.nombre == "juego"
+            juego = a.valor
+        end
+    end
+    dw_codigo_html = codigo_html(fuente, juego, d.direccion)
+    if _pestanas(w).length >= MAX_PESTANAS
+        navegar(w, "tachyon:codigo")
+    else
+        nueva_pestana(w, "tachyon:codigo")
     end
 end
 
@@ -3079,6 +3450,15 @@ func ajustes_aplicar(w: Ventana)
         return
     end
     ajustes_cerrar()
+    if a.js != dw_js_de_serie
+        dw_js_de_serie = a.js
+        vivas_olvidar()
+        for o in dw_ventanas
+            if o.abierta
+                sitios_marcas(o)
+            end
+        end
+    end
     if a.texto != estilo_zoom_texto
         zoom_texto_poner(a.texto)
     end
@@ -3094,15 +3474,37 @@ end
 # La opción de menú de Amiga+tecla en la página (la letra de cada una en src/navegador.dashui: hay que tenerlas
 # iguales); 0 si no es un atajo. Si Intuition ya hizo el atajo, la tecla no llega a la página: nunca va dos veces
 func atajo_de_menu(w: Ventana) -> Int
-    if mui_canvas_key(w.v.pagina) < 0 or (mui_canvas_qualifiers(w.v.pagina) & 8) == 0
+    tecla = mui_canvas_key(w.v.pagina)
+    q = mui_canvas_qualifiers(w.v.pagina)
+    if tecla < 0
         return 0
+    end
+    # (las que no salen en ningún menú, como en los demás navegadores)
+    if tecla == 0x42 and (q & 2) != 0
+        if (q & 1) != 0
+            return ID_PESTANA_ANT
+        end
+        return ID_PESTANA_SIG
+    end
+    if tecla == 0x5F or (tecla == 0x50 and q == 0 and control_en_utf8())
+        return ID_AYUDA
+    end
+    if (q & 2) != 0 and control_en_utf8() and tecla >= 1 and tecla <= MAX_PESTANAS
+        return ID_PESTANA + tecla - 1
+    end
+    if (q & 8) == 0
+        return 0
+    end
+    # (los números, por su tecla: en un teclado francés salen con Mayúsculas)
+    if tecla >= 1 and tecla <= MAX_PESTANAS
+        return ID_PESTANA + tecla - 1
     end
     c = mui_canvas_char(w.v.pagina)
     if c == ""
         return 0
     end
-    letras = "nktwlosqrhybdj?eiu+-0fgzp"
-    eventos = [ID_NUEVA, ID_CERRAR, ID_NUEVA_PESTANA, ID_CERRAR_PESTANA, ID_IR_DIRECCION, ID_ABRIR_FICHERO, ID_GUARDAR_PAGINA, ID_SALIR, ID_RECARGAR, ID_INICIO, ID_VER_HISTORIAL, ID_MARCADORES, ID_ANADIR, ID_DESCARGAS, ID_ACERCA, ID_LECTURA, ID_ICONIFICAR, ID_INSPECCIONAR, ID_TEXTO_MAS, ID_TEXTO_MENOS, ID_TEXTO_NORMAL, ID_BUSCAR, ID_BUSCAR_SIG, ID_REABRIR, ID_AJUSTES]
+    letras = "nktwlosqrhybdj?eiu+-0fgzp,."
+    eventos = [ID_NUEVA, ID_CERRAR, ID_NUEVA_PESTANA, ID_CERRAR_PESTANA, ID_IR_DIRECCION, ID_ABRIR_FICHERO, ID_GUARDAR_PAGINA, ID_SALIR, ID_RECARGAR, ID_INICIO, ID_VER_HISTORIAL, ID_MARCADORES, ID_ANADIR, ID_DESCARGAS, ID_ACERCA, ID_LECTURA, ID_ICONIFICAR, ID_INSPECCIONAR, ID_TEXTO_MAS, ID_TEXTO_MENOS, ID_TEXTO_NORMAL, ID_BUSCAR, ID_BUSCAR_SIG, ID_REABRIR, ID_AJUSTES, ID_PESTANA_ANT, ID_PESTANA_SIG]
     i = str_find(letras, str_lower(c[:1]))
     if i < 0
         return 0
@@ -3422,7 +3824,11 @@ func mostrar(w: Ventana, d: Documento, direccion: String)
         dw_estado(w, hueco(tr(115, "Error: %1"), w.actual.error))
         registro_anotar("error " + informe_sin_parametros(w.actual.direccion) + ": " + w.actual.error)
     else
-        dw_estado(w, hueco2(tr(116, "Ready: %1 bytes in %2 ms"), "" + w.actual.bytes, "" + w.actual.ms))
+        listo = tr(116, "Ready: %1 bytes in %2 ms")
+        if sin_js_es(w.actual.doc)
+            listo = tr(698, "Ready, without JavaScript: %1 bytes in %2 ms")
+        end
+        dw_estado(w, hueco2(listo, "" + w.actual.bytes, "" + w.actual.ms))
     end
     if w.actual.scripts_luego
         mui_set_value(w.v.progreso, 95)
@@ -3559,6 +3965,12 @@ func programar()
     end
     if iconos_pendientes() and (espera < 0 or espera > 100)
         espera = 100
+    end
+    if noticias_pendientes() > 0 and (espera < 0 or espera > 100)
+        espera = 100
+    end
+    if noticias_cambiadas and (espera < 0 or espera > 1000)
+        espera = 1000
     end
     if cookies_cambiadas
         e = COOKIES_CADA_MS - (time_ms() - dw_cookies_guardadas)
@@ -4639,6 +5051,10 @@ func destino_permitido(w: Ventana, destino: String) -> String
     actual = ""
     if w.actual != nil
         actual = w.actual.direccion
+        # (el botón Seguir de un RSS, en la página que hace Tachyon con él: solo a ese)
+        if w.noticias != nil and actual == w.noticias.direccion and destino == "tachyon:noticias?seguir=" + url_codificar(actual)
+            return destino
+        end
     end
     return tachyon_destino_permitido(actual, destino)
 end
@@ -5889,6 +6305,10 @@ func pestanas_barra(w: Ventana)
             nombre = _pestana_nombre(w, i)
             if i == w.pestana
                 nombre = "\eb" + nombre
+                if control_en_utf8()
+                    # (los botones del escritorio no llevan negrita, y no se sabía cuál era la de delante: un punto, en UTF-8)
+                    nombre = str_char(226) + str_char(128) + str_char(162) + " " + nombre
+                end
             end
             mui_set_text(b, nombre)
         end
@@ -5980,24 +6400,85 @@ func descartar_pestanas_bajo(kb: Int)
                 end
                 p = w.pestanas[i]
                 if i != w.pestana and p.actual != nil
-                    if p.carga != nil
-                        http_cancelar(p.carga)
-                        var sin_carga: Carga = nil
-                        p.carga = sin_carga
-                    end
-                    p.titulo = p.actual.titulo
-                    documento_liberar(p.actual)
-                    var nada: Documento = nil
-                    p.actual = nada
-                    if p.preparando != nil
-                        documento_liberar(p.preparando)
-                        p.preparando = nada
-                    end
+                    pestana_soltar(p)
                     p.descartada = true
                 end
             end
         end
     end
+end
+
+# Una pestaña de detrás suelta su página (y lo que le estuviera llegando)
+func pestana_soltar(p: Pestana)
+    if p.carga != nil
+        http_cancelar(p.carga)
+        var sin_carga: Carga = nil
+        p.carga = sin_carga
+    end
+    var nada: Documento = nil
+    if p.actual != nil
+        p.titulo = p.actual.titulo
+        documento_liberar(p.actual)
+        p.actual = nada
+    end
+    if p.preparando != nil
+        documento_liberar(p.preparando)
+        p.preparando = nada
+    end
+end
+
+# Otra pestaña al lado con la misma página, por donde iba, y con su historial
+func duplicar_pestana(w: Ventana)
+    ps = _pestanas(w)
+    if ps.length >= MAX_PESTANAS
+        dw_estado(w, hueco(tr(161, "At most %1 tabs per window"), "" + MAX_PESTANAS))
+        return
+    end
+    g = sesion_pestana(w, w.pestana, 0)
+    if g == nil
+        nueva_pestana(w, "")
+        return
+    end
+    p = sesion_a_pestana(g)
+    var pasos: [String] = []
+    for x in w.pasos
+        pasos.push(x)
+    end
+    p.pasos = pasos
+    p.visto = w.visto
+    pasos[p.visto] = g.direccion
+    pestana_guardar(w)
+    descartar_pestanas()
+    ps.insert(w.pestana + 1, p)
+    pestana_traer(w, w.pestana + 1)
+end
+
+# Se queda solo la de delante; las demás se pueden reabrir una a una (Amiga-Z)
+func cerrar_otras(w: Ventana)
+    ps = _pestanas(w)
+    if ps.length <= 1
+        return
+    end
+    for i in (0..ps.length - 1)
+        if i != w.pestana
+            g = sesion_pestana(w, i, 0)
+            if g != nil
+                cerradas_apuntar(dw_cerradas, g)
+            end
+            pestana_soltar(ps[i])
+        end
+    end
+    esta = ps[w.pestana]
+    ps.clear()
+    ps.push(esta)
+    w.pestana = 0
+    pestanas_barra(w)
+end
+
+# La de al lado (cuantas: 1 o -1), dando la vuelta
+func pestana_de_al_lado(w: Ventana, cuantas: Int)
+    n = _pestanas(w).length
+    elegir_pestana(w, (w.pestana + cuantas + n) % n)
 end
 
 # Un botón de la barra: esa pestaña, delante
@@ -6031,12 +6512,12 @@ func sesion_pestana(w: Ventana, i: Int, ventana: Int) -> PestanaGuardada
     if pasos == nil or visto < 0 or visto >= pasos.length
         return nada
     end
-    if pasos[visto] == "tachyon:lectura" and visto > 0
+    if (pasos[visto] == "tachyon:lectura" or pasos[visto] == "tachyon:codigo") and visto > 0
         visto = visto - 1
         desde = 0
     end
     direccion = pasos[visto]
-    if direccion == "" or direccion == "tachyon:inspeccionar" or direccion == "tachyon:lectura"
+    if direccion == "" or direccion == "tachyon:inspeccionar" or direccion == "tachyon:lectura" or direccion == "tachyon:codigo"
         return nada
     end
     if d != nil and d.titulo != ""
@@ -6343,6 +6824,7 @@ var dw_rexx_evento: Int = 0     # el botón que pidió una orden (atrás, recarg
 # El modo lectura (tarea 63c, como en Amelinium): lib/lectura.dash saca el artículo de la página que se ve y se abre
 # como tachyon:lectura (atrás vuelve a la página); en ella, otra vez el menú vuelve atrás. Sin artículo, un aviso.
 var dw_lectura_html: String = ""
+var dw_codigo_html: String = ""       # la de "Ver el código" (ver_codigo)
 
 func leer_pagina(w: Ventana)
     if w.actual == nil or w.actual.doc == nil
@@ -6878,6 +7360,7 @@ Main
                 versiones_avanzar()
                 descargas_tic()
                 iconos_tic()
+                noticias_tic()
                 cookies_tic()
                 sesion_tic()
                 certificados_al_registro()
@@ -7020,6 +7503,54 @@ Main
             end
             if ev == ID_CERRAR_PESTANA
                 cerrar_pestana(w)
+                continue
+            end
+            if ev == ID_PESTANA_SIG
+                pestana_de_al_lado(w, 1)
+                continue
+            end
+            if ev == ID_PESTANA_ANT
+                pestana_de_al_lado(w, -1)
+                continue
+            end
+            if ev == ID_DUPLICAR
+                duplicar_pestana(w)
+                continue
+            end
+            if ev == ID_CERRAR_OTRAS
+                cerrar_otras(w)
+                continue
+            end
+            if ev == ID_SITIO_JS
+                sitio_cambiar(w, "js")
+                continue
+            end
+            if ev == ID_SITIO_IMG
+                sitio_cambiar(w, "img")
+                continue
+            end
+            if ev == ID_NOTICIAS
+                navegar(w, "tachyon:noticias")
+                continue
+            end
+            if ev == ID_NOTICIAS_WEB
+                noticias_de_esta(w)
+                continue
+            end
+            if ev == ID_SITIOS
+                navegar(w, "tachyon:sitios")
+                continue
+            end
+            if ev == ID_CODIGO
+                ver_codigo(w)
+                continue
+            end
+            if ev == ID_AYUDA
+                navegar(w, "tachyon:ayuda")
+                continue
+            end
+            if ev == ID_COPIAR_MENU or ev == ID_CORTAR
+                menu_copiar(w, ev == ID_CORTAR)
                 continue
             end
             if ev == ID_IR
@@ -7222,10 +7753,8 @@ Main
                             clip_write_text(latin1_to_utf8(copia))
                         end
                     elif atajo
-                        # cortar: el campo se vacía solo si el texto ha llegado al portapapeles
-                        copia = formulario_copiable(w.foco)
-                        if copia != "" and clip_write_text(latin1_to_utf8(copia))
-                            r = formulario_cortar(w.foco)
+                        if campo_cortar(w.foco)
+                            r = FORM_CAMBIO
                             aviso = "deleteByCut:"
                         end
                     elif (tecla == 0x31 or tecla == 0x15) and (mui_canvas_qualifiers(w.v.pagina) & 10) != 0
@@ -7255,8 +7784,7 @@ Main
                         end
                     end
                     if r == FORM_CAMBIO
-                        campo_repintar(w, campo)
-                        js_campo(w, campo, "campo:escrito:" + aviso)
+                        campo_cambiado(w, campo, aviso)
                     elif r == FORM_CURSOR
                         campo_repintar(w, campo)
                     elif r == FORM_ENVIAR and js_campo(w, campo, "campo:entrar") and w.foco == campo
@@ -7386,6 +7914,8 @@ Main
         if dw_reiniciar
             como = SESION_REINICIO
         end
+        noticias_parar()
+        noticias_a_disco()
         if abiertas() > 0 or dw_sesion_final == nil
             sesion_guardar(como, sesion_pestanas())
         else
