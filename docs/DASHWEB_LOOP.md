@@ -12188,3 +12188,15 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
 - Comparadas con Chrome 476 medidas (17 piezas, 7 valores, en bloque, flex, inline-flex y rejilla): quedan los `<svg>` con ancho
   en % en un flex, `text-indent` en el ancho de un elemento flex, y los `<iframe>` sin `src`, que no se muestran.
 - WPT: css-flexbox entra gap-010-ltr y dynamic-isize-change-004; nada perdido.
+
+### 2026-12-27 — `max-width` en rejillas y columnas, y palabras que no valen
+
+- En una rejilla, un elemento estirado llega hasta su `max-width` (antes, la celda entera); en una columna flex, también una tabla o
+  la caja de un campo (`_hasta_su_max`).
+- `padding: 0 auto`, `max-width: auto`, `margin: none` y `width: none` no valen y sigue la declaración de antes, como en los
+  navegadores (`_css_palabras_de_medida`). Antes la primera quitaba el relleno y la segunda dejaba un campo en 8 px.
+- `margin: 0 auto` en un campo o un botón dentro de un flex o una rejilla: se centra (el margen va a su caja).
+- Al medir lo que pide un flex que encoge, sus % cuentan 0 en vez de ir con un ancho de mentira.
+- Otras 2304 medidas comparadas con Chrome (8 piezas, 8 contenedores, 36 medidas): de 277 distintas a 164. Lo que queda: márgenes y
+  rellenos en % en los campos, `height` de un campo que tiene que encoger en una columna, tablas en un inline-flex.
+- WPT: css-flexbox entra percentage-padding-002.
