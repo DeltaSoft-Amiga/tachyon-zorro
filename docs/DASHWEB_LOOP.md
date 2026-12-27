@@ -11648,7 +11648,7 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
   tres letras: `formulario_a_pintado` y `formulario_de_pintado` pasan de una a otra.
 - Sucesos: `dblclick` y `detail` (los clics seguidos), `beforeinput` (la página puede no dejar escribir), y `keyup` detrás de todas
   las teclas (faltaba con Return, las flechas y las que no escriben).
-- Falta: `contextmenu` (el botón derecho lo abre el sistema sin avisar) y deshacer.
+- Falta: `contextmenu` (el botón derecho lo abre el sistema sin avisar).
 - WPT: textfieldselection 501 → 502 de 525. Prueba: `test_formularios_cursor`.
 
 ### 2026-12-27 — El foco y el teclado entre marcos, sombras y listas
@@ -11667,5 +11667,16 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - `getModifierState()` en los sucesos del ratón y del teclado.
 - tools/wpt_js.py: Tab, flechas y modificadores en `send_keys` y `action_sequence`.
 - WPT: shadow-dom/focus 32 → 97 de 109, html/interaction/focus 54 → 58 de 62, uievents 61 → 71 de 174, popovers (20-40) 39 → 45 de 80.
-- Falta: abrir la lista con Return o espacio, y marcar texto repartido a un slot.
+- Falta: marcar texto repartido a un slot.
 - Prueba: `test_jsdom_foco_ambitos`.
+
+### 2026-12-27 — Deshacer en los campos
+
+- Amiga-Z (Ctrl-Z en Linux y Windows) deshace lo último que se escribió, borró, cortó o pegó, palabra a palabra; con Mayúsculas o
+  Amiga-Y, rehace. `formulario_deshacer` (lib/formularios.dash), hasta 50 pasos por campo. Si la página cambia el valor, se olvida.
+- Son también los atajos de reabrir pestaña y del historial: con el foco en un campo que tiene algo que deshacer gana el campo; si
+  no, el menú de siempre (`campo_deshacer`, src/dashweb.dash).
+- La página recibe `beforeinput` e `input` con `historyUndo` y `historyRedo`, y ahora también `insertFromPaste` al pegar desde el
+  menú.
+- Return o la barra espaciadora abren la lista de un `<select>` con el foco.
+- Prueba: `test_formularios_cursor`.
