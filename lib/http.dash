@@ -348,6 +348,31 @@ func http_con_galletas_de(c: Carga, origen: String) -> Carga
     return c
 end
 
+# La petición, a la cola de la conexión sin esperar a que acabe de abrirse: la tarea de la red la manda en cuanto se
+# abre (con el certificado ya comprobado), aunque el programa esté leyendo el HTML o maquetando. Antes la conexión
+# quedaba abierta sin usarse hasta que el programa volvía a mirar. No las del JavaScript de una página de internet:
+# antes de mandar nada hay que mirar a qué dirección se conectó (DNS rebinding, en http_avanzar)
+func _carga_adelantar(c: Carga)
+    if c.enviada or c.conexion.encolado or c.conexion.cerrada or c.conexion.fase == 0 or c.conexion.fase == 3
+        return
+    end
+    if c.galletas_de != "" and not url_red_local(url_parse(c.galletas_de))
+        return
+    end
+    if not _carga_enviar(c)
+        # (sin memoria a mitad: que no salga media petición)
+        if c.conexion.encolado
+            c.respuesta.error = _http_error_red("out of memory")
+            red_cerrar(c.conexion)
+            c.hecha = true
+        end
+        return
+    end
+    if traza_activa
+        traza("en cola " + url_text(c.actual) + " a los " + (time_ms() - c.t0) + " ms")
+    end
+end
+
 var _http_sin_galletas: Bool = false
 
 # La petición entera de una carga: con un cuerpo binario, la cabecera como texto y el cuerpo desde un búfer
@@ -1133,7 +1158,8 @@ func http_avanzar(c: Carga) -> Bool
                 end
                 return true
             end
-            return false
+            _carga_adelantar(c)
+            return c.hecha
         end
         if abierta < 0
             _http_error_de(c.respuesta, c.conexion, url_text(c.actual))
@@ -1144,6 +1170,14 @@ func http_avanzar(c: Carga) -> Bool
             c.hecha = true
             return true
         end
+    end
+    if not c.enviada and c.conexion.encolado
+        # (salió sola al abrirse: _carga_adelantar; la siguiente por esta conexión se manda como siempre)
+        c.conexion.encolado = false
+        c.enviada = true
+        c.ultimo = time_ms()
+        c.t_enviada = c.ultimo
+        c.t_primer = 0
     end
     if not c.enviada
         # DNS rebinding: un nombre de internet que al buscarlo da una dirección de la red de casa. Para el JavaScript

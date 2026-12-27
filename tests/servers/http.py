@@ -7,6 +7,7 @@ tests/certs/autofirmado_a.pem, which nobody can verify: the accept-after-warning
 import socketserver
 import sys
 import threading
+import time
 
 PORT = int(sys.argv[1])
 CAFE = "café".encode("utf-8")
@@ -52,6 +53,7 @@ class Handler(socketserver.StreamRequestHandler):
         CONEXIONES[0] += 1
         self.conexion = CONEXIONES[0]
         self.peticiones = 0
+        self.desde = time.monotonic()       # (when the connection was accepted: /pronto)
         while self.una():
             pass
 
@@ -59,6 +61,7 @@ class Handler(socketserver.StreamRequestHandler):
         line = self.rfile.readline().decode("latin-1")
         if not line:
             return False
+        self.tardo = time.monotonic() - self.desde
         self.peticiones += 1
         length = 0
         seguir = False
@@ -140,6 +143,10 @@ class Handler(socketserver.StreamRequestHandler):
             data = data.encode()
             self.wfile.write(reply("200 OK", [("Content-Type", "text/css" if tipo == "css" else "text/javascript"),
                                               ("Content-Length", str(len(data)))], data))
+            return
+        if path.startswith("/pronto"):     # did the request come as soon as the connection opened, or after the client
+            data = b"pronto" if self.tardo < 0.4 else b"tarde"       # looked at it again? (test_http_pronto)
+            self.wfile.write(reply("200 OK", [("Content-Length", str(len(data)))], data))
             return
         if path.startswith("/mudo"):       # accepts the request and never answers (a stuck one; tarea 68)
             import time
