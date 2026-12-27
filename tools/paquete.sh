@@ -10,12 +10,13 @@
 #
 #   tools/paquete.sh
 #   tools/paquete.sh aos4       el de PowerPC para AmigaOS 4: build/tachyon-os4.lha y build/Tachyon-os4.gz, con su firma
+#   tools/paquete.sh mos        el de MorphOS: build/tachyon-mos.lha y build/Tachyon-mos.gz, con su firma
 set -e
 R=$(cd "$(dirname "$0")/.." && pwd)
 # (Dash, en ~/Projects/dash; donde aún tiene su nombre de antes, en ~/Projects/FreeMEMLang)
 DASH=${DASH:-$( [ -e "$HOME/Projects/dash/dash" ] || [ ! -e "$HOME/Projects/FreeMEMLang/dash" ] && echo "$HOME/Projects/dash" || echo "$HOME/Projects/FreeMEMLang")}
 SIS=$1
-case $SIS in "") N=;; aos4) N=-os4;; *) echo "uso: tools/paquete.sh [aos4]" >&2; exit 1;; esac
+case $SIS in "") N=;; aos4) N=-os4;; mos) N=-mos;; *) echo "uso: tools/paquete.sh [aos4|mos]" >&2; exit 1;; esac
 B=$R/build/paquete$N
 rm -rf "$B"
 mkdir -p "$B/Tachyon/Licencias"
@@ -72,7 +73,7 @@ cp "$R/third_party/ryu/LICENSE-Boost" "$B/Tachyon/Licencias/Ryu"   # el texto de
 head -25 "$R/third_party/tjpgd/tjpgd.c" > "$B/Tachyon/Licencias/TJpgDec"
 printf '%s\n' "stb_image y stb_truetype (https://github.com/nothings/stb), de Sean Barrett: dominio público" \
     "(o MIT, a elegir; ver la cabecera de third_party/stb/*.h en el código de Tachyon)." > "$B/Tachyon/Licencias/stb"
-if [ -n "$SIS" ]; then
+if [ "$SIS" = aos4 ]; then
     # (la biblioteca de C con la que lo enlaza gcc)
     podman run --rm --network=none "${DASH_AOS4_IMAGEN:-docker.io/walkero/amigagccondocker:os4-gcc11}" \
         cat /opt/ppc-amigaos/ppc-amigaos/SDK/Documentation/Libs/newlib/COPYING.NEWLIB > "$B/Tachyon/Licencias/newlib"
