@@ -378,6 +378,10 @@ void JS_SetMaxStackSize(JSRuntime *rt, size_t stack_size);
 void JS_UpdateStackTop(JSRuntime *rt);
 JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque);
 void JS_FreeRuntime(JSRuntime *rt);
+/* Tachyon: instead of JS_FreeRuntime(), when all the memory of the runtime is given back at once by who allocates it
+   (JS_NewRuntime2 on a pool). Called twice: from the first call on, no value is freed; the second one runs the finalizers of
+   the embedder's classes, and nothing of the runtime can be used after it */
+void JS_AbandonRuntime(JSRuntime *rt);
 void *JS_GetRuntimeOpaque(JSRuntime *rt);
 void JS_SetRuntimeOpaque(JSRuntime *rt, void *opaque);
 typedef void JS_MarkFunc(JSRuntime *rt, JSGCObjectHeader *gp);

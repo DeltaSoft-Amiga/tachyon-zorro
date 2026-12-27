@@ -1647,7 +1647,21 @@ void js_liberar(LONG js)
     if (!m) return;
     for (q = &_js_vivos; *q; q = &(*q)->otro) if (*q == m) { *q = m->otro; break; }
     _jsc_acabar(m->rt);
+#ifndef JS_PERFIL
+    /* (con todo en su pool, nada de ir soltando objeto a objeto: el recolector entero y miles de FreePooled, que con
+       GitHub pesaban un 4 % de la visita; solo los finalizadores de aquí, que sueltan los nodos y los lienzos) */
+    if (m->pool) JS_AbandonRuntime(m->rt);
+#endif
     if (m->liberar_extra) m->liberar_extra(m);
+#ifndef JS_PERFIL
+    if (m->pool) {
+        JS_AbandonRuntime(m->rt);
+        _jm_pool_borrar(m->pool);
+        free(m->error);
+        _BAJO_FREE(m);
+        return;
+    }
+#endif
 #ifdef JS_PERFIL
     _jp_parar(m->rt);
 #endif

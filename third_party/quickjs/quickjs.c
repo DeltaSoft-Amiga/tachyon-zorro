@@ -384,6 +384,7 @@ struct JSRuntime {
     /* used to allocate, free and clone SharedArrayBuffers */
     JSSharedArrayBufferFunctions sab_funcs;
     int lazy_min_size; /* see JS_SetLazyFunctions() */
+    BOOL abandonado; /* see JS_AbandonRuntime() */
     /* see JS_SetStripInfo() */
     uint8_t strip_flags;
     
@@ -2495,6 +2496,26 @@ void JS_SetRuntimeInfo(JSRuntime *rt, const char *s)
 {
     if (rt)
         rt->rt_info = s;
+}
+
+void JS_AbandonRuntime(JSRuntime *rt)
+{
+    struct list_head *el, *el1;
+
+    if (!rt->abandonado) {
+        rt->abandonado = TRUE;
+        return;
+    }
+    list_for_each_safe(el, el1, &rt->gc_obj_list) {
+        JSGCObjectHeader *h = list_entry(el, JSGCObjectHeader, link);
+        JSObject *p = (JSObject *)h;
+        JSClassFinalizer *f;
+        if (js_rc(h)->gc_obj_type != JS_GC_OBJ_TYPE_JS_OBJECT || p->class_id < JS_CLASS_INIT_COUNT)
+            continue;
+        f = rt->class_array[p->class_id].finalizer;
+        if (f)
+            (*f)(rt, JS_MKPTR(JS_TAG_OBJECT, p));
+    }
 }
 
 void JS_FreeRuntime(JSRuntime *rt)
@@ -6679,6 +6700,8 @@ void __JS_FreeValueRT(JSRuntime *rt, JSValue v)
 {
     uint32_t tag = JS_VALUE_GET_TAG(v);
 
+    if (unlikely(rt->abandonado))
+        return;
 #ifdef DUMP_FREE
     {
         printf("Freeing ");
