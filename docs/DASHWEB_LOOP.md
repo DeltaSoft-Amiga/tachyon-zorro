@@ -11079,3 +11079,13 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 - Falta el menú Scripts: `mui_menu_add` y `mui_menu_extend` no compilan para Linux y Windows. Pedido a Dash.
 - Probado en el Amiga emulado, con RexxMast y rx de AmigaOS 3.2 y un script que pasa por casi todas las órdenes, con MUI 3.8 y MUI 5. Test:
   `test_arexx`, en Linux y en el Amiga.
+
+### 2026-12-27 — Se ve cuándo una página está trabajando (lo contó Miguel, C= Amiga Factory)
+
+- En la comprobación de Google, pulsar la casilla parecía no hacer nada: su script tiene el procesador del Amiga varios segundos y la ventana no
+  cambiaba. Ahora, a los 0,7 s sale "La página está trabajando..." en la barra de estado y el puntero de espera sobre la página; al acabar, lo de
+  antes. Vale para lo que hace un clic, los temporizadores de la página y rehacerla después. Durante la carga no: ya está la barra de progreso.
+- `ceder_aviso_poner` (lib/ceder.dash): la misma llamada que mueve las descargas mientras corre el JavaScript. `clic()` la enciende (`js_red`)
+  alrededor del clic: de paso, las descargas siguen también ahí. Texto 642 (635-641, reservados para el menú Scripts).
+- Probado en el Amiga emulado con MUI 3.8 y MUI 5, con una página que gasta 20 s en el clic y 20 s en un temporizador. Test: `test_ceder_aviso`.
+  Sin probar: el puntero (el sistema de pruebas no trae los de Workbench) y la casilla de Google misma, que la pulsa una persona.
