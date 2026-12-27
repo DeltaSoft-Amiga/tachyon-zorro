@@ -12106,3 +12106,12 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
 - DOMRect, DOMPoint y DOMQuad con sus propiedades en el prototipo; los de solo lectura no se dejan cambiar.
 - `structuredClone` copia los de geometría, y `MessagePort.postMessage` manda una copia de los datos, no el mismo objeto.
 - WPT css/geometry, medido por primera vez: 520 → 1188 de 1203.
+
+### 2026-12-27 — scroll-margin, scroll-padding y scroll-snap
+
+- Al saltar a un ancla, con `scrollIntoView()` y al poner el foco cuentan el `scroll-margin` del elemento y el
+  `scroll-padding` de la caja o de la raíz: el título no queda debajo de una cabecera fija. Sin JavaScript, en
+  `documento_y_de`; con él, en el preludio (`conMargen`, `rellenoRodar`).
+- scroll-snap (`encaja`, en el preludio): lo que desplaza el JavaScript se queda en la posición que toca, con
+  `scroll-snap-stop` y `mandatory` o `proximity`. No está: encajar al mover con la rueda o la barra, ni al colocar la página.
+- WPT css/css-scroll-snap 60 → 116 de 223; su `parsing`, 216 → 427 de 439.
