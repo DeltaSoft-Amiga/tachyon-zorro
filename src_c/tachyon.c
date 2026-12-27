@@ -743,10 +743,25 @@ static void _js_latin1(char *s) {
     *q = 0;
 }
 
+/* El texto de v si ya es Latin-1 (casi siempre), copiado de una vez (malloc); NULL si no lo es */
+static char *_js_texto_ya(JSContext *ctx, JSValueConst v) {
+    const char *s = JS_ToLatin1(ctx, v);
+    size_t n;
+    char *r;
+    if (!s) return NULL;
+    n = strlen(s) + 1;
+    r = (char *)malloc(n);
+    if (r) memcpy(r, s, n);
+    JS_FreeCString(ctx, s);
+    return r;
+}
+
 /* A JS value as a Latin-1 C string (malloc; free it) */
 static char *_js_texto(JSContext *ctx, JSValueConst v) {
-    const char *s = JS_ToCString(ctx, v);
-    char *r;
+    const char *s;
+    char *r = _js_texto_ya(ctx, v);
+    if (r) return r;
+    s = JS_ToCString(ctx, v);
     if (!s) return NULL;
     r = (char *)malloc(strlen(s) + 1);
     if (r) { strcpy(r, s); _js_latin1(r); }
@@ -758,10 +773,12 @@ static char *_js_texto(JSContext *ctx, JSValueConst v) {
    (malloc; si no, NULL), para el DOM (Nodo.unicode: lo lee así el JavaScript; WPT xhr responsedocument-decoding).
    Con un surrogate suelto (0xED 0xA0...), no: se queda como siempre (Acid3 68) */
 static char *_js_texto_u(JSContext *ctx, JSValueConst v, char **u) {
-    const char *s = JS_ToCString(ctx, v);
+    const char *s;
     const unsigned char *p;
-    char *r;
+    char *r = _js_texto_ya(ctx, v);
     *u = NULL;
+    if (r) return r;
+    s = JS_ToCString(ctx, v);
     if (!s) return NULL;
     for (p = (const unsigned char *)s; *p && *p < 0xC4; p++) ;
     if (*p) {
@@ -2517,10 +2534,7 @@ static _Dash_Nodo *_jsdom_nodo(JSContext *ctx, JSValueConst v) {
 
 /* A JS string from a Latin-1 text */
 static JSValue _jsdom_cadena(JSContext *ctx, STRPTR s) {
-    char *u = _js_utf8(s ? (const char *)s : "");
-    JSValue v = u ? JS_NewString(ctx, u) : JS_EXCEPTION;
-    _jsdom_soltar(u);
-    return v;
+    return JS_NewStringLatin1(ctx, s ? (const char *)s : "", s ? strlen((const char *)s) : 0);
 }
 
 /* argument i as a Latin-1 text (malloc; free it) */

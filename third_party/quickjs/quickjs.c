@@ -4607,6 +4607,40 @@ JSValue JS_NewAtomString(JSContext *ctx, const char *str)
     return val;
 }
 
+/* Tachyon: the text of v as it is, one byte per character (Latin-1), without a copy: a pointer into its JSString, for
+   JS_FreeCString. NULL without an exception if it has something outside Latin-1 or is not a string or a small integer
+   (then, JS_ToCString: an object is not asked for its toString here) */
+const char *JS_ToLatin1(JSContext *ctx, JSValueConst v)
+{
+    JSValue val;
+    int tag = JS_VALUE_GET_TAG(v);
+
+    if (tag == JS_TAG_STRING) {
+        val = JS_DupValue(ctx, v);
+    } else if (tag == JS_TAG_STRING_ROPE || tag == JS_TAG_INT) {
+        val = JS_ToString(ctx, v);
+        if (JS_IsException(val)) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            return NULL;
+        }
+    } else {
+        return NULL;
+    }
+    if (JS_VALUE_GET_STRING(val)->is_wide_char) {
+        JS_FreeValue(ctx, val);
+        return NULL;
+    }
+    return (const char *)JS_VALUE_GET_STRING(val)->u.str8;
+}
+
+/* Tachyon: a string from n Latin-1 bytes, copied as they are */
+JSValue JS_NewStringLatin1(JSContext *ctx, const char *s, size_t n)
+{
+    if (n > JS_STRING_LEN_MAX)
+        return JS_ThrowInternalError(ctx, "string too long");
+    return js_new_string8_len(ctx, s, n);
+}
+
 /* return (NULL, 0) if exception. */
 /* return pointer into a JSString with a live ref_count */
 /* cesu8 determines if non-BMP1 codepoints are encoded as 1 or 2 utf-8 sequences */
@@ -43792,7 +43826,33 @@ static JSValue js_array_join(JSContext *ctx, JSValueConst this_val,
         else
             c = -1;
     }
-    string_buffer_init(ctx, b, 0);
+    /* Tachyon: the length it will have, if its elements are strings, to ask for the memory once. bbc.com joins the rules
+       of its style sheet 700 times, up to 73 KB, and growing the buffer copied each one three or four times */
+    {
+        JSValue *arrp;
+        uint32_t cuantos, k;
+        int64_t total = 0;
+        int ancho = c < 0 && p->is_wide_char;
+
+        if (n > 1 && !toLocaleString && js_get_fast_array(ctx, obj, &arrp, &cuantos) && cuantos == n) {
+            for (k = 0; k < cuantos; k++) {
+                int tag = JS_VALUE_GET_TAG(arrp[k]);
+                if (tag == JS_TAG_STRING) {
+                    total += JS_VALUE_GET_STRING(arrp[k])->len;
+                    ancho |= JS_VALUE_GET_STRING(arrp[k])->is_wide_char;
+                } else if (tag == JS_TAG_STRING_ROPE) {
+                    total += JS_VALUE_GET_STRING_ROPE(arrp[k])->len;
+                    ancho |= JS_VALUE_GET_STRING_ROPE(arrp[k])->is_wide_char;
+                } else if (tag != JS_TAG_NULL && tag != JS_TAG_UNDEFINED) {
+                    total += 4;
+                }
+            }
+            total += (n - 1) * (c >= 0 ? 1 : (int64_t)p->len);
+            if (total > JS_STRING_LEN_MAX)
+                total = 0;
+        }
+        string_buffer_init2(ctx, b, total, ancho);
+    }
 
     for(i = 0; i < n; i++) {
         if (i > 0) {

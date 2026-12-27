@@ -11505,3 +11505,23 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - Tests: `test_maqueta_guardados`, `test_maqueta_letras`, `test_rodillos_varios`, `test_cuentas_repetidas`, `test_jsdom_esperas`,
   `test_jsdom_marco_contexto`, `test_jsdom_tope`, `test_fuente_ancho`, `test_svg_imagen_dentro`, `test_documento_svg_quieto`. `tests/bench/guardados.dash`
   compara la maqueta con y sin lo guardado con cambios al azar.
+
+### 2026-12-27 — Página quieta, contadores de CSS y textos entre QuickJS y el navegador
+
+- **Página quieta** (`lib/jsdom.dash`, `lib/dom.dash`): `querySelector(All)` sobre el documento recuerda lo que encontró con un selector sencillo
+  mientras no cambie nada que lo toque (`dom_version_sel`), y poner un atributo con el valor que ya tenía no cuenta como cambio. Las imágenes que
+  esperan y el hueco de los `<iframe>` no se buscan en cada vuelta. amigatronics.com, Linux: de 370 a 195 ms de CPU por segundo.
+- Un `outline` que no se pinta ni antes ni ahora no rehace la maqueta. Falta: uno visible que aparece aún la rehace.
+- En CoffinOS (Amiberry con JIT, la versión 0.14.3 contra esto; una pasada, con el PC cargado), ms de CPU por segundo con la página quieta: Wikipedia,
+  de 165 a 36; repositorio de GitHub, de 571 a 47; portada de GitHub, de 93 a 60; Menéame, de 98 a 56. Al mover el ratón, ms: Wikipedia, de 912 a 27;
+  repositorio, de 534 a 151; portada, de 270 a 60; Menéame, de 713 a 235; amigatronics.com, de 252 a 200.
+- **Contadores de CSS** (`estilo_cuentas_num`, `lib/estilo.dash`): con uno en la página, colocar una sola caja contaba la página entera. Ahora solo si
+  cambió algo que los toque. Menéame, Linux: colocar los trozos sueltos, de 434 a 309 ms.
+- **Textos** (`JS_ToLatin1`, `JS_NewStringLatin1`, `js_array_join`): iban de Latin-1 a UTF-8 y vuelta, letra a letra. Casi todos caben en un byte por
+  letra y ahora se copian tal cual; `join` pide la memoria una vez. bbc.com reescribe su `<style>` entero unas 700 veces, 27 MB de texto: de 684 a
+  265 ms en Linux.
+- **Al medir en Linux con Xvfb**: SDL presenta la ventana con OpenGL emulado unas veces sí y otras no, y eso dobla las instrucciones de una carga.
+  Hacen falta las dos: `SDL_RENDER_DRIVER=software` y `SDL_FRAMEBUFFER_ACCELERATION=0`. Y `TACHYON_SIN_CACHE_JS=1` si dos ejecutables comparten carpeta.
+- Reparto del tiempo de una carga en Linux, en ms: ahora manda ejecutar JavaScript (Menéame, 1413 y 902 de maqueta; BBC, 3117 y 532).
+- Tests: `test_jsdom_busca_recordada`, `test_contadores_veces`, `test_js_textos_directos`. Batería de Linux: 427 de 447, los 20 de siempre. Amiga con
+  JIT: 133 de 133 de lo tocado. Acid3, sin un punto distinto.

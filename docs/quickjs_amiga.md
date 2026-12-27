@@ -197,6 +197,12 @@ NULL y la limpieza de stdio de libnix la usaba después (arreglado en Dash, D25)
 solo prohíbe dentro: `/` y `|` o dos signos seguidos. `new RegExp("http://a.es", "v")` daba SyntaxError. Ahora mira
 `inclass`.
 
+## Textos sin pasar por UTF-8
+
+QuickJS guarda un texto con un byte por letra si cabe en Latin-1, que es lo que usa el navegador. `JS_ToLatin1` da ese texto
+sin copiarlo (NULL si lleva alguna letra de fuera o no es un texto: entonces, `JS_ToCString`) y `JS_NewStringLatin1` crea
+uno. `Array.join` calcula antes el largo total y pide la memoria una vez.
+
 ## Siguiente
 
 - Memoria del motor en los pools de exec (como Dash) en vez del `malloc` de libnix.
