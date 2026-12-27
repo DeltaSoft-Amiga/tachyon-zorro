@@ -43,6 +43,11 @@ def main():
         t, n = re.subn(r'(?m)^ +"[^"]*Dash[^"]*"\)*$', lambda m: m[0].replace("AmigaOS", "MorphOS"), t)
         if n != 11:
             sys.exit(f"textos_ppc.py: el saludo de Instalar ha cambiado ({n})")
+        # (su Installer da el cajón con la barra del final, y el icono del cajón se quedaba sin copiar)
+        origen = "(set #origen (pathonly @icon))"
+        t = cambia(t, "^" + re.escape(origen) + "$", origen + """
+(if (= (substr #origen (- (strlen #origen) 1)) "/")
+    (set #origen (substr #origen 0 (- (strlen #origen) 1))))""", "Instalar")
     (caj / "Instalar").write_text(t, encoding="latin-1")
 
 
