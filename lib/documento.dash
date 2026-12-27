@@ -3506,6 +3506,9 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
         if corre != nil
             return _lig_no("left o top con transform", n)
         end
+        if maqueta_cambia_colgados(n, c.viejo)
+            return _lig_no("un transform que cambia la caja de lo fijo o lo absoluto", n)
+        end
         a = _documento_traslacion(c.viejo, n)
         b = _documento_traslacion(n.estilo, n)
         if a == nil or b == nil
@@ -3513,6 +3516,28 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
         end
         dxs.push(b[0] - a[0])
         dys.push(b[1] - a[1])
+    end
+    # (dentro de una caja con overflow, el recorte de esa caja no va con lo que se mueve)
+    recortan = false
+    i = 0
+    for c in cambios
+        if (dxs[i] != 0 or dys[i] != 0) and maqueta_lo_recortan(c.nodo)
+            recortan = true
+        end
+        i = i + 1
+    end
+    if recortan
+        _lig_vuelta = _lig_vuelta + 1
+        i = 0
+        for c in cambios
+            c.nodo.lig_marca = _lig_vuelta
+            c.nodo.lig_dx = dxs[i]
+            c.nodo.lig_dy = dys[i]
+            i = i + 1
+        end
+        if not maqueta_recortes_cuadran(d.pagina, d.doc, _lig_vuelta)
+            return _lig_no("algo que se mueve dentro de un overflow", cambios[0].nodo)
+        end
     end
     # y aplicarlo
     if quitar != nil
@@ -3561,6 +3586,7 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
     end
     _lig_vuelta = _lig_vuelta + 1
     marca = _lig_vuelta
+    var movidos: [Dibujo] = []
     i = 0
     for c in cambios
         n = c.nodo
@@ -3585,6 +3611,7 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
             end
             _documento_mover_cajas(d.doc, n, dxs[i], dys[i], por_transform)
             maqueta_limites_correr(d.pagina, n, dxs[i], dys[i], true)
+            maqueta_rodillos_olvidar(d.pagina, n)
         end
         i = i + 1
     end
@@ -3623,6 +3650,9 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
         end
         if dx != 0 or dy != 0
             maqueta_mover(dib, dx, dy)
+            if recortan
+                movidos.push(dib)
+            end
             if dib.base
                 # (un dibujo animado: su sitio de antes de animarse va con él)
                 dib.bx = dib.bx + dx
@@ -3643,9 +3673,14 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
             _documento_zona(d, dib)
         end
     end
+    maqueta_rodillos_mover(d.pagina, marca)
+    if recortan
+        maqueta_recortes_rehacer(d.pagina, d.doc, marca, movidos)
+    end
     if retoques.length > 0
         var tocados: [Dibujo] = []
         for r in retoques
+            maqueta_retoque_mover(r, marca)
             maqueta_retocar(d.pagina, r, tocados)
         end
         for dib in tocados
@@ -3734,15 +3769,24 @@ func _documento_de_retoque(k: String, viejo: {String: String}, nuevo: {String: S
     return k == "border-top-color" or k == "border-right-color" or k == "border-bottom-color" or k == "border-left-color"
 end
 
+# (el mismo color, escrito de otra forma, no es otro: "#201" pasa a "rgb(34, 0, 17)" en cuanto el JavaScript toca el style)
+func _documento_otro_color(a: String, b: String) -> Bool
+    if a == b
+        return false
+    end
+    c = css_color(a)
+    return c < 0 or c != css_color(b)
+end
+
 # ¿Lo de n que pinta su fondo, su borde o su subrayado se puede cambiar sin maqueta? (y cómo, a la lista). true también
 # si nada de eso cambia
 func _documento_retoca(d: Documento, n: Nodo, viejo: {String: String}, lista: [Retoque]) -> Bool
     e = n.estilo
-    caja = _val_estilo(e, "background-color", "") != _val_estilo(viejo, "background-color", "")
+    caja = _documento_otro_color(_val_estilo(e, "background-color", ""), _val_estilo(viejo, "background-color", ""))
     for lado in ["top", "right", "bottom", "left"]
         # (sin borde, su color da igual)
         s = _val_estilo(e, "border-" + lado + "-style", "none")
-        if s != "none" and s != "hidden" and _val_estilo(e, "border-" + lado + "-color", "") != _val_estilo(viejo, "border-" + lado + "-color", "")
+        if s != "none" and s != "hidden" and _documento_otro_color(_val_estilo(e, "border-" + lado + "-color", ""), _val_estilo(viejo, "border-" + lado + "-color", ""))
             caja = true
         end
     end

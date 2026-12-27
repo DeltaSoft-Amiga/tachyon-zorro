@@ -8008,6 +8008,9 @@ func _recortar_dentro(m: Maquetador, n: Nodo, ini: Int, fin: Int, x0: Int, y0: I
         if d.nodo == n and d.tipo != D_IMAGEN and d.tipo != D_TEXTO and d.tipo != D_LINEA
             continue
         end
+        if d.fijo and _fijo_de_dentro(d, n)
+            continue
+        end
         if r != 0
             _recorte_junto(d, x0, y0, x1, y1, r)
         else
@@ -8028,13 +8031,29 @@ func _recorta(e: {String: String}) -> Bool
     return false
 end
 
+# ¿Es d de un position: fixed que va dentro de n? No lo recorta: su caja es la ventana (CSS Overflow 3, 3.1). Un menú o un
+# aviso dentro de una página envuelta en un overflow: hidden no se veía. (El fondo fijo de n sí es suyo)
+func _fijo_de_dentro(d: Dibujo, n: Nodo) -> Bool
+    x = d.nodo
+    while x != nil and x != n
+        if x.tipo == DOM_ELEMENTO and x.estilo != nil
+            _k(x)
+            if x.k_pos == KP_FIXED
+                return true
+            end
+        end
+        x = dom_padre_pintado(x)
+    end
+    return false
+end
+
 # Los dibujos desde inicio, recortados a x0..x1, y0..y1 (con el recorte que ya tuvieran); la sombra de n, no: es de fuera
 func _recortar(m: Maquetador, n: Nodo, inicio: Int, x0: Int, y0: Int, x1: Int, y1: Int)
     i = inicio
     while i < m.pagina.dibujos.length
         d = m.pagina.dibujos[i]
         i = i + 1
-        if not (d.sombra and d.nodo == n)
+        if not (d.sombra and d.nodo == n) and not (d.fijo and _fijo_de_dentro(d, n))
             _recortar_uno(d, x0, y0, x1, y1)
         end
     end
@@ -8090,7 +8109,7 @@ func _recortar_redondo(m: Maquetador, n: Nodo, inicio: Int, x0: Int, y0: Int, x1
         if d.nodo == n and d.tipo != D_IMAGEN
             continue
         end
-        if d.rueda == nil
+        if d.rueda == nil and not (d.fijo and _fijo_de_dentro(d, n))
             _recorte_junto(d, x0, y0, x1, y1, radios)
         end
     end
@@ -10404,11 +10423,13 @@ func _transformar(m: Maquetador, n: Nodo, t: String, antes: Int)
             d.rx1 = rx1
             d.ry0 = ry0
             d.ry1 = ry1
-            if rx1 < rx0
+            # (solo vuelto del revés: un recorte sin nada dentro acaba antes de empezar, y al darle la vuelta se veía lo que
+            # tapaba)
+            if sx < 0
                 d.rx0 = rx1
                 d.rx1 = rx0
             end
-            if ry1 < ry0
+            if sy < 0
                 d.ry0 = ry1
                 d.ry1 = ry0
             end
@@ -14514,6 +14535,340 @@ end
 # Lo mismo para quien anima la página (lib/animacion.dash)
 func maqueta_mover(d: Dibujo, dx: Int, dy: Int)
     _mover(d, dx, dy)
+    if d.propio != nil
+        d.propio[0] = d.propio[0] + dx
+        d.propio[1] = d.propio[1] + dy
+        d.propio[2] = d.propio[2] + dx
+        d.propio[3] = d.propio[3] + dy
+    end
+end
+
+# === El recorte de lo que se mueve sin maquetar ===
+# Lo que el JavaScript mueve con transform (o con left y top) lleva consigo el recorte de las cajas de dentro, y el de
+# las de fuera se queda quieto. Los dibujos solo guardan lo que sale de los dos, así que se vuelve a hacer con las cajas
+# de los que recortan. Antes iba todo con el dibujo, y el carrusel de 20minutos.es se quedaba en blanco al correrse
+
+# Un recorte por partes, como Dibujo.corte: lo de dentro de lo animado (todo lo demás, si no lo hay) y lo de fuera
+var _cc: [Int] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+var _cc_dentro: Int = 0     # cuántas cajas recortan de lo movido (él incluido) hacia dentro
+var _cc_fuera: Int = 0      # y de él hacia fuera
+
+func _cc_poner(k: Int, x0: Int, y0: Int, x1: Int, y1: Int)
+    if _cc[k] == 0
+        _cc[k] = 1
+        _cc[k + 1] = x0
+        _cc[k + 2] = y0
+        _cc[k + 3] = x1
+        _cc[k + 4] = y1
+    else
+        _cc[k + 1] = _mayor_de(_cc[k + 1], x0)
+        _cc[k + 2] = _mayor_de(_cc[k + 2], y0)
+        _cc[k + 3] = _menor_de(_cc[k + 3], x1)
+        _cc[k + 4] = _menor_de(_cc[k + 4], y1)
+    end
+end
+
+# En _cc, lo que recortan a d, que es de n, las cajas de la página, hasta la que lo desplaza (sin ella); false si alguna
+# no se sabe
+func _cc_de(doc: Nodo, d: Dibujo, n: Nodo, marca: Int) -> Bool
+    _cc[0] = 0
+    _cc[5] = 0
+    _cc_dentro = 0
+    _cc_fuera = 0
+    k = 5
+    if d.corte != nil and d.anim != nil
+        k = 0
+    end
+    libre = 0
+    movidos = 0
+    a = n
+    while a != nil
+        if d.rueda != nil and a == d.rueda.nodo
+            return true
+        end
+        if a.tipo == DOM_ELEMENTO and a.estilo != nil
+            _k(a)
+            if (libre == 1 and _posicionado(a)) or (libre == 2 and _con_transform(a.estilo))
+                libre = 0
+            end
+            if libre == 0 and a.k_recorta and a.k_disp != KD_INLINE and a.nombre != "body" and a.nombre != "html" and not (d.sombra and a == n)
+                if a.caja_pase != doc.caja_pase
+                    return false
+                end
+                x0 = a.caja_x
+                y0 = a.caja_y
+                x1 = x0 + a.caja_w - 1
+                y1 = y0 + a.caja_h - 1
+                if a != n or d.tipo == D_IMAGEN or d.tipo == D_TEXTO or d.tipo == D_LINEA
+                    x0 = x0 + _borde(a.estilo, "left")
+                    y0 = y0 + _borde(a.estilo, "top")
+                    x1 = x1 - _borde(a.estilo, "right")
+                    y1 = y1 - _borde(a.estilo, "bottom")
+                end
+                _cc_poner(k, x0, y0, x1, y1)
+                if movidos == 0
+                    _cc_dentro = _cc_dentro + 1
+                else
+                    _cc_fuera = _cc_fuera + 1
+                end
+            end
+            if _recorta_sin_caja(a)
+                return false
+            end
+            if a.k_pos == KP_FIXED
+                libre = 2
+            elif a.k_pos == KP_ABSOLUTE and libre == 0
+                libre = 1
+            end
+            if a.lig_marca == marca and (a.lig_dx != 0 or a.lig_dy != 0)
+                movidos = movidos + 1
+                if movidos > 1
+                    # (dos que se mueven, uno dentro del otro)
+                    return false
+                end
+            end
+            if a == d.anim
+                k = 5
+            end
+        end
+        a = dom_padre_pintado(a)
+    end
+    return d.rueda == nil
+end
+
+func _cc_junto() -> [Int]
+    if _cc[0] == 0
+        return [_cc[5], _cc[6], _cc[7], _cc[8], _cc[9]]
+    elif _cc[5] == 0
+        return [1, _cc[1], _cc[2], _cc[3], _cc[4]]
+    end
+    return [1, _mayor_de(_cc[1], _cc[6]), _mayor_de(_cc[2], _cc[7]), _menor_de(_cc[3], _cc[8]), _menor_de(_cc[4], _cc[9])]
+end
+
+# ¿Es el recorte de d el que sale de las cajas? Si no (un clip-path, unas esquinas que habría que rehacer...), a maquetar
+func _recorte_cuadra(doc: Nodo, d: Dibujo, n: Nodo, marca: Int) -> Bool
+    if not _cc_de(doc, d, n, marca)
+        return false
+    end
+    c = _cc_junto()
+    redondo = d.redondeo
+    if d.rueda != nil
+        redondo = 0
+        if (d.propio != nil) != (c[0] == 1)
+            return false
+        end
+        if d.propio != nil
+            redondo = d.propio[4]
+            if c[1] != d.propio[0] or c[2] != d.propio[1] or c[3] != d.propio[2] or c[4] != d.propio[3]
+                return false
+            end
+        end
+    else
+        if d.recorte != (c[0] == 1)
+            return false
+        end
+        if d.recorte and (c[1] != d.rx0 or c[2] != d.ry0 or c[3] != d.rx1 or c[4] != d.ry1)
+            return false
+        end
+    end
+    if redondo != 0 and _cc_dentro > 0 and _cc_fuera > 0
+        return false
+    end
+    if d.corte != nil
+        for k in [0, 5]
+            if d.corte[k] != _cc[k]
+                return false
+            end
+            if _cc[k] == 1
+                for j in (k + 1..k + 4)
+                    if d.corte[j] != _cc[j]
+                        return false
+                    end
+                end
+            end
+        end
+    end
+    return true
+end
+
+func _recorte_rehacer(doc: Nodo, d: Dibujo, n: Nodo, marca: Int)
+    _cc_de(doc, d, n, marca)
+    c = _cc_junto()
+    if d.corte != nil
+        for j in (0..9)
+            d.corte[j] = _cc[j]
+        end
+    end
+    if d.rueda != nil
+        if d.propio != nil
+            for j in (0..3)
+                d.propio[j] = c[j + 1]
+            end
+        end
+        _rodar_recorte(d)
+    elif d.recorte
+        d.rx0 = c[1]
+        d.ry0 = c[2]
+        d.rx1 = c[3]
+        d.ry1 = c[4]
+    end
+end
+
+# Lo que se mueve a a, por él o por uno de los que lo llevan (Nodo.lig_dx, de esta vuelta)
+func _lig_mueve(x: Nodo, marca: Int) -> [Int]
+    dx = 0
+    dy = 0
+    a = x
+    while a != nil
+        if a.lig_marca == marca
+            dx = dx + a.lig_dx
+            dy = dy + a.lig_dy
+        end
+        a = a.padre
+    end
+    return [dx, dy]
+end
+
+# (con estos se rehace la maqueta: su recorte no sale de las cajas)
+func _recorta_sin_caja(a: Nodo) -> Bool
+    return _con_algo(a.estilo, "clip-path") or _con_algo(a.estilo, "mask-image") or a.estilo.has("clip") or a.estilo.has("contain")
+end
+
+# ¿Recorta alguien de fuera a n?
+func maqueta_lo_recortan(n: Nodo) -> Bool
+    libre = 0
+    a = n
+    while a != nil
+        if a.tipo == DOM_ELEMENTO and a.estilo != nil
+            _k(a)
+            if (libre == 1 and _posicionado(a)) or (libre == 2 and _con_transform(a.estilo))
+                libre = 0
+            end
+            if a != n and libre == 0 and a.k_recorta and a.k_disp != KD_INLINE and a.nombre != "body" and a.nombre != "html"
+                return true
+            end
+            if a != n and _recorta_sin_caja(a)
+                return true
+            end
+            if a.k_pos == KP_FIXED
+                libre = 2
+            elif a.k_pos == KP_ABSOLUTE and libre == 0
+                libre = 1
+            end
+        end
+        a = dom_padre_pintado(a)
+    end
+    return false
+end
+
+# Con transform, un elemento es la caja de los fijos que lleva dentro, y de los absolutos si no estaba posicionado: ¿lo ganó
+# o lo perdió n (viejo: su estilo de antes), y lleva alguno que cambie así de caja?
+func maqueta_cambia_colgados(n: Nodo, viejo: {String: String}) -> Bool
+    if _con_transform(viejo) == _con_transform(n.estilo)
+        return false
+    end
+    _k(n)
+    return _lleva_colgados(n, n.k_pos == KP_STATIC)
+end
+
+func _lleva_colgados(n: Nodo, sin_caja: Bool) -> Bool
+    for h in _vistos(n)
+        if h.tipo == DOM_ELEMENTO and h.estilo != nil
+            _k(h)
+            if h.k_disp == KD_NONE
+                continue
+            end
+            if h.k_pos == KP_FIXED or (sin_caja and h.k_pos == KP_ABSOLUTE)
+                return true
+            end
+            if _lleva_colgados(h, sin_caja and not _posicionado(h))
+                return true
+            end
+        end
+    end
+    return false
+end
+
+# Antes de mover los que llevan la marca: ¿se sabe rehacer el recorte de todo lo que llevan dentro?
+func maqueta_recortes_cuadran(p: Pagina, doc: Nodo, marca: Int) -> Bool
+    for d in p.dibujos
+        m = _lig_mueve(d.nodo, marca)
+        if (m[0] != 0 or m[1] != 0) and not _recorte_cuadra(doc, d, d.nodo, marca)
+            return false
+        end
+    end
+    if p.rodillos != nil
+        for r in p.rodillos
+            m = _lig_mueve(r.nodo, marca)
+            if (m[0] != 0 or m[1] != 0) and not _recorte_cuadra(doc, r.marca, r.nodo, marca)
+                return false
+            end
+        end
+    end
+    return true
+end
+
+# Lo nuevo de un retoque, hecho con el sitio de antes, a donde se movió su elemento (un botón que al pasar el ratón cambia
+# de color y sube 2 px dejaba el fondo abajo)
+func maqueta_retoque_mover(r: Retoque, marca: Int)
+    m = _lig_mueve(r.nodo, marca)
+    if m[0] != 0 or m[1] != 0
+        for d in r.poner
+            _mover(d, m[0], m[1])
+        end
+        for d in r.rayas
+            _mover(d, m[0], m[1])
+        end
+    end
+end
+
+# Los huecos de las cajas que se desplazan, con lo que se movió (se quedaban en el sitio de antes: al desplazarlas, lo de
+# dentro se recortaba ahí)
+func maqueta_rodillos_mover(p: Pagina, marca: Int)
+    if p.rodillos == nil
+        return
+    end
+    for r in p.rodillos
+        m = _lig_mueve(r.nodo, marca)
+        if m[0] != 0 or m[1] != 0
+            maqueta_mover(r.marca, m[0], m[1])
+        end
+    end
+end
+
+# n se movió: hasta dónde se desplazan las cajas donde está se mide otra vez cuando haga falta
+func maqueta_rodillos_olvidar(p: Pagina, n: Nodo)
+    if p.rodillos == nil
+        return
+    end
+    for r in p.rodillos
+        if r.nodo != n and _dentro_de(n, r.nodo)
+            r.medido = false
+        end
+    end
+end
+
+# (primero el de fuera, que es el que lo recorta)
+func _hueco_rehacer(doc: Nodo, r: Rodillo, marca: Int)
+    if r.marca.rueda != nil
+        _hueco_rehacer(doc, r.marca.rueda, marca)
+    end
+    m = _lig_mueve(r.nodo, marca)
+    if m[0] != 0 or m[1] != 0
+        _recorte_rehacer(doc, r.marca, r.nodo, marca)
+    end
+end
+
+# Después de moverlos (y sus cajas): el recorte de lo de dentro
+func maqueta_recortes_rehacer(p: Pagina, doc: Nodo, marca: Int, movidos: [Dibujo])
+    if p.rodillos != nil
+        for r in p.rodillos
+            _hueco_rehacer(doc, r, marca)
+        end
+    end
+    for d in movidos
+        _recorte_rehacer(doc, d, d.nodo, marca)
+    end
 end
 
 # Mueve un dibujo y, si va recortado (overflow), su zona de recorte con él (está en coordenadas de página)
@@ -33706,7 +34061,9 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
         if dx != 0 or dy != 0
             _mover(d, dx, dy)
         end
-        if corte != nil
+        if d.fijo and _fijo_de_dentro(d, b)
+            # (lo fijo a la ventana no lo recortan los de fuera)
+        elif corte != nil
             _recortar_uno(d, corte[0], corte[1], corte[2], corte[3])
         elif ref != nil and not con_borde and ref.recorte and d.rueda == nil
             if d.redondeo == 0 and (not d.recorte or (d.rx0 <= ref.rx0 and d.ry0 <= ref.ry0 and d.rx1 >= ref.rx1 and d.ry1 >= ref.ry1))
