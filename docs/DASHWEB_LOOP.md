@@ -11702,7 +11702,7 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
   la letra: en un teclado francés los números van con Mayúsculas), duplicar (con su historial) y cerrar las demás (Amiga-Z las reabre).
   En el escritorio los botones no llevan negrita y no se sabía cuál era la de delante: lleva un punto.
 - **Navegar, Código de la página** (`lib/codigo.dash`, `tachyon:codigo`): el HTML tal como llegó, en una pestaña nueva, del que ya se guarda para
-  "Guardar página como..." (o del fichero, si es del disco). Como mucho 256 KB. No cuenta como página propia (`tachyon_destino_permitido`).
+  "Guardar página como..." (o del fichero, si es del disco). Como mucho 256 KB, y 128 en el Amiga. No cuenta como página propia (`tachyon_destino_permitido`).
 - **Ayuda** (`lib/ayuda.dash`, `tachyon:ayuda`; tecla Help, y F1 en el escritorio): las teclas, con los mismos textos que los menús, y unos consejos.
 - Los números de evento nuevos van desde 200. Textos 650-682, en los nueve idiomas (los ocho que no son el castellano, sin revisar por quien los hable).
 - Test: `test_codigo`. Probado en Linux y en el Amiga emulado con MUI 3.8 y MUI 5.
@@ -11743,3 +11743,6 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
 - PROGDIR:Tachyon.noticias: una línea por web y por noticia, con tabuladores. Se escribe a los 3 s y al salir.
 - Test: `test_noticias`. Textos 700-725, en los nueve idiomas. Probado en Linux y en el Amiga emulado con MUI 3.8 y MUI 5, con OSnews, amiga-news.de,
   freemem.space y las versiones de Tachyon en GitHub: 78 noticias, la página en 0,34 s en el Amiga.
+- **Código de la página, en el Amiga**: con una de 417 KB la ventana se quedaba parada más de 20 s. El analizador (`_h5_juntar`, `src_c/tachyon.c`)
+  copia el texto entero con cada trozo, y hay uno por entidad: 16 KB de código, 1677 ms. En un `<span>` por KB (`_codigo_trozos`), 212 ms.
+  Le pasa a cualquier página con un texto largo y entidades: queda para el motor.
