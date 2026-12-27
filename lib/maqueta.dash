@@ -2307,13 +2307,17 @@ end
 func _contornos(m: Maquetador, n: Nodo)
     for h in _vistos(n)
         if h.tipo == DOM_ELEMENTO and h.estilo != nil and h.caja_pase == _maqueta_pase
-            # (con clip-path, el contorno queda por fuera de la forma)
-            if h.estilo.has("outline-style") and h.estilo["outline-style"] != "none" and h.estilo["outline-style"] != "hidden" and not _con_algo(h.estilo, "clip-path")
+            if _con_contorno(h)
                 _contorno(m, h)
             end
             _contornos(m, h)
         end
     end
+end
+
+# (con clip-path, el contorno queda por fuera de la forma)
+func _con_contorno(n: Nodo) -> Bool
+    return n.estilo.has("outline-style") and n.estilo["outline-style"] != "none" and n.estilo["outline-style"] != "hidden" and not _con_algo(n.estilo, "clip-path")
 end
 
 func _contorno(m: Maquetador, n: Nodo)
@@ -6375,7 +6379,15 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
             end
             alto = _columnas_css(m, n, cx, cy + ley_mas, interior, _alto_definido, alto_max_col)
         else
-            alto = _contenido(m, n, cx, cy + ley_mas, interior)
+            # (la marca de dentro, si lo primero es un bloque: sola en una línea, y él debajo)
+            marca_sola = 0
+            if _marca_dentro == n and _primero_bloque(n) and _marca_ancho(m, n) > 0
+                var nadie: Nodo = nil
+                _marca_dentro = nadie
+                _marca(m, n, cx, cy + ley_mas, false)
+                marca_sola = _alto_de_linea(m, e)
+            end
+            alto = marca_sola + _contenido(m, n, cx, cy + ley_mas + marca_sola, interior)
         end
         if e["display"] == "list-item"
             marca_base = _primera_base
@@ -6404,10 +6416,14 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
             var nadie: Nodo = nil
             _marca_dentro = nadie
             _marca(m, n, cx, cy, false)
-            if alto == 0 and _val(e, "list-style-type", "disc") != "none"
+            if alto == 0 and _marca_ancho(m, n) > 0
                 alto = _alto_de_linea(m, e)
             end
         elif _val(e, "list-style-position", "outside") != "inside"
+            # (vacío, tiene la línea de su marca)
+            if alto == 0 and _marca_ancho(m, n) > 0
+                alto = _alto_de_linea(m, e)
+            end
             if marca_base > cy and marca_base <= cy + alto and _midiendo == 0 and _marca_con_linea(n)
                 _marca(m, n, cx, marca_base, true)
             else
@@ -22799,6 +22815,35 @@ var _marca_dentro: Nodo = nil
 var _marca_pon: Nodo = nil
 var _marca_ancha: Int = 0
 
+# Las direcciones de list-style-image que no se pudieron traer (las pone lib/documento.dash): se ve la marca normal
+var maqueta_marcas_mal: {String: Bool} = nil
+
+func _marca_con_imagen(n: Nodo) -> Bool
+    if not _url_en(n.estilo, "list-style-image")
+        return false
+    end
+    u = css_url(n.estilo["list-style-image"])
+    return u != "" and (maqueta_marcas_mal == nil or not maqueta_marcas_mal.has(u))
+end
+
+# ¿Es un bloque lo primero que se ve en n?
+func _primero_bloque(n: Nodo) -> Bool
+    for h in _hijos(n)
+        if h.tipo == DOM_TEXTO
+            if str_trim(h.texto) != ""
+                return false
+            end
+            continue
+        end
+        if h.tipo != DOM_ELEMENTO or _oculto(h) or _fuera_del_flujo(h) or _val(h.estilo, "float", "none") != "none"
+            continue
+        end
+        d = _val(h.estilo, "display", "inline")
+        return d != "contents" and not str_starts(d, "inline") and not str_starts(d, "ruby")
+    end
+    return false
+end
+
 func _marca_ancho(m: Maquetador, n: Nodo) -> Int
     if n.estilo.has("-marca-no")
         return 0
@@ -22807,7 +22852,7 @@ func _marca_ancho(m: Maquetador, n: Nodo) -> Int
     tam = estilo_px(n.estilo["font-size"], 0, 0)
     if n.estilo.has("-marca-content")
         # (lo que diga su ::marker)
-    elif _url_en(n.estilo, "list-style-image")
+    elif _marca_con_imagen(n)
         return 22
     elif tipo == "none"
         return 0
@@ -22856,8 +22901,9 @@ func _alto_de_linea(m: Maquetador, e: {String: String}) -> Int
     f = _fuente_ancha(m, e["font-family"], tam, _cara_de(e))
     r = _lh_de(m, e, tam, f)
     if r < 0
+        # (sin line-height, 1 px arriba y otro abajo, como las líneas de _lineas_ya)
         font_use(f)
-        r = font_height()
+        r = font_height() + 2
     end
     return r
 end
@@ -22875,7 +22921,9 @@ func _marca(m: Maquetador, n: Nodo, x: Int, y: Int, en_base: Bool)
     font_use(f)
     font_style(0)
     alto_linea = _lh_de(m, n.estilo, tam, f)
-    if alto_linea <= 0
+    if alto_linea < 0
+        alto_linea = font_height() + 2
+    elif alto_linea == 0
         alto_linea = font_height()
     end
     if en_base
@@ -22888,7 +22936,7 @@ func _marca(m: Maquetador, n: Nodo, x: Int, y: Int, en_base: Bool)
     # la imagen (list-style-image): D_FONDO de estilo 2, que el pintor pone una vez, a la derecha y abajo del todo de su
     # hueco (hasta la base de la letra)
     con_texto = n.estilo.has("-marca-content")
-    if not con_texto and _url_en(n.estilo, "list-style-image")
+    if not con_texto and _marca_con_imagen(n)
         im = _dibujo(D_FONDO, x - 8 - 64, y + (alto_linea - font_height()) / 2 + font_baseline() + 1 - 64, 64, 64, 0)
         im.texto = css_url(n.estilo["list-style-image"])
         im.estilo = 2
@@ -23001,7 +23049,7 @@ end
 func _marca_corrida(n: Nodo, tipo: String, tam: Int) -> Int
     if n.estilo.has("-marca-content")
         return 0
-    elif _url_en(n.estilo, "list-style-image")
+    elif _marca_con_imagen(n)
         return 22
     elif str_starts(tipo, "disclosure-") or _marca_dice(n) != ""
         return 0
@@ -31130,6 +31178,21 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     _pegajosos(p2)
     _rodillos_listos(m2)
     p.dibujos = _limite_poner(p, b, p2.dibujos, ctx, tramo)
+    # (los contornos de ella y de lo de dentro: como en la página entera, encima de todo)
+    if estilo_usa_contorno
+        k = p.dibujos.length
+        m2.pagina = p
+        _cuantos_contornos = 0
+        if _con_contorno(b)
+            _contorno(m2, b)
+        end
+        _contornos(m2, b)
+        m2.pagina = p2
+        while k < p.dibujos.length
+            p2.dibujos.push(p.dibujos[k])
+            k = k + 1
+        end
+    end
     if not _en_orden(p.dibujos)
         _por_capas(p)
     end

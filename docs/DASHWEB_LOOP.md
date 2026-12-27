@@ -11819,3 +11819,16 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - WPT, dibujos: tab-size 8 → 14 de 16, white-space 228 → 232 de 355, text-indent 18 → 19 de 25, word-spacing 3 → 4 de 9.
 - Falta: `text-indent` al medir el contenido, y `::first-line`.
 - Prueba: `test_maqueta_tabuladores`.
+
+### 2026-12-27 — Listas vacías y anidadas, y valores que no valen
+
+- Un elemento de lista sin nada dentro ocupa la línea de su marca (antes, 0 de alto y la marca encima del siguiente).
+- `list-style-position: inside` con un bloque delante: la marca va sola en una línea y el bloque debajo, como en Chrome. Antes
+  se perdía en las listas anidadas.
+- `list-style`: lo que no se dice vuelve a su valor inicial, "none" es la marca solo si no hay otra, y con palabras de más no
+  vale entera (`_css_lista_vale`).
+- Si la imagen de `list-style-image` no se puede traer, sale la marca normal (`maqueta_marcas_mal`).
+- No valen un `border-width` negativo ni un `font-family` con nombres que no son identificadores (`_css_familias_valen`).
+- Al rehacer solo una caja, sus contornos (`outline`) y los de dentro se vuelven a poner: antes desaparecían.
+- WPT, dibujos: CSS2/lists 86 → 116 de 122, CSS2/borders 0-200 163 → 179 y 200-400 105 → 122 de 127, CSS2/fonts 74 → 79 de 101.
+- Prueba: `test_maqueta_listas_vacias`.
