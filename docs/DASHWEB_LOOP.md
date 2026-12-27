@@ -12091,3 +12091,9 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
   siguen fuera de 0 a 1.
 - WPT: css-easing 112 → 152 de 156. web-animations por subcarpetas (medido por primera vez): keyframe-effects 55 → 94 de
   102, interfaces/Animation 83 → 104 de 153, KeyframeEffect 297 → 351 de 384, animation-types 2123 → 2188 de 2317.
+- Segunda vuelta de Web Animations: una propiedad que lleva un `animate()` no empieza transición; `animate()` sobre
+  `::before` y `::after` se lee en getComputedStyle (aún no se pinta); variables (`--x`) animadas; `getAnimations` con
+  `pseudoElement`, en sombras y sin las que ya no se van a notar; línea de tiempo nula; la hora se conserva al cambiar el
+  ritmo o la duración de una acabada; `commitStyles` no toca lo que ya está igual.
+- WPT: interfaces/Animation 104 → 133 de 153, KeyframeEffect 351 → 373 de 384, AnimationEffect 94 → 109 de 109,
+  Animatable 173 → 181 de 194, DocumentOrShadowRoot 11 de 11, timing-model/animations 169 → 176 de 181.
