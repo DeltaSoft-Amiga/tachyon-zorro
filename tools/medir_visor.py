@@ -255,7 +255,7 @@ def main():
                 config.write_text((DASH / "tools" / "coffin" / "coffin.uae.in").read_text()
                                   .replace("fpu_strict=true", "fpu_strict=false").replace("cpu_compatible=true", "cpu_compatible=false")
                                   .replace("z3mem_size=256", f"z3mem_size={args.memoria or 256}"))
-                out = run_programs(programs, timeout=args.segundos + 90, kickstart=rom, emulator="amiberry", disk=disco,
+                out = run_programs(programs, timeout=args.segundos + 900, kickstart=rom, emulator="amiberry", disk=disco,
                                    amiberry_config=config, screenshot=shot,
                                    keep=args.guardar, background=fondo or None, args=prog_args, on_disk=al_disco)[0]
             else:

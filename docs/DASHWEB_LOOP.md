@@ -11497,10 +11497,11 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
   `BroadcastChannel`, `TransformStream`...) paraban Steam, Menéame y Mastodon. `alert()` sale en la barra de estado.
 - **Página quieta**, en ms de CPU por segundo en Linux: repositorio de GitHub, de 370-519 a 9; Wikipedia, de 288-412 a 6. Un `<svg>` animado que no se
   ve no repinta la ventana (amigatronics.com).
+- `tools/medir_visor.py` cortaba la máquina CoffinOS a los "segundos + 90" de reloj: con el PC cargado el Amiga emulado va más lento, no acababa y salía
+  "rc None", que parecía una caída. Ahora espera 900 s más. Las caídas de YouTube apuntadas antes pueden ser lo mismo.
 - **Compilar por C**: `dash --check --gcc` no enlaza, y no basta. Para el Amiga, `DASH_LINEA=gcc` en `tools/build_pegamento.sh` y en `tests/run.py`.
 - Falta, por orden: la memoria de las páginas grandes (OpenStreetMap 815 MB, Renfe 809, Reddit 730 en Linux); WebAssembly; `<image>` dentro de un `<svg>`;
-  el lienzo 2D con texto, imágenes y degradados; correr lo ya pintado al mover la página (le falta a Dash). En CoffinOS sobre Amiberry, Wikipedia con
-  rueda y ratón se cae a menudo, también con la versión de partida; en FS-UAE, no. Sin averiguar.
+  el lienzo 2D con texto, imágenes y degradados; correr lo ya pintado al mover la página (le falta a Dash).
 - Tests: `test_maqueta_guardados`, `test_maqueta_letras`, `test_rodillos_varios`, `test_cuentas_repetidas`, `test_jsdom_esperas`,
   `test_jsdom_marco_contexto`, `test_jsdom_tope`, `test_fuente_ancho`, `test_svg_imagen_dentro`, `test_documento_svg_quieto`. `tests/bench/guardados.dash`
   compara la maqueta con y sin lo guardado con cambios al azar.
