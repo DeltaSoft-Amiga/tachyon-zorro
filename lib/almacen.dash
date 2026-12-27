@@ -9,9 +9,22 @@
 #   almacen_anadir("https://ejemplo.com", "[\"a\",\"1\"],[\"b\"]")
 #   almacen_poner("https://ejemplo.com", "[\"a\",\"1\"]")  # en lugar de todo lo de antes ("": nada)
 #   almacen_guardar("PROGDIR:Tachyon.almacen")           # solo si cambió algo
+#
+# Las bases de datos (IndexedDB) de un origen van con su nombre y "#idb": cada cambio es una base entera
+# (["nombre","..."]), y la de antes sobra.
+
+import "url.dash"
 
 var almacen_sitios: {String: [String]} = {}
 var almacen_cambiado: Bool = false
+
+const ALMACEN_IDB = "#idb"
+# Los topes, en bytes de lo guardado, que va en ASCII (una letra de fuera son 6). El preludio ya avisa a la página antes
+# (QuotaExceededError); estos son para la que lo llama a mano. En total, lo de más es del que más tiene
+var almacen_tope: Int = 10000000
+var almacen_todo: Int = 40000000
+var _almacen_bytes: {String: Int} = {}
+var _almacen_total: Int = 0
 
 func almacen_leer(origen: String) -> String
     partes = almacen_sitios.get(origen, nil)
@@ -28,24 +41,100 @@ func almacen_leer(origen: String) -> String
     return t
 end
 
-func almacen_anadir(origen: String, cambios: String)
+# false si no cabe: se queda lo que había
+func almacen_anadir(origen: String, cambios: String) -> Bool
     if cambios == ""
-        return
+        return true
+    end
+    if cambios.length > almacen_tope
+        return false
     end
     if not almacen_sitios.has(origen)
         var nuevas: [String] = []
         almacen_sitios[origen] = nuevas
+        _almacen_bytes[origen] = 0
     end
-    almacen_sitios[origen].push(cambios)
+    partes = almacen_sitios[origen]
+    sobra = -1
+    if str_ends(origen, ALMACEN_IDB)
+        base = _almacen_base(cambios)
+        i = 0
+        while i < partes.length and base != ""
+            if str_starts(partes[i], base)
+                sobra = i
+            end
+            i = i + 1
+        end
+    end
+    n = cambios.length
+    if sobra >= 0
+        n = n - partes[sobra].length
+    end
+    if _almacen_bytes[origen] + n > almacen_tope or not _almacen_sitio(origen, n)
+        return false
+    end
+    if sobra >= 0
+        partes.remove(sobra)
+    end
+    partes.push(cambios)
+    _almacen_bytes[origen] = _almacen_bytes[origen] + n
+    _almacen_total = _almacen_total + n
     almacen_cambiado = true
+    return true
 end
 
-func almacen_poner(origen: String, texto: String)
+# El principio de un cambio de IndexedDB, hasta las comillas del final del nombre de su base: ["nombre"
+func _almacen_base(cambio: String) -> String
+    if not str_starts(cambio, "[\"")
+        return ""
+    end
+    i = 2
+    while i < cambio.length
+        k = str_code(cambio, i)
+        if k == 92
+            i = i + 1
+        elif k == 34
+            return cambio[:i + 1]
+        end
+        i = i + 1
+    end
+    return ""
+end
+
+# Sitio para n bytes más de ese origen: si todos juntos pasan del tope, fuera lo del que más tenga; si es él, no cabe
+func _almacen_sitio(origen: String, n: Int) -> Bool
+    while _almacen_total + n > almacen_todo
+        mayor = origen
+        maximo = _almacen_bytes[origen] + n
+        for o in _almacen_bytes.keys()
+            if _almacen_bytes[o] > maximo
+                maximo = _almacen_bytes[o]
+                mayor = o
+            end
+        end
+        if mayor == origen
+            return false
+        end
+        _almacen_quitar(mayor)
+    end
+    return true
+end
+
+func _almacen_quitar(origen: String)
     if almacen_sitios.has(origen)
         almacen_sitios.remove(origen)
+        _almacen_total = _almacen_total - _almacen_bytes[origen]
+        _almacen_bytes.remove(origen)
         almacen_cambiado = true
     end
-    almacen_anadir(origen, texto)
+end
+
+func almacen_poner(origen: String, texto: String) -> Bool
+    if texto.length > almacen_tope
+        return false
+    end
+    _almacen_quitar(origen)
+    return almacen_anadir(origen, texto)
 end
 
 # Borra lo de un origen ("" todos)
@@ -55,9 +144,25 @@ func almacen_borrar(origen: String)
             almacen_cambiado = true
         end
         almacen_sitios.clear()
+        _almacen_bytes.clear()
+        _almacen_total = 0
         return
     end
-    almacen_poner(origen, "")
+    _almacen_quitar(origen)
+end
+
+# Todo lo de un dominio y sus subdominios, con http o https, en cualquier puerto, y sus bases de datos
+func almacen_borrar_dominio(dominio: String)
+    for o in almacen_sitios.keys()
+        h = o
+        if str_ends(h, ALMACEN_IDB)
+            h = h[:h.length - ALMACEN_IDB.length]
+        end
+        u = url_parse(h)
+        if u.host == dominio or str_ends(u.host, "." + dominio)
+            _almacen_quitar(o)
+        end
+    end
 end
 
 func almacen_guardar(fichero: String) -> Bool
@@ -73,6 +178,22 @@ func almacen_guardar(fichero: String) -> Bool
         return true
     end
     return false
+end
+
+# Lo de un origen, como estaba en el disco. Las bases de datos, cada una aparte (dentro de sus textos las comillas van con
+# una barra delante: ],[" solo sale entre dos)
+func _almacen_de_linea(origen: String, texto: String)
+    desde = 0
+    p = -1
+    if str_ends(origen, ALMACEN_IDB)
+        p = str_find(texto, "],[\"")
+    end
+    while p >= 0
+        almacen_anadir(origen, texto[desde:p + 1])
+        desde = p + 2
+        p = str_find_from(texto, "],[\"", desde)
+    end
+    almacen_anadir(origen, texto[desde:])
 end
 
 func almacen_cargar(fichero: String)
@@ -91,7 +212,7 @@ func almacen_cargar(fichero: String)
         tab = str_find(linea, "\t")
         # (una línea con más de un tabulador no entra: un fichero ya contaminado no cuela nada; cambio almacen-sin-saltos)
         if tab > 0 and str_find_from(linea, "\t", tab + 1) < 0 and not almacen_sitios.has(linea[0:tab])
-            almacen_anadir(linea[0:tab], linea[tab + 1:])
+            _almacen_de_linea(linea[0:tab], linea[tab + 1:])
         end
         desde = fin + 1
     end

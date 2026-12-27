@@ -4421,10 +4421,11 @@ static JSValue _jsdom_almacen(JSContext *ctx, JSValueConst this_val, int argc, J
 
 static JSValue _jsdom_almacen_poner(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     char *o = _jsdom_arg(ctx, argc, argv, 0), *t = _jsdom_arg(ctx, argc, argv, 1);
-    if (o && t && _jsdom_de(ctx)) jsdom_almacen_poner(_jsdom_de(ctx)->motor, (STRPTR)o, (STRPTR)t, argc > 2 && JS_ToBool(ctx, argv[2]));
+    int cabe = 0;
+    if (o && t && _jsdom_de(ctx)) cabe = jsdom_almacen_poner(_jsdom_de(ctx)->motor, (STRPTR)o, (STRPTR)t, argc > 2 && JS_ToBool(ctx, argv[2])) != 0;
     _jsdom_soltar(o);
     _jsdom_soltar(t);
-    return JS_UNDEFINED;
+    return JS_NewBool(ctx, cabe);
 }
 
 /* __dashweb_navegar(url, sustituir): location.assign/replace/href = (jsdom_navegar) */

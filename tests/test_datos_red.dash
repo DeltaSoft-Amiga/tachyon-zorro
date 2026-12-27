@@ -1,0 +1,141 @@
+# Test: qué cookies lleva cada petición según quién la hace, y qué ve de las respuestas la página. Dos webs en el mismo
+# servidor: 127.0.0.1 (la que tiene sesión) y localhost (la otra). Una imagen, una hoja y un script de la otra van sin sus
+# cookies, y un enlace, sin las Strict; los de ella misma, con todas. Al JavaScript no le llegan las Set-Cookie ni, de
+# otra web, las cabeceras que no expone; lo que necesita el permiso de otra web no sale sin él, tampoco llamando a las
+# funciones de dentro; y Origin lo pone Tachyon. Un marco de otra web, o con sandbox, no ejecuta nada en la página.
+# emu-server: http.py 40986
+# memcheck
+# expect-out: de la otra: hoja [] img [] script [] | de ella: hoja [lax=1; strict=2] img [lax=1; strict=2] script [lax=1; strict=2]
+# expect-out: un enlace: [lax=1] | desde un marcador: [lax=1; strict=2] | un formulario: [] | desde un fichero: []
+# expect-out: pone la hoja de la otra: [lax=1; strict=2] | la suya: [lax=1; strict=2; ajena=1]
+# expect-out: ve la suya: x-expuesta,x-suya | de la otra: x-expuesta
+# expect-out: sin permiso: 0 0 0 0 [] | con él: ok | OPTIONS deja [] [http://127.0.0.1:40986] [] y PUT deja [] [http://127.0.0.1:40986] [si]
+# expect-out: Origin: POST origen [] [http://127.0.0.1:40986] []
+# expect-out: marcos: otra web [x] sandbox [x] sandbox con todo [x script dentro onclick onstorage enlace] la suya [x script dentro onclick onstorage enlace]
+# expect-out: memcheck: vivos 0 objetos y 0 strings (escapados 0 y 0), errores 0
+
+import "../lib/documento.dash"
+
+const BASE = "http://127.0.0.1:40986"
+const OTRA = "http://localhost:40986"
+
+func pedidos() -> String
+    return http_get(BASE + "/datos/pedidos", 10000).cuerpo
+end
+
+# Las cookies con que llegó cada una, por su nombre
+func con_que(nombres: [String]) -> String
+    t = pedidos()
+    r = ""
+    for n in nombres
+        for l in str_split(t, "\n")
+            p = str_split(l, " [")
+            if p[0] == "GET " + n
+                r = r + " " + n + " [" + p[1]
+                break
+            end
+        end
+    end
+    return r
+end
+
+func esperar(js: Int)
+    k = 0
+    while (jsdom_peticiones_pendientes(js) > 0 or k < 8) and k < 1500
+        jsdom_peticiones_avanzar(js)
+        jsdom_temporizadores(js)
+        time_delay(1)
+        k = k + 1
+    end
+end
+
+# Una página de esa web, con lo que traiga
+func abrir(de: String, html: String) -> Documento
+    r = respuesta_vacia(de + "/p.html")
+    r.url = de + "/p.html"
+    r.estado = 200
+    r.tipo = "text/html"
+    r.cuerpo = "<!DOCTYPE html>" + html
+    d = documento_empezar(r.url, r)
+    k = 0
+    while not documento_avanzar(d) and k < 1500
+        time_delay(1)
+        k = k + 1
+    end
+    k = 0
+    while imagenes_pendientes(d.im) > 0 and k < 500
+        imagenes_avanzar(d.im, d.doc)
+        time_delay(1)
+        k = k + 1
+    end
+    return d
+end
+
+# Una hoja, una imagen y un script de BASE en una página de esa web
+func con_recursos(de: String, hoja: String) -> String
+    d = abrir(de, "<html><head><link rel=stylesheet href='" + BASE + "/datos/" + hoja + "'></head><body><img src='" + BASE + "/datos/img'><script src='" + BASE + "/datos/script'></script></body></html>")
+    documento_liberar(d)
+    return con_que([hoja, "img", "script"])
+end
+
+func ir(de: String, cuerpo: String) -> String
+    http_para_cache("", CACHE_NORMAL, "d")
+    http_de(de, COOKIES_IR)
+    var c: Carga = nil
+    if cuerpo != ""
+        c = http_empezar_post(BASE + "/datos/ir", cuerpo, "", 10000)
+    else
+        c = http_empezar(BASE + "/datos/ir", 10000)
+    end
+    while not http_avanzar(c)
+        time_delay(1)
+    end
+    t = str_split(pedidos(), " [")
+    return "[" + t[1]
+end
+
+func marco(attr: String, titulo: String) -> String
+    d = abrir(BASE, "<html><body><script>var corrio = '';</script><iframe " + attr + "></iframe></body></html>")
+    esperar(d.js)
+    js_evaluar(d.js, "var m = document.querySelector('iframe').contentDocument; ['p', 'a'].forEach(function (k) { var e = m.getElementById(k); if (e) e.click(); }); typeof m.body.onstorage == 'function' && (corrio += ' onstorage')", "t.js")
+    esperar(d.js)
+    t = js_evaluar(d.js, "m.getElementById('p').textContent + corrio", "t.js")
+    documento_liberar(d)
+    return titulo + " [" + t + "]"
+end
+
+Main
+    u = url_parse(BASE + "/")
+    cookies_poner(u, "lax=1; Path=/; SameSite=Lax", true)
+    cookies_poner(u, "strict=2; Path=/; SameSite=Strict", true)
+    Print "de la otra:" + con_recursos(OTRA, "hoja") + " | de ella:" + con_recursos(BASE, "hoja")
+    Print "un enlace: " + ir(http_sitio_de(OTRA + "/"), "") + " | desde un marcador: " + ir(http_sitio_de("tachyon:marcadores"), "") + " | un formulario: " + ir(http_sitio_de(OTRA + "/"), "a=1") + " | desde un fichero: " + ir(http_sitio_de("file:///RAM/x.html"), "a=1")
+    con_recursos(OTRA, "pone")
+    r = "pone la hoja de la otra: [" + cookies_para(u) + "]"
+    con_recursos(BASE, "pone")
+    Print r + " | la suya: [" + cookies_para(u) + "]"
+    cookies_borrar("")
+    # lo que ve el JavaScript, mirando en lo que se le entrega
+    d = abrir(BASE, "<html><body><script>var v = '', id = 9000, e = {}, de = __dashweb_respuesta; __dashweb_respuesta = function (i, s, r, c) { if (i in e) e[i] = s; else v += (c.match(/^(set-cookie|x-[a-z]+)/gim) || []).sort().join(); return de.apply(this, arguments); }; function p(m, u, c, b) { e[++id] = '?'; __dashweb_pedir(id, m, u, c || '', b || ''); }</script></body></html>")
+    js_evaluar(d.js, "fetch('/datos/a')", "t.js")
+    esperar(d.js)
+    r = "ve la suya: " + js_evaluar(d.js, "v", "t.js")
+    js_evaluar(d.js, "v = ''; fetch('" + OTRA + "/datos/a')", "t.js")
+    esperar(d.js)
+    Print r + " | de la otra: " + js_evaluar(d.js, "v", "t.js")
+    pedidos()
+    js_evaluar(d.js, "p('PUT', '" + OTRA + "/datos/deja'); p('GET', '" + OTRA + "/datos/deja', 'X-Prueba: si'); p('G ET', '/datos/deja'); p('GET', '" + BASE + "/datos/de\\nja')", "t.js")
+    esperar(d.js)
+    r = "sin permiso: " + js_evaluar(d.js, "Object.values(e).join(' ')", "t.js") + " [" + pedidos() + "]"
+    js_evaluar(d.js, "var bien = ''; fetch('" + OTRA + "/datos/deja', {method: 'PUT', headers: {'X-Prueba': 'si'}, body: 'x'}).then(function (r) { return r.text(); }).then(function (t) { bien = t; }, function (x) { bien = String(x); })", "t.js")
+    esperar(d.js)
+    Print r + " | con él: " + js_evaluar(d.js, "bien", "t.js") + " | " + str_replace(pedidos(), "\n", " y ")
+    js_evaluar(d.js, "p('POST', '" + OTRA + "/datos/origen', 'Origin: https://banco.example\\nCookie: a=1', 'x')", "t.js")
+    esperar(d.js)
+    Print "Origin: " + pedidos()
+    documento_liberar(d)
+    Print "marcos: " + marco("src='" + OTRA + "/datos/marco'", "otra web") + " " + marco("sandbox='allow-scripts' src='/datos/marco'", "sandbox") + " " + marco("sandbox='allow-scripts allow-same-origin' src='/datos/marco'", "sandbox con todo") + " " + marco("src='/datos/marco'", "la suya")
+    cookies_borrar("")
+    http_cerrar_libres()
+    red_terminar()
+end

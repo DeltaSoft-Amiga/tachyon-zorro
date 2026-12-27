@@ -90,9 +90,16 @@ func http_a_fichero(direccion: String, fichero: String, espera_ms: Int) -> Respu
 end
 
 func _http_get(direccion: String, espera_ms: Int, fichero: String) -> Respuesta
+    de = _http_de
+    como = _http_como
+    _http_de = ""
+    _http_como = COOKIES_IR
     actual = url_parse(direccion)
     for vuelta in (0..HTTP_MAX_REDIRECCIONES)
+        _http_pide_de = de
+        _http_pide_como = como
         r = _http_una(actual, espera_ms, fichero)
+        _http_pide_de = ""
         if r.error != ""
             return r
         end
@@ -114,17 +121,17 @@ func _http_una(u: Url, espera_ms: Int, fichero: String) -> Respuesta
         return r
     end
     _http_leer(c, r, fichero)
-    _http_cookies(u, r)
+    _http_cookies(u, r, _http_pide_como == COOKIES_RECURSO and cookies_ajena(u, _http_pide_de))
     return r
 end
 
-# Las Set-Cookie de la respuesta, al tarro (lib/cookies.dash)
-func _http_cookies(u: Url, r: Respuesta)
+# Las Set-Cookie de la respuesta, al tarro (lib/cookies.dash). ajena: la pidió la página de otra web
+func _http_cookies(u: Url, r: Respuesta, ajena: Bool)
     if r.set_cookies == nil
         return
     end
     for v in r.set_cookies
-        cookies_recibir_a(u, v, r.cabeceras.get("date", ""))
+        cookies_recibir_a(u, v, r.cabeceras.get("date", ""), ajena)
     end
     var nada: [String] = nil
     r.set_cookies = nada
@@ -291,7 +298,7 @@ func _http_peticion_con(u: Url, metodo: String, cuerpo: String, largo: Int, tipo
     end
     galletas = ""
     if not _http_sin_galletas
-        galletas = cookies_para(u)
+        galletas = cookies_para_de(u, _http_pide_de, _http_pide_como)
     end
     if galletas != ""
         peticion = peticion + "\r\nCookie: " + galletas
@@ -400,12 +407,40 @@ func _carga_adelantar(c: Carga)
 end
 
 var _http_sin_galletas: Bool = false
+# Quién hace la petición que se escribe ahora (Carga.de y su como)
+var _http_pide_de: String = ""
+var _http_pide_como: Int = 1
+
+# Yendo a una página (y no pidiendo algo de ella), si es con un POST: tras un 302 ya va con GET
+func _carga_como(c: Carga) -> Int
+    if c.como == COOKIES_IR and c.metodo != "GET" and c.metodo != "HEAD"
+        return COOKIES_IR_POST
+    end
+    return c.como
+end
+
+# Las cookies que lleva esa carga; "" si ninguna
+func _carga_cookies(c: Carga) -> String
+    if not _carga_galletas(c)
+        return ""
+    end
+    return cookies_para_de(c.actual, c.de, _carga_como(c))
+end
+
+# ¿Es de otra web la página que lo pide como parte suya? (solo puede poner cookies SameSite=None)
+func _carga_ajena(c: Carga) -> Bool
+    return c.como == COOKIES_RECURSO and cookies_ajena(c.actual, c.de)
+end
 
 # La petición entera de una carga: con un cuerpo binario, la cabecera como texto y el cuerpo desde un búfer
 func _carga_enviar(c: Carga) -> Bool
     _http_sin_galletas = not _carga_galletas(c)
+    _http_pide_de = c.de
+    _http_pide_como = _carga_como(c)
     ok = _carga_enviar_ya(c)
     _http_sin_galletas = false
+    _http_pide_de = ""
+    _http_pide_como = COOKIES_IR
     return ok
 end
 
@@ -850,6 +885,10 @@ struct Carga
     escapada: Bool = false # la respuesta, con su cuerpo escapado (http_con_escapada)
     # cookies solo con este origen (url_origen; las peticiones del JavaScript: el de su página). "" = siempre
     galletas_de: String = ""
+    # quién la pide: el sitio de la página (cache_sitio; "": quien usa el navegador) y cómo (COOKIES_RECURSO, algo de
+    # ella; COOKIES_IR, ir a esa dirección). Lo dicen http_para_cache y http_de
+    de: String = ""
+    como: Int = 1
     cabecera: Int = -1     # bytes de la línea de estado y las cabeceras, cuando ya llegaron (http_parcial)
     enviada: Bool = false  # la petición ya salió por la conexión
     reusada: Bool = false  # la conexión venía de otra respuesta (si resulta cerrada, se abre otra)
@@ -1012,6 +1051,34 @@ func http_para_cache(sitio: String, uso: Int, forma: String)
     _http_cache_sitio = sitio
     _http_cache_uso = uso
     _http_cache_forma = forma
+    if forma == "d"
+        http_de("", COOKIES_IR)
+    else
+        http_de(sitio, COOKIES_RECURSO)
+    end
+end
+
+# Quién hace la petición que se empiece ahora (http_empezar..., http_get): el sitio de su página y si es para ir a ella
+# (COOKIES_IR) o algo de la página (COOKIES_RECURSO). De eso dependen las cookies SameSite. Tras http_para_cache, si va
+var _http_de: String = ""
+var _http_como: Int = 1
+
+func http_de(sitio: String, como: Int)
+    _http_de = sitio
+    _http_como = como
+end
+
+# El sitio de una página, para http_de: el suyo, "" si es una de Tachyon (sus marcadores, su historial: lo elige quien lo
+# usa) y uno que no es el de nadie si es otra cosa (un fichero, data:)
+func http_sitio_de(direccion: String) -> String
+    if direccion == "" or str_starts(direccion, "tachyon:")
+        return ""
+    end
+    s = cache_sitio(direccion)
+    if s == ""
+        return "x"
+    end
+    return s
 end
 
 # Cuántas veces se han borrado cookies, historial o caché. Lo que se pidió antes de la última puede llevar la sesión que
@@ -1021,6 +1088,10 @@ var http_vez: Int = 0
 # (al empezar la carga) lo dicho por http_para_cache, si vale para ella
 func _carga_cache_de(c: Carga)
     c.vez = http_vez
+    c.de = _http_de
+    c.como = _http_como
+    _http_de = ""
+    _http_como = COOKIES_IR
     c.sitio = _http_cache_sitio
     c.uso_cache = _http_cache_uso
     c.forma = _http_cache_forma
@@ -1084,7 +1155,7 @@ func _carga_vary(c: Carga, vary: String) -> String
             r = r + v + "=" + c.agente + "\n"
         elif v == "cookie"
             if _carga_galletas(c)
-                r = r + v + "=" + cookies_para(c.actual) + "\n"
+                r = r + v + "=" + _carga_cookies(c) + "\n"
             end
         else
             r = r + v + "=" + _carga_cabecera_propia(c, v) + "\n"
@@ -1273,7 +1344,7 @@ func _carga_cache_tras(c: Carga) -> Bool
         # (sin escapar, un byte 0 ya es un espacio y no se ve: en un script o una hoja no los hay)
         n.marcas = n.marcas | CACHE_LIMPIA
     end
-    if r.cabeceras.has("set-cookie") or (_carga_galletas(c) and cookies_para(c.actual) != "")
+    if r.cabeceras.has("set-cookie") or _carga_cookies(c) != ""
         n.marcas = n.marcas | CACHE_PERSONAL
     end
     cache_vary_poner(n, _carga_vary(c, n.vary))
@@ -1630,7 +1701,7 @@ func http_avanzar(c: Carga) -> Bool
     c.respuesta.escapada = c.escapada
     _http_leer_respuesta(c.conexion, c.respuesta, c.fichero, c.metodo == "HEAD")
     if _carga_galletas(c)
-        _http_cookies(c.actual, c.respuesta)
+        _http_cookies(c.actual, c.respuesta, _carga_ajena(c))
     end
     _http_soltar(c.conexion, c.respuesta, n < 0)
     if _carga_cache_tras(c)
@@ -1763,7 +1834,7 @@ func _carga_volcar(c: Carga, cerrada: Bool) -> Bool
         r.error = tr(405, "cut body")
     end
     if _carga_galletas(c)
-        _http_cookies(c.actual, r)
+        _http_cookies(c.actual, r, _carga_ajena(c))
     end
     if r.error == "" and c.restan == 0
         _http_soltar(c.conexion, r, cerrada)

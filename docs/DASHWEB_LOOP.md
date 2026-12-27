@@ -11620,3 +11620,36 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - Tests: `test_modulos_red_local` (con el código de antes, falla en ocho de sus líneas). El salto se comprobó aparte, con el servidor en una
   dirección de fuera dentro de `unshare -rn`. GitHub, vite.dev, three.js y Excalidraw, igual que antes: 98 ficheros de JavaScript y el mismo tiempo.
   Batería de Linux: 438 de 458, los 20 de siempre (comprobado uno a uno con el código de antes). En el Amiga, los 16 de lo tocado, bien.
+
+  Batería de Linux: 438 de 458, los 20 de siempre (comprobado uno a uno con el código de antes).
+
+### 2026-12-27 — Los datos de cada web: cookies, almacenes, marcos y lo que ve el JavaScript
+
+Revisión de lo que Tachyon guarda de las webs y de quién puede leerlo o cambiarlo. Todo lo que decide algo está en Dash o en C: el preludio solo
+adelanta la respuesta, porque la página puede cambiar sus funciones.
+
+- **Cookies** (`lib/cookies.dash`, RFC 6265bis): una web no las pone para un dominio compartido ni, desde una dirección de red, para parte de ella;
+  por http no se cambia una de https; `__Host-` y `__Secure-` piden lo que prometen; cada una, de 4 KB como mucho; de una misma web, 150, y al
+  pasar de 300 en total sale una de la que más tiene. Una sin valor ya no se pierde al guardar.
+- **SameSite** (`cookies_para_de`, `http_de`): cada petición dice qué página la hace y si es para ir a ella o algo suyo. Sin decir nada es `Lax`,
+  como en Chrome, con sus dos minutos de margen para un formulario. `None` pide `Secure`. Lo que pide una página de otra web solo pone cookies
+  `None`. Quien no diga quién es, en recursos, hojas, imágenes, iconos o vídeos, cuenta como de otra web. En el fichero es un campo más
+  (`samesite=2`), solo en las que lo dicen: el de las versiones de antes se lee igual.
+- **Dominios compartidos** (`lib/sufijos.dash`): la lista de publicsuffix.org, en `lib/sufijos_lista.dash`, que hace `tools/sufijos.py` (122 KB de
+  fuente; licencia MPL 2.0, dicha en el fichero). La caché reparte por sitios con la misma lista. 4.500 dominios, igual que `psl --print-reg-domain`.
+- **Lo que ve la página de una respuesta** (`_jsdom_entregar`): nunca las `Set-Cookie` y, de otro origen, solo las cabeceras que expone.
+- **Lo que pide** (`jsdom_pedir`): método y dirección sin caracteres raros, las cabeceras que solo pone el navegador, `Origin` puesto por Tachyon, y a
+  otro origen lo que necesita consulta previa de CORS no sale si el servidor no dio su permiso (`_jsdom_previas`).
+- **WebSocket y EventSource**: su `Origin` va sin el puerto de siempre; con él, ningún servidor lo daba por bueno.
+- **localStorage e IndexedDB** (`lib/almacen.dash`): dos sitios por origen, 10 MB cada uno y 40 entre todos. Cada cambio de una base de datos la
+  guardaba entera otra vez sin quitar la de antes; ahora la sustituye. Borrar los datos de un sitio se lleva también sus bases de datos, sus
+  puertos y sus subdominios.
+- **Marcos**: con `sandbox` sin `allow-same-origin` se ven, pero no ejecutan sus scripts, porque aquí un marco no puede tener un origen aparte. En uno que
+  no ejecuta scripts, de otra web o con `sandbox`, tampoco corren sus `onclick="..."`, sus enlaces `javascript:` ni los marcos de dentro.
+- **Mirado y bien**: la ventana privada no deja nada en el disco; una web no llega a las direcciones `tachyon:` con acción; atrás y adelante no enseñan
+  lo borrado ni lo que va con `no-store`; las páginas `file:` no guardan nada.
+- **Sin hacer**: `Content-Security-Policy` no se mira.
+- Tests: `test_cookies_reglas`, `test_datos_red`, `test_almacen_topes`, `test_sufijos`.
+  Batería de Linux: 449 de 469, los 20 fallos de siempre. En el Amiga con JIT, las 29 de red, recursos, módulos, almacén y marcos; el navegador
+  entero abre y cierra bien con MUI 3.8. GitHub, vite.dev, three.js, Excalidraw, YouTube, BBC, El Mundo y Wikipedia, como con el código de antes.
+  Las baterías de Linux y del Amiga no van a la vez si comparten pruebas con servidor: usan los mismos puertos y fallan en falso.

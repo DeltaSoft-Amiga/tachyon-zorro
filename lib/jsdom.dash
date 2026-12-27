@@ -2025,11 +2025,22 @@ end
 # con las cookies del usuario (aviso de seguridad del 31/10/2026)
 func _jsdom_entregar(js: Int, p: PeticionJS)
     r = p.carga.respuesta
+    u = url_parse(r.url)
+    otro = p.pagina != "" and url_origen(u) != p.pagina
+    # (las Set-Cookie no las ve nadie, ni de otro origen lo que no expone: el preludio también lo quita, pero la página
+    # puede poner su __dashweb_respuesta y leía así las cookies HttpOnly)
+    var visibles: {String: Int} = {}
+    if otro
+        for k in str_split(str_lower(r.cabeceras.get("access-control-expose-headers", "")), ",")
+            visibles[str_trim(k)] = 1
+        end
+    end
     cab = ""
     for k in r.cabeceras.keys()
-        cab = cab + k + ": " + r.cabeceras[k] + "\r\n"
+        if k != "set-cookie" and k != "set-cookie2" and (not otro or visibles.has(k) or visibles.has("*") or _jsdom_cabecera_vista(k))
+            cab = cab + k + ": " + r.cabeceras[k] + "\r\n"
+        end
     end
-    u = url_parse(r.url)
     if p.guion and p.pagina != "" and (r.error != "" or url_origen(u) != p.pagina)
         _jsdom_entregar_guion(js, p)
         return
@@ -2039,7 +2050,102 @@ func _jsdom_entregar(js: Int, p: PeticionJS)
         _jsdom_responder(js, p.id, 0, "", "", "", "", "bloqueado (CORS)")
         return
     end
+    if otro and p.metodo == "OPTIONS" and r.error == "" and r.estado >= 200 and r.estado < 300
+        _jsdom_previa_apuntar(p, r)
+    end
     _jsdom_responder(js, p.id, r.estado, r.razon, cab, r.url, r.cuerpo, r.error)
+end
+
+# Las que se ven siempre de una respuesta de otro origen (Fetch, "CORS-safelisted response-header name"), y las del
+# propio permiso, que mira el preludio
+func _jsdom_cabecera_vista(k: String) -> Bool
+    return str_starts(k, "access-control-") or str_find(" cache-control content-language content-length content-type expires last-modified pragma ", " " + k + " ") >= 0
+end
+
+# Las consultas previas de CORS (OPTIONS) que contestó cada servidor: qué métodos y cabeceras deja a cada origen en esa
+# dirección, y hasta cuándo. La consulta la hace el preludio, pero la página puede llamar a __dashweb_pedir sin ella: lo
+# que la necesita solo sale si el servidor dio antes su permiso (_jsdom_previa_falta)
+struct PreviaJS
+    origen: String
+    url: String
+    metodos: String        # " PUT DELETE "
+    cabeceras: String      # " x-uno x-dos ", en minúsculas
+    hasta: Int             # time_ms
+end
+
+var _jsdom_previas: [PreviaJS] = []
+const JSDOM_PREVIAS_MAX = 60
+
+func _jsdom_previa_lista(t: String) -> String
+    r = " "
+    for k in str_split(t, ",")
+        r = r + str_trim(k) + " "
+    end
+    return r
+end
+
+func _jsdom_previa_apuntar(p: PeticionJS, r: Respuesta)
+    edad = 5
+    if r.cabeceras.has("access-control-max-age")
+        edad = Int(r.cabeceras["access-control-max-age"])
+    end
+    if edad > 7200
+        edad = 7200
+    end
+    # (un minuto más que lo que la recuerda el preludio, que mira su propio reloj)
+    if edad < 0
+        edad = 0
+    end
+    if _jsdom_previas.length >= JSDOM_PREVIAS_MAX
+        _jsdom_previas.remove(0)
+    end
+    _jsdom_previas.push(PreviaJS(p.pagina, p.url, _jsdom_previa_lista(r.cabeceras.get("access-control-allow-methods", "")), _jsdom_previa_lista(str_lower(r.cabeceras.get("access-control-allow-headers", ""))), time_ms() + (edad + 60) * 1000))
+end
+
+# ¿Le falta a esta petición a otro origen el permiso de su consulta previa? raras: sus cabeceras que lo necesitan
+func _jsdom_previa_falta(pagina: String, url: String, metodo: String, raras: [String]) -> Bool
+    simple = metodo == "GET" or metodo == "HEAD" or metodo == "POST"
+    if simple and raras.length == 0
+        return false
+    end
+    ahora = time_ms()
+    for v in _jsdom_previas
+        if v.origen == pagina and v.url == url and v.hasta > ahora and (simple or str_find(v.metodos, " " + metodo + " ") >= 0 or str_find(v.metodos, " * ") >= 0)
+            bien = true
+            for k in raras
+                if str_find(v.cabeceras, " " + k + " ") < 0 and (k == "authorization" or str_find(v.cabeceras, " * ") < 0)
+                    bien = false
+                end
+            end
+            if bien
+                return false
+            end
+        end
+    end
+    return true
+end
+
+# ¿Puede ir esa cabecera a otro origen sin preguntar? (Fetch, "CORS-safelisted request-header"; las mismas que el
+# preludio. Authorization: Basic, la de open() con usuario y contraseña, va también en una dirección: http://a:b@c/)
+func _jsdom_cabecera_simple(nombre: String, valor: String, metodo: String) -> Bool
+    if nombre == "content-type"
+        t = str_lower(valor)
+        p = str_find(t, ";")
+        if p >= 0
+            t = str_trim(t[:p])
+        end
+        return t == "application/x-www-form-urlencoded" or t == "multipart/form-data" or t == "text/plain"
+    end
+    if nombre == "authorization"
+        return str_starts(str_lower(valor), "basic ")
+    end
+    if nombre == "range"
+        return str_starts(valor, "bytes=")
+    end
+    if str_starts(nombre, "access-control-request-")
+        return metodo == "OPTIONS"
+    end
+    return nombre == "accept" or nombre == "accept-language" or nombre == "content-language"
 end
 
 # Un <script src> de otro origen no necesita Access-Control-Allow-Origin (HTML, "fetch a classic script": no-cors), y
@@ -2127,6 +2233,25 @@ end
 
 var jsdom_peticiones: [PeticionJS] = []
 
+# Las que solo pone el navegador (Fetch, "forbidden request-header"; el preludio ya no las deja, pero la página puede llamar
+# a __dashweb_pedir). Con Transfer-Encoding o Content-Length propios se metía una petición dentro de otra
+const JSDOM_PROHIBIDAS = " accept-charset accept-encoding connection content-length cookie cookie2 date dnt expect host keep-alive origin referer set-cookie te trailer transfer-encoding upgrade via "
+
+func _jsdom_metodo_vale(m: String) -> Bool
+    if m == ""
+        return false
+    end
+    i = 0
+    while i < m.length
+        k = str_code(m, i)
+        if k <= 32 or k >= 127 or str_find("()<>@,;:\\\"/[]?={}", m[i:i + 1]) >= 0
+            return false
+        end
+        i = i + 1
+    end
+    return true
+end
+
 # (desde __dashweb_pedir) cabeceras: "Nombre: valor" por línea; las que pone el navegador no se dejan cambiar
 @export func jsdom_pedir(js: Int, id: Int, metodo: String, url: String, cabeceras: String, cuerpo: String)
     tipo = ""
@@ -2137,9 +2262,10 @@ var jsdom_peticiones: [PeticionJS] = []
     guion = false
     en_orden = false
     de_script = false
+    var raras: [String] = []
     for linea in str_split(cabeceras, "\n")
         p = str_find(linea, ":")
-        if p <= 0
+        if p <= 0 or not _jsdom_sin_control(str_replace(linea, "\t", " "))
             continue
         end
         nombre = str_lower(str_trim(linea[:p]))
@@ -2163,13 +2289,17 @@ var jsdom_peticiones: [PeticionJS] = []
         elif nombre == "user-agent"
             # (ya no es una cabecera prohibida en Fetch: la página puede poner la suya)
             agente = valor
-        elif nombre == "host" or nombre == "content-length" or nombre == "cookie" or nombre == "connection" or nombre == "accept-encoding" or str_starts(nombre, "sec-") or str_starts(nombre, "proxy-")
+            raras.push(nombre)
+        elif str_find(JSDOM_PROHIBIDAS, " " + nombre + " ") >= 0 or str_starts(nombre, "sec-") or str_starts(nombre, "proxy-")
             continue
         else
             if extra != ""
                 extra = extra + "\r\n"
             end
             extra = extra + str_trim(linea[:p]) + ": " + valor
+        end
+        if not str_starts(nombre, "x-tachyon-") and nombre != "user-agent" and not _jsdom_cabecera_simple(nombre, valor, metodo)
+            raras.push(nombre)
         end
     end
     pagina = ""
@@ -2185,6 +2315,23 @@ var jsdom_peticiones: [PeticionJS] = []
         b.motivo = "bloqueado (red local)"
         jsdom_peticiones.push(b)
         return
+    end
+    cruza = pagina != "" and url_origen(destino) != pagina
+    # (llamando a __dashweb_pedir: otra petición metida en el método o en la dirección, o a otro origen algo que
+    # necesita su permiso y no lo tiene)
+    if not _jsdom_metodo_vale(metodo) or not _jsdom_sin_control(url) or (cruza and not guion and metodo != "OPTIONS" and _jsdom_previa_falta(pagina, url, metodo, raras)) or (cruza and metodo == "OPTIONS" and raras.length > 0)
+        var falta: Carga = nil
+        c = PeticionJS(js, id, falta)
+        c.motivo = "bloqueado (CORS)"
+        jsdom_peticiones.push(c)
+        return
+    end
+    # Origin lo pone el navegador: a otro origen, o con un método que no es GET ni HEAD (Fetch)
+    if not guion and pagina != "" and (cruza or (metodo != "GET" and metodo != "HEAD"))
+        if extra != ""
+            extra = extra + "\r\n"
+        end
+        extra = extra + "Origin: " + url_origen_cabecera(pu)
     end
     if URL_RASTREO_BLOQUEAR and url_rastreador(url)
         # (un rastreador: no se pide; en el siguiente avance, un error de red; también los <script> que mete el
@@ -2443,7 +2590,7 @@ var jsdom_sockets: [SocketJS] = []
         end
     end
     if pagina != ""
-        t = t + "\r\nOrigin: " + pagina
+        t = t + "\r\nOrigin: " + url_origen_cabecera(pu)
     end
     s = SocketJS(js, id, red_abrir_empezar(u.host, puerto, tls, 20000))
     s.peticion = t + "\r\n\r\n"
@@ -2469,7 +2616,7 @@ func _jsdom_socket_permitido(s: SocketJS, cab: String) -> Bool
         p = str_find(linea, ":")
         if p > 0 and str_lower(str_trim(linea[:p])) == "access-control-allow-origin"
             v = str_trim(linea[p + 1:])
-            return v == "*" or v == s.pagina
+            return v == "*" or url_origen(url_parse(v)) == s.pagina
         end
     end
     return false
@@ -2873,7 +3020,7 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
             else
                 codigo = dom_texto(s)
                 if nombre != base
-                    codigo = _jsdom_traer(nombre, remota)
+                    codigo = _jsdom_traer(nombre, remota, pagina)
                 end
                 largo = codigo.length
                 js_evaluar(js, codigo, nombre)
@@ -2957,6 +3104,7 @@ end
         _jsdom_mod_rec.remota = true
         _jsdom_mod_rec.de_prisa = true
         _jsdom_mod_rec.origen = _jsdom_origen(js)
+        _jsdom_mod_rec.de = http_sitio_de(_jsdom_mod_rec.origen)
         _jsdom_mod_rec_js = js
     end
     recursos_pedir_modulo(_jsdom_mod_rec, direccion)
@@ -3082,7 +3230,7 @@ end
         return t
     end
     origen = _jsdom_origen(js)
-    return _jsdom_traer(direccion, origen == "x" or str_starts(origen, "http:") or str_starts(origen, "https:"))
+    return _jsdom_traer(direccion, origen == "x" or str_starts(origen, "http:") or str_starts(origen, "https:"), origen)
 end
 
 func _jsdom_sin_fragmento(d: String) -> String
@@ -3102,7 +3250,8 @@ func _jsdom_scripts(n: Nodo, r: [Nodo])
     end
 end
 
-func _jsdom_traer(direccion: String, remota: Bool) -> String
+# de: la dirección de la página que lo pide, o su origen
+func _jsdom_traer(direccion: String, remota: Bool, de: String) -> String
     if url_es_data(direccion)
         return _jsdom_data(direccion)
     end
@@ -3111,6 +3260,7 @@ func _jsdom_traer(direccion: String, remota: Bool) -> String
         return URL_RASTREO_SUSTITUTO
     end
     if u.esquema == "http" or u.esquema == "https"
+        http_de(http_sitio_de(de), COOKIES_RECURSO)
         r = http_get(direccion, 15000)
         if r.error != "" or r.estado != 200
             return ""
@@ -3285,26 +3435,36 @@ end
 # de antes (la página que los junta), si no, se añaden
 # (solo el del origen de la página, como las cookies)
 @export func jsdom_almacen(js: Int, origen: String) -> String
-    if not jsdom_mismo_origen(js, origen)
+    if not _jsdom_almacen_suyo(js, origen)
         return ""
     end
     return almacen_leer(origen)
 end
 
-@export func jsdom_almacen_poner(js: Int, origen: String, cambios: String, todo: Bool)
+# (el origen tal cual o, para IndexedDB, con "#idb": con cualquier otra cosa detrás, cada una era un almacén más, sin tope
+# y que no salía al borrar los datos del sitio)
+func _jsdom_almacen_suyo(js: Int, origen: String) -> Bool
     if not jsdom_mismo_origen(js, origen)
-        return
+        return false
+    end
+    suyo = url_origen_cabecera(url_parse(origen))
+    return origen == suyo or origen == suyo + ALMACEN_IDB
+end
+
+# false: no cabe (almacen_anadir)
+@export func jsdom_almacen_poner(js: Int, origen: String, cambios: String, todo: Bool) -> Bool
+    if not _jsdom_almacen_suyo(js, origen)
+        return false
     end
     # (el preludio lo manda todo en ASCII con \u: un salto de línea o un tabulador solo llega llamando directamente a
     # __dashweb_almacen_poner, y en Tachyon.almacen sería una línea de otro origen; cambio almacen-sin-saltos)
     if not _jsdom_sin_control(origen) or not _jsdom_sin_control(cambios)
-        return
+        return false
     end
     if todo
-        almacen_poner(origen, cambios)
-    else
-        almacen_anadir(origen, cambios)
+        return almacen_poner(origen, cambios)
     end
+    return almacen_anadir(origen, cambios)
 end
 
 # Un clic en n: el evento click sube de n hasta document. false si alguien llamó a preventDefault
