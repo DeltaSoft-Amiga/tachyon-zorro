@@ -205,6 +205,7 @@ struct Dibujo
     color0: Int = -1     # el color de un texto (o de su subrayado) sin la opacity de fuera; -1: sin ella (_opacar)
     corte: [Int] = nil   # (con anim) su recorte por partes: si lo hay de dentro de lo animado (0 o 1) y dónde (x0, y0, x1,
                          # y1), que va con él, y lo mismo del de los de fuera, que se queda quieto
+    gi: Int = 0          # su puesto en el bloque guardado que se está haciendo (_guardado_hacer)
 end
 const BORDE_RAYAS = 1
 const BORDE_PUNTOS = 2
@@ -277,6 +278,8 @@ struct Pagina
     altas: [Nodo] = nil       # los de la capa alta (diálogos modales, popover) cuando se maquetó
     apilados: [Nodo] = nil    # los contextos de apilado que ya llevan lo suyo en su orden (_apilar): no a trozos
     opacas: [Nodo] = nil      # los de opacity entre 0 y 1 que se pintan en un grupo (_dar_opacidad)
+    guardados: [Guardado] = nil   # los bloques ya maquetados que valen para otra vez (_bloque_guardado)
+    gu_alto: Int = 0          # (y el alto de la ventana con que se hicieron)
 end
 
 # Un trozo de una línea: una palabra (o una imagen, o un salto de línea forzado)
@@ -1771,6 +1774,7 @@ var _topaz: Int = 0
 # maqueta_conservar, que pone lib/documento.dash cuando sabe todo lo que cambió (su estilo de lo cambiado, sus
 # toques: marcados con dom_tocar, que tira lo medido en ellos y en los de fuera; tarea 37e6)
 var _maqueta_epoca: Int = 0
+var _maqueta_epocas: Int = 0     # (la última dada)
 var maqueta_conservar: Bool = false
 # (para la traza: bloques maquetados, medidas hechas y las que se sacaron de lo guardado, en la última maqueta)
 var maqueta_bloques: Int = 0
@@ -1804,8 +1808,13 @@ func maquetar(doc: Nodo, ancho: Int) -> Pagina
     _maqueta_pases = _maqueta_pases + 1
     _maqueta_pase = _maqueta_pases
     _ma_epoca = _ma_epoca + 1
-    if not maqueta_conservar
-        _maqueta_epoca = _maqueta_epoca + 1
+    sigue = maqueta_conservar and doc.maq_epoca > 0
+    if sigue
+        _maqueta_epoca = doc.maq_epoca
+    else
+        _maqueta_epocas = _maqueta_epocas + 1
+        _maqueta_epoca = _maqueta_epocas
+        doc.maq_epoca = _maqueta_epoca
     end
     maqueta_conservar = false
     _sueltos.clear()
@@ -1814,6 +1823,7 @@ func maquetar(doc: Nodo, ancho: Int) -> Pagina
     maqueta_total = maqueta_total + 1
     maqueta_medidas = 0
     maqueta_guardadas = 0
+    maqueta_puestos = 0
     _guardadas = nil
     _n_guardadas = 0
     _letras_de = nil
@@ -1823,6 +1833,7 @@ func maquetar(doc: Nodo, ancho: Int) -> Pagina
     p = Pagina(dibujos, ancho, 0, 16777215)
     _pagina_num = _pagina_num + 1
     p.num = _pagina_num
+    _guardados_de(p, sigue, ancho)
     _anon_pagina = p
     if _topaz == 0
         _topaz = font_open("topaz.font", 8)
@@ -1914,6 +1925,7 @@ func maquetar(doc: Nodo, ancho: Int) -> Pagina
     _guardadas = nil
     _letras_de = nil
     _sencillos = nil
+    _guardados_listos(p)
     return p
 end
 
@@ -3745,7 +3757,993 @@ func _bloque_de(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
         end
         return r
     end
+    if _midiendo == 0 and m.pagina.guardados != nil and _guardable(m, n)
+        return _bloque_guardado(m, n, x, y, ancho, contenedor)
+    end
     return _bloque_de_ya(m, n, x, y, ancho, contenedor)
+end
+
+# === Bloques guardados ===
+# Lo que dio maquetar un bloque (sus dibujos, sus cajas y sus límites, como estaban al acabar él, antes de que los de fuera
+# los muevan, los recorten o los ordenen) se guarda en Pagina.guardados. Si se vuelve a pedir igual y no ha cambiado nada
+# dentro (sub_cambio), se ponen copias donde toque en vez de maquetarlo: en la misma maqueta (flex y grid maquetan cada
+# elemento varias veces: más de la mitad de los bloques de la portada de GitHub) y en la siguiente, si el documento la hace
+# con maqueta_conservar y dice en maqueta_antes la página de la que viene. El alto de fuera solo cuenta si algo de dentro
+# lo miró (_alto_leido): al estirar un elemento, lo suyo sale de aquí.
+
+struct Guardado
+    nodo: Nodo
+    reloj: Int          # el dom_reloj con que se hizo
+    ancho: Int          # la clave: con qué se maquetó
+    contenedor: Int
+    alto_def: Int       # GU_LIBRE: nada de dentro miró el alto de fuera
+    linea: Int
+    fw: Int
+    fh: Int
+    cat: Int
+    modo: Int
+    temporal: Int
+    fuera: Int          # lo que cuenta de los de fuera (_fuera_de)
+    enlace: String
+    e_w: String
+    e_h: String
+    padre_e: {String: String}
+    x: Int              # dónde se maquetó y qué orden tenía en el árbol
+    y: Int
+    orden: Int
+    alto: Int           # lo que dio, y cómo dejó el maquetador
+    blanco1: Int
+    base: Int
+    dibujos: [Dibujo]
+    cajas: [CajaNodo]   # (de la última a la primera)
+    limites: [Limite] = nil
+    refs: [Dibujo] = nil   # los que ya no están entre los dibujos y son la referencia de alguna caja (gi: -1, -2...)
+    apilados: [Nodo] = nil
+    anonimas: [Nodo] = nil
+    opacas: [Nodo] = nil
+    rodillos: [Rodillo] = nil
+    pegajosos: [Pegajoso] = nil
+    espera: [GuEspera] = nil   # los absolutos que esperan a una caja de fuera
+    rodean: [Int] = nil    # los flotantes de fuera que rodean sus líneas, de seis en seis
+    salen: [Flotante] = nil    # y los suyos que sobresalen
+    salvos: Bool = false
+    toca: Bool = false     # puso alguna línea: m.blanco queda como blanco1; si no, como estuviera
+    tc: [Int] = nil        # su caja para transform, si la dejó apuntada (_tc)
+    otro: Guardado = nil   # el de antes, con otra clave
+end
+
+# Un absoluto que espera a su caja (_abs_apuntar): su sitio, el hueco donde se alinea y dónde iría en el flujo
+struct GuEspera
+    nodo: Nodo
+    px: Int
+    py: Int
+    pw: Int
+    ph: Int
+    est: Bool = false
+    est_x: Int = 0
+    est_y: Int = 0
+    est_l: Bool = false
+end
+const GU_LIBRE = -1000000000
+const GU_MIN = 2
+const GU_BLOQUE = 16     # lo que cuesta maquetar un bloque, y poner un dibujo, en copias de un dibujo
+const GU_DIBUJO = 2
+
+var maqueta_con_guardados: Bool = true
+var maqueta_antes: Pagina = nil      # la página de antes del mismo documento, para la maqueta que viene
+var maqueta_puestos: Int = 0         # cuántos se han puesto en la última maqueta
+var _alto_leido: Bool = false        # algo miró el alto de la caja de fuera
+var _gu_lims: [Limite] = []          # los límites según se apuntan
+var _gu_dentro: Int = 0              # los dibujos del bloque de ahora que ya están en algún guardado de dentro
+var _gu_bloques: Int = 0             # y los bloques de la maqueta que ya cubre alguno
+var _gu_repaso: Int = 0
+var _gu_salta: Nodo = nil            # este no: su estilo está cambiado un momento
+var _gu_ultimos: Int = 0
+var _gu_lineas: Int = 0              # cuántas veces se ha puesto m.blanco a 0 (_contenido)
+# (al copiar: los grupos, las cajas que se desplazan y los pegajosos de antes, y sus copias)
+var _cl_giros: [Giro] = []
+var _cl_giros2: [Giro] = []
+var _cl_rods: [Rodillo] = []
+var _cl_rods2: [Rodillo] = []
+var _cl_pegs: [Pegajoso] = []
+var _cl_pegs2: [Pegajoso] = []
+
+# Los de la página p, que empieza: los de la de antes si sigue valiendo lo suyo
+func _guardados_de(p: Pagina, sigue: Bool, ancho: Int)
+    antes = maqueta_antes
+    var ninguna: Pagina = nil
+    maqueta_antes = ninguna
+    var sin: [Limite] = []
+    _gu_lims = sin
+    _gu_dentro = 0
+    _gu_bloques = 0
+    _alto_leido = false
+    var nadie: Nodo = nil
+    _gu_salta = nadie
+    if not maqueta_con_guardados
+        return
+    end
+    p.gu_alto = css_alto_vista()
+    if sigue and antes != nil and antes.guardados != nil and antes.ancho == ancho and antes.gu_alto == p.gu_alto
+        p.guardados = antes.guardados
+        return
+    end
+    var nuevos: [Guardado] = []
+    p.guardados = nuevos
+    _gu_ultimos = 0
+end
+
+# Con la página hecha: fuera los que ya no valen y los de lo que ya no está en el documento, de vez en cuando
+func _guardados_listos(p: Pagina)
+    var sin: [Limite] = []
+    _gu_lims = sin
+    if p.guardados == nil or p.guardados.length < _gu_ultimos * 2 + 64
+        return
+    end
+    var quedan: [Guardado] = []
+    for g in p.guardados
+        n = g.nodo
+        n.gu_idx = 0
+        if n.sub_cambio <= g.reloj
+            a = n
+            while a.padre != nil
+                a = a.padre
+            end
+            if a.tipo == DOM_DOCUMENTO
+                quedan.push(g)
+                n.gu_idx = quedan.length
+            end
+        end
+    end
+    p.guardados = quedan
+    _gu_ultimos = quedan.length
+end
+
+# Lo que de n y de los de fuera puede cambiar lo que se pone dentro sin que cambie el estilo de lo de dentro (el subrayado
+# que baja, qué hay detrás de las letras, si van en algo que se desplaza...), en un número
+func _fuera_de(p: Pagina, n: Nodo) -> Int
+    if n == nil or n.tipo == DOM_DOCUMENTO
+        return (p.fondo + 7) & 1073741823
+    end
+    if n.fu_pase == _ma_epoca
+        return n.fu_val
+    end
+    r = _fuera_de(p, n.padre)
+    if n.tipo == DOM_ELEMENTO and n.estilo != nil
+        e = n.estilo
+        _k(n)
+        v = n.k_deco & 7
+        if n.k_flota != 0 or n.k_pos == KP_ABSOLUTE or n.k_pos == KP_FIXED
+            v = v | 8
+        end
+        if n.k_caja
+            v = v | 16
+        end
+        if e.has("overflow") or e.has("overflow-x") or e.has("overflow-y")
+            # (_en_rodillo_x)
+            if maqueta_overflow(e, 0) != "visible"
+                v = v | 32
+            end
+        end
+        if e.has("background-image") and e["background-image"] != "none"
+            v = v | 64
+        end
+        if e.has("background-color") and css_alfa(e["background-color"]) == 255
+            # (su color: con él se mezclan las letras que no son opacas)
+            v = (v | 128) + (css_color_opaco(e["background-color"]) & 16777215) % 1048573 * 1024
+        end
+        if n.k_opaca < 1000
+            v = v | 256
+            if n.k_opaca == 0
+                v = v | 512
+            end
+        end
+        r = ((r & 8388607) * 131 + v) & 1073741823
+    end
+    n.fu_pase = _ma_epoca
+    n.fu_val = r
+    return r
+end
+
+# ¿Se puede guardar lo de n, o poner lo guardado, tal como está ahora el maquetador?
+func _guardable(m: Maquetador, n: Nodo) -> Bool
+    if m.cajas == nil or n.orden <= 0 or _col_lineas != nil or _marca_dentro != nil or _marca_pon != nil or _lineas_ensayo or n == _celda_curso or maqueta_traza > 0
+        return false
+    end
+    if _grid_sub != nil and _grid_sub.nodo == n
+        # (sus filas las dice el de fuera, y él las que piden los suyos)
+        return false
+    end
+    if n == _gu_salta
+        var nadie: Nodo = nil
+        _gu_salta = nadie
+        return false
+    end
+    if n.padre == nil or n.nombre == "html" or n.nombre == "body" or str_starts(n.nombre, "::") or _es_control(n) or _es_media(n)
+        return false
+    end
+    e = n.estilo
+    if e.has("display") and e["display"] == "list-item" and e.has("list-style-type") and not estilo_con_contadores
+        # (el número depende de los de antes; con contadores, estilo_contar marca los que cambian)
+        t = e["list-style-type"]
+        if t != "none" and t != "disc" and t != "circle" and t != "square"
+            return false
+        end
+    end
+    # (dentro de algo en línea que lo corre: _bloque_de_ya mira su estilo)
+    q = n.padre
+    while q != nil and q.tipo == DOM_ELEMENTO and q.estilo != nil
+        _k(q)
+        if q.k_disp != KD_INLINE
+            break
+        end
+        if q.k_pos == KP_RELATIVE
+            return false
+        end
+        q = q.padre
+    end
+    return true
+end
+
+# ¿Los mismos flotantes de fuera, contados desde x, y?
+func _gu_rodean(l: [Int], x: Int, y: Int) -> Bool
+    if _flot_fuera == nil or l == nil
+        return _flot_fuera == nil and l == nil
+    end
+    if l.length != _flot_fuera.length * 6
+        return false
+    end
+    i = 0
+    for f in _flot_fuera
+        if l[i] != f.x - x or l[i + 1] != f.y - y or l[i + 2] != f.ancho or l[i + 3] != f.alto or (l[i + 4] == 1) != f.izquierda or (l[i + 5] == 1) != f.real
+            return false
+        end
+        i = i + 6
+    end
+    return true
+end
+
+func _bloque_guardado(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: Int) -> Int
+    p = m.pagina
+    fuera = _fuera_de(p, n.padre)
+    e = n.estilo
+    modo = 0
+    if _cat_fondo
+        modo = 1
+    end
+    if _en_pieza > 0
+        modo = modo + 2
+    end
+    if n == _sin_girar
+        modo = modo + 4
+    end
+    if _margen_absorbido(n)
+        modo = modo + 8
+    end
+    if _contenedor_rtl(n)
+        modo = modo + 16
+    end
+    if n == _flex_sin_definir
+        modo = modo + 32
+    end
+    if estilo_raro
+        # (sin <!DOCTYPE>, los márgenes de sus primeros y sus últimos no cuentan si tocan el borde de la celda o del <body>)
+        if _toca_borde(n, true)
+            modo = modo + 64
+        end
+        if _toca_borde(n, false)
+            modo = modo + 128
+        end
+    end
+    fw = -2
+    fh = -2
+    if n == _forzado
+        fw = _forzado_w
+        fh = _forzado_h
+    end
+    e_w = ""
+    if e.has("width")
+        e_w = e["width"]
+    end
+    e_h = ""
+    if e.has("height")
+        e_h = e["height"]
+    end
+    alto_c = _alto_clave()
+    var cabeza: Guardado = nil
+    if n.gu_idx > 0 and n.gu_idx <= p.guardados.length
+        g = p.guardados[n.gu_idx - 1]
+        if g.nodo == n and n.sub_cambio <= g.reloj
+            cabeza = g
+            while g != nil
+                if g.ancho == ancho and g.contenedor == contenedor and (g.alto_def == GU_LIBRE or g.alto_def == alto_c) and g.linea == m.ancho_linea and g.fw == fw and g.fh == fh and g.cat == _cat_atomica and g.modo == modo and g.temporal == _abs_temporal and g.fuera == fuera and g.e_w == e_w and g.e_h == e_h and g.enlace == _enlace_bloque and g.padre_e == n.padre.estilo and n.sub_cambio <= g.reloj and _gu_rodean(g.rodean, x, y)
+                    _guardado_poner(m, g, n, x, y, alto_c)
+                    return g.alto
+                end
+                g = g.otro
+            end
+        end
+    end
+    antes = p.dibujos.length
+    cajas0 = m.cajas.length
+    lims0 = _gu_lims.length
+    pend0 = _abs_pend.length
+    apil0 = _cuantos_nodos(p.apilados)
+    anon0 = _cuantos_nodos(p.anonimas)
+    opac0 = _cuantos_nodos(p.opacas)
+    suel0 = _sueltos.length
+    zonas0 = _grid_zonas.length
+    rods0 = 0
+    if p.rodillos != nil
+        rods0 = p.rodillos.length
+    end
+    pegs0 = 0
+    if m.pegajosos != nil
+        pegs0 = m.pegajosos.length
+    end
+    var rodean: [Int] = nil
+    if _flot_fuera != nil
+        var rs: [Int] = []
+        for f in _flot_fuera
+            rs.push(f.x - x)
+            rs.push(f.y - y)
+            rs.push(f.ancho)
+            rs.push(f.alto)
+            if f.izquierda
+                rs.push(1)
+            else
+                rs.push(0)
+            end
+            if f.real
+                rs.push(1)
+            else
+                rs.push(0)
+            end
+        end
+        rodean = rs
+    end
+    leido0 = _alto_leido
+    _alto_leido = false
+    base0 = _primera_base
+    _primera_base = -1
+    dentro0 = _gu_dentro
+    _gu_dentro = 0
+    bloques0 = maqueta_bloques - _gu_bloques
+    linea = m.ancho_linea
+    enlace = _enlace_bloque
+    reloj = dom_reloj
+    lineas0 = _gu_lineas
+    r = _bloque_de_ya(m, n, x, y, ancho, contenedor)
+    base = _primera_base
+    if base0 >= 0
+        _primera_base = base0
+    end
+    leido = _alto_leido or _alto_raro >= 0
+    _alto_leido = leido0 or leido
+    # ¿Compensa? Guardarlo cuesta copiar todos sus dibujos; lo que ahorra es lo suyo: los bloques y los dibujos que no están
+    # ya en un guardado de dentro (el que envuelve la página entera, casi nada, y además nunca vale: siempre cambia algo)
+    cuantos = p.dibujos.length - antes
+    ya = _menor_de(_gu_dentro, cuantos)
+    _gu_dentro = dentro0 + ya
+    bloques = maqueta_bloques - _gu_bloques - bloques0
+    if cuantos < GU_MIN or bloques * GU_BLOQUE + (cuantos - ya) * GU_DIBUJO < cuantos
+        return r
+    end
+    if _abs_pend.length < pend0 or _grid_zonas.length != zonas0 or _sueltos.length != suel0
+        return r
+    end
+    var dibs: [Dibujo] = []
+    var cajas: [CajaNodo] = []
+    alto_g = alto_c
+    if not leido
+        alto_g = GU_LIBRE
+    end
+    g = Guardado(n, reloj, ancho, contenedor, alto_g, linea, fw, fh, _cat_atomica, modo, _abs_temporal, fuera, enlace, e_w, e_h, n.padre.estilo, x, y, n.orden, r, m.blanco, base, dibs, cajas)
+    g.rodean = rodean
+    g.toca = _gu_lineas != lineas0
+    if _tc_nodo == n
+        g.tc = [_tc[0] - x, _tc[1] - y, _tc[2], _tc[3]]
+    end
+    if not _guardado_hacer(m, g, antes, cajas0, lims0, rods0, pegs0, pend0)
+        return r
+    end
+    g.apilados = _nodos_desde(p.apilados, apil0)
+    g.anonimas = _nodos_desde(p.anonimas, anon0)
+    g.opacas = _nodos_desde(p.opacas, opac0)
+    _gu_dentro = dentro0 + cuantos
+    _gu_bloques = _gu_bloques + bloques
+    if cabeza != nil
+        # (dos como mucho: la de medir y la de estirar)
+        var sin: Guardado = nil
+        cabeza.otro = sin
+        g.otro = cabeza
+        p.guardados[n.gu_idx - 1] = g
+    elif n.gu_idx > 0 and n.gu_idx <= p.guardados.length and p.guardados[n.gu_idx - 1].nodo == n
+        p.guardados[n.gu_idx - 1] = g
+    else
+        p.guardados.push(g)
+        n.gu_idx = p.guardados.length
+    end
+    return r
+end
+
+func _cuantos_nodos(l: [Nodo]) -> Int
+    if l == nil
+        return 0
+    end
+    return l.length
+end
+
+func _nodos_desde(l: [Nodo], desde: Int) -> [Nodo]
+    var r: [Nodo] = nil
+    if l != nil and l.length > desde
+        var suyos: [Nodo] = []
+        i = desde
+        while i < l.length
+            suyos.push(l[i])
+            i = i + 1
+        end
+        r = suyos
+    end
+    return r
+end
+
+# ¿Lo recorta o lo tapa algo que está en otra parte de la página (clip-path o mask con url(#id)), que puede cambiar solo?
+func _giro_de_otro(g: Giro) -> Bool
+    if g.trazo != nil
+        return true
+    end
+    if g.mascaras != nil
+        for d in g.mascaras
+            if str_starts(d.texto, "#")
+                return true
+            end
+        end
+    end
+    return false
+end
+
+# Las copias de lo recién maquetado (los dibujos desde antes, las cajas desde cajas0, los límites desde lims0) en g; false
+# si lleva algo que no se sabe copiar
+func _guardado_hacer(m: Maquetador, g: Guardado, antes: Int, cajas0: Int, lims0: Int, rods0: Int, pegs0: Int, pend0: Int) -> Bool
+    p = m.pagina
+    hasta = p.dibujos.length
+    i = antes
+    while i < hasta
+        d = p.dibujos[i]
+        if d.giro != nil and (d.giro.m4 != nil or _giro_de_otro(d.giro))
+            return false
+        end
+        d.gi = i - antes
+        i = i + 1
+    end
+    _cl_empezar()
+    if p.rodillos != nil and p.rodillos.length > rods0
+        var rs: [Rodillo] = []
+        i = rods0
+        while i < p.rodillos.length
+            # (su marca, al acabar los dibujos)
+            rs.push(_rodillo_clon(p.rodillos[i], p.rodillos[i].marca))
+            i = i + 1
+        end
+        g.rodillos = rs
+    end
+    if m.pegajosos != nil and m.pegajosos.length > pegs0
+        var ps: [Pegajoso] = []
+        i = pegs0
+        while i < m.pegajosos.length
+            ps.push(_pegajoso_clon(m.pegajosos[i]))
+            i = i + 1
+        end
+        g.pegajosos = ps
+        _pegajosos_atar(ps)
+    end
+    i = antes
+    while i < hasta
+        d = p.dibujos[i]
+        c = _dibujo_clon(d, 0, 0, 0)
+        c.gi = i - antes
+        g.dibujos.push(c)
+        i = i + 1
+        if d.salvo != nil
+            g.salvos = true
+        end
+    end
+    if g.salvos
+        for c in g.dibujos
+            if c.salvo != nil and c.salvo.gi < g.dibujos.length and p.dibujos[antes + c.salvo.gi] == c.salvo
+                c.salvo = g.dibujos[c.salvo.gi]
+            end
+        end
+    end
+    if g.rodillos != nil
+        for ro in g.rodillos
+            k = ro.marca.gi
+            if k < 0 or antes + k >= hasta or p.dibujos[antes + k] != ro.marca
+                return false
+            end
+            ro.marca = g.dibujos[k]
+        end
+    end
+    # (de cada elemento vale la última: las de las maquetas de un momento, fuera)
+    _gu_repaso = _gu_repaso + 1
+    i = m.cajas.length - 1
+    var sin: Dibujo = nil
+    while i >= cajas0
+        c = m.cajas[i]
+        i = i - 1
+        if c.nodo.gu_marca == _gu_repaso or (c.w == 0 and c.h == 0 and c.nodo.nombre == "#marca")
+            continue
+        end
+        c.nodo.gu_marca = _gu_repaso
+        if c.nodo.estilo != nil and c.nodo.k_pos == KP_FIXED
+            # (no se mueve con lo de fuera)
+            return false
+        end
+        ref = sin
+        if c.ref != nil
+            k = c.ref.gi
+            if k >= 0 and antes + k < hasta and p.dibujos[antes + k] == c.ref
+                ref = g.dibujos[k]
+            else
+                # (se quitó: solo cuenta lo que se movió desde que se apuntó la caja)
+                if g.refs == nil
+                    var quitados: [Dibujo] = []
+                    g.refs = quitados
+                end
+                ref = _dibujo(D_MARCA, c.ref.x, c.ref.y, 0, 0, 0)
+                ref.fijo = c.ref.fijo
+                if c.ref.mov != nil
+                    ref.mov = [c.ref.mov[0], c.ref.mov[1], c.ref.mov[2], c.ref.mov[3]]
+                end
+                g.refs.push(ref)
+                ref.gi = 0 - g.refs.length
+            end
+        end
+        g.cajas.push(_caja_clon(c, ref, 0, 0))
+    end
+    if _abs_pend.length > pend0
+        var es: [GuEspera] = []
+        i = pend0
+        while i < _abs_pend.length
+            h = _abs_pend[i]
+            if h != nil
+                mx = 0
+                my = 0
+                if _abs_marca[i] != nil
+                    mx = _abs_marca[i].x - _abs_px[i]
+                    my = _abs_marca[i].y - _abs_py[i]
+                end
+                w = GuEspera(h, _abs_px[i] + mx, _abs_py[i] + my, _abs_pw[i], _abs_ph[i])
+                if h.est_pase == _ma_epoca
+                    w.est = true
+                    w.est_x = h.est_x + mx
+                    w.est_y = h.est_y + my
+                    w.est_l = h.est_l
+                    # (apuntado dos veces: lo que lo mueve la primera también cuenta en la segunda; _abs_poner)
+                    for w0 in es
+                        if w0.nodo == h
+                            w.est_x = w0.est_x + mx
+                            w.est_y = w0.est_y + my
+                        end
+                    end
+                end
+                es.push(w)
+            end
+            i = i + 1
+        end
+        g.espera = es
+    end
+    if _flot_salen != nil
+        g.salen = _flotantes_clon(_flot_salen, 0, 0)
+    end
+    if lims0 < _gu_lims.length
+        var suyos: [Limite] = []
+        i = lims0
+        while i < _gu_lims.length
+            l = _gu_lims[i]
+            i = i + 1
+            if l.nodo.lim_pag != p.num or l.nodo.lim_idx >= p.limites.length or p.limites[l.nodo.lim_idx] != l
+                continue
+            end
+            ref = sin
+            if l.ref != nil
+                k = l.ref.gi
+                if k < 0 or antes + k >= hasta or p.dibujos[antes + k] != l.ref
+                    continue
+                end
+                ref = g.dibujos[k]
+            end
+            suyos.push(_limite_clon(l, ref, 0, 0))
+        end
+        g.limites = suyos
+    end
+    return true
+end
+
+func _guardado_poner(m: Maquetador, g: Guardado, n: Nodo, x: Int, y: Int, alto_c: Int)
+    p = m.pagina
+    dx = x - g.x
+    dy = y - g.y
+    dorden = n.orden - g.orden
+    b = p.dibujos.length
+    _cl_empezar()
+    if g.rodillos != nil
+        for ro in g.rodillos
+            _rodillo_clon(ro, ro.marca)
+        end
+    end
+    if g.pegajosos != nil
+        if m.pegajosos == nil
+            var lp: [Pegajoso] = []
+            m.pegajosos = lp
+        end
+        var ps: [Pegajoso] = []
+        for pg in g.pegajosos
+            ps.push(_pegajoso_clon(pg))
+        end
+        _pegajosos_atar(ps)
+        for pg in ps
+            m.pegajosos.push(pg)
+        end
+    end
+    for d in g.dibujos
+        p.dibujos.push(_dibujo_clon(d, dx, dy, dorden))
+    end
+    if g.salvos
+        i = 0
+        while i < g.dibujos.length
+            s = g.dibujos[i].salvo
+            if s != nil and s.gi < g.dibujos.length and g.dibujos[s.gi] == s
+                p.dibujos[b + i].salvo = p.dibujos[b + s.gi]
+            end
+            i = i + 1
+        end
+    end
+    if g.rodillos != nil
+        if p.rodillos == nil
+            var lr: [Rodillo] = []
+            p.rodillos = lr
+        end
+        i = 0
+        while i < g.rodillos.length
+            ro = _cl_rods2[i]
+            ro.marca = p.dibujos[b + g.rodillos[i].marca.gi]
+            p.rodillos.push(ro)
+            i = i + 1
+        end
+    end
+    var refs: [Dibujo] = nil
+    if g.refs != nil
+        var rs: [Dibujo] = []
+        for d in g.refs
+            rs.push(_dibujo_clon(d, dx, dy, 0))
+        end
+        refs = rs
+    end
+    var sin: Dibujo = nil
+    i = g.cajas.length - 1
+    while i >= 0
+        c = g.cajas[i]
+        ref = sin
+        if c.ref != nil
+            if c.ref.gi < 0
+                ref = refs[-1 - c.ref.gi]
+            else
+                ref = p.dibujos[b + c.ref.gi]
+            end
+        end
+        m.cajas.push(_caja_clon(c, ref, dx, dy))
+        i = i - 1
+    end
+    if g.limites != nil
+        for l in g.limites
+            ref = sin
+            if l.ref != nil
+                ref = p.dibujos[b + l.ref.gi]
+            end
+            nl = _limite_clon(l, ref, dx, dy)
+            if l.nodo == n
+                nl.alto_def = alto_c
+                nl.blanco = m.blanco
+            end
+            _limite_registrar(p, nl)
+        end
+    end
+    if g.apilados != nil
+        if p.apilados == nil
+            var ctx: [Nodo] = []
+            p.apilados = ctx
+        end
+        for a in g.apilados
+            p.apilados.push(a)
+        end
+    end
+    if g.anonimas != nil
+        for a in g.anonimas
+            _anon_sujetar(a)
+        end
+    end
+    if g.opacas != nil
+        if p.opacas == nil
+            var suyas: [Nodo] = []
+            p.opacas = suyas
+        end
+        for a in g.opacas
+            p.opacas.push(a)
+        end
+    end
+    if g.espera != nil
+        for w in g.espera
+            _abs_apuntar(m, w.nodo, w.px + dx, w.py + dy, w.pw, w.ph)
+            w.nodo.est_pase = 0
+            if w.est
+                w.nodo.est_pase = _ma_epoca
+                w.nodo.est_x = w.est_x + dx
+                w.nodo.est_y = w.est_y + dy
+                w.nodo.est_l = w.est_l
+            end
+        end
+    end
+    if g.toca
+        m.blanco = g.blanco1
+        _gu_lineas = _gu_lineas + 1
+    end
+    if g.tc != nil
+        _tc_nodo = n
+        _tc[0] = g.tc[0] + x
+        _tc[1] = g.tc[1] + y
+        _tc[2] = g.tc[2]
+        _tc[3] = g.tc[3]
+    end
+    if g.base >= 0 and _primera_base < 0
+        _primera_base = g.base + dy
+    end
+    var salen: [Flotante] = nil
+    if g.salen != nil
+        salen = _flotantes_clon(g.salen, dx, dy)
+    end
+    _flot_salen = salen
+    var ninguno: [Flotante] = nil
+    _flot_fuera = ninguno
+    if g.alto_def != GU_LIBRE
+        _alto_leido = true
+    end
+    _gu_dentro = _gu_dentro + g.dibujos.length
+    maqueta_puestos = maqueta_puestos + 1
+end
+
+func _caja_clon(c: CajaNodo, ref: Dibujo, dx: Int, dy: Int) -> CajaNodo
+    r = CajaNodo(c.nodo, ref, c.rx + dx, c.ry + dy, c.x + dx, c.y + dy, c.w, c.h)
+    r.mx = c.mx
+    r.my = c.my
+    r.tapada = c.tapada
+    return r
+end
+
+func _limite_clon(l: Limite, ref: Dibujo, dx: Int, dy: Int) -> Limite
+    r = Limite(l.nodo, l.cx + dx, l.cy + dy, l.cw, l.ch, l.pl, l.pt, l.cat, l.fondo, l.alto_def, l.linea, l.blanco, l.temporal)
+    r.ref = ref
+    r.rx = l.rx + dx
+    r.ry = l.ry + dy
+    r.flujo = l.flujo
+    r.fx = l.fx + dx
+    r.fy = l.fy + dy
+    r.fancho = l.fancho
+    r.fcont = l.fcont
+    r.falto = l.falto
+    r.fmt = l.fmt
+    r.fmb = l.fmb
+    r.fvacio = l.fvacio
+    if l.fflot != nil
+        r.fflot = _flotantes_clon(l.fflot, dx, dy)
+    end
+    return r
+end
+
+func _flotantes_clon(l: [Flotante], dx: Int, dy: Int) -> [Flotante]
+    var r: [Flotante] = []
+    for f in l
+        nf = Flotante(f.x + dx, f.y + dy, f.ancho, f.alto, f.izquierda)
+        nf.real = f.real
+        r.push(nf)
+    end
+    return r
+end
+
+func _cl_empezar()
+    if _cl_giros.length > 0
+        _cl_giros.clear()
+        _cl_giros2.clear()
+    end
+    if _cl_rods.length > 0
+        _cl_rods.clear()
+        _cl_rods2.clear()
+    end
+    if _cl_pegs.length > 0
+        _cl_pegs.clear()
+        _cl_pegs2.clear()
+    end
+end
+
+func _rodillo_clon(r: Rodillo, marca: Dibujo) -> Rodillo
+    c = Rodillo(r.nodo, marca)
+    c.max_x = r.max_x
+    c.max_y = r.max_y
+    c.atras_x = r.atras_x
+    c.atras_y = r.atras_y
+    c.mano_x = r.mano_x
+    c.mano_y = r.mano_y
+    _cl_rods.push(r)
+    _cl_rods2.push(c)
+    return c
+end
+
+func _rodillo_copia_de(r: Rodillo) -> Rodillo
+    i = _cl_rods.length - 1
+    while i >= 0
+        if _cl_rods[i] == r
+            return _cl_rods2[i]
+        end
+        i = i - 1
+    end
+    return r
+end
+
+func _pegajoso_clon(p: Pegajoso) -> Pegajoso
+    c = Pegajoso(p.nodo, p.top)
+    c.fuera = p.fuera
+    _cl_pegs.push(p)
+    _cl_pegs2.push(c)
+    return c
+end
+
+func _pegajoso_copia_de(p: Pegajoso) -> Pegajoso
+    i = _cl_pegs.length - 1
+    while i >= 0
+        if _cl_pegs[i] == p
+            return _cl_pegs2[i]
+        end
+        i = i - 1
+    end
+    return p
+end
+
+func _pegajosos_atar(l: [Pegajoso])
+    for c in l
+        if c.fuera != nil
+            c.fuera = _pegajoso_copia_de(c.fuera)
+        end
+    end
+end
+
+# La copia de un grupo: una para todos los dibujos que lo llevan. Sus dibujos no los cambia nadie: los mismos, si no llevan
+# otro grupo
+func _giro_clon(g: Giro, dx: Int, dy: Int) -> Giro
+    i = _cl_giros.length - 1
+    while i >= 0
+        if _cl_giros[i] == g
+            return _cl_giros2[i]
+        end
+        i = i - 1
+    end
+    r = Giro(g.dibujos, g.w, g.h, g.grados, g.ox2, g.oy2, g.px2, g.py2, g.dw, g.dh)
+    _cl_giros.push(g)
+    _cl_giros2.push(r)
+    r.clave = g.clave
+    r.puntos = g.puntos
+    r.par = g.par
+    r.mascaras = g.mascaras
+    r.trazo = g.trazo
+    if g.filtros != nil
+        var f: [Int] = []
+        for v in g.filtros
+            f.push(v)
+        end
+        r.filtros = f
+    end
+    r.de = g.de
+    r.ax = g.ax + dx
+    r.ay = g.ay + dy
+    r.gx = g.gx + dx
+    r.gy = g.gy + dy
+    r.clave0 = g.clave0
+    r.oculto = g.oculto
+    r.opaca = g.opaca
+    r.opaca_i = g.opaca_i
+    r.clave_sin = g.clave_sin
+    r.clave_con = g.clave_con
+    r.trozo = g.trozo
+    hay = false
+    for d in g.dibujos
+        if d.giro != nil
+            hay = true
+        end
+    end
+    if hay
+        var suyos: [Dibujo] = []
+        for d in g.dibujos
+            if d.giro != nil
+                suyos.push(_dibujo_clon(d, 0, 0, 0))
+            else
+                suyos.push(d)
+            end
+        end
+        r.dibujos = suyos
+    end
+    return r
+end
+
+# d corrido dx, dy, con el orden en el árbol de lo suyo dorden más
+func _dibujo_clon(d: Dibujo, dx: Int, dy: Int, dorden: Int) -> Dibujo
+    r = Dibujo(d.tipo, d.x + dx, d.y + dy, d.ancho, d.alto, d.color, d.texto, d.fuente, d.estilo, d.enlace)
+    r.nodo = d.nodo
+    r.lim = d.lim
+    r.espaciado = d.espaciado
+    r.radio = d.radio
+    r.capa = d.capa
+    r.difuso = d.difuso
+    r.cat = d.cat
+    if d.pos != 0
+        r.pos = d.pos + dorden
+    end
+    if d.recorte
+        r.recorte = true
+        r.rx0 = d.rx0 + dx
+        r.ry0 = d.ry0 + dy
+        r.rx1 = d.rx1 + dx
+        r.ry1 = d.ry1 + dy
+        r.redondeo = d.redondeo
+    end
+    r.espera = d.espera
+    r.anim = d.anim
+    r.velado = d.velado
+    r.sombra = d.sombra
+    r.cx = d.cx
+    r.cy = d.cy
+    if d.sombra
+        r.cx = d.cx + dx
+        r.cy = d.cy + dy
+    end
+    r.cw = d.cw
+    r.ch = d.ch
+    if d.en_ctx != nil
+        o = d.en_ctx
+        po = o.pos
+        if po != 0
+            po = po + dorden
+        end
+        r.en_ctx = ClaveCtx(o.ctx, o.capa, po, o.cat)
+    end
+    r.sub_de = d.sub_de
+    r.borde = d.borde
+    r.color0 = d.color0
+    if d.tipo != D_TEXTO
+        r.paradas = d.paradas
+        r.salvo = d.salvo
+        r.mosaico = d.mosaico
+        r.sobra = d.sobra
+    end
+    r.relleno = d.relleno
+    r.fijo = d.fijo
+    if d.mov != nil
+        r.mov = [d.mov[0], d.mov[1], d.mov[2], d.mov[3]]
+    end
+    if d.giro != nil
+        r.giro = _giro_clon(d.giro, dx, dy)
+    end
+    if d.corte != nil
+        # (lo recortado por partes de lo animado: _corte_poner)
+        ct = d.corte
+        r.corte = [ct[0], ct[1] + dx, ct[2] + dy, ct[3] + dx, ct[4] + dy, ct[5], ct[6] + dx, ct[7] + dy, ct[8] + dx, ct[9] + dy]
+    end
+    if d.rueda != nil
+        r.rueda = _rodillo_copia_de(d.rueda)
+    end
+    if d.pega != nil
+        r.pega = _pegajoso_copia_de(d.pega)
+    end
+    return r
 end
 
 func _bloque_de_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: Int) -> Int
@@ -3804,6 +4802,9 @@ func _bloque_de_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedo
     # position: relative: se desplaza lo dibujado (left o right, top o bottom) sin mover a los demás (CSS 2.1, 9.4.3)
     _k(n)
     if _midiendo == 0 and n.k_pos == KP_RELATIVE
+        if _con_algun_pc(n.estilo, "top") or _con_algun_pc(n.estilo, "bottom")
+            _alto_leido = true
+        end
         _relativo(m, n, antes, contenedor, _alto_definido, cajas0)
     end
     # (y la de los elementos en línea que lo llevan dentro: un <span> relativo con un bloque)
@@ -4605,6 +5606,9 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     # height en %: del alto del contenedor, si es fijo (_alto_definido); los hijos ven el de esta caja
     alto_pct = -1
     alto_ref = _alto_cien()
+    if not _alto_leido and (_alto_en_cien(e) or (e.has("max-height") and _medida_en_cien(e["max-height"])) or (e.has("min-height") and _medida_en_cien(e["min-height"])) or n.nombre == "iframe")
+        _alto_leido = true
+    end
     de_una = false
     if e.has("writing-mode") and _de_una(e)
         # (en vertical el alto es el largo de la línea: sin contenedor que lo diga, el % es del alto de la ventana,
@@ -4649,6 +5653,8 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     ley_w = 0
     ley_h = 0
     antes_raro = _alto_raro
+    # (lo de dentro mira el alto de esta caja, no el de fuera)
+    leido_suyo = _alto_leido
     _alto_raro = _alto_raro_dentro(n, bt + bb + pt + pb)
     _alto_definido = alto_pct
     if _alto_puesto(e)
@@ -4837,6 +5843,7 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     if not es_media and _sin_lo_de_dentro(e, 1) and e["display"] != "table" and e["display"] != "inline-table"
         alto = _dicho_dentro(e, 1)
     end
+    _alto_leido = leido_suyo
     alto_suyo = alto
     if alto_pct >= 0
         alto = alto_pct
@@ -10481,7 +11488,7 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
         # (con su sitio estático ya sabido, para rehacerla sola)
         lpl = pl
         lpt = pt
-        if n.est_pase == _maqueta_epoca
+        if n.est_pase == _ma_epoca
             lpt = n.est_y - cy0
             if n.est_l
                 lpl = n.est_x - cx0
@@ -10554,7 +11561,7 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
         # contenedor menos left o right): el diálogo de cookies de YouTube (iron-fit) se mide con el left de la vez
         # anterior puesto y, con el ancho entero, salía más ancho que la ventana y se ponía en un left negativo
         disp = cw - l - r
-        if not tiene_l and not tiene_r and n.est_l and n.est_pase == _maqueta_epoca
+        if not tiene_l and not tiene_r and n.est_l and n.est_pase == _ma_epoca
             disp = cx + cw - n.est_x
         end
         if disp < 1
@@ -10603,10 +11610,10 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
         if _contenedor_rtl(n)
             # (con el contenedor en RTL, el principio es la derecha: WPT block-non-replaced-width-004)
             ax = cx + cw - w
-            if n.est_pase == _maqueta_epoca
+            if n.est_pase == _ma_epoca
                 ax = n.est_x - w
             end
-        elif n.est_l and n.est_pase == _maqueta_epoca
+        elif n.est_l and n.est_pase == _ma_epoca
             ax = n.est_x
         elif pw >= 0 and not (dom_es_imagen(n) or n.nombre == "svg" or n.nombre == "canvas" or n.nombre == "video")
             ax = ax + _abs_alinea(n, 0, pw - w)
@@ -10616,7 +11623,7 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
     _abs_ch = ph
     # una imagen o un <svg> (la curva de trainalong): a su tamaño (el del CSS o el suyo), en su sitio
     if dom_es_imagen(n) or n.nombre == "svg" or n.nombre == "canvas" or n.nombre == "video"
-        if n.est_pase == _maqueta_epoca
+        if n.est_pase == _ma_epoca
             _absoluto_imagen(m, n, cx, cy, cw, ch, ax, n.est_y - cy)
         else
             _absoluto_imagen(m, n, cx, cy, cw, ch, ax, pt)
@@ -10704,12 +11711,14 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
     end
     # (min-height y max-height en % o stretch, del alto de su caja de referencia)
     definido = _alto_definido
+    leido_fuera = _alto_leido
     _alto_definido = -1
     if ch > 0
         _alto_definido = ch
     end
     alto = _bloque_de(m, n, ax, cy, w, cw)
     _alto_definido = definido
+    _alto_leido = leido_fuera
     if estirado
         e.remove("height")
     elif en_cien
@@ -10732,7 +11741,7 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
         end
     elif tiene_b
         dy = ch - _px(e, "bottom", ch) - alto
-    elif n.est_pase == _maqueta_epoca
+    elif n.est_pase == _ma_epoca
         dy = n.est_y - cy
     else
         dy = pt
@@ -10974,7 +11983,7 @@ func _absoluto_imagen(m: Maquetador, n: Nodo, cx: Int, cy: Int, cw: Int, ch: Int
         x = cx + cw - _px(e, "right", cw) - _px(e, "margin-right", cw) - tw
     elif rtl
         x = cx + cw - _px(e, "margin-right", cw) - tw
-        if n.est_pase == _maqueta_epoca
+        if n.est_pase == _ma_epoca
             x = n.est_x - _px(e, "margin-right", cw) - tw
         end
     elif pw >= 0
@@ -11329,6 +12338,9 @@ func _maqueta_seguir(doc: Nodo)
     if doc.caja_pase != 0
         _maqueta_pase = doc.caja_pase
     end
+    if doc.maq_epoca != 0
+        _maqueta_epoca = doc.maq_epoca
+    end
 end
 # > 0 mientras se maqueta solo para medir (no se apuntan cajas)
 var _midiendo: Int = 0
@@ -11364,10 +12376,12 @@ func _ancho_flotante(m: Maquetador, h: Nodo, ancho: Int) -> Int
     if tabla_comprobar and _midiendo == 0
         # (las dos, con cachés nuevas cada una: más lento, para comprobar el atajo de las tablas)
         tabla_rapida = false
-        _maqueta_epoca = _maqueta_epoca + 1
+        _maqueta_epocas = _maqueta_epocas + 1
+        _maqueta_epoca = _maqueta_epocas
         lento = _ancho_flotante_medir(m, h, ancho)
         tabla_rapida = true
-        _maqueta_epoca = _maqueta_epoca + 1
+        _maqueta_epocas = _maqueta_epocas + 1
+        _maqueta_epoca = _maqueta_epocas
         v = _ancho_flotante_medir(m, h, ancho)
         if v != lento
             traza("tabla rápida: " + h.nombre + "." + dom_atributo(h, "class") + " a " + ancho + ": " + lento + " y " + v + " <" + h.padre.nombre + "." + dom_atributo(h.padre, "class") + "> " + str_trim(dom_texto(h))[0:40])
@@ -13162,7 +14176,7 @@ func _col_tramo(m: Maquetador, n: Nodo, lista: [Nodo], x: Int, y: Int, w: Int, c
         k = _col_en(cortes, _abs_py[i])
         _abs_px[i] = _abs_px[i] + k * paso
         _abs_py[i] = _abs_py[i] + y - cortes[k * 2]
-        if h.est_pase == _maqueta_epoca
+        if h.est_pase == _ma_epoca
             k = _col_en(cortes, h.est_y)
             h.est_x = h.est_x + k * paso
             h.est_y = h.est_y + y - cortes[k * 2]
@@ -13359,6 +14373,7 @@ func _contenido(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int) -> Int
 end
 
 func _contenido_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int) -> Int
+    _gu_lineas = _gu_lineas + 1
     ancho_previo = m.ancho_linea
     m.ancho_linea = ancho
     if n.pz_idx > 0 and _enlace_bloque == "" and _midiendo == 0 and _col_lista == nil
@@ -13498,7 +14513,7 @@ func _contenido_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int) -> Int
             # (un absoluto: su posición estática, donde iría en el flujo, para cuando no tiene top ni bottom (CSS 2.1
             # 10.6.4); solo entre bloques, sin texto pendiente: WPT table-anonymous-objects-079, la referencia)
             if piezas.length == 0 and h.tipo == DOM_ELEMENTO and _fuera_del_flujo(h)
-                h.est_pase = _maqueta_epoca
+                h.est_pase = _ma_epoca
                 h.est_y = cy
                 h.est_x = x + ancho
                 h.est_l = false
@@ -13837,6 +14852,9 @@ func _contenido_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int) -> Int
             if _midiendo == 0 and h.padre != n
                 _rel_bloque(h, n, x, cy)
             end
+            if en_pc != nil
+                _gu_salta = h
+            end
             ocupa = _bloque(m, h, bx, yb, bancho)
             if _midiendo == 0 and h.padre != n
                 _rel_bloque(h, n, x, yb + ocupa)
@@ -13960,7 +14978,7 @@ func _contenido_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int) -> Int
         # (lo absoluto dentro de algo en línea que no deja nada: en la línea que no hay)
         k = est_mios
         while k < _est_nodos.length
-            if _est_tras[k] == nil and _est_nodos[k].est_pase != _maqueta_epoca and _bloque_de_linea(_est_nodos[k].padre) == n
+            if _est_tras[k] == nil and _est_nodos[k].est_pase != _ma_epoca and _bloque_de_linea(_est_nodos[k].padre) == n
                 ex = x
                 al = estilo_alineacion(_val(n.estilo, "text-align", "start"))
                 if al == "center"
@@ -14849,7 +15867,7 @@ func _abs_poner(m: Maquetador, k: Int, ox: Int, oy: Int, ow: Int, oh: Int)
     marca = _abs_marca[k]
     if marca != nil
         # (lo que se ha movido desde que se apuntó)
-        if h.est_pase == _maqueta_epoca
+        if h.est_pase == _ma_epoca
             h.est_x = h.est_x + marca.x - sx
             h.est_y = h.est_y + marca.y - sy
         end
@@ -14968,7 +15986,7 @@ func _bloque_de_linea(n: Nodo) -> Nodo
 end
 
 func _est_poner(h: Nodo, x: Int, y: Int)
-    h.est_pase = _maqueta_epoca
+    h.est_pase = _ma_epoca
     h.est_x = x
     h.est_y = y
     h.est_l = true
@@ -14985,7 +16003,7 @@ func _est_linea(linea: [Pieza], x: Int, x0: Int, y: Int, alto: Int)
         puesto = false
         if _bloque_de_linea(h.padre) == bloque
             if tras == nil
-                if h.est_pase != _maqueta_epoca or h.est_y == y
+                if h.est_pase != _ma_epoca or h.est_y == y
                     _est_poner(h, x0 + linea[0].espacio, y)
                 end
                 puesto = true
@@ -15182,7 +16200,7 @@ func _absoluto_en_linea(m: Maquetador, h: Nodo, c: Nodo, sx: Int, sy: Int) -> Bo
             return true
         end
     end
-    if c.est_pase == _maqueta_epoca and c.est_l
+    if c.est_pase == _ma_epoca and c.est_l
         # (uno vacío)
         _absoluto(m, h, c.est_x, c.est_y, 0, 0, 0, 0)
         return true
@@ -20543,6 +21561,7 @@ func _celda_rapida(m: Maquetador, fh: FlexHijo, w: Int, ancho: Int) -> Int
     linea = m.ancho_linea
     m.ancho_linea = interior
     m.blanco = 0
+    _gu_lineas = _gu_lineas + 1
     flot = _flot_linea
     _flot_salen = nil
     _sin_sangria = false
@@ -26925,6 +27944,15 @@ func _limite_apuntar(m: Maquetador, l: Limite, antes: Int, cajas0: Int)
         var ls: [Limite] = []
         p.limites = ls
     end
+    _limite_registrar(p, l)
+end
+
+func _limite_registrar(p: Pagina, l: Limite)
+    if p.limites == nil
+        var ls: [Limite] = []
+        p.limites = ls
+    end
+    n = l.nodo
     # (la última vez que se maquetó en esta maqueta es la que vale: flex y grid maquetan de un momento y mueven; por
     # su sitio en la lista, apuntado en el nodo: con los bloques en el flujo son miles)
     if n.lim_pag == p.num and n.lim_idx < p.limites.length and p.limites[n.lim_idx].nodo == n
@@ -26933,6 +27961,9 @@ func _limite_apuntar(m: Maquetador, l: Limite, antes: Int, cajas0: Int)
         n.lim_pag = p.num
         n.lim_idx = p.limites.length
         p.limites.push(l)
+    end
+    if p.guardados != nil
+        _gu_lims.push(l)
     end
 end
 
@@ -27615,16 +28646,15 @@ end
 
 func maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     # (las anónimas de lo que se rehace, a la página de siempre)
-    var nada: [Dibujo] = nil
     # (la capa alta la pinta la página, no el sitio donde están en el árbol)
     if _altas_otras(p, doc, b)
-        return nada
+        return _no_sola("la capa alta")
     end
     # (dentro de una caja que se desplaza, no)
     if p.rodillos != nil
         for r in p.rodillos
             if r.nodo != b and _dentro_de(b, r.nodo)
-                return nada
+                return _no_sola("dentro de algo que se desplaza")
             end
         end
     end
@@ -27782,6 +28812,11 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     m2.cajas = cajas
     m2.ancho_linea = l.linea
     m2.blanco = l.blanco
+    p2.guardados = p.guardados
+    var sin_lims: [Limite] = []
+    _gu_lims = sin_lims
+    _gu_dentro = 0
+    _gu_bloques = 0
     _numerar_nuevos(b)
     _limite_olvidar(b)
     _bc_hechas_pase = ""
@@ -27803,6 +28838,7 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     _abs_temporal = l.temporal
     alto_ok = true
     dy_flujo = 0
+    maqueta_quitar_no = ""
     if l.flujo
         ff = _flot_fuera
         _flot_fuera = l.fflot
@@ -27810,13 +28846,19 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
         _flot_fuera = ff
         alto_ok = _abs_pend.length == pend and _flot_salen == nil
         _flot_salen = nil
-        if alto_ok
+        if not alto_ok
+            maqueta_quitar_no = "flotantes o absolutos que salen"
+        else
             var otra: Limite = Limite(b, 0, 0, 0, 0, 0, 0, 0, false, 0, 0, 0, 0)
             _flujo_margenes(otra, b, l.fcont)
             alto_ok = otra.fmt == l.fmt and otra.fmb == l.fmb and otra.fvacio == l.fvacio
+            if not alto_ok
+                maqueta_quitar_no = "márgenes " + l.fmt + "," + l.fmb + " a " + otra.fmt + "," + otra.fmb
+            end
         end
         # otro alto: lo de después baja (o sube) lo mismo, si se puede (tarea 76, c2)
         if alto_ok and r2 != l.falto and anclado
+            maqueta_quitar_no = "anclado, de " + l.falto + " a " + r2
             alto_ok = false
             maqueta_por_alto = true
         elif alto_ok and r2 != l.falto
@@ -27844,7 +28886,7 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
         if l2 == nil or alto_ok
             return _no_sola("sin caja al rehacerla")
         end
-        return _no_sola("cambia de alto: " + dy_flujo)
+        return _no_sola("cambia de alto, " + dy_flujo + " (" + maqueta_quitar_no + ")")
     end
     if not l.flujo and p.rodillos != nil
         # (dentro de algo que se desplaza, lo que se puede desplazar sale también de lo que mide ella)
@@ -28114,7 +29156,7 @@ func _correr_que_absoluto(ab: Nodo, b: Nodo) -> Int
     elif _val(ab.estilo, "top", "auto") == "auto"
         cb = ab.padre
         # (en su sitio estático, el que le tocaría en el flujo: _contenido, est_y; baja si él va después)
-        if ab.est_pase == _maqueta_epoca
+        if ab.est_pase != 0
             if ab.orden == 0
                 return -1
             end
