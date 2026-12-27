@@ -11193,3 +11193,12 @@ El banco `carga` compara ahora también, con `c`, las imágenes conocidas con la
 - `new URL(x, base)` guarda la última base analizada: `a.hostname` y compañía, tres veces más rápidos.
 - Test: `test_jsdom_href_facil` (410 casos contra el analizador). WPT url: ninguna subprueba peor.
 - Hay que rehacer el pegamento.
+
+### 2026-12-27 — El alto en % del modo antiguo, y las filas relativas
+
+- En modo antiguo (sin doctype), un `height` en % dentro de cajas de alto auto es del primer alto conocido subiendo, hasta el de la ventana menos lo que rodea a `<html>` y `<body>`: la `<table height="100%">` que centraba las páginas se quedaba en una línea. Va aparte de `_alto_definido`, en `_alto_raro`, porque solo vale para `height`; `_alto_clave` y `_alto_poner` llevan los dos en un número para las medidas guardadas y la maqueta parcial.
+- Lo de una fila o un grupo de filas con `position: relative` se pinta con lo posicionado, en su orden (`_orden_fila`).
+- XHTML sin doctype: se lee en modo estándar.
+- El corredor de dibujos (`tools/wpt_reftest.dash`) usa ya el lector de HTML del navegador, no el antiguo: las páginas sin doctype no salían en modo antiguo. Por eso bajan tres de css-flexbox en XHTML (un `<td>` suelto que HTML tira): el navegador ya las leía así.
+- css-position (dibujos), de 57 a 65 de 92; css-sizing, de 129 a 134 de 214; css-flexbox, 747 de 886. Test: `test_maqueta_alto_antiguo`.
+- Falta: `min-height` y `max-height` en % del modo antiguo, `z-index` en filas relativas, absolutos dentro de elementos en línea en RTL, y `max-content` con `padding` en % (intrinsic-percent-replaced-012).
