@@ -12200,3 +12200,17 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
 - Otras 2304 medidas comparadas con Chrome (8 piezas, 8 contenedores, 36 medidas): de 277 distintas a 164. Lo que queda: márgenes y
   rellenos en % en los campos, `height` de un campo que tiene que encoger en una columna, tablas en un inline-flex.
 - WPT: css-flexbox entra percentage-padding-002.
+
+### 2026-12-27 — Sitio de campos, tablas y cajas con `max-width`
+
+- Los campos, botones, listas y casillas en línea hacen caso a `position: relative` con `left` y `top` (`_relativo`, como las imágenes).
+- Una caja con `max-width` y solo `margin-left: auto` va a la derecha; dentro de `align=center` o `<center>`, al centro; y en una
+  página de derecha a izquierda, a la derecha. Lo mismo una tabla sin ancho.
+- De derecha a izquierda, las imágenes, los campos y las cajas en línea se ordenan al revés, con sus huecos (`_linea_rtl`).
+- El `clear` del primer hijo solo impide que se junten los márgenes si antes hay algún flotante (`_flotante_antes`; mira como mucho 300
+  elementos). Antes, una caja con `clear: both` y margen en una página sin flotantes bajaba de más.
+- Una tabla no baja de lo que piden sus filas con `max-height`, y una flotante hace caso a `max-width`.
+- `width: min-content`, `max-content` y `fit-content` en un campo: lo suyo de siempre (salía de 8 px). `min-height` en %, también.
+- 2500 medidas de posición comparadas con Chrome (5 piezas, 5 contenedores, 4 formas de colocar, 25 medidas): de 844 distintas a unas
+  450, de las que casi todas son 1 o 2 px del ancho de una letra.
+- WPT: css-tables 81 → 83. Test nuevo: tests/test_maqueta_sitio.dash.

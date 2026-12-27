@@ -6428,6 +6428,9 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
         if wt >= 0 and wt < interior
             if e.has("margin-left") and e.has("margin-right") and e["margin-left"] == "auto" and e["margin-right"] == "auto"
                 ml = (ancho - wt - bl - br - pl - pr) / 2
+            elif not _midiendo_max and (_val(e, "margin-left", "0") == "auto" or (_val(e, "margin-right", "0") != "auto" and _contenedor_rtl(n)))
+                # (con un solo margen auto a la izquierda, o en RTL, a la derecha)
+                ml = ancho - mr - wt - bl - br - pl - pr
             elif _val(e, "margin-left", "0") != "auto" and _val(e, "margin-right", "0") != "auto"
                 ml = ml + (interior - wt) * _mitades(n) / 2
             end
@@ -6446,6 +6449,14 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
         if mx >= 0 and interior > mx
             if e.has("margin-left") and e.has("margin-right") and e["margin-left"] == "auto" and e["margin-right"] == "auto"
                 ml = (ancho - mx - bl - br - pl - pr) / 2
+            elif not _midiendo_max and _flota(n) == "" and not _fuera_del_flujo(n) and (_val(e, "margin-left", "0") == "auto" or (_val(e, "margin-right", "0") != "auto" and _contenedor_rtl(n)))
+                # (con un solo margen auto a la izquierda, o en RTL, lo que deja libre queda a la izquierda)
+                ml = ancho - mr - mx - bl - br - pl - pr
+            elif ml < 0 and _contenedor_rtl(n)
+                ml = _px(e, "margin-left", contenedor)
+            elif _val(e, "margin-left", "0") != "auto" and _val(e, "margin-right", "0") != "auto" and _flota(n) == "" and not _fuera_del_flujo(n)
+                # (dentro de un align=center o align=right)
+                ml = ml + (interior - mx) * _mitades(n) / 2
             end
             interior = mx
         end
@@ -6880,6 +6891,10 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
                 maximo = _alto_tope
             end
             _alto_tope = -1
+        end
+        if (e["display"] == "table" or e["display"] == "inline-table") and _val(e, "height", "auto") == "auto"
+            # (una tabla no baja de lo que piden sus filas)
+            maximo = _mayor_de(maximo, alto_suyo)
         end
         if alto > maximo
             alto = maximo
@@ -14982,7 +14997,7 @@ func _ancho_flotante_medir(m: Maquetador, h: Nodo, ancho: Int) -> Int
                 end
             end
             # (max-width: una que flota a la derecha se ponía donde le tocaba a su width sin recortar)
-            if not es_tabla and e.has("max-width") and e["max-width"] != "none" and not (_con_pc(e, "max-width") and (ancho <= 1 or ancho >= FLEX_GRANDE))
+            if e.has("max-width") and e["max-width"] != "none" and not (_con_pc(e, "max-width") and (ancho <= 1 or ancho >= FLEX_GRANDE))
                 mx = _px(e, "max-width", ancho)
                 if _val(e, "box-sizing", "") == "border-box"
                     mx = mx - caja
@@ -17226,6 +17241,45 @@ func _colapsa_arriba(n: Nodo) -> Bool
     return r
 end
 
+# ¿Puede haber un flotante antes de n en su contexto? Sin ninguno, su clear no hace nada. Mirando mucho, se da por que sí
+var _ff_queda: Int = 0
+func _flotante_antes(n: Nodo) -> Bool
+    _ff_queda = 300
+    c = n
+    while c != nil and c.padre != nil and c.padre.tipo == DOM_ELEMENTO
+        p = c.padre
+        for h in _hijos(p)
+            if h == c
+                break
+            end
+            if _flotante_en(h)
+                return true
+            end
+        end
+        if not _junta_hijos(p)
+            return false
+        end
+        c = p
+    end
+    return false
+end
+
+func _flotante_en(n: Nodo) -> Bool
+    if n.tipo != DOM_ELEMENTO or _oculto(n)
+        return false
+    end
+    _ff_queda = _ff_queda - 1
+    if _ff_queda <= 0 or _flota(n) != ""
+        return true
+    end
+    for h in _hijos(n)
+        if _flotante_en(h)
+            return true
+        end
+    end
+    return false
+end
+
 func _colapsa_arriba_mirar(n: Nodo) -> Bool
     if not _junta_hijos(n)
         return false
@@ -17235,7 +17289,7 @@ func _colapsa_arriba_mirar(n: Nodo) -> Bool
     end
     for h in _hijos(n)
         t = _hijo_margen(n, h)
-        if t == 1 and _val(h.estilo, "clear", "none") == "none"
+        if t == 1 and (_val(h.estilo, "clear", "none") == "none" or not _flotante_antes(h))
             return true
         end
         if t != 0
@@ -18678,7 +18732,8 @@ func _pieza_caja(m: Maquetador, n: Nodo, piezas: [Pieza], enlace: String)
             end
             i = i + 1
         end
-    elif not _recorta(n.estilo) or _con_clip(n.estilo)
+    elif (not _recorta(n.estilo) or _con_clip(n.estilo)) and n.nombre != "table"
+        # (una <table> con display: inline-block, el borde de abajo, como en los navegadores)
         # (con overflow que no sea visible, su línea base es el borde de abajo, no la de su texto: CSS 2.1 10.8.1; los
         # iconos de pouet.net, de 16x16 con line-height: 100px para esconder su texto, hacían cada línea de 60 px)
         i = m.pagina.dibujos.length - 1
@@ -19473,6 +19528,8 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
     ancho_css = _val(e, "width", "auto")
     # (en %, también dentro de calc(): width: calc(100% - 20px))
     ancho_cien = str_find(ancho_css, "%") >= 0
+    # (min-content, max-content y fit-content de un campo: lo suyo de siempre)
+    ancho_dicho = ancho_css != "auto" and not str_ends(ancho_css, "-content")
     llena = _forzado != nil and _forzado.hijos.length == 1 and _forzado.hijos[0] == n and _forzado.estilo.has("-dw-llena")
     topes_fuera = llena and _forzado.estilo["-dw-llena"] == "2"
     if _forzado != nil and _forzado.hijos.length == 1 and _forzado.hijos[0] == n and tipo != "checkbox" and tipo != "radio" and ancho_css == "auto" and _midiendo == 0 and m.ancho_linea > 1 and m.ancho_linea < FLEX_GRANDE and barra < 2 and _padre_grid(n)
@@ -19494,12 +19551,12 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
         if tipo != "checkbox" and tipo != "radio"
             _algo_estirado = true
         end
-    elif tipo != "checkbox" and tipo != "radio" and ancho_css != "auto" and not ancho_cien
+    elif tipo != "checkbox" and tipo != "radio" and ancho_dicho and not ancho_cien
         wc = _px(e, "width", 0) + _lados_control(n, e)
         if wc > 0
             w = wc
         end
-    elif tipo != "checkbox" and tipo != "radio" and ancho_css != "auto" and m.ancho_linea < FLEX_GRANDE
+    elif tipo != "checkbox" and tipo != "radio" and ancho_dicho and m.ancho_linea < FLEX_GRANDE
         # (en %, de su línea; al medir lo mínimo de su contenedor no pide nada, y al medir lo máximo, lo suyo de siempre:
         # CSS Sizing 5.2.2. El buscador de wiki.amigaos.net se salía de su caja)
         wc = 0
@@ -19590,8 +19647,8 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
             w = tope
         end
     end
-    if e.has("min-height") and _medida_puesta(e["min-height"])
-        tope = _px(e, "min-height", 0)
+    if e.has("min-height") and (_medida_puesta(e["min-height"]) or (_alto_cien() >= 0 and _medida_en_cien(e["min-height"])))
+        tope = _px(e, "min-height", _mayor_de(_alto_cien(), 0))
         if not boton and n.nombre != "select" and _val(e, "box-sizing", "content-box") != "border-box"
             tope = tope + _altos_campo(n, e)
         end
@@ -22227,10 +22284,73 @@ func _va_grupos(linea: [Pieza], base: Int, uno: Int, alto: Int) -> [Int]
     return [baja, crece]
 end
 
+# De derecha a izquierda, una línea con imágenes, campos o cajas: sus trozos, al revés (el texto seguido, que es de letras
+# latinas, es un trozo; cada una de esas piezas, otro). El hueco entre dos trozos sigue entre ellos: se apunta en huecos el
+# que lleva ahora cada pieza. nil si no hay nada que mover
+func _linea_rtl(linea: [Pieza], huecos: [Int]) -> [Pieza]
+    var nada: [Pieza] = nil
+    var trozos: [Int] = []       # (la primera pieza de cada uno)
+    var de: Nodo = nil           # (el elemento entero de la pieza de antes, si lo era)
+    for i in (0..linea.length - 1)
+        p = linea[i]
+        huecos.push(p.espacio)
+        var es: Nodo = nil
+        if p.caja != nil or p.control or p.video or p.icono or p.imagen or (p.texto == "" and p.nodo != nil and p.nodo.tipo == DOM_ELEMENTO and _reemplazado(p.nodo))
+            es = p.nodo
+            if es != nil and es.padre != nil and es.padre.tipo == DOM_ELEMENTO and _val(es.padre.estilo, "direction", "ltr") != "rtl"
+                # (dentro de algo de izquierda a derecha, como su texto)
+                es = nil
+            end
+        end
+        if i == 0 or es != de
+            trozos.push(i)
+        end
+        de = es
+    end
+    if trozos.length < 2
+        return nada
+    end
+    var r: [Pieza] = []
+    fin = linea.length
+    k = trozos.length - 1
+    while k >= 0
+        i = trozos[k]
+        while i < fin
+            r.push(linea[i])
+            i = i + 1
+        end
+        fin = trozos[k]
+        k = k - 1
+    end
+    # (los huecos: el que había delante de un trozo pasa a ir delante del que ahora le sigue)
+    for k in (0..trozos.length - 1)
+        hueco = 0
+        if k + 1 < trozos.length
+            hueco = huecos[trozos[k + 1]]
+        end
+        linea[trozos[k]].espacio = hueco
+    end
+    return r
+end
+
+var _linea_puesta: Bool = false
 func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: {String: String}, alto_vacia: Int) -> Int
     if linea.length == 0
         return alto_vacia
     end
+    if not _linea_puesta and linea.length > 1 and _midiendo == 0 and not _lineas_ensayo and _val(e, "direction", "ltr") == "rtl"
+        var huecos: [Int] = []
+        reves = _linea_rtl(linea, huecos)
+        if reves != nil
+            _linea_puesta = true
+            alto_r = _poner_linea(m, reves, x, y, ancho, e, alto_vacia)
+            for i in (0..linea.length - 1)
+                linea[i].espacio = huecos[i]
+            end
+            return alto_r
+        end
+    end
+    _linea_puesta = false
     # (el blanco del final cuelga también si detrás solo queda el borde o el relleno de su elemento: se quita y, al acabar, se
     # deja como estaba)
     var final_de: Pieza = nil
@@ -22619,7 +22739,12 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
             end
             actual = nil
         elif p.control
+            i_ctl = m.pagina.dibujos.length
             _control_dibujar(m, p.nodo, p.fuente, p.enlace, cx, y + base - pbase + uno + p.mar_a, p.ancho, p.alto - p.mar_a - p.mar_b, ancho)
+            # (un campo o un botón con position: relative, a su sitio, como las imágenes)
+            if _midiendo == 0 and p.nodo.k_pos == KP_RELATIVE
+                _relativo(m, p.nodo, i_ctl, ancho, _alto_definido, -1)
+            end
             actual = nil
         elif p.video
             ix = cx
