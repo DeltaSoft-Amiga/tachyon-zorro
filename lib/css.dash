@@ -239,14 +239,61 @@ func css_sin_comentarios(s: String) -> String
     end
     r = ""
     desde = 0
+    # (dentro de unas comillas o de un url() sin ellas, /* es texto)
+    q = str_find_any(s, "\"'", 0)
+    u = str_find(s, "url(")
     while p >= 0
+        while (q >= 0 and q < p) or (u >= 0 and u < p)
+            f = 0
+            if q >= 0 and (u < 0 or q < u)
+                f = _css_comilla(s, str_code(s, q), q)
+                if f < 0
+                    f = q
+                end
+            else
+                f = u + 4
+                while f < s.length and str_code(s, f) <= 32
+                    f = f + 1
+                end
+                if f < s.length and (str_code(s, f) == 34 or str_code(s, f) == 39)
+                    f = f - 1
+                else
+                    f = str_find_from(s, ")", f)
+                    if f < 0
+                        f = s.length
+                    end
+                end
+            end
+            if q >= 0 and q <= f
+                q = str_find_any(s, "\"'", f + 1)
+            end
+            if u >= 0 and u <= f
+                u = str_find_from(s, "url(", f + 1)
+            end
+            if p <= f
+                p = str_find_from(s, "/*", f + 1)
+                if p < 0
+                    return r + s[desde:]
+                end
+            end
+        end
         r = r + s[desde:p]
         fin = str_find_from(s, "*/", p + 2)
         if fin < 0
             return r
         end
+        # (separa como un blanco: "1/**/0px" son dos)
+        if p > 0 and fin + 2 < s.length and _css_nombre(str_code(s, p - 1)) and _css_nombre(str_code(s, fin + 2))
+            r = r + " "
+        end
         desde = fin + 2
         p = str_find_from(s, "/*", desde)
+        if q >= 0 and q < desde
+            q = str_find_any(s, "\"'", desde)
+        end
+        if u >= 0 and u < desde
+            u = str_find_from(s, "url(", desde)
+        end
     end
     return r + s[desde:]
 end
@@ -432,6 +479,9 @@ func css_declaraciones(texto: String) -> [Declaracion]
                 if q >= 0 and str_lower(str_trim(valor[q + 1:])) == "important"
                     importante = true
                     valor = str_trim(valor[:q])
+                elif q >= 0 and not str_starts(propiedad, "--") and str_find_any(valor, "\"'(", 0) < 0
+                    # ("200px !lo-que-sea" no vale)
+                    valor = ""
                 end
             end
             if not css_colores_vivos and (str_find(valor, "(") >= 0 or str_starts(propiedad, "--")) and (str_find(valor, "ight-dark(") >= 0 or str_find(valor, "urrent") >= 0)
@@ -606,6 +656,10 @@ func css_valor_valido(propiedad: String, valor: String) -> Bool
     if propiedad == "color" or propiedad == "background-color"
         return _css_color_valido(str_lower(str_trim(valor)))
     end
+    # (una medida es una sola, y sin comillas: "1 0px", "+ 10px" o "\"auto\"" no valen)
+    if str_find_any(valor, " \"'", 0) >= 0 and _css_una_medida(propiedad) and str_find(valor, "(") < 0
+        return false
+    end
     # (un tamaño o un relleno negativo no vale: "height: 0; height: -1%" se queda en 0; WPT height-089)
     c0 = str_code(valor, 0)
     if c0 == 45 and valor.length > 1 and _css_sin_negativos(propiedad)
@@ -631,7 +685,7 @@ func css_valor_valido(propiedad: String, valor: String) -> Bool
         end
     end
     if propiedad == "background" or propiedad == "background-image"
-        return _css_degradados_validos(valor)
+        return css_url_vale(valor) and _css_degradados_validos(valor)
     end
     if str_ends(propiedad, "-width") and (str_starts(propiedad, "border") or propiedad == "outline-width")
         return _css_grosores_valen(str_lower(str_trim(valor)))
@@ -639,6 +693,8 @@ func css_valor_valido(propiedad: String, valor: String) -> Bool
         return _css_familias_valen(valor)
     elif propiedad == "list-style"
         return _css_lista_vale(str_lower(str_trim(valor)))
+    elif propiedad == "clip"
+        return _css_clip_vale(str_lower(str_trim(valor)))
     elif propiedad == "text-decoration" or propiedad == "text-decoration-line"
         return _css_decoracion_vale(str_lower(str_trim(valor)))
     end
@@ -751,6 +807,40 @@ func _css_familias_valen(v: String) -> Bool
         end
     end
     return true
+end
+
+# clip: auto o rect() con cuatro medidas o auto, todas con comas o todas sin ellas
+func _css_clip_vale(v: String) -> Bool
+    if v == "auto" or _css_de_todas(v) or str_find(v, "var(") >= 0
+        return true
+    end
+    if not str_starts(v, "rect(") or not str_ends(v, ")")
+        return false
+    end
+    dentro = v[5:v.length - 1]
+    comas = css_partir(dentro, 44)
+    if comas.length != 1 and comas.length != 4
+        return false
+    end
+    n = 0
+    for c in comas
+        en_esta = 0
+        for t in css_partir(str_trim(c), 32)
+            if t != ""
+                en_esta = en_esta + 1
+                k = str_code(t, 0)
+                # (sin %, y un número sin unidad solo si es cero)
+                if str_ends(t, "%") or (k >= 48 and k <= 57 and str_code(t, t.length - 1) <= 57 and str_to_double(t) != 0.0)
+                    return false
+                end
+            end
+        end
+        if en_esta == 0 or (comas.length == 4 and en_esta != 1)
+            return false
+        end
+        n = n + en_esta
+    end
+    return n == 4
 end
 
 # list-style: como mucho un sitio, una marca y una imagen, y los "none" que falten
@@ -961,6 +1051,33 @@ func _css_largo(v: String) -> Bool
     return c >= 97 and c <= 122 or str_to_double(v) == 0.0
 end
 
+# ¿Está bien escrito cada url() sin comillas? (con un blanco en medio, comillas o un paréntesis, no)
+func css_url_vale(v: String) -> Bool
+    p = str_find(v, "url(")
+    while p >= 0
+        i = p + 4
+        while i < v.length and str_code(v, i) <= 32
+            i = i + 1
+        end
+        f = str_find_from(v, ")", i)
+        if i >= v.length or f < 0
+            return true
+        end
+        c = str_code(v, i)
+        if c != 34 and c != 39
+            while f > i and str_code(v, f - 1) <= 32
+                f = f - 1
+            end
+            j = str_find_any(v, " \t\n\"'(\\", i)
+            if j >= 0 and j < f and str_code(v, j) != 92
+                return false
+            end
+        end
+        p = str_find_from(v, "url(", f)
+    end
+    return true
+end
+
 # Los degradados de un fondo que un navegador no entiende: con prefijo (salvo -webkit-) o sin él con el lado a la antigua
 # ("linear-gradient(bottom, ...)"). La declaración no vale y sigue la de antes: morphos-team.net repite la suya con -ms- y
 # -o- detrás de la buena
@@ -984,6 +1101,10 @@ func _css_degradados_validos(valor: String) -> Bool
         q = str_find_from(valor, "gradient(", q + 9)
     end
     return true
+end
+
+func _css_una_medida(p: String) -> Bool
+    return p == "width" or p == "height" or p == "min-width" or p == "min-height" or p == "max-width" or p == "max-height" or p == "left" or p == "right" or p == "top" or p == "bottom" or p == "margin-left" or p == "margin-right" or p == "margin-top" or p == "margin-bottom" or p == "padding-left" or p == "padding-right" or p == "padding-top" or p == "padding-bottom" or p == "font-size" or p == "line-height"
 end
 
 func _css_sin_negativos(p: String) -> Bool
@@ -1225,7 +1346,10 @@ func css_desescapar(t: String) -> String
                 k = k + 1
             end
             if k == i + 1
-                r = r + t[i + 1:i + 2]
+                # (una barra y un salto de línea, dentro de unas comillas, no son nada)
+                if str_code(t, k) != 10
+                    r = r + t[i + 1:i + 2]
+                end
                 i = i + 2
             else
                 if k < n and (str_code(t, k) == 32 or str_code(t, k) == 9 or str_code(t, k) == 10)
@@ -1331,6 +1455,34 @@ func _css_anb(texto: String) -> String
         return ""
     end
     return r
+end
+
+# ¿Hay una pseudoclase que se llame así? (las que conocen los navegadores, se cumplan aquí o no: Selectors 4, 3.9)
+var _css_clases_seudo: {String: Bool} = nil
+
+func _css_pseudo_clase_vale(nombre: String) -> Bool
+    if _css_clases_seudo == nil
+        var m: {String: Bool} = {}
+        l = "hover active focus focus-within focus-visible target target-within target-current target-before target-after link visited any-link local-link root empty scope defined "
+        l = l + "first-child last-child only-child first-of-type last-of-type only-of-type nth-child( nth-last-child( nth-of-type( nth-last-of-type( "
+        l = l + "checked indeterminate default disabled enabled required optional valid invalid user-valid user-invalid in-range out-of-range read-only read-write placeholder-shown blank "
+        l = l + "open closed modal popover-open fullscreen picture-in-picture autofill playing paused seeking buffering stalled muted volume-locked "
+        l = l + "is( where( not( has( matches( lang( dir( host host( host-context( has-slotted state( heading heading( current past future current( "
+        l = l + "active-view-transition active-view-transition-type( interest-source interest-target xr-overlay "
+        l = l + "horizontal vertical start end increment decrement single-button double-button no-button corner-present window-inactive "
+        l = l + "first left right "
+        for t in str_split(l, " ")
+            m[t] = true
+        end
+        _css_clases_seudo = m
+    end
+    n = nombre
+    q = str_find(n, "(")
+    if q >= 0
+        n = n[:q + 1]
+    end
+    # (las propias de cada navegador: las de WebKit, que Chrome conoce, y las nuestras)
+    return _css_clases_seudo.has(n) or str_starts(n, "-webkit-") or str_starts(n, "-dashweb-") or str_starts(n, "-internal-")
 end
 
 # El argumento de :nth-child() y las demás: An+B, y en las dos primeras quizá "of" y una lista de selectores (Selectors 4);
@@ -1569,6 +1721,11 @@ func css_selector(texto: String) -> Selector
                 actual.pseudo_elemento = nombre
                 tipos = tipos + 1
             else
+                if not _css_pseudo_clase_vale(nombre)
+                    # (con una que no existe, la regla entera no vale)
+                    var no_clase: Selector = nil
+                    return no_clase
+                end
                 # (:host() y :host-context(): un solo compuesto)
                 if str_starts(nombre, "host(") or str_starts(nombre, "host-context(")
                     sh = css_selector(nombre[str_find(nombre, "(") + 1:nombre.length - 1])
@@ -1664,7 +1821,7 @@ end
 
 # [nombre], [nombre=valor], [nombre~="valor" i]...; uno que no vale (sin nombre, operador raro, valor sin comillas con
 # espacios) da op "!" y css_selector, nil. *|nombre y |nombre: los atributos de HTML no llevan espacio de nombres,
-# así que es el nombre. Con la bandera i, op lleva "i" detrás y valor va en minúsculas (_cumple_atributo).
+# así que es el nombre. Con la bandera i, op lleva "i" detrás y valor va en minúsculas (_cumple_atributo); con la s, "s".
 func _css_sel_atributo(t: String) -> SelAtributo
     t = str_trim(t)
     if str_starts(t, "*|")
@@ -1734,6 +1891,8 @@ func _css_sel_atributo(t: String) -> SelAtributo
     if bandera == "i"
         op = op + "i"
         valor = str_lower(valor)
+    elif bandera == "s"
+        op = op + "s"
     end
     return SelAtributo(nombre, op, valor)
 end

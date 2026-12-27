@@ -1287,7 +1287,7 @@ func _css_absolutas(valor: String, base: Url) -> String
         end
         dentro = css_url(resto[p:c + 1])
         r = r + resto[:p]
-        if dentro == "" or str_starts(dentro, "data:") or str_starts(dentro, "#")
+        if dentro == "" or str_starts(dentro, "data:") or str_starts(dentro, "#") or not css_url_vale(resto[p:c + 1])
             r = r + resto[p:c + 1]
         else
             r = r + "url(\"" + url_text(url_resolve(base, dentro)) + "\")"
@@ -1434,20 +1434,63 @@ func _cumple_atributo(n: Nodo, a: SelAtributo) -> Bool
     if str_ends(op, "i")
         op = op[:op.length - 1]
         v = str_lower(v)
+    elif str_ends(op, "s")
+        op = op[:op.length - 1]
+    elif a.valor != "" and _atributo_sin_caja(nombre)
+        return _cumple_atributo_op(op, str_lower(v), str_lower(a.valor))
     end
+    return _cumple_atributo_op(op, v, a.valor)
+end
+
+# Los atributos de HTML cuyo valor se compara siempre sin distinguir mayúsculas (HTML 4.16.2)
+func _atributo_sin_caja(nombre: String) -> Bool
+    c = str_code(nombre, 0)
+    if c == 108
+        return nombre == "lang" or nombre == "language" or nombre == "link"
+    elif c == 109
+        return nombre == "media" or nombre == "method" or nombre == "multiple"
+    elif c == 100
+        return nombre == "dir" or nombre == "direction" or nombre == "disabled" or nombre == "defer" or nombre == "declare"
+    elif c == 97
+        return nombre == "align" or nombre == "alink" or nombre == "accept" or nombre == "accept-charset" or nombre == "axis"
+    elif c == 118
+        return nombre == "valign" or nombre == "valuetype" or nombre == "vlink"
+    elif c == 115
+        return nombre == "scope" or nombre == "shape" or nombre == "selected" or nombre == "scrolling"
+    elif c == 114
+        return nombre == "rel" or nombre == "rev" or nombre == "rules" or nombre == "readonly"
+    elif c == 104
+        return nombre == "hreflang" or nombre == "http-equiv"
+    elif c == 99
+        return nombre == "charset" or nombre == "checked" or nombre == "clear" or nombre == "codetype" or nombre == "color" or nombre == "compact"
+    elif c == 98
+        return nombre == "bgcolor"
+    elif c == 101
+        return nombre == "enctype"
+    elif c == 102
+        return nombre == "face" or nombre == "frame"
+    elif c == 110
+        return nombre == "nohref" or nombre == "noresize" or nombre == "noshade" or nombre == "nowrap"
+    elif c == 116
+        return nombre == "type" or nombre == "target" or nombre == "text"
+    end
+    return false
+end
+
+func _cumple_atributo_op(op: String, v: String, valor: String) -> Bool
     if op == "="
-        return v == a.valor
+        return v == valor
     elif op == "~="
         # (una palabra: "" o con espacios no es ninguna; Selectors, WPT dom/nodes)
-        return a.valor != "" and str_find(a.valor, " ") < 0 and str_find(" " + v + " ", " " + a.valor + " ") >= 0
+        return valor != "" and str_find(valor, " ") < 0 and str_find(" " + v + " ", " " + valor + " ") >= 0
     elif op == "|="
-        return v == a.valor or str_starts(v, a.valor + "-")
+        return v == valor or str_starts(v, valor + "-")
     elif op == "^="
-        return a.valor != "" and str_starts(v, a.valor)
+        return valor != "" and str_starts(v, valor)
     elif op == "$="
-        return a.valor != "" and str_ends(v, a.valor)
+        return valor != "" and str_ends(v, valor)
     elif op == "*="
-        return a.valor != "" and str_find(v, a.valor) >= 0
+        return valor != "" and str_find(v, valor) >= 0
     end
     return false
 end
@@ -1596,8 +1639,12 @@ func _cumple_pseudo(n: Nodo, p: String) -> Bool
         end
         a = n
         while a != nil and a.tipo == DOM_ELEMENTO
-            if dom_tiene_atributo(a, "lang")
-                l = str_lower(dom_atributo(a, "lang"))
+            cual = "lang"
+            if not dom_tiene_atributo(a, cual)
+                cual = "xml:lang"
+            end
+            if dom_tiene_atributo(a, cual)
+                l = str_lower(dom_atributo(a, cual))
                 return l == quiere or str_starts(l, quiere + "-")
             end
             a = a.padre
@@ -10565,6 +10612,8 @@ func _calcular_con(prep: PrepGan, clave: String, ganadoras: {String: Candidata},
         _caja_vieja(e)
     elif e.has("display") and e["display"].length == 8 and e["display"] == "contents"
         estilo_hay_contents = true
+    elif e.has("display") and e["display"].length > 8
+        _tabla_suelta(e)
     end
     _calc_vars = vars
     return e
@@ -10652,6 +10701,23 @@ func _caja_vieja(e: {String: String})
         e["display"] = "inline-flex"
     else
         e["display"] = "flex"
+    end
+end
+
+# Lo que flota o va suelto (absolute, fixed) es una caja de bloque: un <td> o una fila así ya no son de su tabla (CSS 2.1 9.7)
+func _tabla_suelta(e: {String: String})
+    d = e["display"]
+    if d.length < 9 or (str_code(d, 0) != 116 and d != "inline-table")
+        return
+    end
+    pos = _val_o(e, "position", "static")
+    if pos != "absolute" and pos != "fixed" and _val_o(e, "float", "none") == "none"
+        return
+    end
+    if d == "inline-table"
+        e["display"] = "table"
+    elif str_starts(d, "table-")
+        e["display"] = "block"
     end
 end
 
@@ -12034,19 +12100,36 @@ func _utf8_de_codigo(c: Int) -> String
     return utf8_char(c)
 end
 
-# El texto solo para lectores de pantalla ("Saltar al contenido", .screen-reader-text): fuera del
-# flujo y recortado a nada. Sin position ni clip saldría en medio de la página.
+# El texto solo para lectores de pantalla ("Saltar al contenido", .screen-reader-text): fuera del flujo y recortado a nada.
+# Como no se ve, ni se maqueta. Lo que recorta solo una parte, o mide cero sin recortar lo de dentro, sí se ve
 func _oculto_a_la_vista(e: {String: String}) -> Bool
     if not e.has("position") or str_lower(e["position"]) != "absolute"
         return false
     end
-    if e.has("clip") and str_starts(str_lower(e["clip"]), "rect(")
+    if e.has("clip") and _clip_vacio(str_lower(e["clip"]))
         return true
     end
     if e.has("clip-path") and str_starts(str_lower(e["clip-path"]), "inset(")
-        return true
+        v = str_trim(str_replace(str_lower(e["clip-path"])[6:], ")", " "))
+        if v == "50%" or v == "100%"
+            return true
+        end
     end
-    return _px_diminuto(e, "width") and _px_diminuto(e, "height")
+    return _px_diminuto(e, "width") and _px_diminuto(e, "height") and _val_o(e, "overflow", "visible") != "visible"
+end
+
+# clip: rect(0 0 0 0), rect(1px, 1px, 1px, 1px)...: sin ancho o sin alto
+func _clip_vacio(c: String) -> Bool
+    if not str_starts(c, "rect(") or str_find(c, "auto") >= 0
+        return false
+    end
+    var l: [Int] = []
+    for t in css_partir(str_replace(str_replace(c[5:], ")", " "), ",", " "), 32)
+        if t != ""
+            l.push(estilo_px(t, 16, 0))
+        end
+    end
+    return l.length == 4 and (l[2] <= l[0] or l[1] <= l[3])
 end
 
 # 0px o 1px dichos así (auto o un tanto por ciento no cuentan)
@@ -12342,6 +12425,27 @@ func estilo_px(v: String, em_px: Int, cien: Int) -> Int
         while cifras < 4
             mil = mil * 10
             cifras = cifras + 1
+        end
+    end
+    if i + 1 < n and (str_code(v, i) == 101 or str_code(v, i) == 69)
+        # (1e2px, y las casi cero de los guiones: 1.2e-7px)
+        c = str_code(v, i + 1)
+        if (c >= 48 and c <= 57) or ((c == 43 or c == 45) and i + 2 < n and str_code(v, i + 2) >= 48 and str_code(v, i + 2) <= 57)
+            j = 0
+            while j < n and (str_code(v, j) <= 32 or str_code(v, j) == 43 or str_code(v, j) == 45)
+                j = j + 1
+            end
+            i = i + 2
+            while i < n and str_code(v, i) >= 48 and str_code(v, i) <= 57
+                i = i + 1
+            end
+            dv = str_to_double(v[j:i])
+            entero = 1000000
+            mil = 0
+            if dv < 1000000.0
+                entero = Int(dv)
+                mil = Int((dv - Double(entero)) * 10000.0)
+            end
         end
     end
     valor4 = mil

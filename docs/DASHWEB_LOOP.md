@@ -11843,3 +11843,37 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - La imagen de `content: url(...)` que no está o no ha llegado no ocupa sitio ni pinta un marco.
 - WPT, dibujos: CSS2/floats-clear 156 → 160 de 186, CSS2/positioning 0-200 172 → 174, CSS2/generated-content 0-200 176 → 179.
 - Prueba: `test_maqueta_ancho_flotantes`.
+
+### 2026-12-27 — Lo que va suelto y lo que flota: margen, display y `clip`
+
+- El `margin-top` de un absoluto que va antes del primer bloque se perdía: se daba por absorbido por su padre
+  (`_margen_absorbido`). El de uno que flota, igual.
+- Una celda, una fila o un grupo de filas con `position: absolute`, `fixed` o `float` es un bloque, y una `inline-table`, una
+  tabla (`_tabla_suelta`, CSS 2.1 9.7); también lo dice `getComputedStyle`. Los que van entre las filas o las celdas de una
+  tabla no salían.
+- En un `relative` con `left` y `right`, en RTL manda `right`.
+- Una caja absoluta de 0x0 no se maquetaba, por si era el texto para lectores de pantalla: ahora hace falta que además no
+  enseñe lo que se sale (`overflow`), o que `clip` o `clip-path` no dejen nada (`_oculto_a_la_vista`).
+- `clip: rect(...)` recorta (`_recortar_rect`, después de los filtros); antes escondía el elemento entero. No vale con unas
+  comas sí y otras no.
+- El fondo de un elemento en línea que flota o va suelto se pintaba dos veces: en su caja y detrás del texto.
+- WPT, dibujos: CSS2/positioning 354 → 409 de 431, css-masking/clip 8 → 27 de 27, CSS2/floats-clear 160 → 163 de 186.
+- Prueba: `test_maqueta_posicion_estatica`.
+
+### 2026-12-27 — Selectores y sintaxis de CSS 2.1
+
+- `::first-letter`: la puntuación que va con la letra, la tabla entera de Unicode (`_letra_tramos`, en tramos y leída la primera
+  vez que hace falta); la que abre (Ps) y los guiones (Pd) no van detrás.
+- Una pseudoclase que no existe anula la regla entera (`_css_pseudo_clase_vale`, con las que conocen los navegadores aunque
+  aquí no se cumplan).
+- `[lang=ES]`, `[type=TEXT]` y los demás atributos de HTML que no distinguen mayúsculas (`_atributo_sin_caja`), salvo con la
+  bandera `s`; `:lang()` mira también `xml:lang`.
+- `/*` dentro de unas comillas o de un `url()` sin ellas no empieza un comentario, y un comentario entre dos nombres separa.
+- No valen: una medida con dos valores o entre comillas (`width: 1 0px`), `200px !otra-cosa`, ni un `url()` sin comillas con
+  blancos dentro.
+- Medidas con exponente (`2e1px`, `1.2e-7px`).
+- Un `<![CDATA[ ]]>` de XHTML fuera de `<style>` y `<script>` es texto.
+- WPT, dibujos: CSS2/selectors 165 → 415 de 426, CSS2/syntax 52 → 58 de 111 (casi todo lo que falta son hojas en Shift-JIS y
+  UTF-16). Medidas por primera vez: bidi-text 60/105, sec5 22/23, values 8/18, zindex 10/10, ui 8/10, visufx 5/6, box 2/9,
+  cascade 5/8, stacking-context 0/3, colors 16/17.
+- Prueba: `test_css_sintaxis`.
