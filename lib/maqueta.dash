@@ -790,6 +790,7 @@ struct Maquetador
     blanco: Int = 0      # un blanco detrás de una imagen: el ancho del espacio que toma la pieza siguiente
     ancho_linea: Int = 0 # el ancho de las líneas del bloque que se está maquetando
     pegajosos: [Pegajoso] = nil
+    fijos: [Int] = nil   # las cajas de cada position: fixed de la ventana: la primera, tras la última y sus ejes (_ejes_quietos)
 end
 
 # Lo que _palabras_texto saca del estilo de un texto (letra, color, subrayado), en esta maqueta: los de unos pocos estilos,
@@ -7519,8 +7520,8 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
         var ref: Dibujo = nil
         rx = 0
         ry = 0
-        if inicio < m.pagina.dibujos.length
-            ref = m.pagina.dibujos[inicio]
+        ref = _dibujo_de_caja(m, inicio)
+        if ref != nil
             rx = ref.x
             ry = ref.y
         end
@@ -13248,6 +13249,7 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
     cy = cy0
     cw = cw0
     ch = ch0
+    a_ventana = false
     # position: fixed va respecto a la ventana (la de arriba del todo: la página no se mueve al pintarla)
     if _val(e, "position", "absolute") == "fixed" and _caja_de_fijos(n) == nil
         # (sin left o top, donde estaría: pl y pt venían contados desde la caja del bloque)
@@ -13257,6 +13259,7 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
         cy = 0
         cw = estilo_vw
         ch = estilo_vh
+        a_ventana = true
     end
     tiene_l = e.has("left") and e["left"] != "auto"
     tiene_r = e.has("right") and e["right"] != "auto"
@@ -13501,13 +13504,22 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
     if dy != 0
         i = antes
         while i < m.pagina.dibujos.length
-            _mover(m.pagina.dibujos[i], 0, dy)
+            _mover_en(m.pagina.dibujos[i], 0, dy, n)
             i = i + 1
         end
         # (las cajas sin un dibujo que las lleve, como un fixed vacío, también bajan; las demás van con él)
         if m.cajas != nil
             _mover_cajas(m, cajas_antes, m.cajas.length, 0, dy)
         end
+    end
+    if a_ventana and m.cajas != nil
+        if m.fijos == nil
+            var fijos: [Int] = []
+            m.fijos = fijos
+        end
+        m.fijos.push(cajas_antes)
+        m.fijos.push(m.cajas.length)
+        m.fijos.push(_ejes_quietos(e))
     end
     if lim != nil
         _limite_apuntar(m, lim, antes, cajas_antes)
@@ -13620,7 +13632,7 @@ func _relativo(m: Maquetador, n: Nodo, antes: Int, contenedor: Int, alto_c: Int,
     end
     i = antes
     while i < m.pagina.dibujos.length
-        _mover(m.pagina.dibujos[i], rx, ry)
+        _mover_en(m.pagina.dibujos[i], rx, ry, n)
         i = i + 1
     end
     if cajas0 >= 0 and m.cajas != nil
@@ -14174,6 +14186,110 @@ func _mover_cajas(m: Maquetador, desde: Int, hasta: Int, dx: Int, dy: Int)
             m.cajas[i].y = m.cajas[i].y + dy
         end
         i = i + 1
+    end
+    if m.fijos != nil
+        _fijos_quietos(m, desde, hasta, dx, dy)
+    end
+end
+
+# Lo que va con la ventana (position: fixed) no se mueve con la caja que lo lleva dentro, maquetada aparte y puesta luego en
+# su sitio (un elemento de flex o de grid, una celda, un inline-block): solo en el eje donde no dice ni left ni right, o ni
+# top ni bottom, que ahí va donde caería. Se movía siempre: la cabecera de un canal de YouTube salía dos veces más abajo.
+# Los ejes en que se queda quieto: 1, el de lado; 2, el de arriba abajo
+func _ejes_quietos(e: {String: String}) -> Int
+    r = 0
+    if _val(e, "left", "auto") != "auto" or _val(e, "right", "auto") != "auto"
+        r = 1
+    end
+    if _val(e, "top", "auto") != "auto" or _val(e, "bottom", "auto") != "auto"
+        r = r + 2
+    end
+    return r
+end
+
+# Las cajas sin dibujo de los fixed de ese tramo, donde estaban (las que llevan uno van con él: _mover_en)
+func _fijos_quietos(m: Maquetador, desde: Int, hasta: Int, dx: Int, dy: Int)
+    l = m.fijos
+    k = 0
+    while k < l.length
+        if l[k] >= desde and l[k + 1] <= hasta
+            # (los de dentro de otro fixed del tramo se apuntan antes que él)
+            ejes = l[k + 2]
+            j = k + 3
+            while j < l.length
+                if l[j] <= l[k] and l[j + 1] >= l[k + 1] and l[j + 1] <= hasta and l[j] >= desde
+                    ejes = ejes & (3 - l[j + 2])
+                end
+                j = j + 3
+            end
+            i = l[k]
+            while ejes != 0 and i < l[k + 1]
+                if m.cajas[i].ref == nil
+                    if ejes & 1 != 0
+                        m.cajas[i].x = m.cajas[i].x - dx
+                    end
+                    if ejes & 2 != 0
+                        m.cajas[i].y = m.cajas[i].y - dy
+                    end
+                end
+                i = i + 1
+            end
+        end
+        k = k + 3
+    end
+end
+
+# El dibujo que lleva la caja recién maquetada: el primero desde ese que no sea de un fixed de dentro, que no va con ella; nil
+# si no hay
+func _dibujo_de_caja(m: Maquetador, desde: Int) -> Dibujo
+    l = m.pagina.dibujos
+    i = desde
+    while i < l.length
+        if not l[i].fijo
+            return l[i]
+        end
+        i = i + 1
+    end
+    var nada: Dibujo = nil
+    return nada
+end
+
+# Los fixed apuntados en una maqueta que se deshace (una medida): sus sitios de m.cajas serán de otros
+func _fijos_olvidar(m: Maquetador)
+    if m.fijos == nil
+        return
+    end
+    while m.fijos.length > 0 and m.fijos[m.fijos.length - 2] > m.cajas.length
+        m.fijos.pop()
+        m.fijos.pop()
+        m.fijos.pop()
+    end
+end
+
+# _mover, al poner en su sitio lo maquetado aparte: lo de un fixed se queda quieto (de: el que se está poniendo, que sí va;
+# nil, ninguno)
+func _mover_en(d: Dibujo, dx: Int, dy: Int, de: Nodo)
+    if not d.fijo or d.nodo == nil
+        _mover(d, dx, dy)
+        return
+    end
+    x = dx
+    y = dy
+    n = d.nodo
+    while n != nil and n != de and n.tipo == DOM_ELEMENTO or n != nil and n.tipo == DOM_TEXTO
+        if n.tipo == DOM_ELEMENTO and n.estilo != nil and n.k_pos == KP_FIXED and _caja_de_fijos(n) == nil
+            ejes = _ejes_quietos(n.estilo)
+            if ejes & 1 != 0
+                x = 0
+            end
+            if ejes & 2 != 0
+                y = 0
+            end
+        end
+        n = n.padre
+    end
+    if x != 0 or y != 0
+        _mover(d, x, y)
     end
 end
 
@@ -23377,8 +23493,9 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
             if p.dibs != nil
                 ty = y + base - pbase + uno
                 _mover_cajas(m, p.caj0, p.caj1, cx, ty)
+                var nadie: Nodo = nil
                 for d in p.dibs
-                    _mover(d, cx, ty)
+                    _mover_en(d, cx, ty, nadie)
                     m.pagina.dibujos.push(d)
                 end
                 p.dibs = nil
@@ -25321,8 +25438,8 @@ func _celda_rapida(m: Maquetador, fh: FlexHijo, w: Int, ancho: Int) -> Int
         var ref: Dibujo = nil
         rx = 0
         ry = 0
-        if antes < m.pagina.dibujos.length
-            ref = m.pagina.dibujos[antes]
+        ref = _dibujo_de_caja(m, antes)
+        if ref != nil
             rx = ref.x
             ry = ref.y
         end
@@ -26541,8 +26658,9 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
         if con_orden
             orden = _orden_fila(filas[cel.fila], t)
         end
+        var nadie: Nodo = nil
         for d in cel.dibujos
-            _mover(d, dx, dy)
+            _mover_en(d, dx, dy, nadie)
             if orden > 0 and d.pos == 0
                 d.pos = orden
             end
@@ -28303,6 +28421,7 @@ func _flex_maquetar(m: Maquetador, it: FlexHijo, ancho_ext: Int, contenedor: Int
                 while m.cajas.length > it.caj0
                     m.cajas.pop()
                 end
+                _fijos_olvidar(m)
             end
             alto = _flex_maquetar(m, it, ancho_ext, contenedor, w0, _mayor_de(h - sobra, 0))
             it.con_titulo = false
@@ -29669,8 +29788,9 @@ func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
             dy = y + it.pos
         end
         _mover_cajas(m, it.caj0, it.caj1, dx, dy)
+        var nadie: Nodo = nil
         for d in it.dibujos
-            _mover(d, dx, dy)
+            _mover_en(d, dx, dy, nadie)
             m.pagina.dibujos.push(d)
         end
     end
@@ -31788,8 +31908,9 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
             dx = ancho - dx - it.ancho_ext
         end
         _mover_cajas(m, it.caj0, it.caj1, x + dx, y + dy)
+        var nadie: Nodo = nil
         for d in it.dibujos
-            _mover(d, x + dx, y + dy)
+            _mover_en(d, x + dx, y + dy, nadie)
             m.pagina.dibujos.push(d)
         end
     end
@@ -33320,12 +33441,7 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
             d.pos = pos_fuera
         end
     end
-    for c in m2.cajas
-        if c.ref == nil
-            c.x = c.x + dx
-            c.y = c.y + dy
-        end
-    end
+    _mover_cajas(m2, 0, m2.cajas.length, dx, dy)
     _cajas_finales(m2, doc)
     p2.pegajosos = m2.pegajosos
     _pegajosos(p2)
