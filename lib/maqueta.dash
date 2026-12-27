@@ -1775,6 +1775,20 @@ var maqueta_bloques: Int = 0
 var maqueta_medidas: Int = 0
 var maqueta_guardadas: Int = 0
 
+# Una página recién maquetada, otra vez mientras alguna caja de un @container no mida lo que supuso el estilo (tres vueltas
+# como mucho: dos cajas podrían llevarse la contraria siempre)
+func maqueta_con_cajas(p: Pagina, doc: Nodo, hojas: Hojas, ancho: Int) -> Pagina
+    r = p
+    for vuelta in (1..3)
+        if not estilo_cajas_rehacer(doc, hojas)
+            return r
+        end
+        maqueta_conservar = false
+        r = maquetar(doc, ancho)
+    end
+    return r
+end
+
 func maquetar(doc: Nodo, ancho: Int) -> Pagina
     _fuentes_de(doc)
     estilo_vw = ancho              # (vw: el ancho de donde se ve la página)
@@ -2770,13 +2784,13 @@ func maqueta_rodar(p: Pagina, doc: Nodo, r: Rodillo, x: Int, y: Int) -> Bool
     return true
 end
 
-# ¿Algo de fuera de n se puede desplazar de lado (overflow-x: auto o scroll)?
+# ¿Algo de fuera de n se puede desplazar de lado, o recorta lo que se sale (overflow-x distinto de visible)?
 func _en_rodillo_x(n: Nodo) -> Bool
     p = dom_padre_pintado(n)
     while p != nil and p.nombre != "body" and p.nombre != "html"
         if p.tipo == DOM_ELEMENTO and p.estilo != nil
             v = maqueta_overflow(p.estilo, 0)
-            if v == "auto" or v == "scroll"
+            if v != "visible"
                 return true
             end
         end
@@ -4769,6 +4783,9 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     end
     _alto_definido = antes_definido
     _alto_raro = antes_raro
+    if not es_media and _sin_lo_de_dentro(e, 1) and e["display"] != "table" and e["display"] != "inline-table"
+        alto = _dicho_dentro(e, 1)
+    end
     alto_suyo = alto
     if alto_pct >= 0
         alto = alto_pct
@@ -11540,6 +11557,13 @@ func _ancho_flotante_medir(m: Maquetador, h: Nodo, ancho: Int) -> Int
             return w + caja + extra
         end
     end
+    if _sin_lo_de_dentro(e, 0)
+        w = _dicho_dentro(e, 0)
+        if w < mn
+            w = mn
+        end
+        return w + caja + extra
+    end
     if h.nombre == "iframe"
         # un <iframe> que flota o es inline-block: su ancho (el atributo o 300 px), no el de lo de dentro, que no se
         # pinta (medía 0; WPT inline-block-replaced-height-004)
@@ -13409,7 +13433,7 @@ end
 func _pasa_por_debajo(h: Nodo) -> Bool
     e = h.estilo
     d = _val(e, "display", "block")
-    if d != "block" and d != "list-item"
+    if (d != "block" and d != "list-item") or _aislada(e)
         return false
     end
     if _val(e, "clear", "none") != "none" or _reemplazado(h) or (h.nombre == "hr" and not e.has("overflow"))
@@ -13455,6 +13479,58 @@ func _junta_hijos(n: Nodo) -> Bool
     return r
 end
 
+# Una caja con container-type o con contain: layout, paint, size..., que es un contexto de formato aparte
+func _aislada(e: {String: String}) -> Bool
+    return (e.has("container-type") and e["container-type"] != "normal") or (e.has("contain") and e["contain"] != "none" and e["contain"] != "style")
+end
+
+# ¿Mide como si no tuviera nada dentro? (container-type, contain: size o inline-size); eje 0, a lo ancho; 1, a lo alto
+func _sin_lo_de_dentro(e: {String: String}, eje: Int) -> Bool
+    if not e.has("container-type") and not e.has("contain")
+        return false
+    end
+    # (las filas y las celdas de una tabla no se pueden medir solas)
+    if e.has("display") and str_starts(e["display"], "table-") and e["display"] != "table-caption"
+        return false
+    end
+    if e.has("container-type") and (e["container-type"] == "size" or (eje == 0 and e["container-type"] == "inline-size"))
+        return true
+    end
+    if not e.has("contain")
+        return false
+    end
+    v = e["contain"]
+    return v == "strict" or v == "size" or str_starts(v, "size ") or str_find(v, " size") >= 0 or (eje == 0 and str_find(v, "inline-size") >= 0)
+end
+
+# Lo que se dice que mide lo de dentro de una de esas (contain-intrinsic-width, -height y -size); 0 si nada
+func _dicho_dentro(e: {String: String}, eje: Int) -> Int
+    k = "contain-intrinsic-width"
+    if eje == 1
+        k = "contain-intrinsic-height"
+    end
+    var ts: [String] = []
+    if e.has(k)
+        ts = css_partir(e[k], 32)
+    elif e.has("contain-intrinsic-size")
+        ts = css_partir(e["contain-intrinsic-size"], 32)
+    end
+    var medidas: [Int] = []
+    for t in ts
+        if t == "none"
+            medidas.push(0)
+        elif t != "auto" and t != ""
+            medidas.push(estilo_px(t, estilo_px(e.get("font-size", "16px"), 0, 0), 0))
+        end
+    end
+    if medidas.length == 0
+        return 0
+    elif medidas.length > 1 and not e.has(k)
+        return medidas[eje]
+    end
+    return medidas[0]
+end
+
 func _junta_hijos_mirar(n: Nodo) -> Bool
     if n.tipo != DOM_ELEMENTO or n.padre == nil or n.nombre == "html" or n.padre.tipo != DOM_ELEMENTO
         return false
@@ -13464,7 +13540,7 @@ func _junta_hijos_mirar(n: Nodo) -> Bool
     if (d != "block" and d != "list-item") or _flota(n) != "" or _fuera_del_flujo(n) or _reemplazado(n) or dom_es_video(n)
         return false
     end
-    if n.nombre == "button" or n.nombre == "fieldset" or _es_columnas(e)
+    if n.nombre == "button" or n.nombre == "fieldset" or _es_columnas(e) or _aislada(e)
         return false
     end
     if e.has("column-span") and e["column-span"] == "all"
@@ -23548,6 +23624,21 @@ func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
         romper = -1
     end
     lineas = _flex_lineas(items, romper, gap)
+    if envolver and not fila and alto_fijo < 0 and lineas.length > 1
+        # (partida por su max-height: tan alta como la más larga de sus líneas, no como el tope)
+        principal = 0
+        for l in lineas
+            u = gap * (l.fin - l.ini - 1)
+            for i in (l.ini..l.fin - 1)
+                u = u + items[i].hip + items[i].bp + items[i].mi + items[i].mf
+            end
+            principal = _mayor_de(principal, u)
+        end
+        if alto_max >= 0 and principal > alto_max
+            principal = alto_max
+        end
+        principal = _mayor_de(principal, alto_min)
+    end
     # tamaño principal de cada uno
     for l in lineas
         if principal >= 0
@@ -23594,7 +23685,8 @@ func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
     cruz_fija = -1
     if fila
         cruz_fija = alto_fijo
-    else
+    elif not (envolver and _midiendo > 0 and _medido != nil and _val(e, "width", "auto") == "auto")
+        # (al medir su ancho, una columna partida es la suma de sus líneas: no hay sitio que repartir entre ellas)
         cruz_fija = ancho
     end
     total_cruz = 0

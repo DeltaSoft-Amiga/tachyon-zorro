@@ -11346,3 +11346,23 @@ Valen las comparaciones de antes entre sí, no los segundos.
 - De 51 casos de SVG comparados con Chrome, 32 distintos antes y 9 ahora. Quedan `<pattern>`, `<marker>`, filtros, `clipPath` en
   `objectBoundingBox`, `vector-effect`, `overflow: visible` y el recorte de un `<svg>` anidado.
 - Tests: `test_svg_use`, `test_maqueta_anima_quieta`. WPT: css-backgrounds 279→280/314; css-images, clip-path, mask-image y css-animations, igual.
+
+### 2026-12-27 — `@container`, unidades cqw y compañía, `contain: size`, y columnas flex partidas
+
+- `lib/css.dash`: `Regla.cajas` lleva los `@container` que rodean la regla; `css_caja_pide` los lee (nombre, condición, listas con
+  comas; uno mal escrito no cuenta) y `css_caja_vale` los evalúa con la gramática de `@media` y solo sus rasgos (`_mq_caja`).
+- `lib/estilo.dash`: se busca la caja en el árbol pintado y se mira con lo que midió en la última maqueta. Lo mirado queda en
+  `Nodo.cont` y en `Hojas.contenedores`. Las que cambian de `container-type`, nombre, `display` o letra van a `Hojas.cont_otras`.
+- Tras maquetar, `estilo_cajas_rehacer` repite el estilo de lo de dentro de las cajas que dan otra respuesta y se vuelve a maquetar,
+  tres vueltas como mucho (`_documento_cajas`, `maqueta_con_cajas`). Sin `@container` ni cq no hace nada.
+- Las unidades cqw, cqh, cqi, cqb, cqmin y cqmax se pasan a px al calcular el estilo (`_cq_px`); sin caja, las de la ventana. Un estilo
+  con ellas no se comparte entre cajas de distinto tamaño.
+- Una caja con `container-type` o `contain` es un contexto de formato aparte (`_aislada`) y, con `size` o `inline-size`, mide como vacía
+  (`_sin_lo_de_dentro`) o lo que diga `contain-intrinsic-size`.
+- `CSS.supports`, `getComputedStyle`, el atajo `container` y `CSSContainerRule` (`conditions`, `containerName`, `containerQuery`).
+- Una columna flex con `flex-wrap` mide de ancho la suma de sus líneas y, con `max-height`, de alto la más larga. Una caja más ancha que
+  la ventana dentro de un `overflow: hidden` ya no se encoge a la ventana.
+- Comparado con Chrome por casillas (33 de contenedores y columnas: todas iguales). WPT: container-queries, scripts 33/112 → 706/1027 y
+  dibujos 5 → 22 de 29; css-contain, dibujos 132 → 183 de 300 y scripts 50 → 67 de 156; css-flexbox, 749/886 y 1639/1787.
+- Falta: `style()`, cq dentro de la propia condición, seudoelementos sin `content` en `getComputedStyle`, animar `container-type` y
+  escritura vertical. Test: `test_container`.
