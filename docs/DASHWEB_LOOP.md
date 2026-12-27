@@ -11747,3 +11747,5 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
   copia el texto entero con cada trozo, y hay uno por entidad: 16 KB de código, 1677 ms. En un `<span>` por KB (`_codigo_trozos`), 212 ms.
   Le pasa a cualquier página con un texto largo y entidades: queda para el motor.
 - **Sin probar todavía** (82p, 82l y 82k): Windows, DashOS, AmigaOS 4 y un Amiga de verdad. Antes de la versión en la que entren.
+- **Encima de la 0.14.4**: `Tachyon.sitios` y `Tachyon.noticias`, solo para su dueño, como los demás (`lib/privado.dash`). Se borran al quedarse
+  vacíos y se vuelven a crear, así que los permisos se ponen al escribirlos, no en `datos_privados`. Batería de Linux: 456 de 476, los 20 de siempre.
