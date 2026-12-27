@@ -51,6 +51,7 @@ struct Documento
     pintada: Int = 0           # time_ms del último repintado por imágenes
     remaquetada: Bool = false  # documento_imagenes volvió a maquetar (hay que repintar sí o sí)
     anims: [Animado] = nil     # las animaciones de CSS de la última maqueta (lib/animacion.dash; tarea 37d2)
+    viva_cambio: Bool = false  # (de documento_animar_vivas) hay algo que repintar
     anim_t0: Int = 0           # time_ms de su principio (la primera maqueta): su reloj
     anim_dicho: String = ""    # (la última línea suya de la traza)
     anim_nueva: Bool = false   # recogidas tras una maqueta: aún no se sabe si alguna que se ve hace falta moverla
@@ -1677,6 +1678,7 @@ func _documento_vistas_de(d: Documento, cajas: [Nodo], con_svg: Bool)
         d.anim_t0 = time_ms()
     end
     if d.hojas != nil
+        _documento_reloj(d)
         d.anims = animaciones_pagina(d.pagina, d.hojas)
         d.anim_nueva = true
         var svgs: [SvgAnimado] = []
@@ -1754,6 +1756,87 @@ func _documento_fondo_ajustado(dib: Dibujo) -> Bool
         end
     end
     return false
+end
+
+# El reloj de las animaciones para lo que venga (animacion_reloj), y las de lo que ha quedado escondido, desde el
+# principio cuando vuelva
+func _documento_reloj(d: Documento)
+    animacion_t0 = d.anim_t0
+    animacion_ahora = time_ms()
+    var sin: {String: Int} = nil
+    if d.anims != nil
+        for g in d.anims
+            if g.nodo.animas != nil and animacion_sin_caja(g.nodo)
+                g.nodo.animas = sin
+            end
+        end
+    end
+end
+
+# Un fotograma de las animaciones que cambian el estilo (estilo_anima_viva: medidas, --x registradas, rotate...): el
+# estilo de sus elementos otra vez, y con él lo que mueva. Da los ms hasta el siguiente (-1: ninguno); en d.viva_cambio,
+# si cambió algo
+func documento_animar_vivas(d: Documento) -> Int
+    d.viva_cambio = false
+    if d.doc.vivas == nil or d.doc.vivas.length == 0 or d.pagina == nil or d.hojas == nil or d.hojas.cuadros == nil
+        return -1
+    end
+    if d.anim_t0 == 0
+        d.anim_t0 = time_ms()
+    end
+    animacion_t0 = d.anim_t0
+    animacion_ahora = time_ms()
+    var sin: {String: Int} = nil
+    espera = -1
+    tocado = false
+    i = d.doc.vivas.length - 1
+    while i >= 0
+        n = d.doc.vivas[i]
+        i = i - 1
+        if dom_raiz(n) != d.doc or n.animas == nil and (n.estilo == nil or animaciones_leer(n, n.estilo).length == 0)
+            n.animas = sin
+            d.doc.vivas.remove(i + 1)
+            continue
+        end
+        if animacion_sin_caja(n)
+            n.animas = sin
+            continue
+        end
+        for a in animaciones_leer(n, n.estilo)
+            if not animacion_mandada(n, a) or a.pausa or not d.hojas.cuadros.has(a.nombre)
+                continue
+            end
+            a.cuadros = d.hojas.cuadros[a.nombre]
+            if not animacion_toca_estilo(a)
+                continue
+            end
+            a.retardo = a.retardo + animacion_reloj(n, a.nombre)
+            ms = animacion_ahora - animacion_t0
+            punto = animacion_punto(a, animacion_progreso(a, ms))
+            if animacion_viva(a, ms)
+                falta = ANIMA_PASO
+                if ms < a.retardo
+                    falta = a.retardo - ms
+                end
+                if espera < 0 or falta < espera
+                    espera = falta
+                end
+                if a.vueltas >= 0
+                    anima_con_fin = true
+                end
+            end
+            if not n.animas.has("@" + a.nombre) or n.animas["@" + a.nombre] != punto
+                n.animas["@" + a.nombre] = punto
+                dom_apuntar(n, TOQUE_ATRIBUTO, ":anima", "", "")
+                tocado = true
+            end
+        end
+    end
+    if tocado
+        d.raton_toques = true
+        d.viva_cambio = documento_al_dia(d)
+    end
+    return espera
 end
 
 # Un fotograma de las animaciones de CSS (tarea 37d2): mueve y vela lo dibujado de cada elemento animado según
@@ -1853,7 +1936,7 @@ end
 
 # ¿Tiene animaciones de CSS?
 func documento_animado(d: Documento) -> Bool
-    return d.pagina != nil and ((d.anims != nil and d.anims.length > 0) or (d.svgs != nil and d.svgs.length > 0))
+    return d.pagina != nil and ((d.doc.vivas != nil and d.doc.vivas.length > 0) or (d.anims != nil and d.anims.length > 0) or (d.svgs != nil and d.svgs.length > 0))
 end
 
 # Los <svg> ya puestos como imagen con animaciones en lo de dentro
@@ -3306,6 +3389,7 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
     end
     if anima and d.anims != nil
         # (hay dibujos que ya no están y otros nuevos, o la animación es otra)
+        _documento_reloj(d)
         d.anims = animaciones_pagina(d.pagina, d.hojas)
         d.anim_nueva = true
     end

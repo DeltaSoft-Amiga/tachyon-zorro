@@ -11911,3 +11911,20 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - Una curva mal escrita anula la declaración (`_css_curvas_valen`).
 - WPT: css-easing 62 → 112 de 156.
 - Test: `test_animacion_curvas`.
+
+### 2026-12-27 — Las animaciones que mueven la maqueta, el reloj de cada una y las --x registradas
+
+- `@property` y `CSS.registerProperty` completos: la sintaxis y los valores se miran en `lib/sintaxis_css.dash` (nuevo), una
+  regla mal escrita no cuenta, y getComputedStyle da el valor calculado (px, rgb, s, deg). registerProperty añade su
+  `@property` a la hoja escondida de las adoptadas.
+- Cada animación cuenta desde que su elemento la recibe, no desde la carga de la página (`Nodo.animas`,
+  `animacion_reloj`): un aviso o un menú que entran más tarde nacían acabados. En pausa se quedan donde estaban y luego
+  siguen; al esconderse o quitar la clase, empiezan de nuevo.
+- Punto 4 de la 31q, solo fuera del Amiga (`estilo_anima_viva`): lo que no se pinta encima de lo colocado (width, left,
+  margin, background-position, border-radius, rotate, una `--x` registrada...) pone su punto de ahora en el estilo y
+  `documento_animar_vivas` lo rehace en cada fotograma, con el mismo freno que las demás. En el Amiga, el estado final,
+  como hasta ahora.
+- `pause()`, `play()`, `cancel()`, `currentTime` y `effect` de una animación de las hojas se notan en lo pintado
+  (`animacion_mandar`), y el script la encuentra por donde va (`@lleva`).
+- WPT: css-properties-values-api 126 → 557 de 789, css-animations (0-50) 227 → 233 de 294.
+- Test: `test_animacion_viva`.

@@ -27,6 +27,117 @@ const ANIMA_COLOR = 4
 const ANIMA_FONDO = 8
 const ANIMA_SOMBRA = 16
 
+# Cada animación cuenta desde que su elemento la recibe (con caja), no desde que se cargó la página: un aviso o un menú que
+# entran a los diez segundos nacían ya acabados. animacion_t0: el principio del reloj de la página (time_ms; 0: sin
+# relojes, todas a la vez); animacion_ahora: el time_ms de esta maqueta o este fotograma, el mismo para todas.
+# En Nodo.animas, por su nombre, cuándo empezó; con "|" delante, lo que llevaba al quedarse en pausa, y con "@" el último
+# punto que se le puso al estilo
+var animacion_t0: Int = 0
+var animacion_ahora: Int = 0
+
+# Lo que hay que sumar al retardo de a para que cuente desde su principio (y lo apunta si empieza ahora)
+func animacion_reloj(n: Nodo, nombre: String) -> Int
+    if animacion_t0 == 0
+        return 0
+    end
+    if n.animas == nil
+        var m: {String: Int} = {}
+        n.animas = m
+    end
+    if n.animas.has("|" + nombre)
+        # (estaba en pausa: sigue por donde iba)
+        n.animas[nombre] = animacion_ahora - n.animas["|" + nombre]
+        n.animas.remove("|" + nombre)
+    elif not n.animas.has(nombre)
+        n.animas[nombre] = animacion_ahora
+    end
+    return n.animas[nombre] - animacion_t0
+end
+
+# Los ms que lleva una en pausa (los que llevaba al pararse)
+func animacion_parada(n: Nodo, nombre: String) -> Int
+    if n.animas == nil
+        var m: {String: Int} = {}
+        n.animas = m
+    end
+    if not n.animas.has("|" + nombre)
+        lleva = 0
+        if n.animas.has(nombre)
+            lleva = time_ms() - n.animas[nombre]
+        end
+        n.animas["|" + nombre] = lleva
+    end
+    return n.animas["|" + nombre]
+end
+
+# Lo que manda un script sobre una animación de las hojas (Animation.pause, play, cancel, currentTime...): se nota en lo
+# pintado. orden: 0, sigue; 1, fuera; 2, en pausa; ms: por dónde va. En Nodo.animas, con "!" delante
+func animacion_mandar(n: Nodo, nombre: String, orden: Int, ms: Int)
+    if n.animas == nil
+        var m: {String: Int} = {}
+        n.animas = m
+    end
+    n.animas["!" + nombre] = orden
+    n.animas.remove("|" + nombre)
+    if orden == 2
+        n.animas["|" + nombre] = ms
+    end
+    n.animas[nombre] = time_ms() - ms
+    dom_apuntar(n, TOQUE_ATRIBUTO, ":anima", "", "")
+end
+
+# Lo que haya mandado un script, a la animación: su pausa, y si sigue puesta
+func animacion_mandada(n: Nodo, a: Animacion) -> Bool
+    if n.animas == nil or not n.animas.has("!" + a.nombre)
+        return true
+    end
+    orden = n.animas["!" + a.nombre]
+    a.pausa = orden == 2
+    return orden != 1
+end
+
+# ¿Está n fuera del documento o dentro de algo con display: none? Sus animaciones empiezan otra vez cuando vuelva
+func animacion_sin_caja(n: Nodo) -> Bool
+    p = n
+    while p != nil
+        if p.tipo == DOM_ELEMENTO and (p.estilo == nil or mezcla_val_de(p.estilo, "display", "") == "none")
+            return true
+        end
+        if p.padre == nil
+            return p.tipo != DOM_DOCUMENTO and p.tipo == DOM_ELEMENTO
+        end
+        p = p.padre
+    end
+    return true
+end
+
+# ¿Cambia algo que no sabe pintar animar (una medida, una --x, rotate, el fondo...)?
+func animacion_toca_estilo(a: Animacion) -> Bool
+    for f in a.cuadros
+        for d in f.decl
+            if animacion_de_estilo(d.propiedad)
+                return true
+            end
+        end
+    end
+    return false
+end
+
+func animacion_de_estilo(p: String) -> Bool
+    return not (p == "transform" or p == "opacity" or p == "color" or p == "background-color" or p == "box-shadow" or str_starts(p, "animation") or str_starts(p, "-webkit-animation"))
+end
+
+# La sintaxis de las --x registradas (@property): esas sí se mezclan (lib/estilo.dash)
+var mezcla_registradas: {String: String} = nil
+
+func _mezclable(p: String) -> Bool
+    if mezcla_registradas == nil or not mezcla_registradas.has(p)
+        return false
+    end
+    s = mezcla_registradas[p]
+    return str_find(s, "<") >= 0 and s != "<custom-ident>" and s != "<string>" and s != "<url>"
+end
+
 # Qué toca una animación (de lo que sabe pintar animar), de una vez: antes se buscaban las cinco propiedades en sus
 # fotogramas en cada fotograma pintado
 func animacion_toca(a: Animacion) -> Int
@@ -609,8 +720,8 @@ func animacion_valor_con(a: Animacion, propiedad: String, p: Int, propio: String
     elif despues == ""
         return antes
     end
-    # (una --x no se mezcla: cambia a la mitad del tramo)
-    if str_starts(propiedad, "--")
+    # (una --x sin registrar no se mezcla: cambia a la mitad del tramo)
+    if str_starts(propiedad, "--") and not _mezclable(propiedad)
         if animacion_curva(a.curva, (p - antes_pos) * 1000 / (despues_pos - antes_pos)) < 500
             return antes
         end
@@ -787,7 +898,12 @@ func _ceros_como(v: String, otro: String) -> String
 end
 
 func _entre(x: Int, y: Int, q: Int) -> Int
-    return x + (y - x) * q / 1000
+    # (al más cercano, y a la mitad hacia arriba, como en getComputedStyle)
+    p = (y - x) * q
+    if p >= 0
+        return x + (p + 500) / 1000
+    end
+    return x - (499 - p) / 1000
 end
 
 func _empieza_numero(v: String) -> Bool

@@ -10,6 +10,7 @@
 
 import "dom.dash"
 import "css.dash"
+import "sintaxis_css.dash"
 import "http.dash"
 import "recursos.dash"
 import "ceder.dash"
@@ -3979,6 +3980,10 @@ func _indice_acabar(h: Hojas)
     for hoja in h.lista
         if hoja.registradas != nil
             for reg in hoja.registradas
+                if not sintaxis_bien(reg.sintaxis) or (reg.con_inicial and not (sintaxis_suelta(reg.sintaxis, reg.inicial) and sintaxis_cumple(reg.sintaxis, reg.inicial)))
+                    # (mal escrita, o con un valor inicial que no es de los suyos: como si no estuviera)
+                    continue
+                end
                 if regs == nil
                     var nr: {String: Registrada} = {}
                     regs = nr
@@ -7022,6 +7027,7 @@ func estilo_aplicar(doc: Nodo, hojas: Hojas)
     _antepasados_limpiar()
     _vars_usadas = hojas.vars_usadas
     _registradas = hojas.registradas
+    _registradas_a_mezcla(hojas)
     _ganadoras_hechas = hojas.gan_hechas
     raiz = _estilo_raiz()
     sin_vars = vars_nuevas()
@@ -7228,6 +7234,7 @@ func _estilo_aplicar_partes_ya(doc: Nodo, hojas: Hojas, toques: [Toque]) -> Bool
     _antepasados_limpiar()
     _vars_usadas = hojas.vars_usadas
     _registradas = hojas.registradas
+    _registradas_a_mezcla(hojas)
     _ganadoras_hechas = hojas.gan_hechas
     _hojas_doc = hojas
     var nadie_anf: Nodo = nil
@@ -7485,6 +7492,7 @@ func estilo_calcular_uno(n: Nodo, desde: Nodo, hojas: Hojas) -> {String: String}
     _antepasados_limpiar()
     _vars_usadas = hojas.vars_usadas
     _registradas = hojas.registradas
+    _registradas_a_mezcla(hojas)
     _ganadoras_hechas = hojas.gan_hechas
     _estilo_cadena(cadena[0].padre, 1)
     for c in cadena
@@ -7541,7 +7549,7 @@ func _estilo_toque(t: Toque, hojas: Hojas) -> Bool
     end
     if t.tipo == TOQUE_ATRIBUTO
         var rasgos: [String] = []
-        propio = t.nombre == "style" or str_find(" align background bgcolor border cellspacing cellpadding height text valign width hidden ", " " + t.nombre + " ") >= 0 or _pseudo_dice(n.pseudo_antes, t.nombre) or _pseudo_dice(n.pseudo_despues, t.nombre) or (n.en_svg and (_svg_es_pista(t.nombre) or t.nombre == "preserveaspectratio"))
+        propio = t.nombre == "style" or t.nombre == ":anima" or str_find(" align background bgcolor border cellspacing cellpadding height text valign width hidden ", " " + t.nombre + " ") >= 0 or _pseudo_dice(n.pseudo_antes, t.nombre) or _pseudo_dice(n.pseudo_despues, t.nombre) or (n.en_svg and (_svg_es_pista(t.nombre) or t.nombre == "preserveaspectratio"))
         if t.nombre == "class"
             for c in _estilo_clases_distintas(t.antes, t.despues)
                 if hojas.clases_usadas.has(c) or hojas.pend.has(c)
@@ -8862,6 +8870,10 @@ func _estilo_cascada(n: Nodo, hojas: Hojas) -> {String: Candidata}
             ganadoras = con
             n.gan_clave = sin_clave
         end
+    elif n.animas != nil
+        # (ya no lleva ninguna: si vuelve, empieza otra vez)
+        var quieta: {String: Int} = nil
+        n.animas = quieta
     end
     _cascada_debajo = debajo
     return ganadoras
@@ -8966,7 +8978,40 @@ func _clave_propia(n: Nodo, pistas: [Declaracion], tabla_rara: Bool, cumplidas: 
     return corta
 end
 
-# Las animaciones en pausa se quedan donde están (con su retardo): lo que valen ahí sus propiedades, a la lista
+# Fuera del Amiga: las animaciones que cambian medidas, una --x registrada o cualquier cosa que no se pinte encima de lo
+# ya colocado ponen su punto de ahora en el estilo, y lib/documento.dash (documento_animar_vivas) lo rehace en cada
+# fotograma. En el Amiga, solo su estado final
+var estilo_anima_viva: Bool = false
+
+func _sin_declarar(lista: [Declaracion], prop: String)
+    i = lista.length - 1
+    while i >= 0
+        if lista[i].propiedad == prop
+            lista.remove(i)
+        end
+        i = i - 1
+    end
+end
+
+func _anotar_viva(n: Nodo)
+    doc = dom_raiz(n)
+    if doc.tipo != DOM_DOCUMENTO
+        return
+    end
+    if doc.vivas == nil
+        var l: [Nodo] = []
+        doc.vivas = l
+    end
+    for q in doc.vivas
+        if q == n
+            return
+        end
+    end
+    doc.vivas.push(n)
+end
+
+# Las animaciones en pausa se quedan donde están: lo que valen ahí sus propiedades, a la lista (y con estilo_anima_viva,
+# las que se mueven)
 func _animacion_pausada(n: Nodo, g: {String: Candidata}, hojas: Hojas, lista: [Declaracion])
     hay = false
     for k in ["animation", "-webkit-animation", "animation-play-state", "-webkit-animation-play-state"]
@@ -8974,7 +9019,7 @@ func _animacion_pausada(n: Nodo, g: {String: Candidata}, hojas: Hojas, lista: [D
             hay = true
         end
     end
-    if not hay or hojas.cuadros == nil
+    if not (hay or estilo_anima_viva or n.animas != nil) or hojas.cuadros == nil
         return
     end
     var e: {String: String} = {}
@@ -9010,11 +9055,38 @@ func _animacion_pausada(n: Nodo, g: {String: Candidata}, hojas: Hojas, lista: [D
         end
     end
     for a in animaciones_leer(n, e)
-        if not a.pausa or not hojas.cuadros.has(a.nombre)
+        if not hojas.cuadros.has(a.nombre)
             continue
         end
-        p = animacion_progreso(a, 0)
-        if p < 0
+        if not animacion_mandada(n, a)
+            # (la quitó un script: ni su estado final)
+            for f in hojas.cuadros[a.nombre]
+                for d in _expandir_fisico(f.decl)
+                    _sin_declarar(lista, d.propiedad)
+                end
+            end
+            continue
+        end
+        lleva = 0
+        if a.pausa
+            lleva = animacion_parada(n, a.nombre)
+        else
+            if not estilo_anima_viva
+                continue
+            end
+            a.cuadros = hojas.cuadros[a.nombre]
+            if not animacion_toca_estilo(a)
+                continue
+            end
+            var vacios: [Fotograma] = []
+            a.cuadros = vacios
+            _anotar_viva(n)
+            if n.animas != nil and n.animas.has(a.nombre)
+                lleva = time_ms() - n.animas[a.nombre]
+            end
+        end
+        p = animacion_progreso(a, lleva)
+        if p < 0 and a.pausa
             continue
         end
         var tocadas: {String: Int} = {}
@@ -9041,9 +9113,21 @@ func _animacion_pausada(n: Nodo, g: {String: Candidata}, hojas: Hojas, lista: [D
             end
         end
         for prop in tocadas.keys()
+            if not a.pausa
+                # (lo que se pinta encima lo mueve animar; y de lo demás, fuera el estado final)
+                if not animacion_de_estilo(prop)
+                    continue
+                end
+                _sin_declarar(lista, prop)
+                if p < 0
+                    continue
+                end
+            end
             propio = ""
             if g.has(prop)
                 propio = g[prop].valor
+            elif str_starts(prop, "--")
+                propio = estilo_inicial_de(prop)
             end
             v = animacion_valor_con(a, prop, p, propio)
             if v != ""
@@ -10339,7 +10423,7 @@ func _var_valor(p: String, v: String, padre_vars: Vars, padre: {String: String})
         reg = _registradas[p]
     end
     if v != VAR_INVALIDA and not _es_palabra(v)
-        if reg == nil or _sintaxis_vale(reg.sintaxis, v)
+        if reg == nil or sintaxis_cumple(reg.sintaxis, v)
             return v
         end
         v = "unset"
@@ -10362,65 +10446,37 @@ func _var_valor(p: String, v: String, padre_vars: Vars, padre: {String: String})
     return VAR_INVALIDA
 end
 
-# ¿Vale v para la sintaxis de un @property? (de las sencillas; de las demás, que sí)
-func _sintaxis_vale(sintaxis: String, v: String) -> Bool
-    if sintaxis == "*"
-        return true
+# (para mezclar las que se animan: sus sintaxis, una vez por hojas)
+var _mezcla_de: Hojas = nil
+func _registradas_a_mezcla(hojas: Hojas)
+    if _mezcla_de == hojas
+        return
     end
-    t = str_trim(v)
-    if t == ""
-        return false
-    end
-    if str_find(t, "(") >= 0 and str_find(sintaxis, "color") < 0
-        return true
-    end
-    for op in css_partir(sintaxis, 124)
-        o = str_trim(op)
-        multiple = str_ends(o, "+") or str_ends(o, "#")
-        if multiple
-            o = o[:o.length - 1]
-        end
-        if not str_starts(o, "<")
-            if o == t or multiple
-                return true
-            end
-            continue
-        end
-        if multiple
-            return true
-        end
-        c = str_code(t, 0)
-        numero = (c >= 48 and c <= 57) or c == 46 or c == 45 or c == 43
-        u = t.length
-        while u > 0 and ((str_code(t, u - 1) >= 97 and str_code(t, u - 1) <= 122) or (str_code(t, u - 1) >= 65 and str_code(t, u - 1) <= 90) or str_code(t, u - 1) == 37)
-            u = u - 1
-        end
-        unidad = str_lower(t[u:])
-        if o == "<color>"
-            if css_valor_valido("color", t)
-                return true
-            end
-        elif o == "<number>" or o == "<integer>"
-            if numero and unidad == "" and (o == "<number>" or str_find(t, ".") < 0)
-                return true
-            end
-        elif o == "<length>" or o == "<length-percentage>" or o == "<percentage>"
-            if numero and ((unidad == "%" and o != "<length>") or (o != "<percentage>" and (t == "0" or (unidad != "" and unidad != "%" and unidad != "deg" and unidad != "s" and unidad != "ms"))))
-                return true
-            end
-        elif o == "<angle>"
-            if numero and (unidad == "deg" or unidad == "rad" or unidad == "turn" or unidad == "grad")
-                return true
-            end
-        elif o == "<time>"
-            if numero and (unidad == "s" or unidad == "ms")
-                return true
-            end
-        else
-            return true
+    _mezcla_de = hojas
+    var m: {String: String} = nil
+    if hojas.registradas != nil
+        var hay: {String: String} = {}
+        m = hay
+        for k in hojas.registradas.keys()
+            m[k] = hojas.registradas[k].sintaxis
         end
     end
-    return false
+    mezcla_registradas = m
+end
+
+# La sintaxis de una --x registrada ("" si no lo está) y su valor inicial, para getComputedStyle
+func estilo_sintaxis_de(p: String) -> String
+    if _registradas != nil and _registradas.has(p)
+        return _registradas[p].sintaxis
+    end
+    return ""
+end
+
+func estilo_inicial_de(p: String) -> String
+    if _registradas != nil and _registradas.has(p) and _registradas[p].con_inicial
+        return _registradas[p].inicial
+    end
+    return ""
 end
 
 # Las --x de un elemento: las que le llegan y encima las suyas. Las de las mismas reglas con las mismas de arriba, una vez
