@@ -11786,3 +11786,22 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - Falta: `word-spacing` y `letter-spacing` en %, `word-spacing` con espacios duros, `text-align: match-parent` y `justify-all`,
   y en una línea justificada el hueco que crece dentro del fondo de un elemento que empieza en blanco.
 - Pruebas: `test_maqueta_junto_flotante`, `test_maqueta_justificada`.
+
+### 2026-12-27 — Las rayas del texto, el espaciado en % y el corte de las palabras largas
+
+- Subrayado, tachado y raya de encima (`overline`, que no se pintaba) salen de `_raya_leer`: su color, su forma y su grueso son
+  los de quien los pone, y sin decirlo miden una décima parte de su letra, como en los navegadores. Los de un bloque toman la
+  letra del bloque de dentro (`_raya_tam`), y un `vertical-align` de dentro no los sube. También sobre letras transparentes, si
+  la raya tiene color. El retoque de `:hover` usa la misma cuenta.
+- `text-decoration-line` con una palabra repetida no vale, y un `display: contents` no subraya.
+- `letter-spacing` y `word-spacing` en % (de su letra); `word-spacing` también en los espacios duros; `text-align: match-parent`.
+- Las palabras se parten al llenar la línea y no antes (`_como_se_parte`, `_corta_atras`): vale para una palabra de varios
+  elementos, con sangría y al lado de un flotante, y manda el estilo del elemento de cada trozo. `word-break: break-all` llena
+  la línea y no corta delante de un signo de cierre; `line-break: anywhere` corta por cualquier sitio, y se hereda. `anywhere`
+  y `break-all` cuentan en el ancho mínimo (tablas, flex, `min-content`); `break-word`, no.
+- `max-width: 0` es un tope (`_tope_cero`); se tomaba como si no hubiera.
+- WPT, dibujos: overflow-wrap 29 → 43 de 49, word-break 13 → 42 de 85, line-break 9 → 41 de 84, white-space 0-120 67 → 103,
+  css-text-decor 67 → 73 de 256, text-align 45 → 48 de 70, word-spacing 1 → 3 de 9, letter-spacing 4 → 4 de 34.
+- Falta: marcas de énfasis (`text-emphasis`), dos subrayados a la vez sobre el mismo texto, `word-break: keep-all`, el corte
+  entre ideogramas.
+- Pruebas: `test_maqueta_rayas`, `test_maqueta_cortar_palabras`.

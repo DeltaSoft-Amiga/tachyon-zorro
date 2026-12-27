@@ -1292,22 +1292,153 @@ func _fuente_libre(nombre: String, tam: Int, estilo: Int) -> Int
     return h
 end
 
-# El tachado de una pieza en x: en una línea justificada, sigue al de la palabra de antes
+# El color, el grueso y la forma de las rayas que pone ed (text-decoration y sus partes): sin decirlo, el color de sus letras y
+# una décima parte de su tamaño, como los navegadores
+var _ry_color: Int = 0
+var _ry_grosor: Int = 1
+var _ry_raya: Int = 0
+var _hay_sobre: Bool = false        # algún elemento lleva una raya por encima (overline)
+
+func _raya_forma(v: String) -> Int
+    if v == "dotted"
+        return BORDE_PUNTOS
+    elif v == "dashed"
+        return BORDE_RAYAS
+    end
+    return 0
+end
+
+func _raya_leer(ed: {String: String}, color: Int, tam: Int)
+    _ry_color = maqueta_color_letras(ed)
+    if _ry_color < 0
+        _ry_color = color
+    end
+    _ry_grosor = tam / 10
+    _ry_raya = 0
+    deco = str_trim(ed.get("text-decoration", ""))
+    if str_find(deco, " ") > 0
+        for w in css_partir(deco, 32)
+            if w == "" or w == "underline" or w == "overline" or w == "line-through" or w == "solid" or w == "auto" or w == "from-font"
+                continue
+            elif w == "dotted" or w == "dashed"
+                _ry_raya = _raya_forma(w)
+            elif css_color(w) >= 0
+                _ry_color = css_color(w)
+            else
+                c = str_code(w, 0)
+                if (c >= 48 and c <= 57) or c == 46 or str_starts(w, "calc(")
+                    _ry_grosor = estilo_px(w, tam, tam)
+                end
+            end
+        end
+    end
+    if ed.has("text-decoration-style")
+        _ry_raya = _raya_forma(ed["text-decoration-style"])
+    end
+    dc = _val(ed, "text-decoration-color", "currentcolor")
+    if str_lower(dc) != "currentcolor" and css_color(dc) >= 0
+        _ry_color = css_color(dc)
+    end
+    g = _val(ed, "text-decoration-thickness", "auto")
+    if g != "auto" and g != "from-font"
+        _ry_grosor = _px(ed, "text-decoration-thickness", tam)
+    end
+    if _ry_grosor < 1
+        _ry_grosor = 1
+    end
+end
+
+# El tamaño de letra con que se hacen las rayas que pone a en un texto de n: el suyo si va en línea; si es un bloque, el del
+# bloque en que está el texto (CSS Text Decoration 3, 2: pasa a la caja en línea anónima de sus bloques)
+func _raya_tam(n: Nodo, a: Nodo) -> Int
+    b = n
+    while b != a and b != nil and b.padre != nil and b.padre.tipo == DOM_ELEMENTO and b.estilo != nil
+        _k(b)
+        if b.k_disp != KD_INLINE
+            break
+        end
+        b = b.padre
+    end
+    if b == nil or b.estilo == nil
+        return _tamano_letra(a.estilo)
+    end
+    return _tamano_letra(b.estilo)
+end
+
+# De la línea base al subrayado de ed: como Chrome, medio grueso y algo más en las letras muy grandes
+func _raya_sep(ed: {String: String}, tam: Int) -> Int
+    if _val(ed, "text-underline-offset", "auto") != "auto"
+        return _px(ed, "text-underline-offset", tam)
+    end
+    r = _mayor_de((tam + 19) / 20, 1)
+    if tam >= 40
+        r = r + 1
+    end
+    return r
+end
+
+# La raya de encima de una pieza, si la pone su elemento o uno de fuera; y, donde empiezan sus letras
+func _sobrerayar(m: Maquetador, p: Pieza, x: Int, y: Int)
+    a = _deco_de(p.nodo, 16)
+    if a == nil
+        return
+    end
+    _raya_leer(a.estilo, p.color, _raya_tam(p.nodo, a))
+    _raya_poner(m, p, a, x, y + _raya_alza(m, p, a) - _ry_grosor, 9)
+end
+
+# El tachado de una pieza en x, a dos tercios de lo que sube la letra: su línea base está en y
 func _tachar(m: Maquetador, p: Pieza, x: Int, y: Int)
+    a = _deco_de(p.nodo, 2)
+    if a == nil
+        _ry_color = p.color
+        _ry_grosor = 1
+        _ry_raya = 0
+    else
+        _raya_leer(a.estilo, p.color, _raya_tam(p.nodo, a))
+        y = y + _raya_alza(m, p, a)
+    end
+    _raya_poner(m, p, a, x, y - p.base + (4 * p.base - 3 * _ry_grosor + 3) / 6, 8)
+end
+
+# Lo que hay que bajar la raya de a en una pieza que un vertical-align de dentro de a ha subido
+func _raya_alza(m: Maquetador, p: Pieza, a: Nodo) -> Int
+    if a == p.nodo
+        return 0
+    end
+    alza = p.sube
+    if p.va == 3
+        alza = alza + _va_alza_de(p.va_de)
+    end
+    if alza == 0
+        return 0
+    end
+    return alza - _alzado_total(m, a)
+end
+
+# Una raya de _raya_leer a lo largo de una pieza: sigue a la de la palabra de antes si solo las separa su blanco. que, en
+# estilo: 8, tachado; 9, por encima
+func _raya_poner(m: Maquetador, p: Pieza, de: Nodo, x: Int, y: Int, que: Int)
+    if _ry_color < 0
+        # (letras transparentes, y la raya sin color propio)
+        return
+    end
     largo = p.ancho - p.sub_menos
     i = m.pagina.dibujos.length - 1
     k = 0
-    while i >= 0 and k < 4 and p.espacio > 0
+    while i >= 0 and k < 6 and p.espacio > 0
         d = m.pagina.dibujos[i]
-        if d.tipo == D_LINEA and d.estilo == 8 and d.y == y and d.color == p.color and x >= d.x + d.ancho and x - (d.x + d.ancho) <= p.espacio
+        if d.tipo == D_LINEA and d.estilo == que and d.sub_de == de and d.y == y and d.color == _ry_color and d.alto == _ry_grosor and x >= d.x + d.ancho and x - (d.x + d.ancho) <= p.espacio
             d.ancho = x + largo - d.x
             return
         end
         i = i - 1
         k = k + 1
     end
-    ln = _dibujo(D_LINEA, x, y, largo, 1, p.color)
-    ln.estilo = 8
+    ln = _dibujo(D_LINEA, x, y, largo, _ry_grosor, _ry_color)
+    ln.estilo = que
+    ln.borde = _ry_raya
+    ln.sub_de = de
     m.pagina.dibujos.push(ln)
 end
 
@@ -1833,6 +1964,14 @@ func _k(n: Nodo)
         if str_find(v, "line-through") >= 0
             n.k_deco = n.k_deco | 2
         end
+        if str_find(v, "overline") >= 0
+            n.k_deco = n.k_deco | 16
+            _hay_sobre = true
+        end
+    end
+    if d == "contents"
+        # (no tiene caja que subrayar)
+        n.k_deco = 0
     end
     if n.k_disp == KD_OTRO and str_starts(d, "inline-")
         n.k_deco = n.k_deco | 4
@@ -4298,6 +4437,9 @@ func _fuera_de(p: Pagina, n: Nodo) -> Int
         e = n.estilo
         _k(n)
         v = n.k_deco & 7
+        if n.k_deco & 16 != 0
+            v = v | 1048576
+        end
         if n.k_flota != 0 or n.k_pos == KP_ABSOLUTE or n.k_pos == KP_FIXED
             v = v | 8
         end
@@ -5887,7 +6029,8 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
         if str_ends(e["max-width"], "-content")
             mx = _tope_contenido(m, n, "max-width", sitio_ancho)
         end
-        if mx > 0 and interior > mx
+        mx = _tope_cero(e, mx)
+        if mx >= 0 and interior > mx
             if e.has("margin-left") and e.has("margin-right") and e["margin-left"] == "auto" and e["margin-right"] == "auto"
                 ml = (ancho - mx - bl - br - pl - pr) / 2
             end
@@ -11095,34 +11238,20 @@ func _retoque_raya(p: Pagina, r: Retoque, viejo: {String: String}) -> Bool
         end
         return true
     end
-    color = maqueta_color_letras(e)
-    dc = _val(e, "text-decoration-color", "currentcolor")
-    if str_lower(dc) != "currentcolor" and css_color(dc) >= 0
-        color = css_color(dc)
-    end
-    if color < 0
-        return false
-    end
-    tam = estilo_px(e["font-size"], 0, 0)
-    grosor = 1
-    g = _val(e, "text-decoration-thickness", "auto")
-    if g != "auto" and g != "from-font"
-        grosor = _mayor_de(estilo_px(g, tam, 0), 1)
-    end
-    sep = 1
-    o = _val(e, "text-underline-offset", "auto")
-    if o != "auto"
-        sep = estilo_px(o, tam, 0)
-    end
-    tipo = 0
     s = _val(e, "text-decoration-style", "solid")
-    if s == "dotted"
-        tipo = BORDE_PUNTOS
-    elif s == "dashed"
-        tipo = BORDE_RAYAS
-    elif s != "solid"
+    if maqueta_color_letras(e) < 0 or (s != "solid" and s != "dotted" and s != "dashed")
         return false
     end
+    tam = _tamano_letra(e)
+    if n.k_disp != KD_INLINE
+        # (un bloque: cada texto, con la letra del suyo)
+        return false
+    end
+    _raya_leer(e, 0, tam)
+    color = _ry_color
+    grosor = _ry_grosor
+    tipo = _ry_raya
+    sep = _raya_sep(e, tam)
     var ultimo: Dibujo = nil
     for d in p.dibujos
         if d.nodo == nil or not _dentro_de(d.nodo, n)
@@ -13562,6 +13691,16 @@ func _cuenta_con_pc(v: String) -> Bool
     return v.length > 6 and str_code(v, v.length - 1) == 41 and str_find(v, "%") >= 0
 end
 
+# Un max-width ya en px: 0 si lo dice así (con border-box puede salir negativo), y -1, sin tope, el 0 de un % sin saber de qué
+func _tope_cero(e: {String: String}, mx: Int) -> Int
+    if mx > 0
+        return mx
+    elif _es_cero(e["max-width"])
+        return 0
+    end
+    return -1
+end
+
 func _es_cero(v: String) -> Bool
     n = v.length
     i = 0
@@ -13754,6 +13893,8 @@ func _piezas_medir(piezas: [Pieza])
     cuelga = 0
     var previa: Pieza = nil
     var nada: Pieza = nil
+    var nodo_parte: Nodo = nil
+    hay_parte = false
     for p in piezas
         if p.salto
             cuelga = 0
@@ -13795,6 +13936,24 @@ func _piezas_medir(piezas: [Pieza])
             trozo = trozo + hueco
         end
         previa = p
+        if (hay_parte or p.nodo != nodo_parte) and p.texto != ""
+            nodo_parte = p.nodo
+            hay_parte = _como_se_parte(p) >= 2
+            if hay_parte
+                # (se corta por cualquier letra: lo más estrecho, la más ancha)
+                if linea + hueco + fin_max > _celda_max
+                    _celda_max = linea + hueco + fin_max
+                end
+                una = _letra_mas_ancha(p)
+                if una > _celda_min
+                    _celda_min = una
+                end
+                linea = linea + hueco + p.ancho
+                trozo = 0
+                vacia = vacia and _solo_hueco(p)
+                continue
+            end
+        end
         if linea + hueco + fin_max > _celda_max
             _celda_max = linea + hueco + fin_max
         end
@@ -14275,7 +14434,8 @@ func _ancho_flotante_medir(m: Maquetador, h: Nodo, ancho: Int) -> Int
                 if str_ends(e["max-width"], "-content")
                     mx = _tope_contenido(m, h, "max-width", ancho - caja - extra)
                 end
-                if mx > 0 and w > mx
+                mx = _tope_cero(e, mx)
+                if mx >= 0 and w > mx
                     w = mx
                 end
             end
@@ -14308,7 +14468,7 @@ func _ancho_flotante_medir(m: Maquetador, h: Nodo, ancho: Int) -> Int
         end
         return _entre(w, mn, mxw) + caja + extra
     end
-    if tabla_rapida and (ancho <= 1 or ancho >= FLEX_GRANDE) and _val(e, "display", "") == "table-cell" and _val(e, "overflow", "visible") == "visible" and not e.has("text-indent") and not _partir_palabras(e) and _solo_en_linea(h)
+    if tabla_rapida and (ancho <= 1 or ancho >= FLEX_GRANDE) and _val(e, "display", "") == "table-cell" and _val(e, "overflow", "visible") == "visible" and not e.has("text-indent") and _solo_en_linea(h)
         alto_fuera = _alto_clave()
         raro = _alto_raro_dentro(h, 0)
         _alto_definido = _alto_de_dentro(h)
@@ -14370,7 +14530,8 @@ func _ancho_flotante_medir(m: Maquetador, h: Nodo, ancho: Int) -> Int
                 if str_ends(e["max-width"], "-content")
                     mx = _tope_contenido(m, h, "max-width", ancho - caja - extra)
                 end
-                if mx > 0 and corto > mx
+                mx = _tope_cero(e, mx)
+                if mx >= 0 and corto > mx
                     corto = mx
                 end
             end
@@ -19642,7 +19803,7 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
             transformar = e["text-transform"]
         end
         if e.has("letter-spacing") and e["letter-spacing"] != "normal"
-            ls = estilo_px(e["letter-spacing"], tam, 0)
+            ls = estilo_px(e["letter-spacing"], tam, tam)
             # (negativo, como en los titulares apretados, hasta un cuarto de la letra)
             if ls < 0 - tam / 4
                 ls = 0 - tam / 4
@@ -19651,7 +19812,7 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
         f = _fuente_ancha(m, e["font-family"], tam, _cara_de(e))
         estilo = _estilo_con(f, _estilo_texto(e))
         deco = ""
-        if e.has("text-decoration")
+        if e.has("text-decoration") and (elemento == nil or elemento.k_deco != 0 or elemento.kc_est != e)
             deco = e["text-decoration"]
         end
         _deco_dos(elemento)
@@ -19669,44 +19830,16 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
             end
         end
         if str_find(deco, "underline") >= 0
-            sub_color = maqueta_color_letras(ed)
-            if sub_color < 0
-                sub_color = color
+            tr = tam
+            if elemento != nil
+                tr = _raya_tam(elemento, sub_de)
             end
-            for w in str_split(str_trim(deco), " ")
-                if w != "underline" and w != "solid" and css_color(w) >= 0
-                    sub_color = css_color(w)
-                elif str_ends(w, "px")
-                    sub_grosor = estilo_px(w, tam, 0)
-                elif w == "dotted"
-                    sub_raya = BORDE_PUNTOS
-                elif w == "dashed"
-                    sub_raya = BORDE_RAYAS
-                end
-            end
-            if ed.has("text-decoration-style")
-                sub_raya = 0
-                if ed["text-decoration-style"] == "dotted"
-                    sub_raya = BORDE_PUNTOS
-                elif ed["text-decoration-style"] == "dashed"
-                    sub_raya = BORDE_RAYAS
-                end
-            end
-            dc = _val(ed, "text-decoration-color", "currentcolor")
-            if str_lower(dc) != "currentcolor" and css_color(dc) >= 0
-                sub_color = css_color(dc)
-            end
-            g = _val(ed, "text-decoration-thickness", "auto")
-            if g != "auto" and g != "from-font"
-                sub_grosor = estilo_px(g, tam, 0)
-            end
-            o = _val(ed, "text-underline-offset", "auto")
-            if o != "auto"
-                sub_sep = estilo_px(o, tam, 0)
-            end
-            if sub_grosor < 1
-                sub_grosor = 1
-            end
+            _raya_leer(ed, color, tr)
+            sub_color = _ry_color
+            sub_grosor = _ry_grosor
+            sub_raya = _ry_raya
+            sub_sep = _raya_sep(ed, tr)
+            font_use(f)
         end
         # -webkit-text-fill-color: el color de las letras; transparente con background-clip: text, el del fondo
         if e.has("-webkit-text-fill-color") and str_lower(e["-webkit-text-fill-color"]) != "currentcolor"
@@ -19737,7 +19870,8 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
     # (word-spacing: de más en cada blanco, y las palabras no se juntan en un texto; un blanco no mide menos de 0)
     bl = 0
     if e.has("word-spacing") and e["word-spacing"] != "normal"
-        bl = _px(e, "word-spacing", espacio_ancho)
+        # (un % es de su letra, como en letter-spacing: CSS Text 4, 9)
+        bl = _px(e, "word-spacing", tam)
         font_use(f)
         font_style(estilo)
         if bl != 0
@@ -19987,6 +20121,51 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
             nodo_texto.pal_anchos = anchos
             nodo_texto.pal_fuentes = fuentes
             nodo_texto.pal_final = blanco_final
+        end
+    end
+    if bl != 0 and str_find(texto, str_char(160)) >= 0
+        # (word-spacing también en cada espacio duro: la palabra se parte detrás de ellos, sin poder cortarse la línea)
+        var pals: [String] = []
+        var blas: [Int] = []
+        var ancs: [Int] = []
+        var fues: [Int] = []
+        k = 0
+        while k < palabras.length
+            resto = palabras[k]
+            como = blancos[k]
+            corte = str_find(resto, str_char(160))
+            while corte >= 0
+                fin = corte + str_char(160).length
+                trozo = resto[:fin]
+                pals.push(trozo)
+                blas.push(como)
+                ancs.push(font_text_width(trozo) + ls * (trozo.length - str_char(160).length + 1) + bl)
+                if fuentes != nil
+                    fues.push(fuentes[k])
+                end
+                como = 3
+                resto = resto[fin:]
+                corte = str_find(resto, str_char(160))
+            end
+            if resto != ""
+                pals.push(resto)
+                blas.push(como)
+                if como == 3 and blancos[k] != 3
+                    ancs.push(font_text_width(resto) + ls * resto.length)
+                else
+                    ancs.push(anchos[k])
+                end
+                if fuentes != nil
+                    fues.push(fuentes[k])
+                end
+            end
+            k = k + 1
+        end
+        palabras = pals
+        blancos = blas
+        anchos = ancs
+        if fuentes != nil
+            fuentes = fues
         end
     end
     # white-space: nowrap: no se corta la línea entre sus palabras (van pegadas)
@@ -20333,8 +20512,14 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
     de_una = e.has("writing-mode") and _de_una(e)
     if de_una
         piezas = _palabras_partidas(todas, 1)
-    elif _partir_palabras(e)
-        piezas = _palabras_partidas(todas, ancho)
+    end
+    # (overflow-wrap y word-break: las palabras se parten al llenar la línea, en una lista aparte)
+    parte = not de_una and _alguna_se_parte(todas)
+    if parte
+        piezas = []
+        for q in todas
+            piezas.push(q)
+        end
     end
     # text-indent: la primera línea empieza tanto más a la derecha (o a la izquierda, si es negativo: -9999px
     # esconde el texto de un logo que se pinta como fondo) y tiene ese ancho menos
@@ -20370,7 +20555,10 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
     if e.has("-tope-lineas")
         quedan = Int(e["-tope-lineas"])
     end
-    for p in piezas
+    i_pieza = 0
+    while i_pieza < piezas.length
+        p = piezas[i_pieza]
+        i_pieza = i_pieza + 1
         if p.salto
             presa = false
             _linea_ultima = true
@@ -20432,11 +20620,42 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
                 alto_linea = _alto_en_linea(p)
             end
         end
-        if linea.length > 0 and (de_una or estorba or (ocupado + hueco + p.ancho > lw - sangria - menos and ocupado + hueco + p.ancho - _cuelga_con(linea, p) > lw - sangria - menos))
+        forzado = false
+        se_parte = 0
+        if parte
+            se_parte = _como_se_parte(p)
+            cabe = lw - sangria - menos - ocupado - hueco
+            if se_parte != 0 and p.ancho > cabe and p.ancho - _cuelga_con(linea, p) > cabe and not (_midiendo > 0 and ancho <= 1 and se_parte == 1)
+                if se_parte >= 3 or _sin_sitio(linea, p)
+                    k = _letras_que_caben(p, cabe)
+                    if k == 0 and vacia
+                        k = 1
+                    end
+                    if se_parte == 3
+                        k = _sitio_en(p.texto, k)
+                        if k == 0 and vacia
+                            k = _sitio_tras(p.texto, 1)
+                        end
+                    end
+                    if k == 0
+                        forzado = se_parte != 3 or linea[linea.length - 1].texto == "" or _corte_entre(linea[linea.length - 1].texto + p.texto, linea[linea.length - 1].texto.length)
+                    elif k < p.texto.length
+                        piezas.insert(i_pieza, _pieza_trozo(p, p.texto[k:], false))
+                        p = _pieza_trozo(p, p.texto[:k], true)
+                    end
+                end
+            end
+            if not forzado and linea.length > 0 and ocupado + hueco + p.ancho - _cuelga_con(linea, p) > lw - sangria - menos and not (_midiendo > 0 and ancho <= 1) and (p.pegada or _sin_corte_entre(linea[linea.length - 1], p))
+                if _corta_atras(linea, p)
+                    presa = false
+                end
+            end
+        end
+        if linea.length > 0 and (forzado or de_una or estorba or (ocupado + hueco + p.ancho > lw - sangria - menos and ocupado + hueco + p.ancho - _cuelga_con(linea, p) > lw - sangria - menos))
             # (el blanco del final de una palabra cuelga fuera de la línea: no cuenta para ver si cabe)
             # se corta antes de la última pieza no pegada: las pegadas pasan juntas a la siguiente
             k = linea.length
-            if p.pegada or (not de_una and _sin_corte_entre(linea[k - 1], p))
+            if not forzado and (p.pegada or (not de_una and _sin_corte_entre(linea[k - 1], p)))
                 if presa
                     k = 0
                 else
@@ -20498,6 +20717,15 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
                 hueco = p.espacio
                 if vacia
                     hueco = 0
+                end
+                if se_parte != 0 and ocupado + hueco + p.ancho > lw - sangria and p.ancho - _cuelga(p) + ocupado + hueco > lw - sangria
+                    # (tampoco cabe entera en la línea nueva: se mira otra vez, para partirla)
+                    i_pieza = i_pieza - 1
+                    if hueco == 0
+                        p.espacio = 0
+                    end
+                    piezas[i_pieza] = p
+                    continue
                 end
             end
         end
@@ -20589,12 +20817,224 @@ func _ultima_de_verdad(linea: [Pieza]) -> Int
     return i
 end
 
-# overflow-wrap (o word-wrap): break-word o anywhere, o word-break: break-all o break-word: una palabra más
-# larga que la línea se parte donde haga falta
-func _partir_palabras(e: {String: String}) -> Bool
-    o = _val(e, "overflow-wrap", _val(e, "word-wrap", "normal"))
-    w = _val(e, "word-break", "normal")
-    return o == "break-word" or o == "anywhere" or w == "break-all" or w == "break-word"
+# Cómo se parten las palabras de un estilo (CSS Text 3, 5.2 y 5.4): 0, no se parten; 1, overflow-wrap: break-word, si no hay
+# otro sitio por donde cortar; 2, anywhere (o word-break: break-word), igual y además cuenta en su ancho mínimo; 3,
+# word-break: break-all, por cualquier letra; 4, line-break: anywhere, por cualquier sitio, signos y blancos también. Con nowrap o pre no se corta por ningún sitio
+func _parte_estilo(e: {String: String}) -> Int
+    r = 0
+    if e.has("line-break") and e["line-break"] == "anywhere"
+        r = 4
+    elif e.has("word-break")
+        w = e["word-break"]
+        if w == "break-all"
+            r = 3
+        elif w == "break-word"
+            r = 2
+        end
+    end
+    if r == 0 and (e.has("overflow-wrap") or e.has("word-wrap"))
+        o = _val(e, "overflow-wrap", _val(e, "word-wrap", "normal"))
+        if o == "anywhere"
+            r = 2
+        elif o == "break-word"
+            r = 1
+        end
+    end
+    if r != 0 and e.has("white-space") and (e["white-space"] == "nowrap" or e["white-space"] == "pre")
+        return 0
+    end
+    return r
+end
+
+func _como_se_parte(p: Pieza) -> Int
+    if p.texto == "" or p.salto or p.imagen or p.control or p.icono or p.video or p.caja != nil or p.nodo == nil or p.nodo.tipo != DOM_ELEMENTO or p.nodo.estilo == nil
+        return 0
+    end
+    return _parte_estilo(p.nodo.estilo)
+end
+
+func _alguna_se_parte(piezas: [Pieza]) -> Bool
+    var antes: Nodo = nil
+    for p in piezas
+        if p.nodo != antes
+            antes = p.nodo
+            if _como_se_parte(p) != 0
+                return true
+            end
+        end
+    end
+    return false
+end
+
+# ¿No se puede cortar la línea en ningún sitio delante de p?
+func _sin_sitio(linea: [Pieza], p: Pieza) -> Bool
+    k = linea.length
+    if k == 0
+        return true
+    end
+    if not (p.pegada or _sin_corte_entre(linea[k - 1], p))
+        return _todas_huecas(linea, k)
+    end
+    k = k - 1
+    while k > 0
+        if not (linea[k].pegada or _sin_corte_entre(linea[k - 1], linea[k]))
+            return _todas_huecas(linea, k)
+        end
+        k = k - 1
+    end
+    return true
+end
+
+func _todas_huecas(linea: [Pieza], n: Int) -> Bool
+    for i in (0..n - 1)
+        if not _solo_hueco(linea[i])
+            return false
+        end
+    end
+    return true
+end
+
+# Con word-break: break-all se corta entre dos letras o cifras, pero no delante de un signo de cierre, un blanco o un guion ni
+# detrás de uno de abrir (CSS Text 3, 5.2): el sitio de t delante de su byte k
+const _NO_DELANTE = ")]},.:;!?/%'\"-"
+const _NO_DETRAS = "([{$\\'\""
+
+func _corte_entre(t: String, k: Int) -> Bool
+    a = str_code(t, k - 1)
+    b = str_code(t, k)
+    if b == 32 or b == 160 or b == 187 or b == 176 or a == 160 or a == 171 or a == 191 or a == 161 or a == 163 or a == 165
+        return false
+    end
+    return str_find(_NO_DELANTE, t[k:k + 1]) < 0 and str_find(_NO_DETRAS, t[k - 1:k]) < 0
+end
+
+# El último sitio de t por donde cortar, en k o antes (0: ninguno), y el primero en k o después (su largo: ninguno)
+func _sitio_en(t: String, k: Int) -> Int
+    i = k
+    while i > 0 and i < t.length and not _corte_entre(t, i)
+        i = i - 1
+    end
+    return i
+end
+
+func _sitio_tras(t: String, k: Int) -> Int
+    i = k
+    while i < t.length and not _corte_entre(t, i)
+        i = i + 1
+    end
+    return i
+end
+
+# p no cabe y va pegada a lo de delante, que sí se puede partir: se parte lo último de la línea (con overflow-wrap, si no hay
+# otro sitio), y el trozo de detrás se queda en la línea, ya con un corte delante
+func _corta_atras(linea: [Pieza], p: Pieza) -> Bool
+    sin_sitio = _sin_sitio(linea, p)
+    j = linea.length - 1
+    while j >= 0
+        q = linea[j]
+        k = 0
+        como = _como_se_parte(q)
+        if q.texto.length > 1
+            if como == 3
+                k = _sitio_en(q.texto, q.texto.length - 1)
+            elif como == 4
+                k = q.texto.length - 1
+            elif como != 0 and sin_sitio
+                k = q.texto.length - 1
+            end
+        end
+        if k > 0
+            linea[j] = _pieza_trozo(q, q.texto[:k], true)
+            linea.insert(j + 1, _pieza_trozo(q, q.texto[k:], false))
+            return true
+        end
+        if q.pegada and j > 0 and (como >= 3 or como != 0 and sin_sitio)
+            # (o entre los dos elementos, si los dos se parten)
+            a = linea[j - 1]
+            if _como_se_parte(a) != 0 and (como != 3 or _corte_entre(a.texto + q.texto, a.texto.length))
+                linea[j] = _pieza_trozo(q, q.texto, true)
+                linea[j].pegada = false
+                return true
+            end
+        end
+        if not q.pegada or j > 0 and not _sin_corte_entre(linea[j - 1], q)
+            return false
+        end
+        j = j - 1
+    end
+    return false
+end
+
+# Cuántas letras de p caben en ancho (un byte cada una: Latin-1 o la página de su fuente, lib/letras.dash)
+func _letras_que_caben(p: Pieza, ancho: Int) -> Int
+    if ancho <= 0
+        return 0
+    end
+    font_use(p.fuente)
+    font_style(p.estilo)
+    k = 0
+    while k < p.texto.length and font_text_width(p.texto[:k + 1]) + p.espaciado * (k + 1) <= ancho
+        k = k + 1
+    end
+    return k
+end
+
+# Lo que mide la letra más ancha de p: su ancho mínimo si se puede cortar por cualquiera; con break-all, lo que va sin corte
+func _letra_mas_ancha(p: Pieza) -> Int
+    if _como_se_parte(p) == 3
+        font_use(p.fuente)
+        font_style(p.estilo)
+        r = 0
+        k = 0
+        while k < p.texto.length
+            s = _sitio_tras(p.texto, k + 1)
+            w = font_text_width(str_trim(p.texto[k:s])) + p.espaciado * (s - k)
+            if w > r
+                r = w
+            end
+            k = s
+        end
+        return r
+    end
+    font_use(p.fuente)
+    font_style(p.estilo)
+    r = 0
+    for k in (0..p.texto.length - 1)
+        if str_code(p.texto, k) != 32
+            w = font_text_width(p.texto[k:k + 1]) + p.espaciado
+            if w > r
+                r = w
+            end
+        end
+    end
+    return r
+end
+
+# Un trozo del texto de p, como ella; el primero lleva su blanco de delante, y los demás se pueden cortar delante
+func _pieza_trozo(p: Pieza, trozo: String, primero: Bool) -> Pieza
+    font_use(p.fuente)
+    font_style(p.estilo)
+    pz = Pieza(trozo, font_text_width(trozo) + p.espaciado * trozo.length, p.alto, p.base, p.fuente, p.estilo, p.color, p.tachado, p.enlace, 0, false, false)
+    pz.nodo = p.nodo
+    pz.espaciado = p.espaciado
+    pz.lh = p.lh
+    pz.sube = p.sube
+    pz.va = p.va
+    pz.va_de = p.va_de
+    pz.chica = p.chica
+    pz.sub_color = p.sub_color
+    pz.sub_grosor = p.sub_grosor
+    pz.sub_sep = p.sub_sep
+    pz.sub_raya = p.sub_raya
+    pz.sub_de = p.sub_de
+    if primero
+        pz.espacio = p.espacio
+        pz.pegada = p.pegada
+        pz.suyo = p.suyo
+    else
+        pz.sub_menos = p.sub_menos
+    end
+    return pz
 end
 
 # Si antes de esta pieza no se puede cortar la línea: su sitio tiene white-space: nowrap (o pre). Para el texto, su
@@ -20654,35 +21094,20 @@ func _palabras_partidas(piezas: [Pieza], ancho: Int) -> [Pieza]
             r.push(p)
             continue
         end
-        font_use(p.fuente)
-        font_style(p.estilo)
         resto = p.texto
         primero = true
         while resto != ""
-            k = 1
-            while k < resto.length and font_text_width(resto[:k + 1]) + p.espaciado * (k + 1) <= ancho
-                k = k + 1
+            q = _pieza_trozo(p, resto, primero)
+            k = _letras_que_caben(q, ancho)
+            if k == 0
+                k = 1
             end
-            trozo = resto[:k]
+            if k < resto.length
+                q = _pieza_trozo(p, resto[:k], primero)
+            end
             resto = resto[k:]
-            pz = Pieza(trozo, font_text_width(trozo) + p.espaciado * trozo.length, p.alto, p.base, p.fuente, p.estilo, p.color, p.tachado, p.enlace, 0, false, false)
-            pz.nodo = p.nodo
-            pz.espaciado = p.espaciado
-            pz.lh = p.lh
-            pz.sube = p.sube
-            pz.va = p.va
-            pz.va_de = p.va_de
-            pz.sub_color = p.sub_color
-            pz.sub_grosor = p.sub_grosor
-            pz.sub_sep = p.sub_sep
-            pz.sub_raya = p.sub_raya
-            pz.sub_de = p.sub_de
-            if primero
-                pz.espacio = p.espacio
-                pz.pegada = p.pegada
-            end
             primero = false
-            r.push(pz)
+            r.push(q)
         end
     end
     return r
@@ -21313,7 +21738,7 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
                 _relativo(m, p.nodo, i_img, ancho, _alto_definido, -1)
             end
             actual = nil
-        elif actual != nil and actual.fuente == p.fuente and not (p.pegada and p.espacio == 0 and letras_es_variante(p.fuente)) and actual.estilo == p.estilo and actual.color == p.color and actual.enlace == p.enlace and actual.nodo == p.nodo and actual.espaciado == p.espaciado and not (p.chica > 0 and p.espacio > 0) and not (_hay_word_spacing and p.espacio > 0 and _con_word_spacing(p.nodo)) and not (justas != nil and p.espacio > 0)
+        elif actual != nil and actual.fuente == p.fuente and not (p.pegada and p.espacio == 0 and letras_es_variante(p.fuente)) and actual.estilo == p.estilo and actual.color == p.color and actual.enlace == p.enlace and actual.nodo == p.nodo and actual.espaciado == p.espaciado and not (p.chica > 0 and p.espacio > 0) and not (_hay_word_spacing and (p.espacio > 0 or _acaba_en_duro(actual.texto)) and _con_word_spacing(p.nodo)) and not (justas != nil and p.espacio > 0)
             actual.texto = actual.texto + _espacios(p.espacio, actual) + p.texto
             actual.ancho = cx + p.ancho - actual.x
             if sombra != nil
@@ -21358,8 +21783,11 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
             end
             m.pagina.dibujos.push(actual)
         end
-        if p.tachado and p.color != -2
-            _tachar(m, p, cx, y + base - pbase + uno + p.alto / 2)
+        if p.tachado
+            _tachar(m, p, cx, y + base - pbase + uno + p.base)
+        end
+        if _hay_sobre and p.texto != "" and p.ancho > 0
+            _sobrerayar(m, p, cx, y + base - pbase + uno)
         end
         if p.sub_color >= 0 and p.texto != "" and p.ancho > 0
             alza = p.sube
@@ -22127,6 +22555,10 @@ func _justificar(linea: [Pieza], sobra: Int, justas: [Pieza], huecos: [Int])
         sobra = sobra - parte
         i = i + 1
     end
+end
+
+func _acaba_en_duro(t: String) -> Bool
+    return str_ends(t, str_char(160))
 end
 
 func _con_word_spacing(n: Nodo) -> Bool
