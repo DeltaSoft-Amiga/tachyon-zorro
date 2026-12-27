@@ -213,7 +213,7 @@ class Handler(socketserver.StreamRequestHandler):
             return
         if path.startswith("/acid3/"):     # tests/pages/acid3 (Acid3, tarea 41c) con los tipos de acid3.acidtests.org
             import os
-            nombre = os.path.basename(path) or "index.html"
+            nombre = os.path.basename(path.split("?")[0]) or "index.html"
             f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pages", "acid3", nombre)
             if os.path.isfile(f):
                 data = open(f, "rb").read()
