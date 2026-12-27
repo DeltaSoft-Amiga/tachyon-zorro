@@ -11721,3 +11721,17 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - Ratón de verdad en el Amiga (FS-UAE con XTest, camino de `mouse_button(0)`): apretar, arrastrar con una parada y
   soltar llegan a la página. Con el robot de input.device, el clic en un enlace también.
 - WPT: css-overflow JS 45-90 221 -> 233/320; dibujos CSS2/linebox (nueva) 98 -> 110/160 y 24/28.
+
+### 2026-12-27 — Las líneas de texto: vertical-align, márgenes negativos y el blanco de fuera
+
+- `vertical-align: top` y `bottom` de un elemento en línea: lo suyo va con la línea entera (`Pieza.va` 3 y `va_de`,
+  `_va_grupos`), que crece si no cabe. `text-top` y `text-bottom`: su caja, con su `line-height`, con el borde de la letra
+  del padre (`_alzado`).
+- Márgenes negativos a los lados de un elemento en línea: el hueco mide menos de 0 y lo que sigue se monta.
+- El blanco entre dos elementos en línea no es del primero: iba pegado a su texto, y su fondo, su borde y su
+  `getBoundingClientRect` lo cubrían. Ahora va delante de lo siguiente (`m.blanco`), con la letra de fuera.
+- `line-height: +96px` y `-0px` valen; uno negativo se descarta, y `font-size` negativo también.
+- WPT: CSS2/linebox 134 -> 167/188 dibujos.
+- Falta en linebox: un elemento en línea vacío con `line-height` hace línea (empty-inline-003), `ex` con la altura de
+  verdad de la x, y una caja en línea dentro de un inline-block con line-height más bajo que su letra.
+- Prueba: `test_maqueta_linea_vertical`.

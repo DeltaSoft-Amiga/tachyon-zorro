@@ -324,7 +324,9 @@ struct Pieza
     sub_color: Int = -1      # subrayado (text-decoration: underline): su color, grueso y distancia a la línea base;
     sub_grosor: Int = 1      # -1: sin subrayar. Lo dibuja la maqueta (el estilo de la fuente del Amiga no vale para
     sub_sep: Int = 1         # las fuentes web ni tiene color propio; los enlaces de dash.freemem.space, naranja de 2 px)
-    va: Int = 0              # vertical-align de una imagen o un inline-block: 0 en la línea base, 1 top, 2 bottom
+    va: Int = 0              # vertical-align de una imagen o un inline-block: 0 en la línea base, 1 top, 2 bottom; 3, la
+                             # lleva un elemento en línea con top o bottom (va_de)
+    va_de: Nodo = nil
     lado: Int = 0            # el hueco de margen, borde y relleno de un elemento en línea: 1 el de delante, 2 el de detrás;
                              # en un salto, su clear: 1 left, 2 right, 3 both
     desde: Nodo = nil        # en uno de varios juntos (_aplanar): lo primero (o lo último) de dentro de ellos; nodo, el de fuera
@@ -17240,8 +17242,12 @@ func _piezas(m: Maquetador, n: Nodo, e_padre: {String: String}, piezas: [Pieza],
         izq = _px(e, "margin-left", m.ancho_linea) + _borde(e, "left") + _px(e, "padding-left", m.ancho_linea)
         der = _px(e, "margin-right", m.ancho_linea) + _borde(e, "right") + _px(e, "padding-right", m.ancho_linea)
     end
+    # (con un margen negativo, el hueco mide menos de 0 y lo que sigue va encima de lo de antes; si el relleno lo iguala,
+    # mide 0 pero su fondo se nota)
+    con_izq = izq != 0 or (e.has("margin-left") and _px(e, "margin-left", m.ancho_linea) < 0)
+    con_der = der != 0 or (e.has("margin-right") and _px(e, "margin-right", m.ancho_linea) < 0)
     i0 = piezas.length
-    if izq > 0
+    if con_izq
         hi = Pieza("", izq, 0, 0, 0, 0, 0, false, destino, 0, false, false)
         hi.nodo = n
         hi.lado = 1
@@ -17255,16 +17261,27 @@ func _piezas(m: Maquetador, n: Nodo, e_padre: {String: String}, piezas: [Pieza],
         _piezas(m, h, e, piezas, destino)
     end
     if e.has("vertical-align") and e["vertical-align"] != "baseline"
-        alza = _alzado(n)
-        if alza != 0
+        alza = _alzado(m, n)
+        extremo = _va_extremo(e)
+        if alza != 0 or extremo != 0
             k = i0
             while k < piezas.length
-                piezas[k].sube = piezas[k].sube + alza
+                if piezas[k].va == 3
+                    # (lo de dentro con top o bottom ya va con la línea)
+                    k = k + 1
+                    continue
+                end
+                if extremo == 0
+                    piezas[k].sube = piezas[k].sube + alza
+                elif piezas[k].va == 0
+                    piezas[k].va = 3
+                    piezas[k].va_de = n
+                end
                 k = k + 1
             end
         end
     end
-    if izq > 0 and piezas.length > i0 + 1
+    if con_izq and piezas.length > i0 + 1
         # (el blanco de delante va antes del hueco; lo suyo, pegado a él)
         sig = piezas[i0 + 1]
         if not sig.salto
@@ -17275,11 +17292,15 @@ func _piezas(m: Maquetador, n: Nodo, e_padre: {String: String}, piezas: [Pieza],
     end
     # (uno vacío deja su hueco también si solo lo tiene a la derecha, como el de la izquierda: WPT
     # block-in-inline-empty-002)
-    if der > 0 and (piezas.length > i0 or izq == 0)
+    if con_der and (piezas.length > i0 or not con_izq)
         hd = Pieza("", der, 0, 0, 0, 0, 0, false, destino, 0, false, false)
         hd.nodo = n
         hd.pegada = true
         hd.lado = 2
+        if e.has("vertical-align") and _va_extremo(e) != 0
+            hd.va = 3
+            hd.va_de = n
+        end
         piezas.push(hd)
     end
 end
@@ -17287,7 +17308,7 @@ end
 # Lo que sube el vertical-align de un elemento en línea a su texto sobre la línea base de su padre (CSS 2.1 10.8.1), en px:
 # super y sub como en Chrome (un tercio y un quinto de la letra del padre, y 1 px), una longitud, un % de su line-height,
 # middle y los bordes de la letra del padre. top y bottom, que van con la línea entera, 0
-func _alzado(n: Nodo) -> Int
+func _alzado(m: Maquetador, n: Nodo) -> Int
     va = _val(n.estilo, "vertical-align", "baseline")
     if va == "baseline" or va == "top" or va == "bottom" or str_starts(va, "-webkit") or n.padre == nil or n.padre.tipo != DOM_ELEMENTO or n.padre.estilo == nil
         return 0
@@ -17301,10 +17322,23 @@ func _alzado(n: Nodo) -> Int
     tam = estilo_px(_val(n.estilo, "font-size", "16px"), 0, 0)
     if va == "middle"
         return fuera / 4 - tam * 35 / 100
-    elif va == "text-top"
-        return (fuera - tam) * 9 / 10
-    elif va == "text-bottom"
-        return (tam - fuera) * 21 / 100
+    elif va == "text-top" or va == "text-bottom"
+        # (su caja, con su line-height, con el borde de la letra del padre; WPT linebox vertical-align-117a)
+        font_use(_fuente_ancha(m, _val(n.padre.estilo, "font-family", ""), fuera, _cara_de(n.padre.estilo)))
+        sa = font_baseline()
+        sd = font_height() - sa
+        f = _fuente_ancha(m, _val(n.estilo, "font-family", ""), tam, _cara_de(n.estilo))
+        lh = _lh_de(m, n.estilo, tam, f)
+        font_use(f)
+        a = font_baseline()
+        if lh < 0
+            lh = font_height()
+        end
+        a = a + (lh - font_height()) / 2
+        if va == "text-top"
+            return sa - a
+        end
+        return lh - a - sd
     end
     lh = tam * 115 / 100
     if str_find(va, "%") >= 0 and n.estilo.has("line-height") and n.estilo["line-height"] != "normal"
@@ -17319,7 +17353,7 @@ func _alzado(n: Nodo) -> Int
 end
 
 # Lo que suben a n su vertical-align y los de los elementos en línea que lo llevan
-func _alzado_total(n: Nodo) -> Int
+func _alzado_total(m: Maquetador, n: Nodo) -> Int
     r = 0
     p = n
     while p != nil and p.tipo == DOM_ELEMENTO and p.estilo != nil
@@ -17327,7 +17361,15 @@ func _alzado_total(n: Nodo) -> Int
         if p.k_disp != KD_INLINE or _hijo_de_caja(p)
             return r
         end
-        r = r + _alzado(p)
+        if _va_nodos.length > 0
+            for i in (0.._va_nodos.length - 1)
+                if _va_nodos[i] == p
+                    # (con top o bottom va con la línea, y no con lo de fuera)
+                    return r + _va_alzas[i]
+                end
+            end
+        end
+        r = r + _alzado(m, p)
         p = p.padre
     end
     return r
@@ -19722,9 +19764,13 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
         espacio = 0
         if (hubo_blanco or m.blanco > 0) and not (piezas.length > 0 and _termina_en_blanco(piezas))
             espacio = espacio_ancho
+            if not hubo_blanco
+                # (el de fuera, con su letra)
+                espacio = m.blanco
+            end
         end
         m.blanco = 0
-        if ls != 0 and espacio > 0
+        if ls != 0 and espacio > 0 and hubo_blanco
             espacio = espacio + ls
         end
         pz = Pieza(palabras[k], anchos[k], alto, base, f, estilo, color, tachado, enlace, espacio, false, false)
@@ -19746,7 +19792,8 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
         pz.sub_sep = sub_sep
         pz.sub_raya = sub_raya
         pz.sub_de = sub_de
-        if not hubo_blanco and piezas.length > 0 and blancos[k] != 2
+        # (con un blanco de fuera delante, m.blanco, se puede cortar)
+        if not hubo_blanco and piezas.length > 0 and blancos[k] != 2 and not (k == 0 and espacio > 0)
             anterior = piezas[piezas.length - 1]
             # (tras una imagen, un control o un inline-block se puede cortar: WPT inline-block-width-002b)
             pz.pegada = not anterior.salto and not anterior.imagen and not anterior.video and not anterior.control and anterior.caja == nil and not str_ends(anterior.texto, " ")
@@ -19765,12 +19812,16 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
     if hubo_blanco and piezas.length > 0
         # el blanco final se nota en la siguiente palabra (de otro elemento)
         ultima = piezas[piezas.length - 1]
-        if ultima.imagen or ultima.video or ultima.control or ultima.caja != nil or ultima.chica > 0 or _solo_hueco(ultima)
+        if ultima.imagen or ultima.video or ultima.control or ultima.caja != nil or ultima.chica > 0 or _solo_hueco(ultima) or (ultima.nodo != elemento and not ultima.salto and not str_ends(ultima.texto, " "))
             # (tras una imagen, un control o un inline-block, el blanco va delante de lo siguiente: pegado a la caja
             # la ensanchaba y, al final de la línea, la última del menú de freemem.space bajaba a otra; tras el hueco
             # del borde de un elemento en línea, igual: pegado a él no se quitaba al principio de la línea, WPT
-            # block-in-inline-insert-001, la referencia; tras unas versalitas, el de su letra entera)
-            m.blanco = espacio_ancho
+            # block-in-inline-insert-001, la referencia; tras unas versalitas, el de su letra entera; y el de detrás de un elemento
+            # en línea no es suyo: ni su fondo ni su caja lo cubren)
+            m.blanco = espacio_ancho + ls
+            if m.blanco < 1
+                m.blanco = 1
+            end
         elif not ultima.salto and not str_ends(ultima.texto, " ")
             # (los blancos seguidos de varios textos son uno: CSS 2.1 16.6.1; con dos, la línea no cabía en su ancho
             # justo, WPT block-in-inline-first-line-002)
@@ -20272,6 +20323,8 @@ func _palabras_partidas(piezas: [Pieza], ancho: Int) -> [Pieza]
             pz.espaciado = p.espaciado
             pz.lh = p.lh
             pz.sube = p.sube
+            pz.va = p.va
+            pz.va_de = p.va_de
             pz.sub_color = p.sub_color
             pz.sub_grosor = p.sub_grosor
             pz.sub_sep = p.sub_sep
@@ -20377,6 +20430,84 @@ end
 # (la línea que se pone es la última de su tramo o va antes de un salto forzado: text-align-last)
 var _linea_ultima: Bool = false
 
+# Los elementos en línea con vertical-align: top o bottom de la línea que se pone, y lo que sube cada uno sobre su base
+var _va_nodos: [Nodo] = []
+var _va_alzas: [Int] = []
+
+func _va_alza_de(n: Nodo) -> Int
+    if _va_nodos.length > 0
+        for i in (0.._va_nodos.length - 1)
+            if _va_nodos[i] == n
+                return _va_alzas[i]
+            end
+        end
+    end
+    return 0
+end
+
+# Cada uno, con lo que lleva dentro alineado entre sí, va arriba o abajo del todo (CSS 2.1 10.8.1, "aligned subtree"). La
+# línea crece si no cabe: con bottom, hacia arriba. Devuelve lo que baja la línea base y lo que crece el alto
+func _va_grupos(linea: [Pieza], base: Int, uno: Int, alto: Int) -> [Int]
+    var arriba: [Int] = []
+    var abajo: [Int] = []
+    for p in linea
+        if p.va != 3
+            continue
+        end
+        a = p.base
+        d = p.alto - p.base
+        if p.lh >= 0
+            a = p.base + (p.lh - p.alto) / 2
+            if p.chica > 0
+                a = p.chica / 1000 + (p.lh - p.chica % 1000) / 2
+            end
+            d = p.lh - a
+        elif p.texto == "" and p.alto == 0
+            continue
+        elif uno == 1 and p.caja == nil and not p.imagen
+            # (sin line-height, el px de aire de arriba y el de abajo)
+            a = a + 1
+            d = d + 1
+        end
+        a = a + p.sube
+        d = d - p.sube
+        k = 0
+        while k < _va_nodos.length and _va_nodos[k] != p.va_de
+            k = k + 1
+        end
+        if k == _va_nodos.length
+            _va_nodos.push(p.va_de)
+            _va_alzas.push(0)
+            arriba.push(a)
+            abajo.push(d)
+        else
+            arriba[k] = _mayor_de(arriba[k], a)
+            abajo[k] = _mayor_de(abajo[k], d)
+        end
+    end
+    baja = 0
+    crece = 0
+    if _va_nodos.length > 0
+        for k in (0.._va_nodos.length - 1)
+            falta = arriba[k] + abajo[k] - alto - crece
+            if falta > 0
+                crece = crece + falta
+                if _va_extremo(_va_nodos[k].estilo) == 2
+                    baja = baja + falta
+                end
+            end
+        end
+        for k in (0.._va_nodos.length - 1)
+            if _va_extremo(_va_nodos[k].estilo) == 2
+                _va_alzas[k] = base + baja + uno - (alto + crece - abajo[k])
+            else
+                _va_alzas[k] = base + baja + uno - arriba[k]
+            end
+        end
+    end
+    return [baja, crece]
+end
+
 func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: {String: String}, alto_vacia: Int) -> Int
     if linea.length == 0
         return alto_vacia
@@ -20386,6 +20517,7 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
     total = 0
     con_lh = false
     con_va = false
+    con_grupo = false
     for p in linea
         if p.va != 0
             con_va = true
@@ -20571,16 +20703,32 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
         end
     end
     # (las de top o bottom: la línea, al menos de su alto; con bottom, lo de más baja hacia abajo)
+    if _va_nodos.length > 0
+        # (listas nuevas: las de la línea de fuera siguen siendo suyas)
+        var nodos_v: [Nodo] = []
+        var alzas_v: [Int] = []
+        _va_nodos = nodos_v
+        _va_alzas = alzas_v
+    end
     if con_va
         for p in linea
-            if p.va != 0 and p.alto > alto
+            if p.va == 3
+                con_grupo = true
+            elif p.va != 0 and p.alto > alto
                 if p.va == 2
                     base = base + p.alto - alto
                 end
                 alto = p.alto
             end
         end
+        if con_grupo
+            sr = _va_grupos(linea, base, uno, alto)
+            base = base + sr[0]
+            alto = alto + sr[1]
+        end
     end
+    mis_nodos = _va_nodos
+    mis_alzas = _va_alzas
     desplaza = 0
     alinea = estilo_alineacion(e["text-align"])
     # (la última línea, o la de antes de un salto forzado: text-align-last; WPT block-in-inline-align-last-001)
@@ -20664,7 +20812,14 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
             ds.push(m.pagina.dibujos.length)
         end
         pbase = p.base + p.sube
-        if p.va == 1
+        if con_grupo
+            # (lo de una caja de la línea pone las suyas)
+            _va_nodos = mis_nodos
+            _va_alzas = mis_alzas
+        end
+        if p.va == 3
+            pbase = pbase + _va_alza_de(p.va_de)
+        elif p.va == 1
             pbase = base + uno
         elif p.va == 2
             pbase = base + uno - alto + p.alto
@@ -20819,9 +20974,12 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
         end
         if p.sub_color >= 0 and p.texto != "" and p.ancho > 0
             alza = p.sube
+            if p.va == 3
+                alza = alza + _va_alza_de(p.va_de)
+            end
             if alza != 0 and p.sub_de != nil
                 # (la raya de uno de fuera del <sup> no sube con él)
-                alza = _alzado_total(p.sub_de)
+                alza = _alzado_total(m, p.sub_de)
             end
             _subrayar(m, p, cx, y + base + uno + p.sub_sep - alza)
         end
@@ -20842,6 +21000,10 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
         _puntos(m, e, inicio, x + desplaza, x + ancho, y + base + uno, sueltos, corta)
     end
     if xs != nil
+        if con_grupo
+            _va_nodos = mis_nodos
+            _va_alzas = mis_alzas
+        end
         _fondos_linea(m, linea, xs, ds, inicio, y + base + uno)
     end
     if _midiendo == 0 and not _lineas_ensayo
@@ -21234,7 +21396,7 @@ func _fondos_linea(m: Maquetador, linea: [Pieza], xs: [Int], ds: [Int], inicio: 
         if (acaba[k] and not rtl) or (empieza[k] and rtl)
             br = _borde(e, "right")
         end
-        ry = yb - _alzado_total(n) - font_baseline() - _px(e, "padding-top", m.ancho_linea) - bt
+        ry = yb - _alzado_total(m, n) - font_baseline() - _px(e, "padding-top", m.ancho_linea) - bt
         rh = font_height() + _px(e, "padding-top", m.ancho_linea) + _px(e, "padding-bottom", m.ancho_linea) + bt + bb
         # (una letra de mapa de bits más baja que su tamaño, la de 8 px a 16, con un line-height dado: el fondo, hasta
         # el tamaño o el line-height, lo menor; con normal, el de la letra, como sus líneas; WPT blocks-018 e
