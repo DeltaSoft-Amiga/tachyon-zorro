@@ -358,6 +358,34 @@ static JSValue _lz_num_set(JSContext *ctx, JSValueConst this_val, JSValueConst v
     }
     return JS_UNDEFINED;
 }
+/* ctx.__filtro([cuentas]): las de ctx.filter (_lz_filtrar); sin ellas, ninguna */
+static JSValue _lz_filtro_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    _LzFiltro *f = NULL;
+    LONG n = 0, i;
+    JSValue x;
+    _LZ_ESTE;
+    if (argc > 0 && JS_IsObject(argv[0])) {
+        x = JS_GetPropertyStr(ctx, argv[0], "length");
+        if (JS_ToInt32(ctx, &n, x)) return JS_EXCEPTION;
+        JS_FreeValue(ctx, x);
+        if (n > 4096) n = 4096;
+    }
+    if (n > 0) {
+        f = (_LzFiltro *)calloc(1, sizeof(_LzFiltro) + n * sizeof(double));
+        if (!f) return JS_UNDEFINED;
+        f->refs = 1; f->n = n;
+        for (i = 0; i < n; i++) {
+            x = JS_GetPropertyUint32(ctx, argv[0], i);
+            if (JS_ToFloat64(ctx, &f->v[i], x)) { JS_FreeValue(ctx, x); free(f); return JS_EXCEPTION; }
+            JS_FreeValue(ctx, x);
+        }
+        for (i = 0; i < n; i += _lz_fpasos[(LONG)f->v[i]])
+            if (!(f->v[i] >= 1 && f->v[i] <= 4) || i + _lz_fpasos[(LONG)f->v[i]] > n) { free(f); return JS_UNDEFINED; }
+    }
+    _lzf_soltar(l->e.filtro);
+    l->e.filtro = f;
+    return JS_UNDEFINED;
+}
 static JSValue _lz_setLineDash(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     double r[LZ_RAYAS];
     LONG n = 0, i;

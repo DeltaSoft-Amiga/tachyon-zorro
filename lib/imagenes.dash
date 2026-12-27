@@ -15,6 +15,7 @@
 # proporción. Una imagen que no se puede traer o leer se queda como hueco (16x16 si no dice más).
 
 import "http.dash"
+import "url.dash"
 import "dom.dash"
 import "css.dash"
 import "imagen_dec.dash"
@@ -2034,13 +2035,22 @@ func _imagen_svg_medidas(im: Imagenes, src: String, fichero: String) -> String
     if j >= largo
         return fichero
     end
-    if str_ends(w, "%") or w == "auto"
+    # (uno negativo no vale; y 0, con viewBox, no da proporción: manda la del viewBox)
+    if str_ends(w, "%") or w == "auto" or str_starts(w, "-") or (w == "0" and vb != "")
         w = ""
     end
-    if str_ends(h, "%") or h == "auto"
+    if str_ends(h, "%") or h == "auto" or str_starts(h, "-") or (h == "0" and vb != "")
         h = ""
     end
-    if w != "" and h != "" and (vb != "" or str_find(t, "%") < 0)
+    vacio = vb != "" and _svg_sin_sitio(vb)
+    if vacio
+        t = "<svg></svg>"
+        a = 0
+        j = 4
+        resto = " xmlns=\"http://www.w3.org/2000/svg\""
+        vb = ""
+    end
+    if w != "" and h != "" and not vacio and (vb != "" or str_find(t, "%") < 0)
         return fichero
     end
     vw = 0
@@ -2705,9 +2715,32 @@ end
 
 var _svg_raiz_ahora: Nodo = nil
 
+# url(#%66oo) nombra a "foo": el nombre, sin sus %xx (nanosvg lo busca tal cual)
+func _svg_id_llano(v: String) -> String
+    if not str_starts(v, "url(") or str_find(v, "%") < 0
+        return v
+    end
+    q = str_find(v, ")")
+    if q < 0
+        return v
+    end
+    return url_deshacer(v[:q]) + v[q:]
+end
+
+# ¿Un viewBox de ancho o alto 0? No se dibuja nada (SVG 2, 8.2; con uno negativo, como si no estuviera)
+func _svg_sin_sitio(vb: String) -> Bool
+    var r: [Double] = []
+    for t in css_partir(str_replace(str_replace(vb, ",", " "), "\n", " "), 32)
+        if str_trim(t) != ""
+            r.push(str_to_double(str_trim(t)))
+        end
+    end
+    return r.length == 4 and r[2] >= 0.0 and r[3] >= 0.0 and (r[2] == 0.0 or r[3] == 0.0)
+end
+
 # Un color de fill o stroke como lo lee nanosvg (#rrggbb); none, url(...) y lo que no sea un color, tal cual
 func _svg_color(dado: String) -> String
-    v = dado
+    v = _svg_id_llano(dado)
     t = str_lower(str_trim(v))
     if str_starts(t, "url(") and str_find(t, ")") > 0 and _svg_raiz_ahora != nil
         # (el color de reserva, si lo que nombra no está: "url(#a) lime"; sin él, nada)
@@ -3462,6 +3495,12 @@ func _svg_escribir(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
     if n.nombre == "title" or n.nombre == "desc" or n.nombre == "script"
         return ""
     end
+    if (n.nombre == "svg" and _svg_sin_sitio(svg_viewbox(n))) or (usado != nil and (usado.nombre == "symbol" or usado.nombre == "svg") and _svg_sin_sitio(svg_viewbox(usado)))
+        if es_raiz
+            return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + w + "\" height=\"" + h + "\"></svg>"
+        end
+        return ""
+    end
     nombre = _svg_nombre(n.nombre)
     # (nanosvg no sabe de <use> ni de un <svg> dentro de otro: un grupo, en su sitio y a su escala)
     grupo = usado != nil or n.nombre == "symbol" or (n.nombre == "svg" and not es_raiz)
@@ -3519,6 +3558,15 @@ func _svg_escribir(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
             r = r + " preserveAspectRatio=\"xMidYMid yMid meet\""
         end
     end
+    a_medias = false
+    if n.nombre == "ellipse" and n.svg_sobre == nil
+        rx = str_trim(dom_atributo(n, "rx"))
+        ry = str_trim(dom_atributo(n, "ry"))
+        a_medias = (rx == "" or rx == "auto") != (ry == "" or ry == "auto")
+        if a_medias
+            r = r + " rx=\"" + str_from_double(_svg_radio(n, "rx"), 4) + "\" ry=\"" + str_from_double(_svg_radio(n, "ry"), 4) + "\""
+        end
+    end
     estilo = ""
     opacidad_attr = ""
     for a in n.atributos
@@ -3545,6 +3593,9 @@ func _svg_escribir(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
             continue
         end
         if recuadro != "" and (a.nombre == "x" or a.nombre == "y" or a.nombre == "width" or a.nombre == "height")
+            continue
+        end
+        if a_medias and (a.nombre == "rx" or a.nombre == "ry")
             continue
         end
         if str_starts(a.nombre, "on")
@@ -3934,6 +3985,22 @@ func _svg_num(n: Nodo, cual: String, lado: Int) -> Double
     return _svg_largo(str_replace(dom_atributo(n, cual), "px", ""), lado, 0.0)
 end
 
+# rx o ry de una <ellipse>: el que falta o es auto vale lo que el otro (SVG 2, 10.4)
+func _svg_radio(n: Nodo, cual: String) -> Double
+    x = str_trim(dom_atributo(n, "rx"))
+    y = str_trim(dom_atributo(n, "ry"))
+    de_x = cual == "rx"
+    if de_x and (x == "" or x == "auto")
+        de_x = false
+    elif not de_x and (y == "" or y == "auto")
+        de_x = true
+    end
+    if de_x
+        return _svg_num(n, "rx", _svg_vista[2])
+    end
+    return _svg_num(n, "ry", _svg_vista[3])
+end
+
 func _svg_camino_de(n: Nodo) -> Camino
     if n.nombre == "path"
         d = dom_atributo(n, "d")
@@ -3964,8 +4031,8 @@ func _svg_camino_de(n: Nodo) -> Camino
         w = _svg_num(n, "r", _svg_vista[2])
         h = w
         if n.nombre == "ellipse"
-            w = _svg_num(n, "rx", _svg_vista[2])
-            h = _svg_num(n, "ry", _svg_vista[3])
+            w = _svg_radio(n, "rx")
+            h = _svg_radio(n, "ry")
         end
         x = _svg_num(n, "cx", _svg_vista[2])
         y = _svg_num(n, "cy", _svg_vista[3])

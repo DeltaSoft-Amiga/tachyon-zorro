@@ -1740,6 +1740,7 @@ typedef struct {
     void *obj;                   /* su objeto de JavaScript, mientras viva */
 } _LzPintura;
 typedef struct { LONG refs; UBYTE m[4]; } _LzRecorte;                /* lo que deja pasar clip(), un byte por punto */
+typedef struct { LONG refs, n; double v[4]; } _LzFiltro;                /* las cuentas de ctx.filter, seguidas (_lz_filtrar) */
 typedef struct {
     double mu[6];
     ULONG relleno, trazo, sombra;
@@ -1748,6 +1749,7 @@ typedef struct {
     double raya[LZ_RAYAS];
     _LzPintura *rp, *tp;         /* el degradado o patron de fillStyle y strokeStyle (NULL: su color) */
     _LzRecorte *rec;
+    _LzFiltro *filtro;
     LONG alfa;
     LONG modo;                   /* globalCompositeOperation: su número en _lz_modos (0: source-over) */
 } _LzEstado;
@@ -4830,6 +4832,7 @@ static const JSCFunctionListEntry _lz_metodos[] = {
     JS_CFUNC_DEF("__imagen", 0, _lz_imagen_js),
     JS_CFUNC_DEF("__dibuja", 9, _lz_dibuja_js),
     JS_CFUNC_DEF("__m", 0, _lz_m_js),
+    JS_CFUNC_DEF("__filtro", 1, _lz_filtro_js),
     JS_CFUNC_DEF("__solido", 0, _lz_solido_js),
     JS_CFUNC_DEF("__letras", 13, _lz_letras_js),
     JS_CFUNC_DEF("setTransform", 0, _lz_setTransform),

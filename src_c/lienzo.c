@@ -23,10 +23,11 @@ static void _lzp_soltar(_LzPintura *p) {
     free(p->pos); free(p->col); free(p);
 }
 static void _lzr_soltar(_LzRecorte *r) { if (r && --r->refs <= 0) free(r); }
-static void _lz_e_coger(_LzEstado *e) { if (e->rp) e->rp->refs++; if (e->tp) e->tp->refs++; if (e->rec) e->rec->refs++; }
+static void _lzf_soltar(_LzFiltro *f) { if (f && --f->refs <= 0) free(f); }
+static void _lz_e_coger(_LzEstado *e) { if (e->rp) e->rp->refs++; if (e->tp) e->tp->refs++; if (e->rec) e->rec->refs++; if (e->filtro) e->filtro->refs++; }
 static void _lz_e_soltar(_LzEstado *e) {
-    _lzp_soltar(e->rp); _lzp_soltar(e->tp); _lzr_soltar(e->rec);
-    e->rp = e->tp = NULL; e->rec = NULL;
+    _lzp_soltar(e->rp); _lzp_soltar(e->tp); _lzr_soltar(e->rec); _lzf_soltar(e->filtro);
+    e->rp = e->tp = NULL; e->rec = NULL; e->filtro = NULL;
 }
 
 /* La matriz al revés; 0 si no la tiene */
@@ -413,11 +414,82 @@ static int _lz_con_sombra(_Lienzo *l) {
     return (l->e.sombra >> 24) && (l->e.sdif > 0 || l->e.sox != 0 || l->e.soy != 0);
 }
 
+static void _lz_pintar(_Lienzo *l, double *px, double *py, UBYTE *nuevo, LONG n, int parimpar, _LzFuente *f);
+
+/* ctx.filter. Cada cuenta: 1 y los 12 de su matriz de color; 2 y la opacidad; 3 y sigma; 4, dx, dy, sigma, rgb y alfa */
+static const LONG _lz_fpasos[5] = {1, 13, 2, 2, 6};
+
+/* El dibujo, en una imagen aparte; la imagen, filtrada; y ella, al lienzo, con su sombra, su alfa, su modo y su recorte */
+static void _lz_pintar_filtrado(_Lienzo *l, double *px, double *py, UBYTE *nuevo, LONG n, int parimpar, _LzFuente *f) {
+    _LzFiltro *fi = l->e.filtro;
+    _LzManto m;
+    _LzImagen *im = NULL;
+    double mg = 1;
+    LONG g, i, k, w, h, x, y, ga = l->e.alfa;
+    for (i = 0; i < fi->n; i += _lz_fpasos[(LONG)fi->v[i]]) {
+        double *v = fi->v + i;
+        if (v[0] == 3) mg += ceil(v[1] * 3 / l->div);
+        else if (v[0] == 4) mg += ceil((v[3] * 3 + (fabs(v[1]) > fabs(v[2]) ? fabs(v[1]) : fabs(v[2]))) / l->div);
+    }
+    g = mg > 800 ? 800 : (LONG)mg;
+    l->e.filtro = NULL;
+    if (_lz_mancha(px, py, nuevo, n, parimpar, -g, -g, l->bw + 2 * g, l->bh + 2 * g, &m)) {
+        w = m.w + 2 * g; h = m.h + 2 * g;
+        im = _lzi_nueva(w, h);
+        if (im) {
+            /* (las cuentas de capas.c toman un LONG: por debajo de 2 GB) */
+            UBYTE *b = (UBYTE *)_BAJO_CALLOC((size_t)w * h * 4), *tmp = (UBYTE *)_BAJO_CALLOC(((size_t)w * h + w + h) * 4);
+            if (b && tmp) {
+                memset(b, 0, (size_t)w * h * 4);
+                for (y = 0; y < m.h; y++) for (x = 0; x < m.w; x++) {
+                    LONG cu = m.c[(size_t)y * m.w + x];
+                    UBYTE *q = b + ((size_t)(y + g) * w + x + g) * 4;
+                    ULONG c;
+                    if (!cu) continue;
+                    c = _lz_color_en(f, m.x0 + x + 0.5, m.y0 + y + 0.5);
+                    q[0] = (UBYTE)(c >> 16); q[1] = (UBYTE)(c >> 8); q[2] = (UBYTE)c; q[3] = (UBYTE)_lz_div(_lz_div((LONG)(c >> 24) * cu) * ga);
+                }
+                for (i = 0; i < fi->n; i += _lz_fpasos[(LONG)fi->v[i]]) {
+                    double *v = fi->v + i;
+                    if (v[0] == 1) {
+                        for (k = 0; k < 12; k++) capa_matriz_poner(k, (LONG)v[k + 1]);
+                        capa_matriz((LONG)b, w * h);
+                    } else if (v[0] == 2) {
+                        for (k = 0; k < w * h; k++) b[4 * k + 3] = (UBYTE)(b[4 * k + 3] * v[1] + 0.5);
+                    } else if (v[0] == 3) {
+                        if (v[1] > 0) capa_borrosa((LONG)b, w, h, (LONG)tmp, (LONG)(v[1] * 100 / l->div));
+                    } else
+                        capa_proyectar((LONG)b, w, h, (LONG)tmp, (LONG)floor(v[1] / l->div + 0.5), (LONG)floor(v[2] / l->div + 0.5),
+                                       (LONG)(v[3] * 100 / l->div), (LONG)v[4], (LONG)v[5]);
+                }
+                memcpy(im->p, b, (size_t)w * h * 4);
+            }
+            if (b) _BAJO_FREE(b);
+            if (tmp) _BAJO_FREE(tmp);
+        }
+        free(m.c);
+    }
+    if (im) {
+        double x0 = m.x0 - g, y0 = m.y0 - g, qx[4], qy[4];
+        _LzFuente s;
+        memset(&s, 0, sizeof(s));
+        s.tipo = 5; s.im = im; s.sx1 = im->w; s.sy1 = im->h;
+        s.inv[0] = 1; s.inv[3] = 1; s.inv[4] = -x0; s.inv[5] = -y0;
+        qx[0] = qx[3] = x0; qx[1] = qx[2] = x0 + im->w; qy[0] = qy[1] = y0; qy[2] = qy[3] = y0 + im->h;
+        l->e.alfa = 255;            /* (globalAlpha ya va en el dibujo: antes del filtro) */
+        _lz_pintar(l, qx, qy, NULL, 4, 0, &s);
+        l->e.alfa = ga;
+        _lzi_soltar(im);
+    } else _lz_pintar(l, px, py, nuevo, 0, parimpar, f);
+    l->e.filtro = fi;
+}
+
 /* El camino, con su sombra */
 static void _lz_pintar(_Lienzo *l, double *px, double *py, UBYTE *nuevo, LONG n, int parimpar, _LzFuente *f) {
     _LzManto m;
     LONG modo = l->e.modo;
     if (!l->rgb) return;
+    if (l->e.filtro) { _lz_pintar_filtrado(l, px, py, nuevo, n, parimpar, f); return; }
     if (_lz_con_sombra(l)) {
         double sigma = l->e.sdif / 2 / l->div, sx = l->e.sox / l->div, sy = l->e.soy / l->div;
         LONG mg, ix = (LONG)floor(sx + 0.5), iy = (LONG)floor(sy + 0.5), i, j;
@@ -649,7 +721,7 @@ static void _lz_trazar(_Lienzo *l, double *px, double *py, UBYTE *nuevo, LONG n)
 
 /* ¿Vale lo de siempre (rápido y sin suavizar)? */
 static int _lz_simple(_Lienzo *l, int trazo) {
-    return !_lz_fino && !l->e.rec && !(trazo ? l->e.tp : l->e.rp) && !_lz_con_sombra(l) && !(trazo && l->e.nraya) &&
+    return !_lz_fino && !l->e.rec && !l->e.filtro && !(trazo ? l->e.tp : l->e.rp) && !_lz_con_sombra(l) && !(trazo && l->e.nraya) &&
         (l->e.modo == 0 || (l->e.modo >= 3 && l->e.modo != 5 && l->e.modo != 7 && l->e.modo != 9 && l->e.modo < 22));
 }
 

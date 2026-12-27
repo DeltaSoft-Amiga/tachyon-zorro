@@ -11567,3 +11567,17 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - Una imagen de otro sitio ensucia el lienzo: getImageData y toDataURL dan SecurityError.
 - WPT html/canvas/element: 1067 de 1261. Quedan: `filter`, layers, color-type y wide-gamut, `lang`, los TextMetrics por letra y los
   objetos de color de Typed OM. No se declaran `filter`, `lang` ni `fontStretch`: no se pintan. Test: `test_lienzo_fino`.
+
+### 2026-12-27 — `filter`: validado, calculado y en el canvas; figuras de SVG
+
+- `filter` y `backdrop-filter` se comprueban y se escriben en su forma (`filtroCanon`, en el preludio) y `getComputedStyle`
+  da los números, las medidas en px y el color de la sombra delante (`filtroDe`). `CSS.supports` y `@supports` dicen que sí a
+  `backdrop-filter` solo donde se pinta (`css_con_telon`, con `maqueta_grupos`). WPT css/filter-effects/parsing: 151 → 314 de
+  322; lo que queda es `color-interpolation-filters`, que solo se lee como atributo de SVG.
+- `ctx.filter`: el dibujo va a una imagen aparte, se filtra con las cuentas de `src_c/capas.c` y esa imagen se pinta con su
+  sombra, su modo y su recorte (`_lz_pintar_filtrado`). `globalAlpha` va antes del filtro, como en Chrome. `url()` se acepta y
+  no hace nada. `CanvasFilter` y las capas (`beginLayer`) no están: son propuestas.
+- SVG: `rx` y `ry` en `auto` en `<ellipse>`, `url(#...)` con `%XX`, un `viewBox` de ancho o alto 0 no dibuja, y un `width` o
+  `height` que no vale deja mandar al `viewBox`. WPT svg/shapes/reftests: 2 → 5 de 5; svg/coordinate-systems: 4 → 8 de 10.
+- Falta en SVG: `<foreignObject>` e `<image>` dentro de un `<svg>` (no se pintan), `text-shadow` en `<text>` y el trazo que no
+  escala cuando la escala no es igual a lo ancho que a lo alto.
