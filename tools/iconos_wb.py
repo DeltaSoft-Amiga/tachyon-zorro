@@ -196,7 +196,9 @@ def main():
         iconos_color.poner(fichero, icono, svg if svg.exists() else dash / f"paquete/iconos/{dibujo}.svg", columna, 0, os4, ventana)
 
     poner("Tachyon", info(cajon(), WBDRAWER), "tachyon_cajon", 0, (4, 1))
-    poner("Tachyon/Tachyon", info(navegador(), WBTOOL, pila=65536), "tachyon", 0)
+    # (en AmigaOS 4 el Workbench da la pila del icono, y no la que pide el programa: con 64 KB se caía con el JavaScript de
+    # una página normal. En el Amiga clásico el programa se cambia solo a la suya)
+    poner("Tachyon/Tachyon", info(navegador(), WBTOOL, pila=1000000 if os4 else 65536), "tachyon", 0)
     for n, texto in enumerate(("LEEME", "README")):
         poner("Tachyon/" + texto, info(documento(), WBPROJECT, herramienta="SYS:Utilities/MultiView"), "documento", 1 + n)
     poner("Tachyon/Instalar", info(instalador(), WBPROJECT, herramienta="Installer",
