@@ -10183,6 +10183,151 @@ mismos tiempos de maqueta.
   una tarea programada interactiva y wscript, sin consola que tape.
 - Pendiente: Aminet (la última subida fue el 24-12; una por semana).
 
+### 2026-12-26 — Los formularios avisan al JavaScript y los desplegables se abren
+
+Con el ratón y el teclado de verdad, el JavaScript de una página solo veía `mousedown`, `click` y `submit`. Una etiqueta no
+marcaba su casilla, una casilla no lanzaba `change`, escribir no avisaba de nada, `<summary>` no abría su `<details>`, el
+botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en cada clic.
+
+- **Ratón** (`clicCompleto`, en `lib/jsdom_preludio.js`): al apretar, el foco va al primer elemento de fuera que lo admita
+  (o lo suelta quien lo tuviera), con `focus`, `blur`, `focusin` y `focusout`. Las casillas, las etiquetas, `<summary>` y
+  el botón de limpiar hacen lo suyo ahí, con `input` y `change`; un control desactivado no recibe nada. Los enlaces, el
+  envío y los desplegables siguen en `src/dashweb.dash`.
+- **Teclado** (`campoAviso`): `keydown`, `keypress`, `input` (con `inputType` y `data`), `keyup`, y `change` al dejar el
+  campo o con Return. Si la página cancela `keydown`, la tecla no hace nada, tampoco mover la página. El envío con Return
+  pasa por el botón de enviar; sin botón y con varios campos no se envía, como manda HTML.
+- **Foco**: `focus()` y `blur()` del JavaScript mueven dónde se escribe (`foco_al_dia`).
+- **Desplegables** (`lib/desplegable.dash`): la lista se pinta encima de la página, debajo del campo o encima si no cabe,
+  con grupos, opciones desactivadas y barra. Ratón, rueda, flechas, Inicio, Fin, página, Intro, Esc y la letra con la que
+  empieza. `multiple` y `size` son una lista a la vista, con Ctrl o Mayúsculas para sumar; el envío lleva todas las
+  elegidas.
+- Sin JavaScript funcionan igual las etiquetas, `<button><span>`, limpiar y `<details>` (`formulario_control_de`).
+- **Marcas dentro de la línea**: `list-style-position: inside` no se respetaba. Ahora la marca ocupa su sitio en la primera
+  línea y se centra con ella; `<summary>` lleva así su triángulo, y `::marker { content: '' }` lo quita.
+- `<input type=file>` se ve como su botón y su texto (elegir el fichero, pendiente); `<abbr title>` va subrayado de
+  puntos, y valen `text-decoration-style: dotted` y `dashed`; `select.selectedOptions`.
+- Tests: `test_desplegable`, `test_jsdom_campos`, `test_maqueta_marcas_dentro`; en `test_formularios`, un clic en un
+  `<select>` ya no cambia su valor.
+- `tests/run.py`: 16 MB de memoria extra, y no 4, para los programas de más de 5 MB. Su código es un solo trozo de más de
+  5 MB y, tras varios tests en la misma sesión del emulador, no quedaba un hueco seguido tan grande: once de maqueta
+  acababan con RC=10 sin escribir nada.
+
+### 2026-12-26 — Los formularios, por dentro, como en los navegadores
+
+- **`<form>` entre las filas de una tabla** (`<table><form><tr>`, lo normal en páginas viejas): el analizador saca el
+  `<form>` vacío y deja los campos fuera, así que no se enviaba nada. El árbol guarda ahora a qué formulario apunta cada
+  campo (`Nodo.form`, `_h5_asociar`), y ese `<form>` suelto no ocupa sitio. También vale `form="id"` en el campo.
+- **Por nombre**: `document.formulario.campo`, `formulario[0]`, `select[1]`, `'q' in form`. Lo resuelve una clase de
+  QuickJS (`_jsdom_forma`, en `src_c/tachyon.c`) para document, `<form>` y `<select>`; un campo llamado `action` o
+  `submit` tapa la propiedad, como en los navegadores, y el envío no se fía de ella.
+- **Listas vivas**: `form.elements`, `select.options` (con `length = 0`, `options[i] = new Option(...)`, `add`, `remove`),
+  `selectedOptions`, `labels`, `document.forms`, `images` y `links`. La colección se guarda en `_Forma.col`: como
+  propiedad del objeto, QuickJS contaba las propiedades mientras se creaba y abortaba.
+- **Estado aparte del atributo**: un `<select>` puede quedarse sin opción (`selectedIndex = -1`), limpiar devuelve el
+  valor de partida también a `<textarea>` y `<output>`, y el cursor se va al final al cambiar el valor.
+- **Desactivados** por un `<fieldset disabled>`, salvo en su primera `<legend>`, también para el clic y el envío.
+- `requestSubmit`, `FormData(form)`, `setRangeText`, el evento `select`, `textLength`, `<meter>` y `<progress>`, y los
+  valores permitidos de `method`, `enctype`, `type` y `autocomplete`.
+- `Object.prototype.toString.call(elemento)` da el nombre de su interfaz.
+- WPT, `html/semantics/forms`, subpruebas antes y ahora: form 20 → 112 de 124, option 41 → 101 de 108, select 42 → 119 de
+  154, meter 0 → 62 de 62, resetting-a-form 4 → 15 de 15, textfieldselection 315 → 498 de 525, textarea 24 → 33 de 42.
+- Tests: `test_formularios_tabla` y `test_jsdom_form_nombres` (este, con lo que responde Chrome).
+
+### 2026-12-26 — El envío de los formularios, entero
+
+- **Juego de caracteres**: un formulario se manda en el de su página, o en el de `accept-charset`; lo que no tiene va como
+  `&#N;`. Antes iba siempre en UTF-8, y en un foro en ISO-8859-1 (EAB; amiga-news y PPA usan otros parecidos) los acentos
+  llegaban mal. El juego va en el atributo `juego` del documento; `texto_desde_utf8` (`lib/texto.dash`) hace la vuelta.
+  `document.characterSet` ya no dice siempre UTF-8.
+- **Con JavaScript** el envío lo prepara `enviarForm` (`lib/jsdom_preludio.js`): comprueba lo que falta, lanza `submit` con
+  su botón y `formdata`, y aplica `formaction`, `formmethod`, `formenctype` y `formtarget`. Return cuenta como pulsar el
+  botón de enviar, y su nombre y valor van con los datos. Si falta un campo, el aviso sale en la barra de estado.
+- **Marcos**: `target="nombre"` lleva el envío o el enlace a su `<iframe>`; lo de dentro de un marco se queda en él, y
+  `iframe.contentWindow.location = ...` lo cambia de página. El `load` de un marco vacío sale al ponerlo.
+- **Ficheros**: `multipart/form-data` y `text/plain`, con los bytes tal cual (antes un `Blob` pasaba por texto y se rompía,
+  también con `fetch`). `DataTransfer` y `input.files`, que puede poner la página; elegir uno del disco, pendiente.
+- Sin JavaScript valen también `formaction`, `formmethod` y el juego de caracteres (`lib/formularios.dash`).
+- `tools/preludio.py` se para si dos funciones del preludio se llaman igual: es una sola función, y la de abajo pisaba a
+  la otra sin avisar.
+- WPT, `form-submission-0`: 34 → 326 de 349; `the-form-element` 119 de 124; `the-button-element` 60 de 112.
+- Falta: `window.open` para `target=_blank`.
+- Tests: `test_formularios_juego` y `test_jsdom_form_envio`.
+
+### 2026-12-26 — `<dialog>` y `popover`: las ventanas de dentro de la página
+
+- Cerrados salían escritos en medio de la página, y `showModal()` y `showPopover()` no existían. La hoja de fábrica
+  (`lib/estilo.dash`) ya los esconde, los centra y les pone su borde; `:modal`, `:popover-open` y `::backdrop` se cumplen.
+- **La capa alta**: `alta` en cada nodo (1 modal, 2 popover) y `altas` en el documento, por orden. `_capa_alta`
+  (`lib/maqueta.dash`) los maqueta al final, respecto a la ventana y con su `::backdrop` debajo, así que no les tocan el
+  recorte, el `z-index` ni el `transform` de los de fuera. Lo que sale del árbol sale también de ella.
+- **En el preludio**: `show`, `showModal`, `close`, `requestClose`, `returnValue`, `closedby`; `popover` (auto, hint y
+  manual) y los que cuelgan uno de otro; `popovertarget`, `commandfor` y `command`; `beforetoggle` y `toggle`; el foco al
+  abrir y al cerrar; Esc y el clic fuera. `method=dialog` cierra con el valor del botón.
+- **`inert`** y lo que queda detrás de un modal no reciben clics ni foco.
+- Un clic donde no hay nada va a `<html>` (`clic`, en `src/dashweb.dash`): antes el JavaScript no se enteraba.
+- **`autofocus`** pone el cursor en su campo al cargar, con JavaScript y sin él. El foco que pone un temporizador de la
+  página también llega al programa.
+- La página de inicio enlaza Hangar.
+- El conductor de las pruebas (`tools/wpt_js.py`) sabe mandar teclas, por el mismo camino que las de verdad.
+- WPT: `html/semantics/popovers` 3 de 2813 → 3453 de 3668; `the-dialog-element` 332 de 445 (antes no acababa).
+- Falta: lo de pantalla completa (`requestFullscreen`), `overlay`, la colocación con anclas y el centrado en un marco.
+- Test: `test_jsdom_dialogo`.
+
+### 2026-12-26 — Las páginas de marcos (`<frameset>`)
+
+- Salían en blanco, con el texto de `<noframes>`. Muchas webs de los noventa son así.
+- **La maqueta** (`lib/maqueta.dash`, `_marcos_repartir`): `cols` y `rows` en píxeles, tantos por ciento y asteriscos, un
+  `<frameset>` dentro de otro, y las rayas con `border`, `frameborder` y `bordercolor`.
+- **Cada `<frame>`** se carga y se pinta como un `<iframe>`, también uno dentro de otro. Sus márgenes, los de
+  `marginwidth` y `marginheight`. Una página con marcos pone en marcha el JavaScript aunque no tenga scripts: el preludio
+  es quien los carga.
+- **Se baja dentro de un marco** (y de un `<iframe>`): su barra, la rueda, las teclas (el mayor), `#nombre`, `scrollTo`,
+  `scrollBy` y `scrollY`. `scrolling=no` y `overflow: hidden` se respetan. Con la barra puesta, su página tiene 14 px menos.
+- **Los enlaces**: a otro marco por su nombre, `_top`, `<base target>`; el que sale se resuelve desde la página de su marco.
+- **Atrás y Adelante** pasan por las páginas de cada marco (`marcoApuntar`, en el preludio).
+- La página de un marco que no dice su juego de caracteres, si no es UTF-8, se lee como windows-1252.
+- Un `<frame>` de otro origen enseña su enlace, para abrirlo entero: traerlo dejaría que la página lo leyera. Los de un
+  fichero del disco, lo mismo.
+- **Los `<iframe>`** con `srcdoc`, los que la página escribe con `document.write` y los de `sandbox` también se ven. Llevan
+  su borde de 2 px, que `frameborder=0` quita.
+- Falta: mover las rayas con el ratón y arrastrar el tirador de la barra (un clic lo lleva allí).
+- Test: `test_maqueta_marcos`.
+
+### 2026-12-26 — `outline`, el foco con Tab y los campos ya tocados
+
+- **`outline`** no existía: ni el atajo ni el dibujo. `_contornos` (`lib/maqueta.dash`) lo pinta por fuera del borde, encima
+  de lo demás y sin ocupar sitio: liso, a rayas, a puntos, doble, redondo, translúcido y con `outline-offset`. Solo se busca
+  quién lo lleva si alguna hoja lo nombra (`estilo_usa_contorno`).
+- **Tab y Mayúsculas+Tab** recorren enlaces, botones y campos (`mui_canvas_take_tab`, con el ratón sobre la página), en el
+  orden de `tabindex`, y la página baja hasta ellos. Return y espacio pulsan lo que tiene el foco. Antes, Tab sacaba el
+  teclado de la página.
+- En una página sin JavaScript, en el Amiga, Tab va solo de un campo de texto a otro: poner en marcha el JavaScript para
+  eso tardaría. En un ordenador, como las demás.
+- Lo que tiene el foco lleva su contorno de fábrica (`:focus-visible`) en Linux y Windows; en el Amiga, solo el que ponga la
+  página (`estilo_anillo`).
+- **`:user-valid` y `:user-invalid`**: después de tocar el campo o de intentar enviar.
+- WPT: css/selectors, 687 → 778 de 942.
+- Falta: Tab dentro de la página de un marco.
+- Test: `test_jsdom_teclado`.
+
+### 2026-12-26 — Los colores de CSS Color 4 y 5, enteros
+
+- **`lib/color5.dash`** (nuevo) lee todas las formas de color con su espacio y sin redondear: `rgb()`, `hsl()`, `hwb()`,
+  `lab()`, `lch()`, `oklab()`, `oklch()`, `color()` con sus nueve espacios, `color-mix()`, los relativos
+  (`oklch(from #36c calc(l + .2) c h)`), `alpha()` y `contrast-color()`, con `none` y cuentas. `lib/colores.dash` queda solo
+  para pasarlos a 0xRRGGBB; se fueron las cuentas en enteros de antes, que se iban en una unidad y mezclaban siempre en sRGB.
+- `currentcolor` dentro de otra función y `light-dark()` se resuelven en cada elemento, con su `color` y su `color-scheme`
+  (`_colores_vivos` en `lib/estilo.dash`), solo si alguna hoja los usa.
+- Los degradados se mezclan en su espacio (`linear-gradient(to right in oklab, ...)`, que antes no se pintaba): ocho pasos
+  entre cada dos paradas (`color5_degradado`).
+- `fillStyle` y `strokeStyle` de un `<canvas>` entienden todos los colores; `hsl()` salía negro.
+- `getComputedStyle` los da como los navegadores, y `style.color` los guarda como se escriben (`colDicho`).
+- WPT: css/css-color/parsing, 5879 → 11997 de 12156; css/css-color, 81 → 103 de 226.
+- Falta: en `style.color`, un `hsl()` dentro de otra función se guarda ya redondeado; los colores del sistema con
+  `color-scheme: dark`.
+- Tests: `test_color5`; `test_colores4`, con los valores exactos.
+- `overflow: clip` recorta sin hacer un contexto aparte: junta los márgenes con los de dentro y deja pasar los flotantes
+  (`margin-collapsing-dynamic`, que fallaba al pintarse ya los `outline`).
 ### 2026-12-26 — `<base href>` no cambia de quién es la página
 
 - `jsdom_ejecutar_scripts_con` recibe la dirección de la página aparte de la base. `location`, el origen (cookies del
@@ -10191,6 +10336,63 @@ mismos tiempos de maqueta.
 - `documento_base_de`: una página de internet no puede poner su base en un fichero del disco, ni nadie en `data:` o
   `javascript:`; entonces vale la de la página.
 - Test `test_seguridad_base`. WPT domparsing cuenta otra vez las dos `url-base` (salían con el mismo nombre).
+
+### 2026-12-26 — Degradados radiales, cónicos y repetidos
+
+- **`lib/degradados.dash`** (nuevo): `radial-gradient` (forma, tamaño y centro de CSS Images 3), `conic-gradient` y los tres
+  `repeating-*`, y el `-webkit-radial-gradient` de antes. No se pintaban. Son un D_DEGRADADO con `texto` "*", su tipo y su forma;
+  los compone `capa_rica` (`src_c/capas.c`) por bandas de 256 filas, solo las que se ven, y el pintor las guarda
+  (`_rico_pintar`, 32 bandas). Con `background-size`, el mosaico se hace en la misma banda.
+- Una capa de un fondo con varias se repite si lo dice (`Dibujo.mosaico`); antes salía una vez. Y `background-image` con varias
+  capas toma su tamaño, su sitio y su repetición de las listas de las otras propiedades.
+- `background-clip: text` con `color: transparent` (antes solo con `-webkit-text-fill-color`): las letras no se veían.
+- Falta: en las letras rellenas, un color por letra; `background-attachment: fixed`.
+- Test: `test_degradados`.
+
+### 2026-12-26 — Los fondos, por sus cajas, y `border-image`
+
+- `background-origin`, `background-clip` y `round`/`space`, en una imagen, un degradado o una capa de varias
+  (`_fondo_colocar`; lo que se ve por fuera de la caja donde se coloca va en `Dibujo.sobra`, que sustituye a los cuatro
+  octetos de `radio`).
+- Varias capas con imágenes: `_capa_leer` y `_capa_dibujo` valen para `background`, para `background-image` con listas, para
+  los textos en línea y para la página. `lib/imagenes.dash` pide las de todas.
+- El fondo con imagen de `<html>`, o el de `<body>` si aquel no tiene, cubre toda la página (`_telon`), colocado en la caja
+  de `<html>`; con `fixed`, en la vista. Antes solo se pintaba en su caja. No sube con `contain: paint`.
+- `border-image` (y `-webkit-border-image`), con imagen o degradado: un D_FONDO de estilo 3 que pinta `_borde_imagen_pintar`
+  en nueve trozos (`capa_trozo`, `src_c/capas.c`), guardados con las copias escaladas. Los bordes de siempre llevan `salvo`:
+  se pintan solo si su imagen no ha llegado.
+- `object-fit` y `object-position` en `<img>`, y `<embed>` y `<object>` con una imagen o un SVG.
+- `box-shadow`: sin color, el del texto; `calc()`; en textos en línea; `none` dentro de una lista la anula.
+- `tools/wpt_reftest.dash` pinta en un lienzo de color directo: con la paleta, las imágenes salían con otro color.
+- WPT (reftests): css-backgrounds 143 → 254 de 314; css-images 40 → 169 de 287. Falta: colores con nombre en los SVG (los
+  de nanosvg), `background-attachment: local`, radios de más de 127 px.
+- Test: `test_fondos_cajas`.
+
+### 2026-12-26 — Los fondos y los degradados, desde el JavaScript
+
+- `el.style`, `getComputedStyle` y `CSS.supports` leen de verdad un degradado (`degCanon`), `image()`, `cross-fade()`, los
+  fondos por capas (`fondoAbrir`, `fondoJuntar`), `border-image`, las sombras (`sombraCanon`) y `object-fit`: lo mal escrito
+  no cambia nada, y lo demás queda en su forma normal (`CSS_CAPA`, `CSS_IMAGEN`, `listaCanon`; lo calculado, `fondoCalc`).
+- `@supports` conoce las sueltas de `border`, `border-image`, `outline`, las de `background`, `columns`... (`CSS_CONOCIDAS`):
+  solo las que se pintan.
+- WPT: css-images/parsing 664 → 2803 de 2836; css-backgrounds/parsing 415 → 816 de 832; css-backgrounds 78 → 97 de 110.
+- Test: `test_jsdom_estilo_fondos`.
+
+### 2026-12-26 — `image()`, las medidas de los degradados y `object-fit` en los vídeos
+
+- `image(color)` es un degradado de un color; las medidas en `em`, `lh`, `calc()` y `sibling-index()` de un degradado se
+  pasan a px con la letra de su elemento (`_imagen_de`, `lib/maqueta.dash`). Antes, 1em eran 16 px.
+- El cartel de un `<video>` sigue `object-fit` y `object-position`; sin nada que reproducir, no lleva botón.
+- Un SVG sin medidas propias, con `object-fit: none` o `scale-down`, cabe entero en su caja.
+- WPT: css-images 169 → 238 de 287. Falta: `object-view-box` (22), `cross-fade` (6), unidades de contenedor (4).
+
+### 2026-12-26 — Los colores de los SVG y los lápices de la pantalla
+
+- nanosvg (`third_party/nanosvg/nanosvg_impl.c`) se compilaba sin `NANOSVG_ALL_COLOR_KEYWORDS`: orange, teal, purple o
+  navy salían grises. Hay que rehacer las bibliotecas de todos los sistemas (`tools/build_img.sh`, `build_anfitrion.sh`).
+- `color_pen` de Dash da ahora el color exacto mientras queden lápices libres. `_lapiz` (`lib/pintor.dash`) pide cada
+  color una vez y, al pintar otra página, devuelve los de la anterior si pasan de 100.
+- WPT: css-backgrounds, dibujos, 255 → 259 de 314.
 
 ### 2026-12-26 — En Linux y Windows, la versión nueva ya no se instala encima
 
@@ -10202,3 +10404,274 @@ mismos tiempos de maqueta.
 - Tests: test_actualizar_sistema (los dos sistemas); test_actualizar, que instala, queda solo para el Amiga.
 - Quien siga con una versión de escritorio anterior verá el icono de siempre, y le hará daño: se avisa en las notas de cada versión.
 - Desde ahora, antes de publicar se prueba el icono de actualizar en los cuatro sistemas, desde la versión publicada anterior.
+
+### 2026-12-26 — La 0.14.2-beta, publicada
+
+- Sale de la 0.14.1-beta con dos arreglos (el icono de actualizar en Linux y Windows, y `<base href>`), sin lo demás de dev.
+- Batería: Amiga 328 de 328 (test_acid2 no enlazó en la pasada en siete partes, que rehicieron libpegamento.a a la vez; a solas pasa) y
+  Linux 287 de 307 (20 saltados y los 20 de siempre).
+- Con los ficheros publicados: el icono de actualizar y una descarga en Linux x64, Debian ARM64 y Windows 11 (los dos últimos, en
+  máquina virtual); en el Amiga (FS-UAE, MUI 3.8), la actualización desde la 0.14.1-beta contra el GitHub de verdad, y Aminet por HTTPS.
+- Sin probar: un Amiga y un ARM64 de verdad.
+- Falta para la 1.0: que Linux y Windows se actualicen solos, cada uno con su programa firmado (docs/META_1.0.md).
+
+### 2026-12-26 — getComputedStyle a mitad de una animación
+
+- Un script que lee un estilo mientras algo se mueve recibe el valor de ese momento, no el final: transiciones, @keyframes
+  y `element.animate()` (`animado`, `lib/jsdom_preludio.js`). Mezcla medidas, colores, sombras, transform, filter, rejillas
+  y proporciones, con `composite` y `animation-composition`. No cambia lo que se pinta.
+- Solo se mira si la página tiene transiciones o animaciones (`@hay`, `lib/jsdom.dash`): sin ellas, leer un estilo tarda lo
+  mismo que antes; con ellas, unos 6 microsegundos más por lectura en el PC.
+- Una transición solo se nota si el valor de antes se leyó en la misma tarea. En una animación en pausa vale lo pintado.
+- WPT, animaciones: css-backgrounds 1146 → 4915 de 5129, css-sizing 1261 → 2913 de 3223, css-grid 760 → 1798 de 2092,
+  css-position 267 → 883 de 883, css-flexbox 162 → 786 de 786, css-color 30 → 308 de 332, css-images 24 → 240 de 372.
+- Leer un estilo o una medida (`offsetWidth`) pone al día el valor de partida de todo lo leído antes en la tarea: quitar una
+  clase, medir y volver a ponerla arranca la transición desde el principio. Se siguen hasta 128 lecturas y 100 ms por tarea.
+- `transitionrun` y `transitionend` salen también de las transiciones que se notan al leer el estilo; quien los vigila lee
+  los valores de llegada. Un elemento sin caja no arranca transiciones. WPT css-transitions 203 → 819 de 2474.
+- `getAnimations()` da también las transiciones y las animaciones de las hojas (`CSSTransition`, `CSSAnimation`), con su
+  tiempo, sus fotogramas y `play`, `pause`, `cancel`, `currentTime`; `getComputedStyle` y los avisos los siguen. El objeto
+  se hace al pedirlo. Lo que se pinta va por su lado: pararlas desde un script no las para en la pantalla.
+- `document.timeline.currentTime` no se mueve mientras corre un script. `AnimationEvent` y `TransitionEvent`, con sus tipos.
+- Falta: las de los seudoelementos, acortar la transición que da la vuelta, y los nombres con escapes.
+
+### 2026-12-26 — transform: lo que se acepta, cómo se escribe, cómo se mezcla y las caras de atrás
+
+- `transform`, `translate`, `rotate`, `scale`, `transform-origin`, `perspective-origin`, `backface-visibility` y `transform-style`
+  se validan al ponerlos desde un script y se escriben en su forma corta (`CSS_GIRO` en `lib/jsdom_preludio.js`:
+  "90deg 2 0 0" es "x 90deg", "200% 2 1" es "2"). `getComputedStyle(e).transform` da `matrix3d()` cuando algo sale del plano
+  (`matrizT`, por columnas) y `matrix()` si no.
+- Entre dos transform, de dos en dos mientras sean de la misma clase; lo que quede, por matrices (`transforma`, `unT`,
+  `matrices`, `partes3`; los giros de ejes distintos, por cuaterniones). `commitStyles()` escribe el valor de ese momento.
+- Pintado: `rotateX`, `rotateY` y `rotate3d` estrechan la caja por su coseno (visto de frente, sin perspectiva: `perspective`
+  sigue sin declararse), y `backface-visibility: hidden` quita lo que queda de espaldas, contando los giros de los padres con
+  `preserve-3d` (`_de_espaldas` en `lib/maqueta.dash`): las tarjetas que se dan la vuelta enseñan la cara que toca.
+- La línea base de un inline-block girado es la de antes de girar (`_sin_girar`): `scale` y `rotateX` movían su línea.
+- `getAnimations()` de un elemento mira siempre sus transiciones, también si ya se gastaron los 100 ms de la tarea (en el Amiga).
+- Tests: `test_maqueta_caras` y más líneas en `test_jsdom_animado`. WPT css-transforms: parsing 147 → 343 de 386, animation
+  2134 → 4123 de 4750.
+
+### 2026-12-26 — Las letras desde un script
+
+- `font-family`, `font-style`, `font-weight`, `font-stretch` (y su nombre nuevo, `font-width`), `font-variant` y las demás `font-*`
+  se validan y se escriben en su forma corta (`CSS_LETRA` en `lib/jsdom_preludio.js`). `font` se abre y se junta de verdad: hasta
+  cuatro cosas en cualquier orden, tamaño, línea y familias; lo mal escrito se rechaza, también en una hoja.
+- Una abreviada seguida de una de las suyas se vuelve a juntar al leerla (`leerDe`): `font` tras cambiar `fontStyle` decía lo de antes.
+- `bolder` y `lighter` salen del peso del padre (`estilo_peso_relativo`); un `font-size` con `calc()` negativo es 0.
+- Test: `test_jsdom_letras`. WPT css-fonts: 1963 → 2684 de 3555; parsing 696 → 1337 de 1773; animations 766 → 1023 de 2630 (lo que
+  queda es sobre todo de `font-size-adjust` y `font-variation-settings`, que no se pintan y no se declaran).
+
+### 2026-12-26 — Alinear, contadores, listas, columnas y texto: se valida cada propiedad
+
+- `PALABRAS_SOLO` (propiedades de una sola palabra) y más entradas en `CSS_LETRA` (`lib/jsdom_preludio.js`): `align-*`, `justify-*`,
+  `counter-*`, `list-style-type`, `column-count`, `text-decoration-line`, `text-transform`, `clip`, `mask-*`… Lo que no vale se
+  rechaza y lo demás se escribe en su forma corta. Las abreviadas `columns`, `list-style`, `text-decoration`, `text-wrap` y `place-*`
+  se abren mirando cada trozo con la suya, y un trozo repetido las invalida.
+- `place-*` admite en el motor valores de dos palabras (`last baseline safe center`): se partían por el espacio (`_alineaciones`).
+- `@supports` y `CSS.supports` dicen que sí a los márgenes, rellenos, `inset` y tamaños lógicos, que ya se pintaban.
+- El bloque que encierra a un `position: absolute` para `getComputedStyle` lo es también por `will-change`, `filter`, `rotate`…
+- Test: `test_jsdom_palabras`. WPT, carpetas parsing: css-align 422 → 678 de 701, css-lists 103 → 202 de 234, css-text 337 → 455 de 770,
+  css-text-decor 118 → 229 de 314, css-masking 194 → 268 de 419, css-logical 331 → 430 de 517, css-multicol 83 → 115 de 183;
+  css-position 238 → 246 de 261.
+
+### 2026-12-26 — El procesador que hace falta: 68020 con FPU, en todos los textos
+
+- Los README decían 68030; el resto (LEEME, web, Aminet), 68020 con FPU, que es como se compila (-m68020 -m68881). Ahora, todos igual.
+- Comprobado con la 0.14.2-beta publicada: FS-UAE con 68020 (32 bits) y 68882, 64 MB y MUI 5 en AGA: arranca y abre una página del
+  disco. Sin probar en ese procesador: la red y las webs grandes. sys32rtg38 no arranca con un 68020.
+
+### 2026-12-26 — Shadow DOM: ::part(), herencia desde el <slot> y orden entre árboles
+
+- `::part()` en las hojas de fuera, con `exportparts` (también por varios niveles), pseudoclases detrás y `::before`/`::after`.
+  El analizador lo deja aparte (`SelSimple.raro` y `tras`): `Entrada.sel` es lo de antes, que cumple el anfitrión, y
+  `Entrada.propio`, lo del elemento (`_cumplidas_de_otros` en `lib/estilo.dash`). `::slotted()` va por el mismo camino: ahora se
+  mira lo de antes (`.t ::slotted(p)`), los `<slot>` dentro de otros y su `::before`, que se ponía a todo lo de la sombra.
+- Lo que va en un `<slot>` hereda de él y no del anfitrión (`_estilo_de_quien`): el texto metido en un componente salía con la
+  letra y el color de fuera. Por eso la sombra se hace antes que los hijos del anfitrión.
+- Cascada: antes que la especificidad, el árbol de la regla (`Entrada.arbol`): lo de fuera gana a `::slotted()` y a `:host`, y con
+  `!important`, al revés.
+- `@keyframes` de dentro de una sombra: se buscan en el árbol del elemento y en los de fuera (`estilo_cuadros`); antes, solo en
+  los del documento y no se movía nada. `el.part`, `:host` en `matches()` y `querySelector()` de dentro, `:host()` mal escrito.
+- Test: `test_jsdom_part`. WPT: css-shadow 93 → 146 de 197, css-shadow/part 75 → 140 de 180.
+
+### 2026-12-26 — transform cuenta desde la caja, y los scripts ven dónde queda cada cosa
+
+- `_transformar` sacaba el centro y los `%` de lo dibujado: un bloque sin fondo ni borde centrado con `translate(-50%, -50%)`
+  (diálogos, portadas) salía corrido. Ahora, de la caja del bloque (`_tc`). Un `translate` detrás de un `rotate` va por los ejes
+  girados. En Amigatronics, la lupa del menú queda a la altura de los enlaces.
+- `getBoundingClientRect()` da la caja transformada (sus cuatro esquinas por la matriz de cada antepasado, `girada`), y
+  `offsetLeft`, `offsetWidth` y los `%` usan la de antes de los transform (`Nodo.caja_mov`, `Dibujo.mov`). `__dashweb_caja` da en
+  [8] los que transforman; `offsetParent` y `scrollIntoView` los tienen en cuenta.
+- `scrollWidth` y `scrollHeight`: cajas de ancho o alto 0, `overflow: clip` sin relleno, `scale`, y lo movido con `position:
+  relative` cuenta el relleno desde donde iba.
+- Test: `test_maqueta_transform_caja`. WPT: css-overflow (scrollable) 147 → 219 de 274; dibujos de css-transforms 246 → 252 de 370.
+
+### 2026-12-26 — `::first-letter`, `appearance` y la letra de tamaño cero
+
+- `::first-letter`: el estilo lo calcula `_letra_estilo` (lib/estilo.dash) con las reglas del bloque y solo las
+  propiedades que admite; al maquetar, `_letra_poner` (lib/maqueta.dash) parte el primer texto en dos nodos sueltos, la
+  letra con su puntuación y el resto, que solo ven `_hijos` y `_vistos`: el árbol del documento no cambia. Vale en
+  flotantes (capitulares), dentro de un `<b>`, tras cambiar el texto desde un script y en `getComputedStyle`. No la hay
+  si antes va una imagen, un `<br>` o un bloque vacío. Falta: la "ij" del neerlandés y los grupos de letras del hindi.
+- El texto con `font-size: 0` se pintaba con la letra de reserva. Ahora ni se ve ni ocupa, y su línea mide solo lo que
+  diga `line-height` (la fila oculta de la lista de ficheros de GitHub dejaba 2 px).
+- La marca de una lista (`list-style-position: outside`) va en la línea base de su primera línea, aunque esta sea más
+  alta que la letra del elemento.
+- `appearance` se valida, `-webkit-appearance` es otro nombre de la misma y los controles calculan `auto`. Lo mismo
+  `word-wrap` y `overflow-wrap`.
+- WPT: css-ui 616 → 940 de 1026, css-pseudo 74 → 142 de 445; dibujos de css-pseudo, 59 → 72 de 200 (tres pasaban por no
+  aplicar nada: dos piden una imagen que el corredor no carga y otra, `::first-line`).
+- Test: `tests/test_letra_capital.dash`.
+
+### 2026-12-26 — Contadores de CSS, marcas con texto y `content` con imágenes
+
+- No había contadores. `estilo_contar` (lib/estilo.dash) recorre el documento por orden al maquetar y pone al día los
+  textos con `counter()` y `counters()` y el número de cada elemento de lista (`Nodo.marca_num`). Crea, suma y pone:
+  `counter-reset`, `counter-increment`, `counter-set` y el `list-item` de las listas, con `start`, `value` y `reversed`.
+  Un `reversed()` sin número pide una vuelta antes, para saber en qué empieza. Al rehacer solo un trozo, si cambia un
+  número de fuera se rehace la maqueta entera. Las páginas sin contadores no hacen nada de esto.
+- Un contador lo ven los hermanos siguientes solo si su padre no tenía otro con ese nombre (la norma de ahora).
+- `<ol reversed>` también sin contadores.
+- `::marker` con `content`, tamaño, grueso y familia, y `list-style-type` con un texto. El hueco entre el número y el
+  elemento es un blanco de su letra, no 4 px. Los estilos de número están en lib/marcas.dash, con las cifras de otras
+  escrituras y el griego.
+- `quotes`, `open-quote` y `close-quote`, con las comillas del idioma del texto en `<q>`.
+- `content: url(...)` pinta la imagen (salía escrita su dirección), y lo de detrás de `/` no se pinta.
+- Los signos de fuera de Latin-1 escritos en la hoja se guardan también en `list-style`, `quotes` y las variables.
+- Una dirección entre comillas en `url()` puede llevar paréntesis.
+- Dibujos de WPT: css-lists 33 → 129 de 151, css-content 24 → 41 de 60, css-pseudo 72 → 81 de 200.
+- Falta: `display: inline list-item`, `@counter-style`, un degradado en `content`, cambiar un elemento entero con
+  `content`, y que una marca más alta que su línea la haga crecer.
+- Test: `tests/test_contadores.dash`.
+
+### 2026-12-26 — Propiedades lógicas, esquinas sueltas y `document.write` a trozos
+
+- `border-inline-start`, `border-block`, `border-inline-width`… y `border-start-start-radius` no se pintaban. Las
+  propiedades lógicas se quedan ahora con su nombre en la cascada, y `_calcular` las pasa a las físicas según `direction`
+  y `writing-mode` del elemento (`_log_mapa`, `_log_fisicas`; una vez por juego de reglas y modo). En páginas de derecha a
+  izquierda caían al lado contrario. Las páginas que no usan ninguna no hacen nada de esto.
+- Dos declaraciones de la misma regla o del mismo `style` se ordenan por su puesto (`Candidata.pos`): importa entre una
+  lógica y su física, y entre un atajo con `var()` y la suelta.
+- `border-top-left-radius` y las otras tres, sueltas, no se pintaban: ahora quedan en `border-radius`
+  (`_radios_juntar`). Si dos esquinas no caben en su lado, se encogen todas en proporción; un radio negativo no vale y el
+  que tiene un lado de 0 deja la esquina recta. Las de elipse siguen siendo redondas, con el lado más pequeño.
+- `text-align: start` con `direction: rtl` alinea a la derecha.
+- `document.write`: lo que se abre en un `write` y se cierra en otro se lee junto (una tabla escrita a trozos salía como
+  texto suelto); un `<div>` que sigue abierto al acabar el script se queda con lo que viene detrás, hasta que otro script
+  escribe su cierre; y desde `<head>`, lo que no es de la cabecera va al principio del `<body>` (no salía).
+- WPT: css-logical 165 → 606 de 668; dibujos de css-backgrounds 258 → 260 de 314.
+- Falta: radios de elipse, y el texto vertical con propiedades lógicas en las tablas.
+- Tests: `tests/test_estilo_logicas.dash`, `tests/test_document_write.dash`.
+
+### 2026-12-26 — Media Queries 4, matchMedia que avisa y text-decoration-line
+
+- `lib/css.dash`, "Media Queries 4": las consultas se leen enteras, con `and`, `or`, `not (…)`, paréntesis anidados, rasgos
+  sin valor (`(width)`, `(orientation)`), rangos con `<`, `<=`, `=`, `>=`, `>` y todas las unidades. Cada condición da falso,
+  verdadero o desconocido: lo que no se conoce no vale ni con `not`. Rasgos nuevos: aspect-ratio, device-aspect-ratio,
+  resolution, color-index, grid, scan, update, overflow-block, overflow-inline, any-hover, any-pointer, scripting,
+  prefers-contrast y los demás de preferencias.
+- `device-width` y `device-height` son los de la pantalla (`css_pantalla`), no los de la ventana. Lo ya mirado se guarda
+  mientras no cambie la ventana.
+- `matchMedia` devuelve una `MediaQueryList` de verdad: `matches` es siempre lo de ahora y `change` avisa al cambiar el
+  tamaño, también en un marco (con su propio `innerWidth`). Antes `matches` se quedaba como al principio y no avisaba nunca.
+- `text-decoration` se reparte en `-line`, `-style`, `-color` y `-thickness`: `text-decoration-line: underline` suelta no
+  subrayaba, y `getComputedStyle` decía siempre `none`.
+- WPT: css/mediaqueries 881 → 1655 de 1768. Falta: `@custom-media`, `navigator.preferences` y `calc()` al escribir una
+  resolución.
+- Tests: `tests/test_media_queries.dash`, `tests/test_deco_linea.dash`.
+
+### 2026-12-26 — cajas que se desplazan por dentro (overflow: auto, scroll y hidden)
+
+- Hasta ahora lo que no cabía en un `overflow: auto` no se podía ver. `lib/maqueta.dash` ("Cajas que se desplazan por
+  dentro"): cada caja cuyo contenido no cabe tiene un `Rodillo`; los dibujos y las cajas de dentro se mueven y se
+  recortan a su hueco sin volver a maquetar. Lo desplazado se guarda por nodo (`maqueta_bajados`) y vuelve a su sitio
+  tras cada maqueta. Vale anidado, con esquinas redondas, al revés (RTL, column-reverse) y con `sticky` dentro.
+- La rueda mueve la caja de debajo del ratón y, en su tope, sigue la página. Una barra fina de 6 px (3 en cajas bajas)
+  dice cuánto queda; un clic en ella salta ahí. No quita ancho al contenido, así que la maqueta no cambia.
+- JavaScript: `scrollTop`, `scrollLeft`, `scrollTo`, `scrollBy`, `scrollIntoView` (block e inline) en cualquier caja, con
+  sus eventos `scroll` y `scrollend`; `offsetTop`/`offsetLeft` no cuentan lo desplazado.
+- `overflow: hidden` solo tiene rodillo cuando un script lo desplaza.
+- El renglón que el borde deja a medias se pinta a medias (`_texto_cortado`, con `capa_texto`); antes no salía.
+- Dentro de una caja con desplazamiento lateral, un `width` mayor que la ventana ya no se encoge a lo que cabe.
+- `css_media_vale` entiende `svw`, `lvh`, `dvmin`, `vi`, `vb`, `vmin` y `vmax`.
+- Dibujos de WPT que dejan de coincidir: `overflow-clip-margin-002/005` (la propiedad no existe aquí) y
+  `no-scrollable-overflow-vertical-rl*` (no hay escritura vertical): ahora se ve la barra donde antes no había nada.
+- `CSS2/normal-flow/overflow-scroll-paint-order` tampoco coincide ya: la barra va encima del contenido.
+- Falta: desplazar de lado la página entera.
+- css/cssom-view 905 → 1000/2156. Test: `tests/test_rodillos.dash`.
+
+### 2026-12-26 — el tirador se arrastra, y CSSOM View desde el JavaScript
+
+- El tirador de una caja (y el de un marco) va con el ratón mientras se pulsa: `arrastre`, `arrastrar` y
+  `maqueta_rodillo_tira`. En el Amiga avisa `mui_canvas_on_drag`; en Linux y Windows ese aviso no llega (falta en la
+  parte de escritorio de Dash) y se sigue por `mui_canvas_on_move`, que sí cambia `mui_canvas_mouse_x/y`.
+- `Range.getClientRects` y `getBoundingClientRect` dan dónde está cada trozo de texto (`maqueta_letras` da el ancho de cada
+  letra pintada; el preludio las casa con el texto, con los blancos juntos como uno). Antes, siempre ceros. Un elemento en
+  línea que ocupa varias da un rectángulo por línea.
+- Nuevos: `caretPositionFromPoint`, `caretRangeFromPoint`, `checkVisibility`, `scrollParent`, `visualViewport`, la clase
+  `Screen`, `DOMRect`/`DOMRectReadOnly`/`DOMPoint`/`DOMQuad` de verdad, y `scroll()`, `scrollTo()`, `scrollBy()` y
+  `scrollIntoView()` devuelven una promesa.
+- El `srcdoc` de un `<iframe>` se ve también en una página abierta del disco. Un marco con `src` a otro fichero del disco
+  sigue vacío: la página podría leerlo.
+- Sin hacer: `behavior: smooth` (se desplaza de una vez) y `getBoxQuads`.
+- Las teclas (flechas, espacio, Av Pág, Inicio...) mueven la caja donde se pulsó por última vez (`desplazar_tecla`) y, cuando
+  no da más, la página.
+- Un margen negativo ya no hace crecer `scrollWidth`/`scrollHeight` desde el borde equivocado (`maqueta_rodillo_medir`).
+- `getClientRects` da un `DOMRectList` (con `item()`, sin los métodos de un array, como en los navegadores); `x`, `y`,
+  `pageX`, `pageY`, `offsetX` y `offsetY` de un `MouseEvent` creado por la página, e `img.x`, `img.y`.
+- css/cssom-view 1030 → 1326/2133. Test: `tests/test_jsdom_vista_letras.dash`.
+
+### 2026-12-26 — :nth-child(An+B of lista)
+
+- `:nth-child(2 of .clase)` y `:nth-last-child(... of ...)` (Selectors 4): `_nth_de` cuenta solo los hermanos que cumplen la
+  lista; pesa la pseudoclase más lo más específico de la lista, y un cambio de clase rehace a los hermanos
+  (`_estilo_usos`). El argumento queda en una sola forma al leer el selector (`_css_enesimo`).
+- Un An+B mal escrito ("n 5", "+ n", "2n + -1") hace que la regla no valga (`_css_anb`).
+- `:required` no mira los `<input>` en que `required` no dice nada (botones, hidden, range, color).
+- `unicode-range` se valida y se escribe como en los navegadores.
+- Un `&` fuera de toda regla vale como `:scope`, sin peso.
+- Dibujos de css/selectors 49 → 78/86; css/css-syntax 253 → 357/423. Test: `tests/test_estilo_nth_de.dash`.
+- Lo que queda en esos dibujos: `:first-child` en la raíz (manda Acid3), `:visited`, espacios de nombres propios en
+  `:nth-of-type`, y rehacer `:required` y `:dir()` cuando cambian `type` o un texto.
+
+### 2026-12-26 — El paquete del Amiga lleva su manifiesto
+
+- `paquete/Tachyon.readme`, dentro del cajón en `tachyon.lha`: formato de paquetes 2, con lo que hace falta (68020, FPU, MUI 3.8...) y
+  la versión de `src/dashweb.dash`, que pone `tools/paquete.sh`. Pasa el validador de referencia del formato.
+- `tools/paquete.sh` rehace siempre `libpegamento.a`: enlazaba con la que hubiera, también la de otra rama. En la 0.14.2-beta no afectó
+  (no cambió nada de C desde la 0.14.1-beta).
+
+### 2026-12-26 — Varias columnas (column-count, column-width) y cortes de línea junto a un nowrap
+
+- `column-count`, `column-width`, `columns`, `column-gap`, `column-rule`, `column-span: all` (en los hijos directos),
+  `column-fill`, `break-before/after: column`, `break-inside: avoid`, `orphans` y `widows`. Lo de dentro se maqueta en una
+  sola columna (`_col_tramo`, lib/maqueta.dash), se busca el alto menor con el que cabe en las que hay (`_col_cortes`) y cada
+  dibujo se mueve a la suya; los fondos y bordes que pasan de una a otra se parten. Las referencias de Wikipedia salen como
+  en Chrome.
+- Enteros en su columna: imágenes, tablas, flex, grid, flotantes, otra caja con columnas, `contain: size` y las que se
+  desplazan. Sin hacer: `column-span: all` más adentro, columnas dentro de columnas que se parten, un flotante más alto que
+  la columna, `column-height`, y un rectángulo por columna en `getClientRects`.
+- Un texto con `white-space: nowrap` detrás de otro que sí se corta no dejaba cortar delante de él y se salía de la caja
+  ("Retrieved <span class=nowrap>30 November</span>", en toda Wikipedia). Manda el elemento más cercano que tiene dentro a
+  los dos lados (`_sin_corte_entre`; CSS Text 3, 5.1).
+- La portada de github.com cerraba Tachyon en Linux (división por cero): un SVG con `viewBox` y sin ancho, medido en una caja
+  de 1 px, se quedaba en 0 de alto. Con `height` en el CSS su ancho sale ahora de la proporción del `viewBox`.
+- `dash --check src/dashweb.dash --gcc` vuelve a pasar (color5.dash y maqueta.dash).
+- WPT (dibujos) css-multicol 82 -> 218 de 413; las que más faltan son de columnas anidadas y `column-height`. JavaScript de
+  css-multicol, 44 -> 69 de 158. CSS2 normal-flow (493/524) y tables (297/306), igual. Test: test_maqueta_columnas.
+
+### 2026-12-26 — GitHub: cinco millones de preguntas de sobra
+
+- La página de un repositorio de GitHub llamaba cinco millones de veces a `matches()`. No era ella: `ce_todos` (preludio), en cada
+  `customElements.define()`, subía de padre en padre desde cada elemento de la página para ver si estaba en un `<template>`. Sobraba:
+  `querySelectorAll` no entra en ellos (salvo si la raíz es el propio `<template>`, que se mira aparte).
+- `matches()` y `querySelector()` leen cada selector una vez y lo guardan mientras dura la página: tope de 256, 1 KB cada uno en el Amiga;
+  GitHub usa 117. 20.000 `matches()` en el Amiga con JIT, de 22,9 a 1,3 s.
+- `closest()` va en C, y en él y en `matches()` `:scope` es el propio elemento (WPT Element-closest, 29 de 29).
+- Linux, carga: repositorio de 12,9 a 5,4 s; portada, de 10,5 a 6,2 s. Wikipedia, Aminet y tachyon.freemem.space, igual.
+- CoffinOS: el módulo grande de GitHub llegaba al tope de 120 s por script y se cortaba siempre ahí; ya no se corta ninguno y se
+  ejecuta entero. No carga claramente antes (repositorio, 208 s; antes, entre 232 y 371 según la carga del PC; portada, 325 s y 281-321),
+  porque ahora hace todo el trabajo. Lo que más tarda: ese módulo (86 s con el PC cargado) y leer las hojas (25 s).
+- La 0.14.2-beta se cierra en el Amiga al abrir la portada de github.com ("división por cero", el SVG de 1x0 arreglado en 9452af2).
+- Baterías: Linux 319 de 339 (20 saltados, sin fallos nuevos); Amiga 360 de 361, y `test_jsdom_animaciones_css`, que falla con la máquina
+  cargada, pasa a solas.

@@ -88,11 +88,20 @@ def _correr(args, t0, tests, salida):
     if servidores:
         time.sleep(1)
 
+    # (nada de lo que abra una prueba llega al escritorio: un xdg-open que no hace nada, por delante en el PATH.
+    # test_nombre_shell abría un navegador con el nombre de fichero de su prueba)
+    falsos = salida / "sin_escritorio"
+    falsos.mkdir(exist_ok=True)
+    for orden in ("xdg-open", "gio", "x-www-browser", "sensible-browser"):
+        if not (falsos / orden).exists():
+            (falsos / orden).write_text("#!/bin/sh\nexit 0\n")
+            (falsos / orden).chmod(0o755)
+
     def ejecutar(par_c):
         (t, esperado), (ok, msg) = par_c
         if not ok:
             return t.stem, ("FAIL", "no compila\n" + msg)
-        env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen")
+        env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", PATH=str(falsos) + os.pathsep + os.environ.get("PATH", ""))
         try:
             r = subprocess.run([str(salida / t.stem)], capture_output=True, text=True, timeout=args.timeout, cwd=ROOT / "tests",
                                env=env, errors="replace")

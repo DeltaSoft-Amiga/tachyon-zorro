@@ -11,7 +11,7 @@ Es también el banco de pruebas de Dash: un programa grande y exigente que oblig
 lenguaje, sus librerías y su rendimiento.
 
 **Descarga:** versión beta
-[v0.14.2-beta](https://github.com/FreeMEM/tachyon/releases/tag/v0.14.2-beta) (`tachyon.lha`). Está en beta:
+[v0.14.3-beta](https://github.com/FreeMEM/tachyon/releases/tag/v0.14.3-beta) (`tachyon.lha`). Está en beta:
 puede pararse en algunas páginas. Si algo va mal, *Proyecto → Enviar informe de depuración...* manda lo que
 Tachyon ha apuntado (lo ves entero antes) y te da un código para ponerlo en la
 [incidencia](https://github.com/FreeMEM/tachyon/issues).
@@ -84,7 +84,7 @@ miraba el reloj en cada vuelta de cada `while` (arreglado en Dash, D34).
 
 ## Requisitos previstos
 
-- AmigaOS 3.x con un 68030 o superior y FPU (68881/68882 o la del 040/060), y mucha memoria Fast.
+- AmigaOS 3.x con un 68020 o superior y FPU (68881/68882 o la del 040/060), y mucha memoria Fast.
   Un A500 o un A1200 sin ampliar no son el objetivo.
 - MUI 3.8 o 5, AmiSSL 5 (HTTPS), una pila TCP/IP (`bsdsocket.library`). Con MUI 3.8 la pantalla completa
   de los vídeos deja un marco gris de unos píxeles (el espaciado de ventana de sus preferencias).
@@ -92,7 +92,7 @@ miraba el reloj en cada vuelta de cada `while` (arreglado en Dash, D34).
 ## Paquete
 
 `tools/paquete.sh` deja `build/dashweb.lha` (el navegador, el visor, `LEEME` con la instalación y las licencias).
-Requisitos en el Amiga: AmigaOS 3.x, 68020 o mejor, MUI 3.8 o 5, una pila TCP/IP (bsdsocket.library) y, para
+Requisitos en el Amiga: AmigaOS 3.x, 68020 o mejor con FPU, MUI 3.8 o 5, una pila TCP/IP (bsdsocket.library) y, para
 HTTPS, AmiSSL 5.
 
 ## Probar

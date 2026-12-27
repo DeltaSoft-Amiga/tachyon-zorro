@@ -21,10 +21,11 @@ S=${1:-$R/build/amiga/Tachyon.gcc}
 case $S in /*) ;; *) S=$PWD/$S ;; esac
 mkdir -p "$R/build/amiga"
 grep -q _loop_apart "$DASH/compiler/codegen.py" || { echo "Dash without tools/dash_gcc.patch: the program would write over freed memory"; exit 1; }
+# (--allow-multiple-definition: Dash and QuickJS both bring ryu, the same numbers-to-text code)
 # the C of src_c/tachyon.c takes its structs from the header of each route: leave the one of dashc as it was at the end
 trap 'DASH_LINEA=dashc sh "$R/tools/build_pegamento.sh" > /dev/null' EXIT
 DASH_LINEA=gcc sh "$R/tools/build_pegamento.sh" > /dev/null
 $GCC -noixemul -O2 -m68020 -c "$R/src_c/gcc_falta.c" -o "$R/build/gcc_falta.o"
-(cd "$DASH" && DASH_LEND=estilo_px,css_color,css_color_opaco,css_alfa,estilo_alto_linea DASH_CFLAGS="$R/build/gcc_falta.o -fbbb=abcfhilmnz0 $DASH_CFLAGS" PYTHONPATH="$DASH" \
+(cd "$DASH" && DASH_LEND=estilo_px,css_color,css_color_opaco,css_alfa,estilo_alto_linea DASH_CFLAGS="$R/build/gcc_falta.o -fbbb=abcfhilmnz0 -Wl,--allow-multiple-definition $DASH_CFLAGS" PYTHONPATH="$DASH" \
     ./dash --gcc --fpu "$R/src/dashweb.dash" -o "$S")
 ls -l "$S"

@@ -50,6 +50,14 @@ struct Medida
     ancho_linea: Int
 end
 
+struct Letra
+    estilo: {String: String}
+    weak en: Nodo           # el padre del texto donde está la letra (su campo letra es este mismo)
+    weak de: Nodo           # el texto
+    nodo: Nodo = nil        # la letra, con su estilo
+    resto: Nodo = nil       # y lo que queda del texto
+end
+
 struct Nodo
     tipo: Int
     nombre: String
@@ -62,6 +70,17 @@ struct Nodo
     # su content (un texto, o un nodo "::icono" con el código de un icono de Font Awesome); nil si no hay
     pseudo_antes: Nodo = nil
     pseudo_despues: Nodo = nil
+    # ::first-letter: el estilo que le dan las reglas de este bloque, y, en el padre de su primer texto, los nodos con que
+    # se maqueta en vez de ese texto (lib/maqueta.dash _letra_poner)
+    letra_pe: Letra = nil
+    letra: Letra = nil
+    cuenta: String = ""            # de un ::before o ::after con counter(): el texto que se le ha puesto
+    marca_num: Int = 0             # con contadores en la página, el número de un elemento de lista (estilo_contar)
+    # la capa alta (lib/jsdom.dash jsdom_alta): 1, un <dialog> abierto con showModal(); 2, un popover abierto. Se pinta
+    # sobre toda la página, con su ::backdrop (pseudo_telon) debajo. En el documento, los que hay, por orden (altas)
+    alta: Int = 0
+    altas: [Nodo] = nil
+    pseudo_telon: Nodo = nil
     clases_cache: [String] = nil   # dom_clases y dom_id: el atributo class partido y el id, la primera vez que
     id_cache: String = nil         # se piden (dom_olvidar_atributos al cambiar un atributo)
     gan_clave: String = nil        # lib/estilo.dash: las reglas que cumple (_ganadoras_hechas) del índice gan_ind
@@ -71,6 +90,7 @@ struct Nodo
     her: Int = 0
     vid: Int = 0
     ids: {String: Nodo} = nil      # en el documento: el primer elemento con cada id (dom_por_id; nil: sin hacer)
+    form: Nodo = nil               # un campo: su <form> según el analizador de HTML, si no está dentro de él (<table><form><tr>)
     ids_sucio: Bool = false        # (hay que rehacerlo: un id repetido que entra, o algo que no se sabe ordenar)
     ids_dobles: Bool = false       # (al hacerlo había ids repetidos)
     vars: {String: String} = nil   # las propiedades --x que le llegan a sus hijos (lib/estilo.dash)
@@ -84,6 +104,7 @@ struct Nodo
     med_reloj: Int = 0
     sub_cambio: Int = 0       # el dom_reloj del último cambio en él o dentro (dom_tocar)
     raton: Bool = false       # el ratón está encima (él o uno de dentro): :hover (lib/documento.dash, tarea 37f3)
+    usado: Bool = false       # un campo que ya se ha tocado, o con el que se quiso enviar (:user-valid, :user-invalid)
     foco: Int = 0             # 1: tiene el foco (:focus), 2: él o uno de dentro (:focus-within), 4: y se ve (:focus-visible)
     orden: Int = 0            # lib/maqueta.dash: su orden en el árbol en la última maqueta (para pintar lo posicionado)
     cl: [Int] = nil           # márgenes, bordes y rellenos en px con el contenedor cl_cont en la maqueta cl_pase
@@ -133,6 +154,7 @@ struct Nodo
     caja_y: Int = 0
     caja_w: Int = 0
     caja_h: Int = 0
+    caja_mov: [Int] = nil    # si la mueve algún transform, la misma caja sin él: x, y, ancho y alto
     caja_fija: Bool = false  # su caja es de lo fijo (position: fixed): va con la ventana, no con la página
     pg_pase: Int = 0         # position: sticky en la maqueta pg_pase: dónde está, su top y lo más abajo que va
     pg_y0: Int = 0
@@ -319,6 +341,20 @@ func dom_asignado(n: Nodo) -> Bool
     return _dom_primer_slot(a.sombra, nombre) != nil
 end
 
+# El <slot> donde va n, hijo de un anfitrión (nil: ninguno)
+func dom_slot_de(n: Nodo) -> Nodo
+    a = n.padre
+    if a == nil or a.sombra == nil or a.sombra == n
+        var nada: Nodo = nil
+        return nada
+    end
+    nombre = ""
+    if n.tipo == DOM_ELEMENTO
+        nombre = dom_atributo(n, "slot")
+    end
+    return _dom_primer_slot(a.sombra, nombre)
+end
+
 func _dom_primer_slot(n: Nodo, nombre: String) -> Nodo
     for h in n.hijos
         if h.tipo == DOM_ELEMENTO
@@ -344,6 +380,9 @@ func dom_campo_modo_valor(n: Nodo) -> Bool
     t = str_lower(dom_atributo(n, "type"))
     return not (t == "hidden" or t == "submit" or t == "image" or t == "reset" or t == "button" or t == "checkbox" or t == "radio" or t == "file")
 end
+
+# ¿Hay campos con su <form> apuntado (Nodo.form)? (lib/html5.dash)
+var dom_hay_campos_sueltos: Bool = false
 
 # El value de un input
 func dom_valor_campo(n: Nodo) -> String
@@ -464,6 +503,30 @@ func dom_quitar_foco(n: Nodo)
     end
 end
 
+# Lo de dentro de hijo que estaba en la capa alta sale de ella con él
+func dom_quitar_altas(padre: Nodo, hijo: Nodo)
+    doc = padre
+    while doc.padre != nil
+        doc = doc.padre
+    end
+    if doc.altas == nil
+        return
+    end
+    i = 0
+    while i < doc.altas.length
+        a = doc.altas[i]
+        while a != nil and a != hijo
+            a = a.padre
+        end
+        if a != nil
+            doc.altas[i].alta = 0
+            doc.altas.remove(i)
+        else
+            i = i + 1
+        end
+    end
+end
+
 # El elemento hijo sale de padre: un TOQUE_SALE en padre que lo recuerda
 func dom_apuntar_salida(padre: Nodo, hijo: Nodo)
     if hijo.foco != 0
@@ -479,6 +542,7 @@ func dom_apuntar_salida(padre: Nodo, hijo: Nodo)
         end
     end
     dom_apuntar(padre, TOQUE_SALE, "", "", "")
+    dom_quitar_altas(padre, hijo)
     doc = padre
     while doc.padre != nil
         doc = doc.padre
@@ -1205,34 +1269,34 @@ const DOM_IMG_ANCHO = 1024
 # se sabe leer), la más pequeña que no se quede corta para el ancho al que se va a ver (su width o
 # DOM_IMG_ANCHO); con descriptores x, la de 1x. Si no hay srcset, su src.
 # Un <object> que es una imagen (data:image/..., type image/... o una dirección .png, .jpg, .gif, .webp): se ve como
-# un <img> de src su data; los demás enseñan lo de dentro (Acid2: sus ojos son el tercer <object> de una cadena en
+# un <img> de src su data, y lo mismo un <embed> con su src; los demás enseñan lo de dentro (Acid2: sus ojos son el tercer <object> de una cadena en
 # la que los dos de fuera fallan)
 func dom_objeto_imagen(n: Nodo) -> Bool
-    if n.tipo != DOM_ELEMENTO or n.nombre != "object"
+    if n.tipo != DOM_ELEMENTO or (n.nombre != "object" and n.nombre != "embed")
         return false
     end
-    d = str_lower(str_trim(dom_atributo(n, "data")))
+    d = str_lower(str_trim(dom_img_src(n)))
     if d == ""
         return false
     end
     if str_starts(d, "data:")
-        return str_starts(d, "data:image/") and not str_starts(d, "data:image/svg")
+        return str_starts(d, "data:image/")
     end
     t = str_lower(dom_atributo(n, "type"))
     if t != ""
-        return str_starts(t, "image/") and not str_starts(t, "image/svg")
+        return str_starts(t, "image/")
     end
     q = str_find(d, "?")
     if q >= 0
         d = d[:q]
     end
-    return str_ends(d, ".png") or str_ends(d, ".jpg") or str_ends(d, ".jpeg") or str_ends(d, ".gif") or str_ends(d, ".webp")
+    return str_ends(d, ".png") or str_ends(d, ".jpg") or str_ends(d, ".jpeg") or str_ends(d, ".gif") or str_ends(d, ".webp") or str_ends(d, ".svg")
 end
 
 # Un <img>, un <object> que es una imagen o un <input type="image">, el botón de enviar con una imagen (salía como un
 # campo de texto: el "Donate" de PayPal, la lupa de tantos buscadores)
 func dom_es_imagen(n: Nodo) -> Bool
-    return n.tipo == DOM_ELEMENTO and (n.nombre == "img" or (n.nombre == "object" and dom_objeto_imagen(n)) or dom_input_imagen(n))
+    return n.tipo == DOM_ELEMENTO and (n.nombre == "img" or dom_objeto_imagen(n) or dom_input_imagen(n))
 end
 
 func dom_input_imagen(n: Nodo) -> Bool
@@ -1242,6 +1306,8 @@ end
 func dom_img_src(n: Nodo) -> String
     if n.nombre == "object"
         return str_trim(dom_atributo(n, "data"))
+    elif n.nombre == "embed"
+        return str_trim(dom_atributo(n, "src"))
     end
     objetivo = Int(dom_atributo(n, "width"))
     if objetivo <= 0
@@ -1416,13 +1482,16 @@ struct Marco
     sucio: Bool = true       # hay que calcular su estilo y maquetarlo otra vez
     ancho: Int = -1          # su hueco cuando se maquetó
     alto: Int = -1
+    desde: Int = 0           # lo que se ha bajado dentro de él
+    movido: Bool = false     # se ha desplazado: hay que pintarlo
+    barra: Bool = false      # lleva barra de desplazamiento (su página no cabe)
 end
 
 var dom_marcos: [Marco] = []
 
 # ¿Es un <iframe> que se pinta?
 func dom_con_marco(el: Nodo) -> Bool
-    if el.nombre != "iframe"
+    if el.nombre != "iframe" and el.nombre != "frame"
         return false
     end
     for m in dom_marcos
@@ -1439,6 +1508,12 @@ func dom_marco_poner(el: Nodo, doc: Nodo, base: String)
     i = 0
     while i < dom_marcos.length
         if dom_marcos[i].el == el
+            if dom_marcos[i].doc == doc
+                # (el mismo, con más cosas escritas)
+                dom_marcos[i].base = base
+                dom_marcos[i].sucio = true
+                return
+            end
             dom_marcos[i] = m
             return
         end
@@ -1450,6 +1525,16 @@ func dom_marco_poner(el: Nodo, doc: Nodo, base: String)
 end
 
 # El marco con ese documento, o nil
+func dom_marco_de_el(el: Nodo) -> Marco
+    for m in dom_marcos
+        if m.el == el
+            return m
+        end
+    end
+    var nada: Marco = nil
+    return nada
+end
+
 func dom_marco_de_doc(doc: Nodo) -> Marco
     for m in dom_marcos
         if m.doc == doc
@@ -1468,16 +1553,30 @@ func dom_raiz(n: Nodo) -> Nodo
     return r
 end
 
+# El documento de la página que se ve: el de n o, si está dentro de un marco (o de uno dentro de otro), el de fuera
+func dom_raiz_pagina(n: Nodo) -> Nodo
+    r = dom_raiz(n)
+    vueltas = 0
+    while vueltas < 20
+        m = dom_marco_de_doc(r)
+        if m == nil
+            return r
+        end
+        r = dom_raiz(m.el)
+        vueltas = vueltas + 1
+    end
+    return r
+end
+
 # Fuera los de la página doc (su JavaScript se suelta)
 func dom_marcos_soltar(doc: Nodo)
-    i = 0
-    while i < dom_marcos.length
-        if dom_raiz(dom_marcos[i].el) == doc
-            dom_marcos.remove(i)
-        else
-            i = i + 1
+    var quedan: [Marco] = []
+    for m in dom_marcos
+        if dom_raiz_pagina(m.el) != doc
+            quedan.push(m)
         end
     end
+    dom_marcos = quedan
 end
 
 # La página de un vídeo de YouTube pone su propio <video> (video-stream html5-main-video) sin dirección, con una
