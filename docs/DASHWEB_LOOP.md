@@ -11469,7 +11469,8 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - En el Amiga, con la página puesta y nada que hacer, el programa duerme hasta que pase algo: lo que se haga "a ratos" tiene que contar
   como pendiente en la espera del bucle, también la primera vez.
 - Probado con el programa entero en Linux (3.000 restos) y en el Amiga emulado con MUI 3.8 (20). `tests/test_temporal_viejos.dash`, en los
-  dos. Batería de Linux: 404 de 429, los 20 de siempre y cinco que pasan sueltos (la máquina iba cargada). Sin probar en Windows.
+  dos. Batería de Linux: 404 de 429, los 20 de siempre y cinco que pasan sueltos (la máquina iba cargada). En Windows 11,
+  con dos Tachyon abiertos: 500 restos fuera en tres segundos y los del otro, en su sitio.
 
 ### 2026-12-27 — La maqueta copia lo que no cambia, los scripts se compilan una vez, y la prueba de "No soy un robot"
 
