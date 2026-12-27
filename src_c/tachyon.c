@@ -2668,6 +2668,7 @@ static JSValue _jsdom_tagName(JSContext *ctx, JSValueConst this_val) {
         return JS_NewString(ctx, n->tipo == DOM_TEXTO ? "#text" : n->tipo == DOM_COMENTARIO ? "#comment"
                                  : n->tipo == DOM_FRAGMENTO ? "#document-fragment" : "#document");
     if (_jsdom_en_xml(n)) return _jsdom_cadena(ctx, n->nombre);
+    { STRPTR s = dom_nombre_svg(n); if (s && *s) return _jsdom_cadena(ctx, s); }   /* (SVG names keep their case) */
     t = strdup((const char *)n->nombre);
     if (!t) return JS_EXCEPTION;
     { char *p; for (p = t; *p; p++) if (*p >= 'a' && *p <= 'z') *p -= 32; }
@@ -3774,6 +3775,7 @@ static int (*_doc_rodar)(_Dash_Nodo *, _Dash_Nodo *, LONG, LONG);
 static LONG (*_doc_rodado)(_Dash_Nodo *, LONG);
 static STRPTR (*_doc_letras)(_Dash_Nodo *, _Dash_Nodo *);
 static _Dash_Nodo *(*_doc_en_punto)(_Dash_Nodo *, LONG, LONG, LONG);
+static _Dash_Nodo *(*_doc_forma_en)(_Dash_Nodo *, _Dash_Nodo *, LONG, LONG, LONG, LONG);
 static int (*jsdom_al_pedir_estilo)(_Dash_Nodo *doc, _Dash_Nodo *n) = 0;
 /* (devuelve el documento de su maqueta: el de la página o el del <iframe> en que está) */
 static _Dash_Nodo *_jsdom_caja_al_dia(JSContext *ctx, _Dash_Nodo *n) {
@@ -4059,14 +4061,16 @@ static JSValue _jsdom_vista(JSContext *ctx, JSValueConst this_val, int argc, JSV
 static JSValue _jsdom_attributes(JSContext *ctx, JSValueConst this_val) {
     JSValue a;
     LONG i, k;
+    int svg;
     _JSDOM_ESTE;
     a = JS_NewArray(ctx);
     k = n->atributos ? DashArray_length(n->atributos) : 0;
+    { STRPTR s = dom_nombre_svg(n); svg = s && *s; }
     for (i = 0; i < k; i++) {
         _Dash_Atributo *at = (_Dash_Atributo *)DashArray_get(n->atributos, i);
         JSValue o = JS_NewObject(ctx);
-        JS_SetPropertyStr(ctx, o, "name", _jsdom_cadena(ctx, at->nombre));
-        JS_SetPropertyStr(ctx, o, "nodeName", _jsdom_cadena(ctx, at->nombre));
+        JS_SetPropertyStr(ctx, o, "name", _jsdom_cadena(ctx, svg ? dom_atributo_svg(at->nombre) : at->nombre));
+        JS_SetPropertyStr(ctx, o, "nodeName", _jsdom_cadena(ctx, svg ? dom_atributo_svg(at->nombre) : at->nombre));
         JS_SetPropertyStr(ctx, o, "value", _jsdom_atributo_js(ctx, n, (const char *)at->nombre));
         JS_SetPropertyStr(ctx, o, "nodeValue", _jsdom_atributo_js(ctx, n, (const char *)at->nombre));
         JS_SetPropertyStr(ctx, o, "specified", JS_TRUE);
@@ -4090,8 +4094,19 @@ static JSValue _jsdom_media(JSContext *ctx, JSValueConst this_val, int argc, JSV
 
 static JSValue _jsdom_localName(JSContext *ctx, JSValueConst this_val) {
     _JSDOM_ESTE;
+    STRPTR s;
     if (n->tipo != DOM_ELEMENTO) return JS_NULL;
-    return _jsdom_cadena(ctx, n->nombre);
+    s = dom_nombre_svg(n);
+    return _jsdom_cadena(ctx, s && *s ? s : n->nombre);
+}
+
+/* __dashweb_es_svg(el, 1 | -1): made by createElementNS for SVG, or an HTML element that happens to be called svg */
+static JSValue _jsdom_es_svg(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL;
+    int32_t que = 1;
+    if (argc > 1) JS_ToInt32(ctx, &que, argv[1]);
+    if (n) dom_poner_svg(n, que);
+    return JS_UNDEFINED;
 }
 
 static const JSCFunctionListEntry _jsdom_metodos[] = {
@@ -4375,6 +4390,19 @@ static JSValue _jsdom_en_punto(JSContext *ctx, JSValueConst this_val, int argc, 
     if (!d || !d->doc || !_doc_en_punto || argc < 2 || JS_ToInt32(ctx, &x, argv[0]) || JS_ToInt32(ctx, &y, argv[1])) return JS_NULL;
     _jsdom_caja_al_dia(ctx, d->doc);
     return _jsdom_objeto(ctx, _doc_en_punto(d->doc, x, y, d->vista[2]));
+}
+
+/* __dashweb_formas(svg, x, y): the shapes of a <svg> at that point of the window, the top one first */
+static JSValue _jsdom_formas(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    _JsDom *d = _jsdom_de(ctx);
+    _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL, *f;
+    int32_t x = 0, y = 0;
+    LONG i;
+    JSValue a = JS_NewArray(ctx);
+    if (!d || !d->doc || !n || !_doc_forma_en || argc < 3 || JS_ToInt32(ctx, &x, argv[1]) || JS_ToInt32(ctx, &y, argv[2])) return a;
+    _jsdom_caja_al_dia(ctx, d->doc);
+    for (i = 0; i < 200 && (f = _doc_forma_en(d->doc, n, x, y, d->vista[2], i)) != NULL; i++) JS_SetPropertyUint32(ctx, a, i, _jsdom_objeto(ctx, f));
+    return a;
 }
 
 /* __dashweb_cerca(raíz, x, y): los elementos desde ella que pueden estar en ese punto de la ventana (jsdom_punto), en el
@@ -5219,6 +5247,8 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_pide_modulo", JS_NewCFunction(m->ctx, _jsdom_pide_modulo, "__dashweb_pide_modulo", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_calculado", JS_NewCFunction(m->ctx, _jsdom_calculado, "__dashweb_calculado", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_color", JS_NewCFunction(m->ctx, _jsdom_color, "__dashweb_color", 1));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_es_svg", JS_NewCFunction(m->ctx, _jsdom_es_svg, "__dashweb_es_svg", 2));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_formas", JS_NewCFunction(m->ctx, _jsdom_formas, "__dashweb_formas", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_en_punto", JS_NewCFunction(m->ctx, _jsdom_en_punto, "__dashweb_en_punto", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_cerca", JS_NewCFunction(m->ctx, _jsdom_cerca_js, "__dashweb_cerca", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_selector_vale", JS_NewCFunction(m->ctx, _jsdom_selector_vale, "__dashweb_selector_vale", 1));
@@ -5889,6 +5919,7 @@ static int _documento_estilo_c(_Dash_Nodo *doc, _Dash_Nodo *n) { return document
 static LONG _documento_desborde_c(_Dash_Nodo *doc, _Dash_Nodo *n, LONG lado) { return (LONG)documento_desborde(doc, n, lado); }
 static int _documento_rodar_c(_Dash_Nodo *doc, _Dash_Nodo *n, LONG x, LONG y) { return documento_rodar(doc, n, x, y) ? 1 : 0; }
 static LONG _documento_rodado_c(_Dash_Nodo *n, LONG lado) { return (LONG)documento_rodado(n, lado); }
+static _Dash_Nodo *_documento_forma_en_c(_Dash_Nodo *doc, _Dash_Nodo *n, LONG x, LONG y, LONG desde, LONG k) { return documento_forma_en(doc, n, x, y, desde, k); }
 static _Dash_Nodo *_documento_en_punto_c(_Dash_Nodo *doc, LONG x, LONG y, LONG desde) { return documento_en_punto(doc, x, y, desde); }
 static LONG _documento_lienzo_letra_c(const char *f, LONG peso, LONG cursiva, LONG tam) { return (LONG)documento_lienzo_letra((STRPTR)f, peso, cursiva, tam); }
 static LONG _documento_lienzo_version_c(void) { return (LONG)documento_lienzo_version(); }
@@ -5904,6 +5935,7 @@ void _documento_enganchar(void)
     jsdom_al_pedir_estilo = _documento_estilo_c;
     _doc_desborde = _documento_desborde_c;
     _doc_en_punto = _documento_en_punto_c;
+    _doc_forma_en = _documento_forma_en_c;
     _doc_rodar = _documento_rodar_c;
     _doc_rodado = _documento_rodado_c;
     _doc_letras = (STRPTR (*)(_Dash_Nodo *, _Dash_Nodo *))documento_letras;

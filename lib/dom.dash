@@ -178,6 +178,7 @@ struct Nodo
     nat_h: Int = 0           # escribía en sus atributos y la página lo veía en getAttribute y outerHTML)
     nat_modo: Int = 0        # (de un SVG: 1, con proporción y sin ancho propio, ocupa el que haya; 2, sin proporción)
     svg_fichero: String = "" # un <svg> de la página: el fichero con su dibujo (lib/imagenes.dash, _imagenes_svg)
+    ns_svg: Int = 0          # 1, creado con createElementNS para SVG; -1, un createElement("svg") (es de HTML); 0, lo que diga su sitio
     en_svg: Bool = false     # ¿es de SVG? (lib/estilo.dash, _pistas_html: lo de dentro de <foreignObject>, no)
     svg_fuera: String = ""   # ... y, si algo se sale de su caja (overflow: visible), el dibujo con todo
     svg_sale: [Int] = nil    # ... lo que se sale por la izquierda, arriba, la derecha y abajo, y el tamaño de la caja
@@ -783,6 +784,103 @@ func dom_et_hay(k: Int) -> Bool
     return _dom_et_creados[k] > 0
 end
 
+# === Los nombres de SVG ===
+# Dentro van en minúsculas, como los de HTML; al JavaScript, y al escribirlo, con los suyos (HTML, 13.2.6.5: linearGradient, viewBox)
+const SVG_ELEMENTOS = "a animate animateMotion animateTransform circle clipPath defs desc ellipse feBlend feColorMatrix feComponentTransfer feComposite feConvolveMatrix feDiffuseLighting feDisplacementMap feDistantLight feDropShadow feFlood feFuncA feFuncB feFuncG feFuncR feGaussianBlur feImage feMerge feMergeNode feMorphology feOffset fePointLight feSpecularLighting feSpotLight feTile feTurbulence filter foreignObject g glyphRef image line linearGradient marker mask metadata mpath path pattern polygon polyline radialGradient rect script set stop style svg switch symbol text textPath title tspan use view"
+const SVG_ATRIBUTOS = "attributeName attributeType baseFrequency baseProfile calcMode clipPathUnits diffuseConstant edgeMode filterUnits glyphRef gradientTransform gradientUnits kernelMatrix kernelUnitLength keyPoints keySplines keyTimes lengthAdjust limitingConeAngle markerHeight markerUnits markerWidth maskContentUnits maskUnits numOctaves pathLength patternContentUnits patternTransform patternUnits pointsAtX pointsAtY pointsAtZ preserveAlpha preserveAspectRatio primitiveUnits refX refY repeatCount repeatDur requiredExtensions requiredFeatures specularConstant specularExponent spreadMethod startOffset stdDeviation stitchTiles surfaceScale systemLanguage tableValues targetX targetY textLength viewBox viewTarget xChannelSelector yChannelSelector zoomAndPan"
+var dom_hay_svg: Bool = false
+var _dom_svg_el: {String: String} = nil
+var _dom_svg_at: {String: String} = nil
+
+func _dom_svg_tabla(nombres: String) -> {String: String}
+    var r: {String: String} = {}
+    for k in str_split(nombres, " ")
+        r[str_lower(k)] = k
+    end
+    return r
+end
+
+# El nombre de n si es un elemento de SVG; "" si no lo es
+@export func dom_nombre_svg(n: Nodo) -> String
+    if not dom_hay_svg or n.tipo != DOM_ELEMENTO or n.ns_svg < 0
+        return ""
+    end
+    if _dom_svg_el == nil
+        _dom_svg_el = _dom_svg_tabla(SVG_ELEMENTOS)
+    end
+    if not _dom_svg_el.has(n.nombre)
+        return ""
+    end
+    if n.ns_svg == 0 and n.nombre != "svg"
+        # (lo de dentro de un <svg>, salvo el HTML de un <foreignObject>)
+        p = n.padre
+        while p != nil and p.nombre != "svg"
+            if p.nombre == "foreignobject"
+                return ""
+            end
+            p = p.padre
+        end
+        if p == nil
+            return ""
+        end
+    end
+    return _dom_svg_el[n.nombre]
+end
+
+# El de un atributo de un elemento de SVG
+@export func dom_atributo_svg(nombre: String) -> String
+    if _dom_svg_at == nil
+        _dom_svg_at = _dom_svg_tabla(SVG_ATRIBUTOS)
+    end
+    return _dom_svg_at.get(nombre, nombre)
+end
+
+@export func dom_poner_svg(n: Nodo, que: Int)
+    n.ns_svg = que
+    if que > 0
+        dom_hay_svg = true
+    end
+end
+
+# El idioma de quien lee, para systemLanguage (lo pone src/dashweb.dash)
+var dom_idioma: String = "en-US"
+
+func _dom_svg_condicion(n: Nodo) -> Bool
+    for a in n.atributos
+        if a.nombre == "systemlanguage"
+            suyo = str_lower(dom_idioma)
+            vale = false
+            for x in str_split(a.valor, ",")
+                l = str_lower(str_trim(x))
+                if l != "" and (l == suyo or str_starts(l, suyo + "-") or str_starts(suyo, l + "-"))
+                    vale = true
+                end
+            end
+            if not vale
+                return false
+            end
+        elif a.nombre == "requiredextensions" and str_trim(a.valor) != "http://www.w3.org/1999/xhtml"
+            return false
+        end
+    end
+    return true
+end
+
+# ¿Se dibuja n por lo que dicen sus condiciones (systemLanguage, requiredExtensions)? De un <switch>, solo el primero que vale:
+# draw.io y otros ponen un <foreignObject> y detrás un <text> por si no se entiende
+func dom_svg_vale(n: Nodo) -> Bool
+    if n.padre != nil and n.padre.nombre == "switch"
+        for h in n.padre.hijos
+            if h == n
+                return _dom_svg_condicion(n)
+            elif h.tipo == DOM_ELEMENTO and _dom_svg_condicion(h)
+                return false
+            end
+        end
+    end
+    return _dom_svg_condicion(n)
+end
+
 # ¿Ha habido algún <foreignObject> o un <image> de SVG? Solo entonces se mira dentro de los <svg>
 var dom_hay_ajenos: Bool = false
 
@@ -797,7 +895,9 @@ end
 
 func _dom_ajenos_en(n: Nodo, r: [Nodo])
     for h in n.hijos
-        if h.nombre == "foreignobject" or h.nombre == "image"
+        if h.tipo == DOM_ELEMENTO and not dom_svg_vale(h)
+            continue
+        elif h.nombre == "foreignobject" or h.nombre == "image"
             r.push(h)
         elif h.tipo == DOM_ELEMENTO and h.nombre != "defs" and h.nombre != "symbol" and h.nombre != "pattern" and h.nombre != "mask" and h.nombre != "marker" and h.nombre != "clippath"
             _dom_ajenos_en(h, r)
@@ -814,6 +914,8 @@ func dom_nodo(tipo: Int, nombre: String, texto: String) -> Nodo
     if tipo == DOM_ELEMENTO
         if (nombre.length == 13 and nombre == "foreignobject") or (nombre.length == 5 and nombre == "image")
             dom_hay_ajenos = true
+        elif nombre.length == 3 and nombre == "svg"
+            dom_hay_svg = true
         end
         r.et = dom_et(nombre)
         _dom_et_creados[r.et] = _dom_et_creados[r.et] + 1

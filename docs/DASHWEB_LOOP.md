@@ -11598,3 +11598,21 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - WPT: foreignObject 5 → 15 de 18, svg/styling 19 → 91 de 133, svg/text 5 → 6 de 12, clip-path 45 → 46 de 70. Se pierde
   will-change-in-foreign-object-paint-order (el orden entre formas y `<foreignObject>`, que antes acertaba por no pintar nada).
 - Pruebas: `test_svg_ajeno`; `test_svg_imagen_dentro` mira solo el fichero del `<svg>` (el de la imagen va aparte).
+
+### 2026-12-27 — SVG para el JavaScript y para el ratón
+
+- **Nombres** (`lib/dom.dash`, `dom_nombre_svg` y `dom_atributo_svg`): dentro van en minúsculas como los de HTML; `tagName`,
+  `localName`, `attributes`, `innerHTML`, `outerHTML` y `XMLSerializer` dan los suyos (`svg`, `linearGradient`, `viewBox`). Antes un
+  `<svg>` decía "SVG" y lo que una página exportaba salía con `viewbox`, que no vale en un fichero SVG. `Nodo.ns_svg` lo ponen
+  `createElementNS` (1) y un `createElement("svg")`, que es de HTML (-1).
+- **Atributos como objetos** (`lib/jsdom_preludio.js`): `SVGLength`, `SVGLengthList`, `SVGNumberList`, `SVGPointList`,
+  `SVGTransformList`, `SVGAnimatedRect`... leen y escriben en el atributo. `getBBox`, `getCTM`, `getScreenCTM` y
+  `getBoundingClientRect` salen de la geometría (viewBox, transform, `<use>`, `<svg>` anidados), no de la caja del `<svg>`.
+- **La forma bajo el ratón** (`lib/svg_punto.dash`): un clic, `:hover` y `elementFromPoint` daban el `<svg>` entero. Ahora, la forma
+  de encima, con su relleno (`fill-rule`), su trazo, `pointer-events` y `visibility`; de lo de un `<use>`, el `<use>`. Las
+  formas ya leídas se guardan en `Pagina.svg_formas` mientras no cambie el DOM ni la medida. No cuenta con `clip-path`.
+- **`<switch>`, `systemLanguage` y `requiredExtensions`** (`dom_svg_vale`): en el dibujo, los textos y el ratón. El idioma, `dom_idioma`.
+- `createElementNS` con SVG deja el nombre tal cual ("SVG" no es "svg").
+- WPT: svg/types 64 → 99 de 99, svg/struct 5 → 37 de 39, svg/geometry 33 → 49 de 77, svg/pservers 1 → 8 de 8, svg/styling 91 → 94
+  de 133, elementsFromPoint-svg 6 de 6. Los dibujos, iguales.
+- Pruebas: `test_jsdom_svg_nombres` y `test_svg_switch`; en `test_js_crypto`, tras `consolidate()` la lista tiene uno.
