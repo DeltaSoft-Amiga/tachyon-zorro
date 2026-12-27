@@ -11470,3 +11470,37 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
   como pendiente en la espera del bucle, también la primera vez.
 - Probado con el programa entero en Linux (3.000 restos) y en el Amiga emulado con MUI 3.8 (20). `tests/test_temporal_viejos.dash`, en los
   dos. Batería de Linux: 404 de 429, los 20 de siempre y cinco que pasan sueltos (la máquina iba cargada). Sin probar en Windows.
+
+### 2026-12-27 — La maqueta copia lo que no cambia, los scripts se compilan una vez, y la prueba de "No soy un robot"
+
+- **Bloques guardados** (`struct Guardado`, `lib/maqueta.dash`): al acabar un bloque se guardan sus dibujos, sus cajas y sus límites con lo que
+  los decide (ancho, contenedor, alto definido, línea y lo que llega de sus antepasados, `_fuera_de`). Vale mientras no se toque nada de dentro
+  (`sub_cambio`), de una maqueta a la siguiente y dentro de la misma, porque flex y grid miden, estiran y vuelven a hacer. No se guarda lo que
+  lleva `position: fixed`, `clip-path` o máscara con `url(#id)`, ni nada con menos de 6 MB libres (`GU_MEMORIA`).
+- Al llegar una letra se tocan solo los elementos a los que les cambia la suya (`fuente_web_cambia`, con su ancho): en la portada de GitHub, de
+  3884 bloques a 1589. Donde todo usa la letra de la página no se gana nada. Las cajas que se desplazan se ponen en una pasada para todas.
+- **Scripts** (`src_c/tachyon.c`, `quickjs.c`): el texto de un script se guarda una vez y no en cada función (57 scripts de cinco páginas, de 16,3 a
+  2,3 MB), la caché de disco lleva un fichero por script, y los marcos y Workers usan lo ya compilado, con un contexto por marco. Amiberry
+  con JIT, el script de reCAPTCHA (885 KB): en un marco, de 558 a 100 ms; en un Worker, de 406 a 40.
+- **Soltar el JavaScript** de una página va de una vez (`JS_AbandonRuntime`): repositorio de GitHub en Linux, de 94 a 17 ms.
+- **reCAPTCHA** (lo contó Miguel, C= Amiga Factory): sus partes se esperan 15 s con `setTimeout`, y en un equipo lento el JavaScript ocupa la CPU más
+  que eso; vencía y la casilla se quedaba girando. `__dashweb_atasco()` da el tiempo ocupado de un tirón y un `setTimeout` de 1 s o más no lo
+  cuenta, hasta 20 veces lo pedido. Una vuelta de temporizadores para a los 250 ms. En Linux al 4 % de la CPU las fotos salen. Sin comprobar:
+  CoffinOS y un PiStorm con la demo de Google. Falta: un `<iframe>` de otro origen no se pinta ni ejecuta.
+- **YouTube** (lo contó Miguel, C= Amiga Factory): el tope de un script cuenta desde el último cambio que hizo en la página (`_js_obra`), no desde que
+  empezó; cortado a medias solo quedaban las cajas vacías. La barra de estado dice qué falta. El `style` de un elemento no se copia entero por
+  cada texto. `@font-face` con `font-stretch`, y el eje "wdth".
+- **Red**: la tarea de la red va un punto por encima del programa desde un 68040 rápido (`_red_subir`). Con el programa calculando sin parar llegaban
+  32 KB en 3 s de un servidor local; ahora, de 2,2 a 3,3 MB. La tarea se cierra sola a los 2 s sin uso (`net_bg_idle`): ojo al medir.
+- **Webs**: un `<script src>` de otro origen no dice a la página su estado, su tamaño ni qué falló. forocoches.com copiaba 240 KB de una `<image>` en
+  cada cuadro de su nieve (de 1,3 GB en 25 s a 225 MB fijos). Unas 60 APIs que faltaban (`console.assert`, `document.constructor`, `Audio`,
+  `BroadcastChannel`, `TransformStream`...) paraban Steam, Menéame y Mastodon. `alert()` sale en la barra de estado.
+- **Página quieta**, en ms de CPU por segundo en Linux: repositorio de GitHub, de 370-519 a 9; Wikipedia, de 288-412 a 6. Un `<svg>` animado que no se
+  ve no repinta la ventana (amigatronics.com).
+- **Compilar por C**: `dash --check --gcc` no enlaza, y no basta. Para el Amiga, `DASH_LINEA=gcc` en `tools/build_pegamento.sh` y en `tests/run.py`.
+- Falta, por orden: la memoria de las páginas grandes (OpenStreetMap 815 MB, Renfe 809, Reddit 730 en Linux); WebAssembly; `<image>` dentro de un `<svg>`;
+  el lienzo 2D con texto, imágenes y degradados; correr lo ya pintado al mover la página (le falta a Dash). En CoffinOS sobre Amiberry, Wikipedia con
+  rueda y ratón se cae a menudo, también con la versión de partida; en FS-UAE, no. Sin averiguar.
+- Tests: `test_maqueta_guardados`, `test_maqueta_letras`, `test_rodillos_varios`, `test_cuentas_repetidas`, `test_jsdom_esperas`,
+  `test_jsdom_marco_contexto`, `test_jsdom_tope`, `test_fuente_ancho`, `test_svg_imagen_dentro`, `test_documento_svg_quieto`. `tests/bench/guardados.dash`
+  compara la maqueta con y sin lo guardado con cambios al azar.
