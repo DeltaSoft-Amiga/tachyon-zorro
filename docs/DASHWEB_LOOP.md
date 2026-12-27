@@ -12069,3 +12069,25 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
 - Test: `test_transicion`.
 - La caja de un elemento vacío (sin ningún dibujo) también se mueve con su transform y con los de fuera: al maquetar entero
   se quedaba en su sitio, y `elementFromPoint` y el ratón no lo encontraban donde está (`CajaNodo.tx`).
+
+### 2026-12-27 — `element.animate()` se ve
+
+- El JavaScript ya llevaba la cuenta para getComputedStyle; ahora manda además en cada fotograma (33 ms) lo que toca a cada
+  elemento (`pintaAhora` del preludio, `'@pinta'`) y `web_estilo` (`lib/transicion.dash`) lo pone encima de su estilo. Hasta
+  ahora solo se veía el final. Fuera del Amiga (`estilo_transiciones`).
+- Lo que dice el estilo sin ello queda en `Nodo.web_de`: es lo que lee getComputedStyle y lo que miran las transiciones.
+- `pause()`, `currentTime`, `cancel()` y `fill`, también en lo pintado.
+- Lo que heredan los de dentro de algo que transita o se anima es lo de ese momento (`her` = 0: no sale de lo guardado).
+- Donde se animan (escritorio), un giro con hijos y una escala entre 0,9 y 1,1 rehacen la maqueta: por el camino corto, lo
+  girado se quedaba girado al quitarle el transform. En el Amiga siguen dejándose pasar.
+- Test: `test_transicion` (`web_poner`).
+- Con `fill: forwards`, el valor final ya no se escribe en el atributo `style` (salvo en el Amiga): se queda en lo pintado,
+  y sigue contando si luego cambian los fotogramas, el valor de debajo o la animación.
+- Las abreviadas (`margin`, `border`, `background`...) y las lógicas se abren en sus partes al pintar y en `commitStyles`,
+  que ahora fija también lo de una animación acabada sin fill, con las medidas calculadas.
+- `iterationComposite: accumulate`; `composite: accumulate` de brightness, contrast, saturate y opacity (parten de 1).
+- Las animaciones que acaban a la vez acaban juntas, y la que otra tapa del todo se quita (`replaceState`) antes de avisar.
+- Curvas: `steps(2, end)` se escribe `steps(2)`; `linear()` calculada, con el sitio de cada punto; `cubic-bezier` y `steps`
+  siguen fuera de 0 a 1.
+- WPT: css-easing 112 → 152 de 156. web-animations por subcarpetas (medido por primera vez): keyframe-effects 55 → 94 de
+  102, interfaces/Animation 83 → 104 de 153, KeyframeEffect 297 → 351 de 384, animation-types 2123 → 2188 de 2317.

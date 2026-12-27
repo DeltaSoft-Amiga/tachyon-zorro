@@ -4279,6 +4279,8 @@ static JSValue _jsdom_calculado(JSContext *ctx, JSValueConst this_val, int argc,
         int32_t ps = 0;
         if (argc > 2) JS_ToInt32(ctx, &ps, argv[2]);
         v = _jsdom_cadena(ctx, ps ? jsdom_estilo_pseudo(n, (STRPTR)p, ps) : jsdom_estilo_calculado(n, (STRPTR)p));
+        /* (element.animate() just gave this element its values for now) */
+        if (!strncmp(p, "@pinta ", 7)) _jsdom_tocado(ctx, n);
     }
     _jsdom_soltar(p);
     return v;
