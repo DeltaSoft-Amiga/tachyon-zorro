@@ -49,7 +49,7 @@ V=$(sed -n 's/^const DASHWEB_VERSION = "\(.*\)"$/\1/p' "$R/src/dashweb.dash")
 sed "s/@VERSION@/$V/" "$R/paquete/Tachyon.readme" > "$B/Tachyon/Tachyon.readme"
 if [ -n "$SIS" ]; then python3 "$R/tools/textos_ppc.py" "$SIS" "$B/Tachyon"; fi
 # los iconos de Workbench: el del cajón (junto a él) y los de dentro
-python3 "$R/tools/iconos_wb.py" "$B" ${SIS:+"$DASH"}      # (en AmigaOS 4, además, los de color)
+python3 "$R/tools/iconos_wb.py" "$B" "$DASH" $SIS
 cp "$R/LICENSE" "$B/Tachyon/Licencias/Tachyon"
 cp "$R/third_party/quickjs/LICENSE" "$B/Tachyon/Licencias/QuickJS"
 cp "$R/third_party/fdlibm/README.md" "$B/Tachyon/Licencias/fdlibm"
