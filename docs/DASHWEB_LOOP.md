@@ -11680,3 +11680,13 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
   menú.
 - Return o la barra espaciadora abren la lista de un `<select>` con el foco.
 - Prueba: `test_formularios_cursor`.
+
+### 2026-12-27 — Los sucesos, como en WebIDL
+
+- Los campos de cada clase de suceso son accesores de su prototipo (`campoEv`, lib/jsdom_preludio.js): `'clientX' in
+  MouseEvent.prototype` es cierto, ponerles un valor no los cambia y `Object.prototype.toString` dice `[object MouseEvent]`. Lo que
+  lleva cada uno va en `_c`; lo de dentro que lo cambia, por `evPon`. Los valores se pasan al tipo de su campo.
+- `createEvent('MouseEvents')` da un `MouseEvent` (y así las demás), con sus `init*` en su interfaz; `TextEvent` y
+  `initCompositionEvent`; las constantes `DOM_KEY_LOCATION_*` y `DOM_DELTA_*`.
+- Crear y despachar cuesta lo mismo que antes (20 000 de cada, en Linux).
+- WPT: uievents 71 → 172 de 174, dom/nodes (0-60) 2686 → 2725 de 2897.
