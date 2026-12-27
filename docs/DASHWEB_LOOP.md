@@ -11330,3 +11330,19 @@ Valen las comparaciones de antes entre sí, no los segundos.
   mask-image +1, sin perder ninguna en fondos, transform, posición, tablas, rejilla, imágenes ni seudoelementos.
 - Falta: `mix-blend-mode`, `<use transform>`, degradado radial de SVG en una elipse, la opacity propia de un `<svg>` (se aplica
   a cada figura) y el fondo con borde de un elemento en línea con opacity.
+
+### 2026-12-27 — SVG: `<use>` y `<symbol>` completos, `<svg>` anidados, degradados y opacidad de grupo; y animaciones que no mueven nada
+
+- `lib/imagenes.dash`: un `<use>` se escribe como un `<g>` con sus atributos, su estilo y su `transform`; `<symbol viewBox>` y un `<svg>`
+  dentro de otro, con su `matrix()` según `width`, `height` y `preserveAspectRatio` (`_svg_colocar`; no recortan). Medidas en % respecto
+  al `viewBox`, `visibility` en figuras, y `<symbol>`, `<marker>` y `<pattern>` sueltos ya no se pintan. La `opacity` de un grupo con varias
+  figuras va en una capa (`svg_grupos`: Linux y Windows). Los SVG de fichero con `<use>`, `visibility` o un `<svg>` dentro también pasan por el DOM.
+- `third_party/nanosvg`: `spreadMethod`, foco de los radiales, `objectBoundingBox` en cajas no cuadradas (con `gradientTransform`), `href` sin
+  `xlink:` y `paint-order` de una palabra. **En el Amiga decodifica el nanosvg que lleva Dash en `runtime/imgdec`, no este**: allí faltan
+  esos cambios (el `href` de los degradados se escribe como `xlink:href` y sí va).
+- `estilo_se_anima`: una animación cuyos `@keyframes` no tocan `transform`, `opacity`, colores ni `box-shadow` ya no marca lo dibujado. Se
+  compone con su máscara o su recorte y no repinta la página en cada fotograma.
+- Un degradado con `background-position` en px se coloca y se repite (`_corre_el_fondo`).
+- De 51 casos de SVG comparados con Chrome, 32 distintos antes y 9 ahora. Quedan `<pattern>`, `<marker>`, filtros, `clipPath` en
+  `objectBoundingBox`, `vector-effect`, `overflow: visible` y el recorte de un `<svg>` anidado.
+- Tests: `test_svg_use`, `test_maqueta_anima_quieta`. WPT: css-backgrounds 279→280/314; css-images, clip-path, mask-image y css-animations, igual.

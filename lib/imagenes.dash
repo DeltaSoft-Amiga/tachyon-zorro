@@ -1857,7 +1857,9 @@ func _imagen_svg(im: Imagenes, src: String, fichero: String, capas: Bool) -> Str
     end
     t = file_read_text(f)
     degradados = str_split(t, "<linearGradient").length + str_split(t, "<radialGradient").length - 2
-    if str_find(t, "clip-path") < 0 and str_find(t, "mask") < 0 and degradados <= str_split(t, "userSpaceOnUse").length - 1
+    # (y los <use>, un <svg> dentro de otro, visibility y la opacity de un grupo)
+    otros = str_find(t, "<use") >= 0 or str_split(t, "<svg").length > 2 or str_find(t, "visibility") >= 0 or (svg_grupos and str_find(t, "<g opacity") >= 0)
+    if not otros and str_find(t, "clip-path") < 0 and str_find(t, "mask") < 0 and degradados <= str_split(t, "userSpaceOnUse").length - 1
         return f
     end
     doc = dom_desde_html(t)
@@ -3054,13 +3056,18 @@ func _svg_elemento(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
     if n.tipo != DOM_ELEMENTO or _oculto_svg(n)
         return ""
     end
-    if n.nombre == "clippath" or n.nombre == "mask"
+    if n.nombre == "clippath" or n.nombre == "mask" or n.nombre == "symbol" or n.nombre == "marker" or n.nombre == "pattern" or n.nombre == "foreignobject"
+        return ""
+    end
+    if not es_raiz and _svg_figura(n.nombre) and _svg_escondida(n)
         return ""
     end
     if es_raiz
+        _svg_medir(n, raiz, w, h)
+        _svg_hondo = 0
         _svg_con_capas = false
         _svg_de_recorte = false
-        if _svg_buscar_recortes(n, raiz)
+        if _svg_buscar_recortes(n, raiz) or _svg_buscar_opacos(n)
             _svg_degradados = ""
             _svg_juntar_degradados(n, raiz)
             var a: [String] = []
@@ -3099,25 +3106,46 @@ func _svg_elemento(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
 end
 
 func _svg_escribir(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
+    var usado: Nodo = nil
     if n.nombre == "use"
-        # (lo que nombra va corrido: sin ajustar)
-        nitido_u = _svg_nitido
-        _svg_nitido = 0.0
-        ru = _svg_use(n, raiz)
-        _svg_nitido = nitido_u
-        return ru
+        usado = _svg_usado(n, raiz)
+        if usado == nil or _svg_hondo > 12
+            return ""
+        end
     end
     if n.nombre == "title" or n.nombre == "desc" or n.nombre == "script"
         return ""
     end
     nombre = _svg_nombre(n.nombre)
+    # (nanosvg no sabe de <use> ni de un <svg> dentro de otro: un grupo, en su sitio y a su escala)
+    grupo = usado != nil or n.nombre == "symbol" or (n.nombre == "svg" and not es_raiz)
+    giro = ""
+    if grupo
+        nombre = "g"
+        giro = dom_atributo(n, "transform")
+        if n.svg_sobre != nil and n.svg_sobre.has("@transform")
+            giro = n.svg_sobre["@transform"]
+        end
+        if usado != nil
+            giro = str_trim(giro + " " + _svg_colocar(n, usado))
+        elif n.nombre == "svg"
+            giro = str_trim(giro + " " + _svg_colocar(n, n))
+        end
+    end
+    opaco = 1000
+    if _svg_con_capas
+        opaco = _svg_grupo_opaco(n)
+    end
     r = "<" + nombre
+    if giro != ""
+        r = r + " transform=\"" + _svg_escapar(giro) + "\""
+    end
     if es_raiz
         _svg_nitido_poner(n, w, h)
     end
     # (lo que lleva transform, como esté)
     nitido = _svg_nitido
-    if not es_raiz and _svg_nitido > 0.0 and (dom_tiene_atributo(n, "transform") or n.nombre == "svg")
+    if not es_raiz and _svg_nitido > 0.0 and (dom_tiene_atributo(n, "transform") or grupo)
         _svg_nitido = 0.0
     end
     recuadro = ""
@@ -3129,9 +3157,11 @@ func _svg_escribir(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
         r = r + " xmlns=\"http://www.w3.org/2000/svg\" width=\"" + w + "\" height=\"" + h + "\""
         if svg_viewbox(n) == ""
             vb = _svg_viewbox_de_use(n, raiz)
-            if vb != ""
-                r = r + " viewBox=\"" + _svg_escapar(vb) + "\""
+            if vb == ""
+                # (los tantos por ciento de lo de dentro se miden con él)
+                vb = "0 0 " + w + " " + h
             end
+            r = r + " viewBox=\"" + _svg_escapar(vb) + "\""
         end
         if not dom_tiene_atributo(n, "preserveaspectratio")
             # (nanosvg, si no lo pone, lo estira; y busca yMid con minúscula)
@@ -3142,6 +3172,9 @@ func _svg_escribir(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
     opacidad_attr = ""
     for a in n.atributos
         if es_raiz and (a.nombre == "width" or a.nombre == "height")
+            continue
+        end
+        if grupo and (a.nombre == "x" or a.nombre == "y" or a.nombre == "width" or a.nombre == "height" or a.nombre == "id" or a.nombre == "transform" or a.nombre == "viewbox" or a.nombre == "preserveaspectratio" or a.nombre == "href" or a.nombre == "xlink:href" or str_starts(a.nombre, "xmlns"))
             continue
         end
         if a.nombre == "style"
@@ -3168,6 +3201,11 @@ func _svg_escribir(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
             v = n.svg_sobre["@" + a.nombre]
         end
         v = estilo_resolver_var(v, n)
+        if a.nombre == "href" and (n.nombre == "lineargradient" or n.nombre == "radialgradient")
+            # (el nanosvg de Dash, el del Amiga, solo entiende el nombre viejo)
+            r = r + " xlink:href=\"" + _svg_escapar(v) + "\""
+            continue
+        end
         if a.nombre == "stop-color"
             opacidad = _svg_opacidad(v)
             if opacidad != ""
@@ -3222,6 +3260,9 @@ func _svg_escribir(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
             estilo = estilo + ";fill-rule:" + dom_atributo(n, "clip-rule")
         end
     end
+    if opaco < 1000
+        estilo = estilo + ";opacity:1"
+    end
     if estilo != ""
         r = r + " style=\"" + _svg_escapar(estilo) + "\""
     end
@@ -3229,10 +3270,33 @@ func _svg_escribir(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
     if _svg_con_capas
         _svg_abiertas.push(r)
         _svg_cierres.push("</" + nombre + ">")
-        _svg_giros.push(_svg_giro(n))
+        if grupo and giro != ""
+            _svg_giros.push("<g transform=\"" + _svg_escapar(giro) + "\">")
+        elif grupo
+            _svg_giros.push("")
+        else
+            _svg_giros.push(_svg_giro(n))
+        end
     end
-    for h2 in n.hijos
-        r = r + _svg_elemento(h2, raiz, false, 0, 0)
+    fuera = _svg_mascaras
+    if opaco < 1000
+        r = r + _svg_marca(fuera + SVG_RECORTE + _svg_abiertas[0] + "<rect x=\"" + (0 - _svg_vista[2]) + "\" y=\"" + (0 - _svg_vista[3]) + "\" width=\"" + _svg_vista[2] * 3 + "\" height=\"" + _svg_vista[3] * 3 + "\" fill=\"#ffffff\" fill-opacity=\"" + _svg_de_mil(opaco) + "\"/></svg>")
+    end
+    if usado != nil
+        _svg_hondo = _svg_hondo + 1
+        if usado.nombre == "symbol"
+            r = r + _svg_escribir(usado, raiz, false, 0, 0)
+        else
+            r = r + _svg_elemento(usado, raiz, false, 0, 0)
+        end
+        _svg_hondo = _svg_hondo - 1
+    else
+        for h2 in n.hijos
+            r = r + _svg_elemento(h2, raiz, false, 0, 0)
+        end
+    end
+    if opaco < 1000
+        r = r + _svg_marca(fuera)
     end
     if _svg_con_capas
         _svg_abiertas.pop()
@@ -3243,52 +3307,194 @@ func _svg_escribir(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
     return r + "</" + nombre + ">"
 end
 
-# <use href="#id" x y width height>: lo que nombra, en su sitio (un <symbol>: sus hijos, a escala de su viewBox)
-func _svg_use(n: Nodo, raiz: Nodo) -> String
+# Lo que nombra un <use>; nil si no está
+func _svg_usado(n: Nodo, raiz: Nodo) -> Nodo
+    var nada: Nodo = nil
     ref = dom_atributo(n, "href")
     if ref == ""
         ref = dom_atributo(n, "xlink:href")
     end
     if not str_starts(ref, "#")
-        return ""
+        return nada
     end
-    t = dom_por_id(raiz, ref[1:])
-    if t == nil
-        return ""
+    return dom_por_id(raiz, ref[1:])
+end
+
+# El viewBox del <svg> que se escribe (x, y, ancho y alto): lo que miden sus tantos por ciento
+var _svg_vista: [Int] = [0, 0, 100, 100]
+var _svg_hondo: Int = 0
+
+func _svg_medir(n: Nodo, raiz: Nodo, w: Int, h: Int)
+    vb = svg_viewbox(n)
+    if vb == ""
+        vb = _svg_viewbox_de_use(n, raiz)
     end
-    x = dom_atributo(n, "x")
-    y = dom_atributo(n, "y")
-    if x == ""
-        x = "0"
-    end
-    if y == ""
-        y = "0"
-    end
-    r = "<g transform=\"translate(" + _svg_escapar(x) + " " + _svg_escapar(y) + ")\">"
-    if _svg_con_capas
-        _svg_abiertas.push(r)
-        _svg_cierres.push("</g>")
-        _svg_giros.push(r)
-    end
-    if t.nombre == "symbol"
-        for h in t.hijos
-            r = r + _svg_elemento(h, raiz, false, 0, 0)
-        end
+    v = _svg_cuatro(vb)
+    if v.length == 4
+        _svg_vista = [Int(v[0]), Int(v[1]), Int(v[2] + 0.5), Int(v[3] + 0.5)]
     else
-        r = r + _svg_elemento(t, raiz, false, 0, 0)
+        _svg_vista = [0, 0, w, h]
     end
-    if _svg_con_capas
-        _svg_abiertas.pop()
-        _svg_cierres.pop()
-        _svg_giros.pop()
+end
+
+# Los cuatro números de un viewBox; menos si no lo son o no mide nada
+func _svg_cuatro(vb: String) -> [Double]
+    var r: [Double] = []
+    for t in css_partir(str_replace(str_replace(vb, ",", " "), "\n", " "), 32)
+        if str_trim(t) != ""
+            r.push(str_to_double(str_trim(t)))
+        end
     end
-    return r + "</g>"
+    if r.length == 4 and (r[2] <= 0.0 or r[3] <= 0.0)
+        r.pop()
+    end
+    return r
+end
+
+func _svg_largo(v: String, lado: Int, siempre: Double) -> Double
+    t = str_trim(v)
+    if t == "" or t == "auto"
+        return siempre
+    end
+    if str_ends(t, "%")
+        return str_to_double(t[:t.length - 1]) * Double(lado) / 100.0
+    end
+    return str_to_double(t)
+end
+
+# El transform que pone en su sitio lo de t (un <symbol>, un <svg> o lo que sea) con el x, y, width y height de n
+func _svg_colocar(n: Nodo, t: Nodo) -> String
+    x = _svg_largo(dom_atributo(n, "x"), _svg_vista[2], 0.0)
+    y = _svg_largo(dom_atributo(n, "y"), _svg_vista[3], 0.0)
+    var v: [Double] = []
+    if t.nombre == "symbol" or t == n
+        v = _svg_cuatro(svg_viewbox(t))
+    end
+    if v.length != 4
+        if x == 0.0 and y == 0.0
+            return ""
+        end
+        return "translate(" + str_from_double(x, 4) + " " + str_from_double(y, 4) + ")"
+    end
+    w = _svg_largo(dom_atributo(t, "width"), _svg_vista[2], Double(_svg_vista[2]))
+    h = _svg_largo(dom_atributo(t, "height"), _svg_vista[3], Double(_svg_vista[3]))
+    w = _svg_largo(dom_atributo(n, "width"), _svg_vista[2], w)
+    h = _svg_largo(dom_atributo(n, "height"), _svg_vista[3], h)
+    sx = w / v[2]
+    sy = h / v[3]
+    par = dom_atributo(t, "preserveaspectratio")
+    if str_find(par, "none") < 0
+        if (sx < sy) == (str_find(par, "slice") < 0)
+            sy = sx
+        else
+            sx = sy
+        end
+        if str_find(par, "xMin") < 0
+            sobra = w - v[2] * sx
+            if str_find(par, "xMax") < 0
+                sobra = sobra / 2.0
+            end
+            x = x + sobra
+        end
+        if str_find(par, "YMin") < 0
+            sobra = h - v[3] * sy
+            if str_find(par, "YMax") < 0
+                sobra = sobra / 2.0
+            end
+            y = y + sobra
+        end
+    end
+    x = x - v[0] * sx
+    y = y - v[1] * sy
+    return "matrix(" + str_from_double(sx, 6) + " 0 0 " + str_from_double(sy, 6) + " " + str_from_double(x, 4) + " " + str_from_double(y, 4) + ")"
+end
+
+func _svg_figura(n: String) -> Bool
+    return n == "path" or n == "rect" or n == "circle" or n == "ellipse" or n == "line" or n == "polygon" or n == "polyline"
+end
+
+# visibility: hidden, suya o de los de fuera hasta su <svg> (la del <svg> la lleva la maqueta)
+func _svg_escondida(n: Nodo) -> Bool
+    a = n
+    while a != nil and a.tipo == DOM_ELEMENTO and not (a.nombre == "svg" and (a.padre == nil or a.padre.nombre != "g"))
+        v = dom_atributo(a, "visibility")
+        if v == "" and a.estilo != nil and a.estilo.has("visibility")
+            v = a.estilo["visibility"]
+            s = a
+            while s != nil and s.nombre != "svg"
+                s = s.padre
+            end
+            if s != nil and s.estilo != nil and s.estilo.has("visibility") and s.estilo["visibility"] == v
+                # (la heredada de la página: puede haber un atributo más arriba)
+                v = ""
+            end
+        end
+        if v != ""
+            return v == "hidden" or v == "collapse"
+        end
+        a = a.padre
+    end
+    return false
+end
+
+# La opacity de un grupo con varias figuras, en milésimas: se pintan juntas y se mezclan de una vez, en una capa. Solo en
+# Linux y Windows; en el Amiga, cada figura por su cuenta, que es lo que hace nanosvg
+var svg_grupos: Bool = false
+
+func _svg_grupo_opaco(n: Nodo) -> Int
+    if not svg_grupos or n.hijos.length < 2 or not (n.nombre == "g" or n.nombre == "svg" or n.nombre == "a")
+        return 1000
+    end
+    v = dom_atributo(n, "opacity")
+    if n.estilo != nil and n.estilo.has("opacity")
+        v = n.estilo["opacity"]
+    end
+    if n.svg_sobre != nil and n.svg_sobre.has("opacity")
+        v = n.svg_sobre["opacity"]
+    end
+    v = str_trim(v)
+    if v == "" or v == "1"
+        return 1000
+    end
+    var d: Double = str_to_double(v)
+    if str_ends(v, "%")
+        d = str_to_double(v[:v.length - 1]) / 100.0
+    end
+    o = Int(d * 1000.0 + 0.5)
+    if o <= 0 or o >= 1000
+        return 1000
+    end
+    figuras = 0
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO and (_svg_figura(h.nombre) or h.nombre == "g" or h.nombre == "use")
+            figuras = figuras + 1
+        end
+    end
+    if figuras < 2
+        return 1000
+    end
+    return o
+end
+
+func _svg_buscar_opacos(n: Nodo) -> Bool
+    if not svg_grupos
+        return false
+    end
+    if n.tipo == DOM_ELEMENTO and _svg_grupo_opaco(n) < 1000
+        return true
+    end
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO and _svg_buscar_opacos(h)
+            return true
+        end
+    end
+    return false
 end
 
 # Un <svg> sin viewBox que usa un <symbol> con viewBox (los sprites de iconos): ese viewBox
 func _svg_viewbox_de_use(n: Nodo, raiz: Nodo) -> String
     for h in n.hijos
-        if h.tipo == DOM_ELEMENTO and h.nombre == "use"
+        if h.tipo == DOM_ELEMENTO and h.nombre == "use" and not (dom_tiene_atributo(h, "width") or dom_tiene_atributo(h, "height") or dom_tiene_atributo(h, "x") or dom_tiene_atributo(h, "y") or dom_tiene_atributo(h, "transform"))
             ref = dom_atributo(h, "href")
             if ref == ""
                 ref = dom_atributo(h, "xlink:href")

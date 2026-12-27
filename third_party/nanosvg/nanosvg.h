@@ -412,6 +412,7 @@ typedef struct NSVGgradientData
 		NSVGlinearData linear;
 		NSVGradialData radial;
 	};
+	char focus;	/* dashweb: 1, fx given; 2, fy */
 	char spread;
 	char units;
 	float xform[6];
@@ -861,6 +862,7 @@ static NSVGgradient* nsvg__createGradient(NSVGparser* p, const char* id, const f
 	NSVGgradientStop* stops = NULL;
 	NSVGgradient* grad;
 	float ox, oy, sw, sh, sl;
+	float bx = 0, by = 0, bw = 1, bh = 1;	/* dashweb: the box, with objectBoundingBox */
 	int nstops = 0;
 	int refIter;
 
@@ -894,6 +896,12 @@ static NSVGgradient* nsvg__createGradient(NSVGparser* p, const char* id, const f
 		oy = localBounds[1];
 		sw = localBounds[2] - localBounds[0];
 		sh = localBounds[3] - localBounds[1];
+		/* dashweb: the gradient is made in the unit box, with its gradientTransform, and then taken to the shape's (an
+		   ellipse on a shape that is not square). Lengths in user units, as fractions of the box */
+		if (sw > 0.0001f && sh > 0.0001f) {
+			bx = ox; by = oy; bw = sw; bh = sh;
+			ox = 0; oy = 0; sw = 1; sh = 1;
+		}
 	} else {
 		ox = nsvg__actualOrigX(p);
 		oy = nsvg__actualOrigY(p);
@@ -925,11 +933,23 @@ static NSVGgradient* nsvg__createGradient(NSVGparser* p, const char* id, const f
 		grad->xform[0] = r; grad->xform[1] = 0;
 		grad->xform[2] = 0; grad->xform[3] = r;
 		grad->xform[4] = cx; grad->xform[5] = cy;
-		grad->fx = fx / r;
-		grad->fy = fy / r;
+		/* dashweb: the focus, from the centre, in radii (a bit inside the circle) */
+		grad->fx = grad->fy = 0;
+		if (r > 0 && data->focus) {
+			float d;
+			if (data->focus & 1) grad->fx = (fx - cx) / r;
+			if (data->focus & 2) grad->fy = (fy - cy) / r;
+			d = sqrtf(grad->fx*grad->fx + grad->fy*grad->fy);
+			if (d > 0.99f) { grad->fx *= 0.99f / d; grad->fy *= 0.99f / d; }
+		}
 	}
 
 	nsvg__xformMultiply(grad->xform, data->xform);
+	if (bw != 1 || bh != 1 || bx != 0 || by != 0) {
+		float caja[6];
+		caja[0] = bw; caja[1] = 0; caja[2] = 0; caja[3] = bh; caja[4] = bx; caja[5] = by;
+		nsvg__xformMultiply(grad->xform, caja);
+	}
 	nsvg__xformMultiply(grad->xform, xform);
 
 	grad->spread = data->spread;
@@ -1772,6 +1792,9 @@ static char nsvg__parseFillRule(const char* str)
 
 static unsigned char nsvg__parsePaintOrder(const char* str)
 {
+	/* dashweb: one word is enough, the rest follow in the normal order */
+	if (strcmp(str, "stroke") == 0 || strcmp(str, "stroke fill") == 0 || strcmp(str, "stroke markers") == 0)
+		return nsvg__encodePaintOrder(NSVG_PAINT_STROKE, NSVG_PAINT_FILL, NSVG_PAINT_MARKERS);
 	if (strcmp(str, "normal") == 0 || strcmp(str, "fill stroke markers") == 0)
 		return nsvg__encodePaintOrder(NSVG_PAINT_FILL, NSVG_PAINT_STROKE, NSVG_PAINT_MARKERS);
 	else if (strcmp(str, "fill markers stroke") == 0)
@@ -2768,8 +2791,10 @@ static void nsvg__parseGradient(NSVGparser* p, const char** attr, signed char ty
 				grad->radial.r = nsvg__parseCoordinateRaw(attr[i + 1]);
 			} else if (strcmp(attr[i], "fx") == 0) {
 				grad->radial.fx = nsvg__parseCoordinateRaw(attr[i + 1]);
+				grad->focus |= 1;
 			} else if (strcmp(attr[i], "fy") == 0) {
 				grad->radial.fy = nsvg__parseCoordinateRaw(attr[i + 1]);
+				grad->focus |= 2;
 			} else if (strcmp(attr[i], "x1") == 0) {
 				grad->linear.x1 = nsvg__parseCoordinateRaw(attr[i + 1]);
 			} else if (strcmp(attr[i], "y1") == 0) {
@@ -2785,7 +2810,7 @@ static void nsvg__parseGradient(NSVGparser* p, const char** attr, signed char ty
 					grad->spread = NSVG_SPREAD_REFLECT;
 				else if (strcmp(attr[i+1], "repeat") == 0)
 					grad->spread = NSVG_SPREAD_REPEAT;
-			} else if (strcmp(attr[i], "xlink:href") == 0) {
+			} else if (strcmp(attr[i], "xlink:href") == 0 || strcmp(attr[i], "href") == 0) {
 				const char *href = attr[i+1];
 				strncpy(grad->ref, href+1, 62);
 				grad->ref[62] = '\0';
