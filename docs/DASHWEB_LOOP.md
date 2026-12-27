@@ -11559,3 +11559,22 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
   table-height-algorithm-032); un `outline` visible que aparece rehace su maqueta. Pedir Brotli no compensa.
 - Tests: `test_js_crece`, `test_estilo_has_vistas`, `test_maqueta_sola_rejilla`, `test_documento_visitados`. Batería de Linux: 433 de 453, los 20 de
   siempre. Amiga con JIT, lo tocado: 200 de 200. Acid3 y las fotos de las 40 webs del barrido, sin cambios.
+
+### 2026-12-27 — Las páginas que se miran a sí mismas: `getComputedStyle`, `elementsFromPoint` y las sombras iguales
+
+- **`getComputedStyle(x).overflow`** (`calcLeer`, `estiloDice`, `lib/jsdom_preludio.js`): cada lectura hacía un objeto con cinco funciones y pasaba tres
+  veces por el `style` del elemento. Ahora los manejadores son comunes, y lo leído se guarda mientras no cambie nada (`__dashweb_calc_num`: los
+  cambios del DOM y las cajas que se ponen o se mueven) y nada lo anime. Solo las propiedades que no salen de medir la caja.
+- **`elementsFromPoint`** (`_cerca_l`, `lib/maqueta.dash`; `puntoCajas`, en el preludio): Amazon pregunta por una cuadrícula de 216 puntos. Cada pregunta
+  recorría 8.000 elementos y medía 143 cajas. Entre preguntas no cambia nada: los elementos se apuntan una vez, y cada caja se mide una vez.
+- **Las hojas de las sombras iguales** (`_sombra_gemela`, `lib/estilo.dash`): 43 piezas de Reddit adoptan la misma hoja de 278 KB, y cada una la
+  leía y la guardaba. Ahora la comparten si los textos son iguales letra a letra. El texto del atributo y el de la hoja también se guardan una vez.
+  En Linux, de 662 a 439 MB. No se comparte con `<link>`, con `<style disabled>` ni con un `@scope` sin principio.
+- **Comparar en QuickJS**: `docs/quickjs_amiga.md`, 18.
+- **Fallos viejos que salieron al mirar**: al cambiar el ancho de la ventana no se miraban los `@media` de dentro de las sombras
+  (`estilo_cambia_con`). Y un grupo escalado que se reutiliza de la maqueta de antes perdía su matriz (`_giro_clon`) y se leía con otro ancho: las
+  fotos borrosas de detrás en Reddit salían a rayas.
+- Linux, millones de instrucciones de una carga: Amazon, de 62.728 a 38.831; Reddit, de 37.054 a 27.936; Wikipedia "España", igual.
+- Tests: `test_jsdom_calculado_recordado`, `test_jsdom_puntos_seguidos`, `test_sombra_gemela`, y `test_maqueta_guardados` compara también las matrices.
+  Batería de Linux: 435 de 455, los 20 de siempre. Amiga con JIT, lo tocado: 318 de 318 y 12 de 12 tras el último arreglo. Acid3, sin un punto
+  distinto. Las fotos de las 40 webs, iguales salvo lo que cambia solo (la dirección con una clave, el contador).

@@ -564,6 +564,11 @@ struct Hojas
     sombras: [Hojas] = nil
     sombras_raiz: [Nodo] = nil
     sombras_firma: [String] = nil
+    # (del documento) por la firma, el número de la última sombra con ella: otra con las mismas hojas usa las suyas
+    # (_sombra_gemela). compartida: (de una sombra) la usa más de una
+    sombras_por: {String: Int} = nil
+    compartida: Bool = false
+    vars_vistas: Int = 0               # (de una sombra) las --x en uso en el documento con que se hizo gan_hechas
 end
 
 var _estilo_ind_num: Int = 0
@@ -683,6 +688,7 @@ func _estilo_hojas(doc: Nodo, base: String, traidas: {String: String}, antes: Ho
         h.sombras = antes.sombras
         h.sombras_raiz = antes.sombras_raiz
         h.sombras_firma = antes.sombras_firma
+        h.sombras_por = antes.sombras_por
     end
     # (los textos de una primera vez se apuntan aparte, que traidas trae también los scripts; después la lista ya es
     # suya y se quitan los que sobran: copiarlos todos en cada <style> del JavaScript eran 3 MB en github.com)
@@ -5222,6 +5228,19 @@ func estilo_cambia_con(h: Hojas, ancho: Int) -> Bool
             end
         end
     end
+    if h.sombras != nil
+        # (las de las sombras también: antes, al estrechar la ventana, lo de dentro de las piezas de Reddit o YouTube se quedaba
+        # como con el ancho de antes. Las compartidas, una vez)
+        var vista: Hojas = nil
+        for sh in h.sombras
+            if sh != vista
+                if estilo_cambia_con(sh, ancho)
+                    return true
+                end
+                vista = sh
+            end
+        end
+    end
     return false
 end
 
@@ -7197,6 +7216,10 @@ func _sombras_listas(hojas: Hojas)
         var f: [String] = []
         hojas.sombras_firma = f
     end
+    if hojas.sombras_por == nil
+        var por: {String: Int} = {}
+        hojas.sombras_por = por
+    end
 end
 
 func _sombras_buscar(n: Nodo, hojas: Hojas)
@@ -7218,6 +7241,76 @@ func _sombras_buscar(n: Nodo, hojas: Hojas)
     end
 end
 
+# Los textos de las hojas de r (sus <style> y las que adopta); false si lleva algún <link> o algo que no se sabe comparar
+func _sombra_textos(n: Nodo, l: [String]) -> Bool
+    if n.tipo == DOM_ELEMENTO
+        if n.nombre == "link" or (n.nombre == "style" and dom_tiene_atributo(n, "disabled"))
+            return false
+        elif n.nombre == "style"
+            l.push(dom_atributo(n, "media"))
+            l.push(dom_texto(n))
+            return true
+        elif n.nombre == "template"
+            return true
+        end
+    elif n.tipo == DOM_TEXTO
+        return true
+    end
+    for h in n.hijos
+        if (h.tipo != DOM_TEXTO) and not _sombra_textos(h, l)
+            return false
+        end
+    end
+    return true
+end
+
+# Las hojas ya hechas de otra raíz con las mismas que r, letra a letra; nil si no hay. En Reddit, 43 piezas de la página
+# adoptan la misma hoja de 278 KB, y cada una la leía y la guardaba
+func _sombra_gemela(r: Nodo, hojas: Hojas, firma: String) -> Hojas
+    var nada: Hojas = nil
+    if firma == "" or not hojas.sombras_por.has(firma)
+        return nada
+    end
+    j = hojas.sombras_por[firma]
+    if j < 0 or j >= hojas.sombras.length or hojas.sombras_firma[j] != firma
+        return nada
+    end
+    sh = hojas.sombras[j]
+    otra = hojas.sombras_raiz[j]
+    if otra == r or sh.indice == nil or sh.indice_ancho != css_vista_ancho()
+        return nada
+    end
+    if dom_atributo(r, ESTILO_ADOPTADAS) != dom_atributo(otra, ESTILO_ADOPTADAS)
+        return nada
+    end
+    var a: [String] = []
+    var b: [String] = []
+    if not _sombra_textos(r, a) or not _sombra_textos(otra, b) or a.length != b.length
+        return nada
+    end
+    i = 0
+    while i < a.length
+        if a[i] != b[i]
+            return nada
+        end
+        i = i + 1
+    end
+    for h in sh.lista
+        # (un @scope sin principio cuenta desde su raíz)
+        if h.con_raiz
+            return nada
+        end
+    end
+    sh.compartida = true
+    if hojas.vars_usadas != nil and sh.vars_vistas != hojas.vars_usadas.length
+        # (lo que declaran sus reglas se guardó sin las --x que se usan desde entonces)
+        sh.vars_vistas = hojas.vars_usadas.length
+        var gh: {String: {String: Candidata}} = {}
+        sh.gan_hechas = gh
+    end
+    return sh
+end
+
 # Las hojas de la raíz de sombra r (en las del documento hojas), hechas si hace falta
 func _sombra_hojas(r: Nodo, hojas: Hojas) -> Hojas
     var nada: Hojas = nil
@@ -7232,14 +7325,27 @@ func _sombra_hojas(r: Nodo, hojas: Hojas) -> Hojas
         if hojas.sombras_firma[i] == firma and hojas.sombras[i].indice != nil and hojas.sombras[i].indice_ancho == css_vista_ancho()
             return hojas.sombras[i]
         end
-        sh = _estilo_hojas(r, hojas.base, _sombra_traidas(hojas), hojas.sombras[i])
-        _estilo_indexar(sh)
+        sh = _sombra_gemela(r, hojas, firma)
+        if sh == nil
+            antes = hojas.sombras[i]
+            if antes.compartida and hojas.sombras_firma[i] != firma
+                # (las otras siguen con ellas: no se les cambia el orden)
+                antes = nada
+            end
+            sh = _estilo_hojas(r, hojas.base, _sombra_traidas(hojas), antes)
+            _estilo_indexar(sh)
+            hojas.sombras_por[firma] = i
+        end
         hojas.sombras[i] = sh
         hojas.sombras_firma[i] = firma
         return sh
     end
-    sh = _estilo_hojas(r, hojas.base, _sombra_traidas(hojas), nada)
-    _estilo_indexar(sh)
+    sh = _sombra_gemela(r, hojas, firma)
+    if sh == nil
+        sh = _estilo_hojas(r, hojas.base, _sombra_traidas(hojas), nada)
+        _estilo_indexar(sh)
+        hojas.sombras_por[firma] = hojas.sombras.length
+    end
     hojas.sombras.push(sh)
     hojas.sombras_raiz.push(r)
     hojas.sombras_firma.push(firma)

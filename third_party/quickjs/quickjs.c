@@ -4798,6 +4798,18 @@ static BOOL js_string_eq(JSContext *ctx,
         return FALSE;
     if (p1 == p2)
         return TRUE;
+    /* Tachyon: dos átomos distintos no son el mismo texto (cada texto tiene uno), y casi todos los demás que no son iguales
+       se distinguen por la primera letra o la última */
+    if (p1->atom_type == JS_ATOM_TYPE_STRING && p2->atom_type == JS_ATOM_TYPE_STRING)
+        return FALSE;
+    if (!p1->is_wide_char && !p2->is_wide_char) {
+        uint32_t n = p1->len;
+        if (n == 0)
+            return TRUE;
+        if (p1->u.str8[0] != p2->u.str8[0] || p1->u.str8[n - 1] != p2->u.str8[n - 1])
+            return FALSE;
+        return n <= 2 || memcmp(p1->u.str8 + 1, p2->u.str8 + 1, n - 2) == 0;
+    }
     return js_string_memcmp(p1, 0, p2, 0, p1->len) == 0;
 }
 
@@ -16203,6 +16215,14 @@ static no_inline __exception int js_eq_slow(JSContext *ctx, JSValue *sp,
 
     op1 = sp[-2];
     op2 = sp[-1];
+    /* Tachyon: x == null, lo más corriente */
+    tag2 = JS_VALUE_GET_NORM_TAG(op2);
+    if (tag2 == JS_TAG_NULL || tag2 == JS_TAG_UNDEFINED) {
+        tag1 = JS_VALUE_GET_NORM_TAG(op1);
+        res = tag1 == JS_TAG_NULL || tag1 == JS_TAG_UNDEFINED || (tag1 == JS_TAG_OBJECT && JS_IsHTMLDDA(ctx, op1));
+        JS_FreeValue(ctx, op1);
+        goto done;
+    }
  redo:
     tag1 = JS_VALUE_GET_NORM_TAG(op1);
     tag2 = JS_VALUE_GET_NORM_TAG(op2);
@@ -16518,7 +16538,24 @@ static no_inline int js_strict_eq_slow(JSContext *ctx, JSValue *sp,
                                        BOOL is_neq)
 {
     BOOL res;
-    res = js_strict_eq2(ctx, sp[-2], sp[-1], JS_EQ_STRICT);
+    JSValue a = sp[-2], b = sp[-1];
+    int t1 = JS_VALUE_GET_NORM_TAG(a), t2 = JS_VALUE_GET_NORM_TAG(b);
+
+    /* Tachyon: lo de casi siempre (typeof x === "...", x === undefined, dos objetos) sin pasar por js_strict_eq2 */
+    if (t2 == JS_TAG_UNDEFINED || t2 == JS_TAG_NULL) {
+        res = (t1 == t2);
+        JS_FreeValue(ctx, a);
+    } else if (t1 == JS_TAG_STRING && t2 == JS_TAG_STRING) {
+        res = js_string_eq(ctx, JS_VALUE_GET_STRING(a), JS_VALUE_GET_STRING(b));
+        JS_FreeValue(ctx, a);
+        JS_FreeValue(ctx, b);
+    } else if (t1 == JS_TAG_OBJECT || t2 == JS_TAG_OBJECT) {
+        res = (t1 == t2 && JS_VALUE_GET_OBJ(a) == JS_VALUE_GET_OBJ(b));
+        JS_FreeValue(ctx, a);
+        JS_FreeValue(ctx, b);
+    } else {
+        res = js_strict_eq2(ctx, a, b, JS_EQ_STRICT);
+    }
     sp[-2] = JS_NewBool(ctx, res ^ is_neq);
     return 0;
 }
