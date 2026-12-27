@@ -90,6 +90,7 @@ static int _fv2_glyf(const UBYTE *t, ULONG n, _Fv2B *glyf, _Fv2B *loca, ULONG *f
     const UBYTE *bitmap;
     LONG *pts = NULL; ULONG cap_pts = 0;
     _fv2_u16(&h); opciones = _fv2_u16(&h); glifos = _fv2_u16(&h); formato = _fv2_u16(&h);
+    formato = 1;    /* (la loca, siempre larga: con las coordenadas en 2 bytes, glyf puede pasar de 128 KB) */
     for (k = 0; k < 7; k++) tam[k] = _fv2_u32(&h);
     if (!h.ok || glifos == 0) return 0;
     pos = h.i;
