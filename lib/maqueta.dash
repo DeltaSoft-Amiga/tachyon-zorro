@@ -1809,7 +1809,10 @@ func maquetar(doc: Nodo, ancho: Int) -> Pagina
         p.alto = estilo_vh
     else
         if _val(html.estilo, "display", "block") != "none"
+            # (el bloque contenedor de <html> es la ventana: html, body { height: 100% } la llenan; CSS 2.1 10.1)
+            _alto_definido = css_alto_vista()
             p.alto = _bloque(m, html, 0, 0, ancho)
+            _alto_definido = -1
         else
             p.alto = 0
         end
@@ -3142,12 +3145,34 @@ end
 # absolute: la página medía lo de la ventana y no se podía bajar (ni a los comentarios ni a más resultados; tarea 64c)
 func _alto_con_absolutos(p: Pagina, doc: Nodo)
     abajo = _alto_abs(doc, false, 2147483647)
+    html = dom_buscar(doc, "html")
+    if html != nil and html.estilo != nil
+        cuerpo = dom_buscar(html, "body")
+        if _alto_dicho(html) or (cuerpo != nil and cuerpo.estilo != nil and _alto_dicho(cuerpo))
+            # (<html> o <body> con su alto puesto y más cosas de las que caben: la página llega hasta lo último)
+            for d in p.dibujos
+                if not d.fijo and (d.tipo == D_TEXTO or d.tipo == D_IMAGEN or d.tipo == D_CONTROL)
+                    y = d.y + d.alto
+                    if d.recorte and d.ry1 + 1 < y
+                        y = d.ry1 + 1
+                    end
+                    if y > abajo
+                        abajo = y
+                    end
+                end
+            end
+        end
+    end
     if abajo > p.alto
         p.alto = abajo
     end
 end
 
 # Lo más bajo de las cajas de n y lo de dentro que está dentro de algo absoluto (tope: el borde de un overflow de fuera)
+func _alto_dicho(n: Nodo) -> Bool
+    return _val(n.estilo, "height", "auto") != "auto" or _val(n.estilo, "max-height", "none") != "none"
+end
+
 func _alto_abs(n: Nodo, dentro: Bool, tope: Int) -> Int
     if n.tipo != DOM_ELEMENTO and n.tipo != DOM_DOCUMENTO
         return 0
@@ -3172,7 +3197,10 @@ func _alto_abs(n: Nodo, dentro: Bool, tope: Int) -> Int
             end
         end
         o = _val(n.estilo, "overflow", "visible")
-        if (o == "hidden" or o == "auto" or o == "scroll" or o == "clip") and n.caja_h > 0 and n.caja_y + n.caja_h < t
+        if n.nombre == "html" or n.nombre == "body"
+            # (su overflow es el de la ventana: no recorta la página; y lo que se sale de su alto cuenta)
+            dentro = dentro or _alto_dicho(n)
+        elif (o == "hidden" or o == "auto" or o == "scroll" or o == "clip") and n.caja_h > 0 and n.caja_y + n.caja_h < t
             t = n.caja_y + n.caja_h
         end
     end
@@ -25456,15 +25484,26 @@ func _correr_crece(a: Nodo, dy: Int, pase: Int) -> Bool
         return false
     end
     v = _val(e, "min-height", "auto")
-    if v == "auto" or v == "" or v == "0" or v == "0px" or str_ends(v, "%")
+    if v == "auto" or v == "" or v == "0" or v == "0px"
         return true
+    end
+    cien = 0
+    if str_ends(v, "%")
+        # (en %, solo si el de fuera tiene alto; el de <html> es la ventana)
+        if a.nombre == "html"
+            cien = css_alto_vista()
+        elif a.padre == nil or a.padre.estilo == nil or _val(a.padre.estilo, "height", "auto") == "auto"
+            return true
+        else
+            cien = a.padre.caja_h
+        end
     end
     if a.cl_pase != _maqueta_pase or a.caja_pase != pase
         return false
     end
     c = a.cl
     extras = c[4] + c[5] + c[8] + c[9]
-    minimo = _px(e, "min-height", 0)
+    minimo = _px(e, "min-height", cien)
     if _val(e, "box-sizing", "content-box") == "border-box"
         minimo = minimo - extras
     end
@@ -25488,10 +25527,10 @@ func _correr_puede(p: Pagina, b: Nodo, ytop: Int, yb: Int, dy: Int, pase: Int) -
         todos.push(a)
         a = a.padre
     end
-    # el alto de cada uno, de fuera a dentro (como _bloque_en: un height en % solo si el de fuera tiene alto fijo, y el
-    # de <html> nunca); el tope, el de más dentro con alto fijo
+    # el alto de cada uno, de fuera a dentro (como _bloque_en: un height en % solo si el de fuera tiene alto fijo; el de
+    # <html>, de la ventana); el tope, el de más dentro con alto fijo
     var tope: Nodo = nil
-    definido = false
+    definido = true
     i = todos.length - 1
     while i >= 0
         a = todos[i]
@@ -25505,6 +25544,8 @@ func _correr_puede(p: Pagina, b: Nodo, ytop: Int, yb: Int, dy: Int, pase: Int) -
         elif str_ends(h, "%")
             if definido
                 tope = a
+            elif estilo_raro
+                return _quit_no("un alto en % en modo antiguo")
             end
         else
             definido = true
