@@ -123,6 +123,10 @@ struct Documento
     scripts_tope: Int = 0          # hasta cuándo esperan los scripts a las imágenes que se ven (documento_scripts)
     vistos: {String: Int} = nil    # los href de sus enlaces ya mirados: 1 si se ha visitado (documento_visitados)
     vistos_n: Int = 0              # (con cuántas direcciones visitadas se miraron)
+    svg_lista: [Nodo] = nil        # sus <svg>, y con qué árbol se buscaron (dom_version_arbol; _documento_lista_svg)
+    svg_lista_v: Int = -1
+    cuantos: Int = 0               # cuántos elementos tiene, y con qué árbol se contaron (_documento_casi_todo)
+    cuantos_v: Int = -1
     aparte: [Nodo] = nil           # cajas fuera de la vista maquetadas solas, sin dibujos en la página (maqueta_aparte)
     scripts_luego: Bool = false    # ya se puede pintar, pero sus scripts están por ejecutar (documento_scripts)
     hojas_vecinas: Hojas = nil     # las de la página de antes, si sigue viva: las iguales no se leen otra vez
@@ -1400,21 +1404,39 @@ end
 
 # A qué tamaño se ve cada imagen (las que aún no han llegado se decodificarán a ese tamaño)
 # Los <svg> de la página que se ven a otro tamaño que su imagen: rasterizados otra vez a ese
-func documento_svg_tamanos(im: Imagenes, p: Pagina, n: Nodo)
-    if n.tipo != DOM_ELEMENTO and n.tipo != DOM_DOCUMENTO
-        return
+func _documento_svg_tamano(im: Imagenes, p: Pagina, n: Nodo)
+    fichero = n.svg_fichero
+    fuera = n.svg_fuera
+    sale = n.svg_sale
+    if imagenes_svg_a_tamano(im, n)
+        maqueta_svg_recolocar(p, n, fichero, fuera, sale)
     end
-    if n.tipo == DOM_ELEMENTO and n.nombre == "svg"
-        fichero = n.svg_fichero
-        fuera = n.svg_fuera
-        sale = n.svg_sale
-        if imagenes_svg_a_tamano(im, n)
-            maqueta_svg_recolocar(p, n, fichero, fuera, sale)
+end
+
+# Los <svg> del documento (los de fuera, no los de dentro de otro), en su orden. Se buscan otra vez cuando entra o sale algo
+# del árbol: tras cada maqueta se recorría la página entera dos veces
+func _documento_lista_svg(d: Documento) -> [Nodo]
+    if d.svg_lista == nil or d.svg_lista_v != dom_version_arbol
+        var l: [Nodo] = []
+        et = dom_et("svg")
+        if dom_et_hay(et)
+            _documento_buscar_svg(d.doc, et, l)
         end
-        return
+        d.svg_lista = l
+        d.svg_lista_v = dom_version_arbol
     end
+    return d.svg_lista
+end
+
+func _documento_buscar_svg(n: Nodo, et: Int, l: [Nodo])
     for h in n.hijos
-        documento_svg_tamanos(im, p, h)
+        if h.tipo == DOM_ELEMENTO
+            if h.et == et
+                l.push(h)
+            else
+                _documento_buscar_svg(h, et, l)
+            end
+        end
     end
 end
 
@@ -1437,12 +1459,45 @@ func documento_visitada(direccion: String)
     if documento_apuntar_visitas and (str_starts(direccion, "http:") or str_starts(direccion, "https:")) and not _visitadas.has(direccion)
         _visitadas[direccion] = true
         _visitadas_n = _visitadas_n + 1
+        if direccion.length >= 4
+            _visitadas_colas[direccion[direccion.length - 4:]] = true
+        end
     end
+end
+
+# Cómo acaban (sus cuatro últimas letras): casi ningún enlace acaba como una visitada, y componer su dirección para mirarlo
+# es lo caro ("España" de Wikipedia lleva miles)
+var _visitadas_colas: {String: Bool} = {}
+
+func _documento_quiza_visitada(href: String) -> Bool
+    n = href.length
+    if n < 5
+        return true
+    end
+    i = n - 4
+    while i < n
+        c = str_code(href, i)
+        # (letras, cifras y lo que una dirección lleva siempre igual: - _ ( ) y un %B3, pero no un %2E, que es un punto)
+        llana = c >= 97 and c <= 122 or c >= 48 and c <= 57 or c >= 65 and c <= 90 or c == 45 or c == 95 or c == 40 or c == 41
+        if not llana and (c != 37 or i + 1 >= n or str_code(href, i + 1) == 50)
+            # (puede escribirse de otra forma, o no llegar a la dirección)
+            return true
+        end
+        i = i + 1
+    end
+    k = str_find(href, "//")
+    if k >= 0 and str_find(href[k + 2:], "/") < 0
+        # (solo el servidor: su dirección acaba en /)
+        return true
+    end
+    return _visitadas_colas.has(href[n - 4:])
 end
 
 func documento_visitadas_olvidar()
     var nada: {String: Bool} = {}
     _visitadas = nada
+    var sin_colas: {String: Bool} = {}
+    _visitadas_colas = sin_colas
     _visitadas_n = _visitadas_n + 1
 end
 
@@ -1462,11 +1517,19 @@ func documento_visitados(d: Documento)
     if _visitadas_n == 0
         return
     end
-    # (lo de un mismo elemento va seguido: su enlace y su color se buscan una vez)
+    # (lo de un mismo elemento va seguido: su enlace y su color se buscan una vez; y se recuerdan los dos últimos: en un
+    # párrafo se alternan su texto y sus enlaces)
+    et_a = dom_et("a")
     var de: Nodo = nil
     var a: Nodo = nil
+    var uno: Nodo = nil
+    var uno_a: Nodo = nil
+    var dos: Nodo = nil
+    var dos_a: Nodo = nil
     var antes: Nodo = nil
     nuevo = -1
+    con_marcos = dom_marcos.length > 0
+    var base: Url = nil
     for dib in d.pagina.dibujos
         if dib.nodo == nil or not (dib.tipo == D_TEXTO or (dib.tipo == D_LINEA and dib.estilo == 7))
             continue
@@ -1474,10 +1537,25 @@ func documento_visitados(d: Documento)
         if dib.nodo != de
             # (por el elemento y no por dib.enlace, que en un enlace de bloque va vacío)
             de = dib.nodo
-            a = de
-            while a != nil and not (a.tipo == DOM_ELEMENTO and a.nombre == "a" and dom_tiene_atributo(a, "href"))
-                a = a.padre
+            q = de
+            if q.tipo != DOM_ELEMENTO and q.padre != nil
+                q = q.padre
             end
+            if q != uno
+                if q == dos
+                    a = dos_a
+                else
+                    a = q
+                    while a != nil and not (a.et == et_a and a.tipo == DOM_ELEMENTO and dom_tiene_atributo(a, "href"))
+                        a = a.padre
+                    end
+                end
+                dos = uno
+                dos_a = uno_a
+                uno = q
+                uno_a = a
+            end
+            a = uno_a
         end
         if a == nil or a.estilo == nil
             continue
@@ -1489,8 +1567,20 @@ func documento_visitados(d: Documento)
             k = d.vistos.get(href, nil)
             if k == nil
                 k = 0
-                if _visitadas.has(documento_enlace(d, a))
-                    k = 1
+                if _documento_quiza_visitada(href)
+                    dir = ""
+                    if con_marcos
+                        dir = documento_enlace(d, a)
+                    else
+                        # (la dirección de la página se lee una vez)
+                        if base == nil
+                            base = url_parse(documento_base(d))
+                        end
+                        dir = url_text(url_resolve(base, str_trim(href)))
+                    end
+                    if _visitadas.has(dir)
+                        k = 1
+                    end
                 end
                 d.vistos[href] = k
             end
@@ -1524,8 +1614,13 @@ func _documento_vistas_de(d: Documento, cajas: [Nodo], con_svg: Bool)
             imagenes_pedir_fuentes(d.im, estilo_caras(d.hojas))
         end
     end
+    lista_svg = _documento_lista_svg(d)
     for b in cajas
-        documento_svg_tamanos(d.im, d.pagina, b)
+        for n in lista_svg
+            if b == d.doc or _dentro_de_nodo(n, b)
+                _documento_svg_tamano(d.im, d.pagina, n)
+            end
+        end
     end
     # las animaciones de CSS de esta maqueta (sus dibujos son otros: se recogen otra vez; el reloj sigue)
     if d.anim_t0 == 0
@@ -1536,7 +1631,9 @@ func _documento_vistas_de(d: Documento, cajas: [Nodo], con_svg: Bool)
         d.anim_nueva = true
         var svgs: [SvgAnimado] = []
         if con_svg or d.svgs == nil
-            _documento_svgs(d, d.doc, svgs)
+            for n in lista_svg
+                _documento_svg_animado(d, n, svgs)
+            end
         else
             for s in d.svgs
                 fuera = _dentro_de_nodo(s.svg, d.doc)
@@ -1550,7 +1647,11 @@ func _documento_vistas_de(d: Documento, cajas: [Nodo], con_svg: Bool)
                 end
             end
             for b in cajas
-                _documento_svgs(d, b, svgs)
+                for n in lista_svg
+                    if b == d.doc or _dentro_de_nodo(n, b)
+                        _documento_svg_animado(d, n, svgs)
+                    end
+                end
             end
         end
         d.svgs = svgs
@@ -1727,22 +1828,13 @@ func _documento_con_svg(d: Documento, toques: [Toque], cambios: [EstiloCambio]) 
     return false
 end
 
-func _documento_svgs(d: Documento, n: Nodo, r: [SvgAnimado])
-    if n.tipo != DOM_ELEMENTO and n.tipo != DOM_DOCUMENTO
-        return
-    end
-    if n.tipo == DOM_ELEMENTO and n.nombre == "svg"
-        if n.svg_fichero != ""
-            var anims: [Animacion] = []
-            _documento_svg_anims(d, n, anims)
-            if anims.length > 0
-                r.push(SvgAnimado(n, anims))
-            end
+func _documento_svg_animado(d: Documento, n: Nodo, r: [SvgAnimado])
+    if n.svg_fichero != ""
+        var anims: [Animacion] = []
+        _documento_svg_anims(d, n, anims)
+        if anims.length > 0
+            r.push(SvgAnimado(n, anims))
         end
-        return
-    end
-    for h in n.hijos
-        _documento_svgs(d, h, r)
     end
 end
 
@@ -2085,7 +2177,14 @@ end
 # ¿Lleva b casi toda la página? Entonces no compensa probar otra vez con ella: si tampoco se puede, se maqueta dos veces
 func _documento_casi_todo(d: Documento, b: Nodo) -> Bool
     dentro = _documento_contar(b, 100000)
-    return dentro > 300 and dentro * 10 > _documento_contar(d.doc, 100000) * 7
+    if dentro <= 300
+        return false
+    end
+    if d.cuantos_v != dom_version_arbol
+        d.cuantos = _documento_contar(d.doc, 100000)
+        d.cuantos_v = dom_version_arbol
+    end
+    return dentro * 10 > d.cuantos * 7
 end
 
 # Lo tocado que puede mover algo, ya con los estilos nuevos: los estilos que cambiaron (como si les hubieran cambiado el

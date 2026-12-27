@@ -569,6 +569,14 @@ func _vistos(n: Nodo) -> [Nodo]
     return _sin_contents(_con_letra(n, n.hijos))
 end
 
+# (lo mismo, sin pasar por ahí cuando son sus hijos y ya está: para lo que recorre la página entera)
+func _vistos_de(n: Nodo) -> [Nodo]
+    if n.letra == nil and not dom_hay_sombras and not estilo_hay_contents
+        return n.hijos
+    end
+    return _vistos(n)
+end
+
 # Los nodos de l con cada elemento de display: contents cambiado por lo suyo (sus hijos, con su ::before y su
 # ::after): no hace caja. La sección de las releases de github.com lo es, y lo de dentro, la barra lateral flex y la
 # lista, salía todo seguido en una línea
@@ -1527,6 +1535,9 @@ func _opacar_hasta(p: Pagina, d: Dibujo, hasta: Nodo)
     if d.color != antes
         d.color0 = antes
     end
+    if _op_nodos != nil and not _opaca_arriba(d.nodo)
+        return
+    end
     mil = 1000
     var fuera: Nodo = nil
     n = d.nodo
@@ -1647,11 +1658,47 @@ func _opacar_todos(p: Pagina, dibujos: [Dibujo])
     if not _hay_opacidad
         return
     end
+    var nodos: [Nodo] = []
+    var hay: [Bool] = []
+    var nadie: Nodo = nil
+    for k in (0..255)
+        nodos.push(nadie)
+        hay.push(false)
+    end
+    _op_nodos = nodos
+    _op_hay = hay
     for d in dibujos
         if d.tipo == D_TEXTO or d.tipo == D_LINEA or d.tipo == D_ICONO
             maqueta_opacar(p, d)
         end
     end
+    var fuera: [Nodo] = nil
+    _op_nodos = fuera
+end
+
+# ¿Lleva opacidad n o algo de fuera? Mientras se miran todos los textos de la página, lo de los últimos elementos se recuerda
+# (por su orden, en 256 huecos): los textos seguidos comparten casi todo lo de fuera, y en "España" de Wikipedia son decenas
+# de miles a quince pasos de <html>
+var _op_nodos: [Nodo] = nil
+var _op_hay: [Bool] = nil
+
+func _opaca_arriba(n: Nodo) -> Bool
+    a = n
+    while a != nil and a.tipo != DOM_ELEMENTO
+        a = a.padre
+    end
+    if a == nil
+        return false
+    end
+    k = a.orden & 255
+    if _op_nodos[k] == a
+        return _op_hay[k]
+    end
+    _k(a)
+    r = a.k_opaca < 1000 or _opaca_arriba(a.padre)
+    _op_nodos[k] = a
+    _op_hay[k] = r
+    return r
 end
 
 func _k(n: Nodo)
@@ -2800,27 +2847,29 @@ func _rodillos_letras(p: Pagina, nuevos: [Rodillo]) -> [Int]
     end
     var t: Nodo = nil
     var de: [Int] = []
+    # (el primero que recorta de los últimos padres, en 256 huecos por su orden: los textos seguidos los comparten)
+    var padres: [Nodo] = []
+    var recortan: [Nodo] = []
+    var nadie: Nodo = nil
+    for k in (0..255)
+        padres.push(nadie)
+        recortan.push(nadie)
+    end
     for d in p.dibujos
         if d.tipo == D_TEXTO and d.nodo != nil
             if d.nodo != t
                 t = d.nodo
                 de.clear()
-                n = t
-                while n != nil
-                    recorta = n.tipo == DOM_ELEMENTO and _desborde_recorta(n)
-                    if recorta or n == t
-                        k = 0
-                        while k < nuevos.length
-                            if nuevos[k].nodo == n
-                                de.push(k * 5)
-                            end
-                            k = k + 1
-                        end
+                n = t.padre
+                if n != nil
+                    n = _recorta_desde(n, padres, recortan)
+                end
+                k = 0
+                while k < nuevos.length
+                    if nuevos[k].nodo == t or (n != nil and nuevos[k].nodo == n)
+                        de.push(k * 5)
                     end
-                    if recorta and n != t
-                        break
-                    end
-                    n = n.padre
+                    k = k + 1
                 end
             end
             for k in de
@@ -2839,6 +2888,23 @@ func _rodillos_letras(p: Pagina, nuevos: [Rodillo]) -> [Int]
             end
         end
     end
+    return r
+end
+
+# n o el primero de fuera que recorta; nil si ninguno
+func _recorta_desde(n: Nodo, padres: [Nodo], recortan: [Nodo]) -> Nodo
+    k = n.orden & 255
+    if padres[k] == n
+        return recortan[k]
+    end
+    var r: Nodo = nil
+    if n.tipo == DOM_ELEMENTO and _desborde_recorta(n)
+        r = n
+    elif n.padre != nil
+        r = _recorta_desde(n.padre, padres, recortan)
+    end
+    padres[k] = n
+    recortan[k] = r
     return r
 end
 
@@ -3503,10 +3569,12 @@ func _alto_abs(n: Nodo, dentro: Bool, tope: Int) -> Int
             t = n.caja_y + n.caja_h
         end
     end
-    for h in _vistos(n)
-        b = _alto_abs(h, dentro, t)
-        if b > abajo
-            abajo = b
+    for h in _vistos_de(n)
+        if h.tipo == DOM_ELEMENTO
+            b = _alto_abs(h, dentro, t)
+            if b > abajo
+                abajo = b
+            end
         end
     end
     return abajo
@@ -3525,7 +3593,7 @@ func _numerar(n: Nodo)
         _orden_arbol = _orden_arbol + 1
         n.pseudo_antes.orden = _orden_arbol
     end
-    for h in _vistos(n)
+    for h in _vistos_de(n)
         if h.tipo == DOM_ELEMENTO
             _numerar(h)
         end
@@ -3594,8 +3662,15 @@ var maqueta_cerca: [Nodo] = nil
 func _punto_anda(n: Nodo, pase: Int, x: Int, y: Int, desde: Int, movido: Int)
     m = movido
     if n.tipo == DOM_ELEMENTO
-        if m != 1 and (n.pg_pase == pase or (maqueta_hay_transform and n.estilo != nil and _con_transform(n.estilo)))
-            m = 1
+        if m != 1
+            if n.pg_pase == pase
+                m = 1
+            elif maqueta_hay_transform and n.estilo != nil
+                _k(n)
+                if n.k_caja
+                    m = 1
+                end
+            end
         end
         if n.caja_pase == pase
             ny = n.caja_y
@@ -5211,6 +5286,10 @@ func _flujo_anclado(b: Nodo) -> Bool
             if not _flex_firme(x, a)
                 return false
             end
+        elif d == "grid"
+            if x.k_deco & GRID_FIRME == 0 or x.kc_est != x.estilo
+                return false
+            end
         elif d != "block" and d != "flow-root" and d != "list-item"
             return false
         end
@@ -5261,6 +5340,47 @@ func _flex_firme(x: Nodo, a: Nodo) -> Bool
     end
     _flex_por_mirar.push(a)
     return true
+end
+
+# (en Nodo.k_deco) El ancho de este elemento de una rejilla no sale de lo que tiene dentro: sus columnas miden lo que dicen
+# (12rem, minmax(0, 1fr)) y él llena su área, o lleva su width. Lo apunta _grid; si su estilo cambia, se borra con lo demás.
+# Los artículos de Wikipedia van dentro de dos rejillas así: cada foto de una galería que llegaba era la página entera
+const GRID_FIRME = 8
+
+func _grid_firme(it: GridHijo, cols: [Pista], ji: String, ai: String)
+    n = it.nodo
+    e = n.estilo
+    _k(n)
+    n.k_deco = n.k_deco & 7
+    k = it.c0
+    while k < it.c1
+        if k >= cols.length or cols[k].tmin != PISTA_FIJA or (cols[k].tmax != PISTA_FIJA and cols[k].tmax != PISTA_FR)
+            return
+        end
+        k = k + 1
+    end
+    for p in ["width", "min-width", "max-width"]
+        if e.has(p) and str_find(e[p], "content") >= 0
+            return
+        end
+    end
+    if _val(e, "width", "auto") == "auto"
+        js = _val(e, "justify-self", "auto")
+        if js == "auto"
+            js = ji
+        end
+        if (js != "normal" and js != "stretch") or _val(e, "margin-left", "0") == "auto" or _val(e, "margin-right", "0") == "auto"
+            return
+        end
+    end
+    al = _val(e, "align-self", "auto")
+    if al == "auto"
+        al = ai
+    end
+    if str_find(al, "baseline") >= 0 or _es_subgrid(n, "columns") or _es_subgrid(n, "rows") or _es_media(n)
+        return
+    end
+    n.k_deco = n.k_deco | GRID_FIRME
 end
 
 # Las filas flex de fuera de la caja que se rehace cuyos anchos hay que volver a repartir
@@ -10537,7 +10657,7 @@ func _retoque_raya_llana(n: Nodo) -> Bool
                 return false
             end
             _k(h)
-            if h.k_deco != 0 or h.k_flota != 0 or h.k_pos != KP_STATIC or _val(h.estilo, "vertical-align", "baseline") != "baseline" or not _retoque_raya_llana(h)
+            if h.k_deco & 7 != 0 or h.k_flota != 0 or h.k_pos != KP_STATIC or _val(h.estilo, "vertical-align", "baseline") != "baseline" or not _retoque_raya_llana(h)
                 return false
             end
         end
@@ -27617,6 +27737,7 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
     ji = _val(e, "justify-items", "normal")
     var items_f: [GridHijo] = []
     for it in items
+        _grid_firme(it, cols, ji, _val(e, "align-items", "normal"))
         area = cols[it.c1 - 1].pos + cols[it.c1 - 1].base - cols[it.c0].pos
         js = _val(it.nodo.estilo, "justify-self", "auto")
         if js == "auto"
