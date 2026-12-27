@@ -11673,3 +11673,15 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
 - Tests: `test_marcos_red`, `test_marco_cambia`, `test_privado`. Batería de Linux: 452 de 472, los 20 fallos de siempre. Amiga (emulador, JIT), batería entera:
   485 de 496; las 11 que fallaron chocaron con los servidores de otra batería (mismos puertos) y pasan repetidas aparte. Sin probar: MUI 5 y AmigaOS 4.
 - La batería de Linux se puede aislar para que no choque: `unshare -rn sh -c 'ip link set lo up; exec python3 tools/tests_nativo.py …'`.
+
+### 2026-12-27 — Los enlaces y formularios de un marco con `sandbox` hacen solo lo que dice
+
+- `__preso` (preludio, `marcoSuelta`): lo que el `sandbox` deja hacer, decidido al poner el documento; el de dentro, no más que el de fuera. Sin
+  `allow-forms` no se envían formularios ni sale `submit`; sin `allow-popups` no se abren ventanas; sin `allow-top-navigation` (o
+  `-by-user-activation`) no se cambia la página entera; y nunca se cambia otro marco que no sea el suyo o uno de dentro.
+- El envío de un formulario tampoco ejecuta nada si su marco no ejecuta (`mudo`), como ya hacían sus enlaces y sus `on…`.
+- `marcoDestino` da `false` cuando no puede ir ahí; `null` sigue siendo la página o una ventana nueva.
+- Sin hacer (visto en el código, sin probar): el JavaScript de un marco con `allow-scripts allow-same-origin` no mira `allow-top-navigation` al cambiar
+  `top.location`.
+- Test: `test_marco_formulario`. Linux: 453 de 473, los 20 fallos de siempre. Amiga (emulador, JIT): 493 de 497; las 4 que
+  fallaron no conectaron con su servidor (puertos compartidos con otra batería) y pasan repetidas aparte.
