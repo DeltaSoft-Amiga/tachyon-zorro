@@ -12352,3 +12352,15 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
 - Falta: el alto de línea que pide un elemento vacío de letra más grande, offsetHeight de los vacíos (0; Chrome, el de su
   letra), getClientRects con un trozo por línea cuando hay un bloque dentro, y el `<br>` en RTL y en vertical.
 - Test: test_jsdom_cajas_linea.
+
+### 2026-12-27 — `<svg>` en los flex y `text-indent` al medir
+
+- Un `<svg>` hijo de un flex o una rejilla es él el elemento, como una imagen (iba en una caja aparte y su `width: 50%` era de
+  esa caja): `_flex_hijos`, `_flex_base_imagen`. Sin `overflow: visible`, su mínimo automático es 0 (los navegadores le ponen
+  `overflow: hidden`); solo con `viewBox`, no pide ancho al medir un `inline-flex` (`_svg_con_medida`).
+- `text-indent` cuenta en lo que ocupa una caja que encoge (flex, `inline-block`, flotantes, absolutos): el texto se salía de
+  ella. Negativo, resta; en %, 0. `_sangria_contar`. Las tablas no lo heredan, como en Chrome.
+- WPT: svg-root-as-flex-item-003 y text-indent-min-max-content-001; el resto de css-flexbox, css-sizing, CSS2/text y
+  grid-items, igual.
+- Visto y sin hacer: `aspect-ratio` en campos y botones, y `<iframe>` sin `src` (Chrome le deja 300x150 en blanco; aquí, nada).
+- Test: test_maqueta_svg_flex.

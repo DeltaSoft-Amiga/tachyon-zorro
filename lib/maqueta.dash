@@ -14852,7 +14852,7 @@ func _ancho_por_dentro(m: Maquetador, h: Nodo, ancho: Int) -> Int
     if e.has("column-count") or e.has("column-width") or (e.has("contain") and (str_find(e["contain"], "size") >= 0 or e["contain"] == "strict"))
         return -1
     end
-    if e.has("text-indent") and _px(e, "text-indent", 0) != 0
+    if _con_sangria(e) and _px(e, "text-indent", 0) != 0
         return -1
     end
     if d == "list-item" and _val(e, "list-style-position", "outside") == "inside"
@@ -15315,7 +15315,7 @@ func _ancho_flotante_medir(m: Maquetador, h: Nodo, ancho: Int) -> Int
         end
         return _entre(w, mn, mxw) + caja + extra
     end
-    if tabla_rapida and (ancho <= 1 or ancho >= FLEX_GRANDE) and _val(e, "display", "") == "table-cell" and _val(e, "overflow", "visible") == "visible" and not e.has("text-indent") and _solo_en_linea(h)
+    if tabla_rapida and (ancho <= 1 or ancho >= FLEX_GRANDE) and _val(e, "display", "") == "table-cell" and _val(e, "overflow", "visible") == "visible" and not _con_sangria(e) and _solo_en_linea(h)
         alto_fuera = _alto_clave()
         raro = _alto_raro_dentro(h, 0)
         _alto_definido = _alto_de_dentro(h)
@@ -15349,7 +15349,7 @@ func _ancho_flotante_medir(m: Maquetador, h: Nodo, ancho: Int) -> Int
         _alto_raro = raro
         if (ancho <= 1 or ancho >= FLEX_GRANDE) and _val(e, "display", "") == "table-cell"
             # (una celda con bloques: lo que pida cada uno. Maquetándola, lo que se salía de un <div> con su width la ensanchaba)
-            if not e.has("text-indent") and not e.has("column-count") and not e.has("column-width") and _val(e, "overflow", "visible") == "visible"
+            if not _con_sangria(e) and not e.has("column-count") and not e.has("column-width") and _val(e, "overflow", "visible") == "visible"
                 corto = _ancho_de_hijos(m, h, ancho, _hijos(h))
             end
         elif ancho <= 1 or ancho >= FLEX_GRANDE
@@ -21701,6 +21701,40 @@ func _equilibrar(piezas: [Pieza], ancho: Int, sangria: Int) -> Int
     return ancho - bien
 end
 
+# ¿Lleva un text-indent que no es 0? (las tablas lo ponen a 0 y sus celdas lo heredan)
+func _con_sangria(e: {String: String}) -> Bool
+    return e.has("text-indent") and e["text-indent"] != "0" and e["text-indent"] != "0px"
+end
+
+# Al medir lo que ocupa una caja, el text-indent de su primera línea también cuenta (sus dibujos, desde dib0): un hueco delante
+# de lo primero o, si es negativo, sin lo que se sale por la izquierda (x)
+func _sangria_contar(m: Maquetador, dib0: Int, x: Int, sangria: Int)
+    n = m.pagina.dibujos.length
+    if dib0 >= n
+        return
+    end
+    if sangria > 0
+        uno = m.pagina.dibujos[dib0]
+        d = _dibujo(D_NADA, uno.x - sangria, uno.y, sangria, uno.alto, 0)
+        d.nodo = uno.nodo
+        m.pagina.dibujos.push(d)
+        return
+    end
+    i = dib0
+    while i < n
+        d = m.pagina.dibujos[i]
+        if d.x < x
+            if d.x + d.ancho <= x
+                d.ancho = 0
+            else
+                d.ancho = d.x + d.ancho - x
+            end
+            d.x = x
+        end
+        i = i + 1
+    end
+end
+
 # En cuántas líneas quedan las piezas, cortando como _lineas; muchas si alguna no cabe
 func _cuantas_lineas(piezas: [Pieza], ancho: Int, sangria: Int) -> Int
     n = 1
@@ -21811,8 +21845,16 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
     # text-indent: la primera línea empieza tanto más a la derecha (o a la izquierda, si es negativo: -9999px
     # esconde el texto de un logo que se pinta como fondo) y tiene ese ancho menos
     sangria = 0
-    if not _sin_sangria and e.has("text-indent") and e["text-indent"] != "0" and e["text-indent"] != "0px"
+    if not _sin_sangria and _con_sangria(e)
         sangria = _px(e, "text-indent", ancho)
+        if _midiendo > 0 and _con_algun_pc(e, "text-indent")
+            # (en %, al medir lo que ocupa una caja es 0: CSS Text 3, 8.1)
+            sangria = 0
+        end
+    end
+    sangrado = 0
+    if _midiendo > 0
+        sangrado = sangria
     end
     # (la marca de una lista con list-style-position: inside, delante de su primera línea)
     if _marca_dentro != nil and _marca_dentro.estilo == e
@@ -21852,7 +21894,12 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
             quedan = quedan - 1
             _linea_corta = quedan == 0 and p != piezas[piezas.length - 1]
             cy0 = cy
+            dib0 = m.pagina.dibujos.length
             cy = cy + _poner_linea(m, linea, x + lx + sangria, cy, lw - sangria, e, p.alto)
+            if sangrado != 0
+                _sangria_contar(m, dib0, x + lx, sangrado)
+                sangrado = 0
+            end
             _linea_corta = false
             if p.desde != nil and _midiendo == 0 and m.cajas != nil and not _lineas_ensayo
                 _caja_de_salto(m, p.desde, linea, x + lx + sangria, cy0, lw - sangria, e, p.alto)
@@ -21982,7 +22029,12 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
                 end
                 quedan = quedan - 1
                 _linea_corta = quedan == 0
+                dib0 = m.pagina.dibujos.length
                 cy = cy + _poner_linea(m, linea, x + lx + sangria, cy, lw - sangria, e, 0)
+                if sangrado != 0
+                    _sangria_contar(m, dib0, x + lx, sangrado)
+                    sangrado = 0
+                end
                 _linea_corta = false
                 if quedan == 0
                     _alto_tope = cy - y
@@ -22045,7 +22097,11 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
     _ultima_libre = lw - sangria - ocupado
     if linea.length > 0
         _linea_ultima = true
+        dib0 = m.pagina.dibujos.length
         cy = cy + _poner_linea(m, linea, x + lx + sangria, cy, lw - sangria, e, 0)
+        if sangrado != 0
+            _sangria_contar(m, dib0, x + lx, sangrado)
+        end
         _linea_ultima = false
     end
     return cy - y
@@ -27875,8 +27931,8 @@ func _flex_hijos(n: Nodo) -> [Nodo]
         # (un botón con estilo propio se maqueta como una caja con su texto: es él el elemento, con su relleno; en una
         # caja anónima se medía sin él y su texto salía cortado: el "Buscar" de la página de inicio; tarea 45f)
         # (una imagen es ella el elemento: su tamaño, con su proporción; _flex_base_imagen)
-        # (y un lienzo o un vídeo, igual)
-        if _reemplazado(h) and not _boton_propio(h) and not dom_es_imagen(h) and h.nombre != "canvas" and not dom_es_video(h)
+        # (y un lienzo, un vídeo o un <svg>, igual)
+        if _reemplazado(h) and not _boton_propio(h) and not _es_media(h)
             caja = _anonima(n)
             mas = 0
             # (sus márgenes auto, también a su caja: es ella la que se centra)
@@ -28277,6 +28333,11 @@ func _flex_tope_img(e: {String: String}, que: String, cien: Int, bp: Int, suyo: 
     return _flex_tam(e, que, cien, bp)
 end
 
+# ¿Dice un <svg> cuánto mide, o solo su proporción (viewBox)?
+func _svg_con_medida(n: Nodo, e: {String: String}) -> Bool
+    return _svg_atributo_px(n, "width", e) > 0 or _svg_atributo_px(n, "height", e) > 0 or svg_viewbox(n) == ""
+end
+
 # Una imagen: su tamaño, de la proporción de la suya (CSS Flexbox 9.2 y 4.5). cruz_def: el contenido de la línea en el
 # eje cruzado, si se sabe ya y se estira a él (-1 si no)
 func _flex_base_imagen(it: FlexHijo, fila: Bool, ancho: Int, alto_fijo: Int, cruz_def: Int)
@@ -28349,6 +28410,10 @@ func _flex_base_imagen(it: FlexHijo, fila: Bool, ancho: Int, alto_fijo: Int, cru
     end
     if base < 0
         base = contenido
+        if mentira and fila and c < 0 and n.nombre == "svg" and not _svg_con_medida(n, e)
+            # (sin medidas suyas, no pide nada al medir su flex)
+            base = 0
+        end
     end
     it.base = base
     prop = "height"
@@ -28367,7 +28432,10 @@ func _flex_base_imagen(it: FlexHijo, fila: Bool, ancho: Int, alto_fijo: Int, cru
             minimo = _flex_tam(e, "min-width", 0, it.bp)
         end
     end
-    if minimo < 0
+    if minimo < 0 and n.nombre == "svg" and _val(e, "overflow", "hidden") != "visible"
+        # (en los navegadores un <svg> lleva overflow: hidden: encoge hasta nada)
+        minimo = 0
+    elif minimo < 0
         minimo = contenido
         if p >= 0 and p < minimo
             minimo = p
