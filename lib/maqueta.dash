@@ -45,6 +45,7 @@ const D_TRAZO = 9        # una barra girada 45 grados (transform: rotate): estil
 
 const D_MARCA = 16       # el hueco de una caja que se desplaza (Rodillo.marca), mientras se maqueta
 const D_NADA = 17        # una caja que no pinta nada: solo hace sitio en un grupo (backdrop-filter)
+const MARCA_TAB = 9        # en borde de un D_TEXTO: su blanco es un tabulador
 const D_GIRADO = 15      # una caja girada (transform: rotate) cuyo contenido son cajas e imágenes: giro, lo que lleva
 
 const EST_SUBRAYADO = 1
@@ -338,6 +339,7 @@ struct Pieza
     dibs: [Dibujo] = nil     # los dibujos de un inline-block maquetado al medirlo (en 0,0): se mueven a su sitio, una vez
     sube: Int = 0            # lo que la suben (o la bajan, negativo) los vertical-align de los elementos en línea que la llevan
     chica: Int = 0           # versalitas: la línea base y el alto de su letra entera (base * 1000 + alto), o 0
+    tab: Int = 0             # un tabulador: cada cuántos px hay una parada (su ancho sale de dónde cae en la línea)
     suyo: Bool = false       # el blanco de delante (espacio) es de dentro de su elemento: lo cubren su fondo y su caja
 end
 
@@ -13908,6 +13910,9 @@ func _piezas_medir(piezas: [Pieza])
         if vacia
             hueco = 0
         end
+        if p.tab > 0
+            _tab_poner(p, linea + hueco)
+        end
         fin = p.ancho
         fin_max = fin
         if _solo_hueco(p)
@@ -19583,57 +19588,61 @@ func _trozos_pre(cruda: String, f: Int, tam: Int, estilo: Int, transformar: Stri
     end
 end
 
-# Cuántas letras lleva la línea que se está llenando (para los tabuladores)
-func _pre_columna(piezas: [Pieza]) -> Int
-    r = 0
-    i = piezas.length - 1
-    while i >= 0 and not piezas[i].salto
-        r = r + piezas[i].texto.length
-        i = i - 1
-    end
-    return r
-end
-
-# tab-size, en espacios
-func _tab_ancho(e: {String: String}, espacio: Int) -> Int
-    if not e.has("tab-size")
-        return 8
-    end
-    v = e["tab-size"]
-    c = str_code(v, v.length - 1)
-    if c >= 48 and c <= 57
-        return str_to_int(v, 8)
-    end
-    px = estilo_px(v, _tamano_letra(e), 0)
-    if px <= 0 or espacio <= 0
-        return 0
-    end
-    return (px + espacio / 2) / espacio
-end
-
-# Una línea con sus tabuladores en espacios, hasta la siguiente columna de n; col, las letras que ya lleva (los bytes que
-# siguen a otro en UTF-8 no cuentan)
-func _sin_tab(linea: String, col: Int, n: Int) -> String
-    r = ""
-    desde = 0
-    for i in (0..linea.length - 1)
-        c = str_code(linea, i)
-        if c == 9
-            r = r + linea[desde:i]
-            if n > 0
-                quedan = n - col % n
-                col = col + quedan
-                while quedan > 0
-                    r = r + " "
-                    quedan = quedan - 1
-                end
-            end
-            desde = i + 1
-        else
-            col = col + 1
+# Cada cuántos px hay una parada de tabulador en un texto de elemento: su tab-size, en espacios de la letra del bloque que lo
+# lleva, con su letter-spacing y su word-spacing (CSS Text 3, 9.2); 0, no se mueve
+func _tab_paradas(m: Maquetador, e: {String: String}, elemento: Nodo) -> Int
+    be = e
+    b = elemento
+    while b != nil and b.tipo == DOM_ELEMENTO and b.estilo != nil
+        _k(b)
+        be = b.estilo
+        if b.k_disp != KD_INLINE
+            break
         end
+        b = b.padre
     end
-    return r + linea[desde:]
+    tam = _tamano_letra(be)
+    v = _val(e, "tab-size", "8")
+    c = str_code(v, v.length - 1)
+    if c < 48 or c > 57
+        return _mayor_de(estilo_px(v, _tamano_letra(e), 0), 0)
+    end
+    font_use(_fuente_ancha(m, be["font-family"], tam, _cara_de(be)))
+    font_style(0)
+    una = font_text_width(" ")
+    if be.has("letter-spacing") and be["letter-spacing"] != "normal"
+        una = una + estilo_px(be["letter-spacing"], tam, tam)
+    end
+    if be.has("word-spacing") and be["word-spacing"] != "normal"
+        una = una + _px(be, "word-spacing", tam)
+    end
+    return _mayor_de((_mil(v) * una + 500) / 1000, 0)
+end
+
+# El ancho de un tabulador que cae en x (desde el borde de su bloque): hasta la parada siguiente, y si está a menos de medio
+# "0", hasta la otra. Va de letter-spacing de un espacio: así lo miden la selección y Range
+func _tab_poner(p: Pieza, x: Int)
+    font_use(p.fuente)
+    font_style(p.estilo)
+    sig = 0
+    if x >= 0
+        sig = (x / p.tab + 1) * p.tab
+    end
+    if (sig - x) * 2 < font_text_width("0")
+        sig = sig + p.tab
+    end
+    p.ancho = sig - x
+    p.espaciado = p.ancho - font_text_width(p.texto)
+end
+
+func _pieza_tab(molde: Pieza, paradas: Int, texto: String) -> Pieza
+    r = _pieza_trozo(molde, texto, false)
+    r.tab = paradas
+    r.pegada = true
+    r.sub_color = -1
+    r.tachado = false
+    _tab_poner(r, 0)
+    return r
 end
 
 func _pieza_igual(p: Pieza, texto: String) -> Pieza
@@ -19684,9 +19693,37 @@ end
 # Una línea de texto con todos sus blancos (pre-wrap y break-spaces): las piezas del texto normal y, entre ellas, los que hay
 func _palabras_y_blancos(m: Maquetador, texto: String, e: {String: String}, piezas: [Pieza], enlace: String, elemento: Nodo, nodo: Nodo, sueltos: Bool)
     if str_find(texto, "\t") >= 0
-        font_use(_fuente_ancha(m, e["font-family"], estilo_px(e["font-size"], 0, 0), _cara_de(e)))
-        font_style(0)
-        texto = _sin_tab(texto, _pre_columna(piezas), _tab_ancho(e, font_text_width(" ")))
+        # (lo de entre dos tabuladores, cada cosa aparte)
+        paradas = _tab_paradas(m, e, elemento)
+        var crudas: [String] = nil
+        if nodo != nil and nodo.unicode != nil
+            crudas = str_split(nodo.unicode, "\t")
+        end
+        partes = str_split(texto, "\t")
+        m.blanco = 0
+        _palabras_texto(m, "x", e, piezas, enlace, elemento, _nodo_linea("x", crudas, 9999))
+        molde = piezas.pop()
+        k = 0
+        while k < partes.length
+            if k > 0 and paradas > 0
+                if sueltos
+                    piezas.push(_pieza_tab(molde, paradas, str_char(160)))
+                else
+                    piezas.push(_pieza_tab(molde, paradas, " "))
+                end
+            end
+            if partes[k] != ""
+                p0 = piezas.length
+                _palabras_y_blancos(m, partes[k], e, piezas, enlace, elemento, _nodo_linea(partes[k], crudas, k), sueltos)
+                if k > 0 and p0 < piezas.length
+                    # (detrás se corta, si no siguen más blancos)
+                    piezas[p0].pegada = _solo_blancos(piezas[p0])
+                end
+            end
+            k = k + 1
+        end
+        m.blanco = 0
+        return
     end
     # cuántos blancos hay delante de cada palabra, y al final
     var van: [Int] = []
@@ -19933,41 +19970,80 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
             crudas_pre = str_split(nodo_texto.unicode, "\n")
         end
         lineas = str_split(texto, "\n")
+        paradas = -1
+        molde = Pieza("", 0, alto, base, f, estilo, color, tachado, enlace, 0, false, false)
+        molde.nodo = elemento
+        molde.espaciado = ls
+        molde.lh = lh
+        molde.sub_color = sub_color
+        molde.sub_grosor = sub_grosor
+        molde.sub_sep = sub_sep
+        molde.sub_raya = sub_raya
+        molde.sub_de = sub_de
         k = 0
         while k < lineas.length
-            linea = lineas[k]
-            tab_col = 0
-            if str_find(linea, "\t") >= 0
-                if k == 0
-                    tab_col = _pre_columna(piezas)
-                end
-                linea = _sin_tab(linea, tab_col, _tab_ancho(e, espacio_ancho))
-            end
-            var textos: [String] = [linea]
-            var suyas: [Int] = [0]
+            partes = str_split(lineas[k], "\t")
+            var crudas_tab: [String] = nil
             if crudas_pre != nil and crudas_pre.length == lineas.length and texto_fuera_de_latin1(crudas_pre[k])
-                _trozos_pre(_sin_tab(crudas_pre[k], tab_col, _tab_ancho(e, espacio_ancho)), f, tam, estilo, transformar, textos, suyas)
+                crudas_tab = str_split(crudas_pre[k], "\t")
             end
-            i = 0
-            while i < textos.length
-                if textos[i] != "" or k < lineas.length - 1
-                    fp = f
-                    if suyas[i] != 0
-                        fp = suyas[i]
+            j = 0
+            while j < partes.length
+                if j > 0
+                    if paradas < 0
+                        paradas = _tab_paradas(m, e, elemento)
                     end
-                    font_use(fp)
-                    pz = Pieza(textos[i], font_text_width(textos[i]), font_height(), font_baseline(), fp, estilo, color, tachado, enlace, 0, false, false)
-                    pz.nodo = elemento
-                    pz.lh = lh
-                    pz.sub_color = sub_color
-                    pz.sub_grosor = sub_grosor
-                    pz.sub_sep = sub_sep
-                    pz.sub_raya = sub_raya
-                    pz.sub_de = sub_de
-                    pz.pegada = i > 0
-                    piezas.push(pz)
+                    if paradas > 0
+                        piezas.push(_pieza_tab(molde, paradas, " "))
+                    end
                 end
-                i = i + 1
+                var textos: [String] = [partes[j]]
+                var suyas: [Int] = [0]
+                if crudas_tab != nil and crudas_tab.length == partes.length
+                    _trozos_pre(crudas_tab[j], f, tam, estilo, transformar, textos, suyas)
+                end
+                i = 0
+                while i < textos.length
+                    if textos[i] != "" or (k < lineas.length - 1 and partes.length == 1)
+                        suya = molde
+                        if suyas[i] != 0
+                            suya = _pieza_trozo(molde, "", false)
+                            suya.fuente = suyas[i]
+                            font_use(suyas[i])
+                            suya.alto = font_height()
+                            suya.base = font_baseline()
+                        end
+                        if bl != 0 and str_find(textos[i], " ") >= 0
+                            # (word-spacing: cada blanco con lo suyo)
+                            seguida = i > 0 or j > 0
+                            trozos = str_split(textos[i], " ")
+                            q = 0
+                            while q < trozos.length
+                                if q > 0
+                                    pz = _pieza_trozo(suya, " ", false)
+                                    pz.espaciado = pz.espaciado + bl
+                                    pz.ancho = pz.ancho + bl
+                                    pz.pegada = seguida
+                                    seguida = true
+                                    piezas.push(pz)
+                                end
+                                if trozos[q] != ""
+                                    pz = _pieza_trozo(suya, trozos[q], false)
+                                    pz.pegada = seguida
+                                    seguida = true
+                                    piezas.push(pz)
+                                end
+                                q = q + 1
+                            end
+                        else
+                            pz = _pieza_trozo(suya, textos[i], false)
+                            pz.pegada = i > 0 or j > 0
+                            piezas.push(pz)
+                        end
+                    end
+                    i = i + 1
+                end
+                j = j + 1
             end
             font_use(f)
             if k < lineas.length - 1
@@ -20594,6 +20670,9 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
         if vacia
             hueco = 0
         end
+        if p.tab > 0
+            _tab_poner(p, lx + sangria + ocupado)
+        end
         if linea.length == 0
             # lo que no cabe al lado de los flotantes baja hasta donde acaban
             if _flot_linea != nil
@@ -20651,7 +20730,7 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
                 end
             end
         end
-        if linea.length > 0 and (forzado or de_una or estorba or (ocupado + hueco + p.ancho > lw - sangria - menos and ocupado + hueco + p.ancho - _cuelga_con(linea, p) > lw - sangria - menos))
+        if linea.length > 0 and not _solo_blancos(p) and (forzado or de_una or estorba or (ocupado + hueco + p.ancho > lw - sangria - menos and ocupado + hueco + p.ancho - _cuelga_con(linea, p) > lw - sangria - menos))
             # (el blanco del final de una palabra cuelga fuera de la línea: no cuenta para ver si cabe)
             # se corta antes de la última pieza no pegada: las pegadas pasan juntas a la siguiente
             k = linea.length
@@ -20730,6 +20809,9 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
             end
         end
         p.espacio = hueco
+        if p.tab > 0
+            _tab_poner(p, lx + sangria + ocupado)
+        end
         if ocupado + hueco + p.ancho > lw - sangria and str_ends(p.texto, "  ")
             # (los blancos que cuelgan, fuera: no hay que desplazarse para verlos)
             font_use(p.fuente)
@@ -20781,6 +20863,14 @@ func _cuelga_en(p: Pieza) -> Int
         return 0
     end
     return r
+end
+
+# ¿Son solo blancos de los que cuelgan al final de la línea? (pre-wrap: por muchos que sean no pasan a la siguiente)
+func _solo_blancos(p: Pieza) -> Bool
+    if p.texto == "" or p.fuente == 0 or str_code(p.texto, 0) != 32
+        return false
+    end
+    return str_trim(p.texto) == ""
 end
 
 func _cuelga(p: Pieza) -> Int
@@ -21738,7 +21828,7 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
                 _relativo(m, p.nodo, i_img, ancho, _alto_definido, -1)
             end
             actual = nil
-        elif actual != nil and actual.fuente == p.fuente and not (p.pegada and p.espacio == 0 and letras_es_variante(p.fuente)) and actual.estilo == p.estilo and actual.color == p.color and actual.enlace == p.enlace and actual.nodo == p.nodo and actual.espaciado == p.espaciado and not (p.chica > 0 and p.espacio > 0) and not (_hay_word_spacing and (p.espacio > 0 or _acaba_en_duro(actual.texto)) and _con_word_spacing(p.nodo)) and not (justas != nil and p.espacio > 0)
+        elif actual != nil and actual.fuente == p.fuente and not (p.pegada and p.espacio == 0 and letras_es_variante(p.fuente)) and actual.estilo == p.estilo and actual.color == p.color and actual.enlace == p.enlace and actual.nodo == p.nodo and actual.espaciado == p.espaciado and not (p.chica > 0 and p.espacio > 0) and not (_hay_word_spacing and (p.espacio > 0 or _acaba_en_duro(actual.texto)) and _con_word_spacing(p.nodo)) and not (justas != nil and p.espacio > 0) and p.tab == 0 and actual.borde != MARCA_TAB
             actual.texto = actual.texto + _espacios(p.espacio, actual) + p.texto
             actual.ancho = cx + p.ancho - actual.x
             if sombra != nil
@@ -21780,6 +21870,9 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
                 if p.lado == 0
                     actual.radio = 3
                 end
+            end
+            if p.tab > 0
+                actual.borde = MARCA_TAB
             end
             m.pagina.dibujos.push(actual)
         end

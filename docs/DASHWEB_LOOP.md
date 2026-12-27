@@ -11805,3 +11805,17 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - Falta: marcas de énfasis (`text-emphasis`), dos subrayados a la vez sobre el mismo texto, `word-break: keep-all`, el corte
   entre ideogramas.
 - Pruebas: `test_maqueta_rayas`, `test_maqueta_cortar_palabras`.
+
+### 2026-12-27 — Los tabuladores, con su sitio en la línea
+
+- Un tabulador de `pre`, `pre-wrap` o `break-spaces` es una pieza (`Pieza.tab`) cuyo ancho sale al llenar la línea o al medirla
+  (`_tab_poner`): llega a la parada siguiente, contada desde el borde de su bloque, y a la otra si está a menos de medio "0".
+  Antes se cambiaba por espacios contando letras, y con letra proporcional o tras una sangría no cuadraba.
+- La parada es el `tab-size` del elemento en espacios de la letra de su bloque, con su `letter-spacing` y su `word-spacing`.
+- En el dibujo es un blanco con `espaciado` (así valen la selección, la búsqueda y Range), con `MARCA_TAB` en `borde`: se copia
+  como tabulador. No lleva subrayado.
+- `letter-spacing` y `word-spacing` valen dentro de `<pre>`. En `pre-wrap`, los blancos del final cuelgan aunque sean varios
+  trozos.
+- WPT, dibujos: tab-size 8 → 14 de 16, white-space 228 → 232 de 355, text-indent 18 → 19 de 25, word-spacing 3 → 4 de 9.
+- Falta: `text-indent` al medir el contenido, y `::first-line`.
+- Prueba: `test_maqueta_tabuladores`.
