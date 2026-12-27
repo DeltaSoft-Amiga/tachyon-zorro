@@ -12392,3 +12392,12 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
   directo), columnas dentro de columnas, `column-height`/`column-wrap`. Test: test_maqueta_columnas_raya.
 - Apuntado: una letra de 16,8 px se pone a 17, y con una fuente de ancho fijo cada letra ocupa medio píxel de más (los dos
   botones de dash.freemem.space no caben en una fila).
+
+### 2026-12-28 — Una web que se descolocaba al agrandar la ventana
+
+- Una `inline-table` con `width` más estrecho que lo de dentro ocupa en su línea lo que pide lo de dentro (`_pieza_caja` en
+  lib/maqueta.dash): se dibujaba ensanchada, pero se centraba con el `width`, y morphos-team.net salía corrida a la derecha.
+  Sin texto, su línea base es donde acaba lo de dentro. Test: test_maqueta_inline_table_ancho.
+- Al cambiar de lado un `@media` con la ventana, el estilo se rehace y sus fondos se piden otra vez (`documento_maquetar`): los
+  de un `style=""` con dirección relativa dejaban de pintarse. Test: test_documento_fondo_ancho.
+- Queda: una tabla flotante con `width` más estrecho que lo de dentro reserva solo su `width`.
