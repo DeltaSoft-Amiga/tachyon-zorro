@@ -1095,11 +1095,19 @@ static char *_js_mod_normalizar(JSContext *ctx, const char *base, const char *no
     if (!r || !*r) { JS_ThrowTypeError(ctx, "Failed to resolve module specifier \"%s\"", nombre); return NULL; }
     return js_strdup(ctx, (const char *)r);
 }
+/* El motor de quien importa, también desde un Worker (otro contexto, el mismo runtime): el módulo se pide con el origen
+   de su página. 0 si no se sabe */
+static LONG _js_mod_motor(JSContext *ctx)
+{
+    _JsMotor *m;
+    for (m = _js_vivos; m; m = m->otro)
+        if (m->rt == JS_GetRuntime(ctx)) return (LONG)m;
+    return 0;
+}
 /* (los que se van a cargar en seguida, ya: llegan todos a la vez) */
 static void _js_mod_pedir(JSContext *ctx, const char *nombre)
 {
-    (void)ctx;
-    if (jsdom_modulo_pedir) jsdom_modulo_pedir((STRPTR)nombre);
+    if (jsdom_modulo_pedir) jsdom_modulo_pedir(_js_mod_motor(ctx), (STRPTR)nombre);
 }
 static JSModuleDef *_js_mod_cargar(JSContext *ctx, const char *nombre, void *opaque)
 {
@@ -1108,7 +1116,7 @@ static JSModuleDef *_js_mod_cargar(JSContext *ctx, const char *nombre, void *opa
     JSValue v;
     JSModuleDef *md;
     if (!jsdom_modulo_traer) { JS_ThrowReferenceError(ctx, "import sin documento: %s", nombre); return NULL; }
-    t = jsdom_modulo_traer((STRPTR)nombre);
+    t = jsdom_modulo_traer(_js_mod_motor(ctx), (STRPTR)nombre);
     if (!t || !*t) { JS_ThrowReferenceError(ctx, "could not load module '%s'", nombre); return NULL; }
     fuente = _js_utf8((const char *)t);
     if (!fuente) { JS_ThrowOutOfMemory(ctx); return NULL; }
@@ -4266,7 +4274,7 @@ static JSValue _jsdom_oculto_js(JSContext *ctx, JSValueConst this_val, int argc,
 static JSValue _jsdom_pide_modulo(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     char *a = _jsdom_arg(ctx, argc, argv, 0);
     if (!a) return JS_EXCEPTION;
-    if (jsdom_modulo_pedir && !JS_IsModuleLoaded(ctx, a)) jsdom_modulo_pedir((STRPTR)a);
+    if (jsdom_modulo_pedir && !JS_IsModuleLoaded(ctx, a)) jsdom_modulo_pedir(_js_mod_motor(ctx), (STRPTR)a);
     free(a);
     return JS_UNDEFINED;
 }

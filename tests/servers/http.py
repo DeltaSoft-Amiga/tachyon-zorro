@@ -43,6 +43,7 @@ ROUTES = {
 
 
 CONEXIONES = [0]     # connections served so far (for /conexion)
+MODULOS = []          # /mod/: the ones asked
 TARDA = [0, 0, 0]    # /tarda/: being served now, asked, and the most at the same time
 CERROJO = threading.Lock()
 CACHE = {}           # /cache/: [times served whole, times "304", the last request headers seen] of each name
@@ -68,6 +69,7 @@ class Handler(socketserver.StreamRequestHandler):
         seguir = False
         self.acepta = ""
         self.galletas = ""
+        self.origen = ""
         self.prueba = ""
         self.tipo = ""
         self.idiomas = "-"
@@ -80,6 +82,8 @@ class Handler(socketserver.StreamRequestHandler):
                 length = int(header.split(b":", 1)[1])
             if header.lower().startswith(b"cookie:"):
                 self.galletas = header.split(b":", 1)[1].strip().decode("latin-1")
+            if header.lower().startswith(b"origin:"):
+                self.origen = header.split(b":", 1)[1].strip().decode("latin-1")
             if header.lower().startswith(b"if-none-match:"):
                 self.condicion = header.split(b":", 1)[1].strip().decode("latin-1")
             if header.lower().startswith(b"x-prueba:"):
@@ -359,6 +363,25 @@ class Handler(socketserver.StreamRequestHandler):
             cab = [("Content-Length", str(len(data)))]
             if path == "/cors_eco":
                 cab.append(("Access-Control-Allow-Origin", "*"))
+            self.wfile.write(reply("200 OK", cab, data))
+            return
+        if path.startswith("/mod/"):        # JavaScript modules that export the cookies and the Origin they were asked with:
+            nombre = path[5:].split("?")[0]     # libre (Access-Control-Allow-Origin: *), eco (the one of the page) and
+            if nombre == "pedidos":             # cerrado (none); pedidos: which were asked, and starts again
+                data = (" ".join(sorted(MODULOS)) or "ninguno").encode()
+                MODULOS.clear()
+                self.wfile.write(reply("200 OK", [("Content-Type", "text/plain"), ("Content-Length", str(len(data)))], data))
+                return
+            MODULOS.append(nombre)
+            data = (f"export const v = '{nombre} [{self.galletas}] [{self.origen}]'; globalThis.corrio = (globalThis.corrio || '')"
+                    f" + ' {nombre}';").encode("latin-1")
+            if nombre.startswith("clasico"):
+                data = b"globalThis.clasico = 1;"
+            cab = [("Content-Type", "text/javascript"), ("Content-Length", str(len(data)))]
+            if nombre.startswith("libre"):
+                cab.append(("Access-Control-Allow-Origin", "*"))
+            if nombre.startswith("eco") and self.origen:
+                cab.append(("Access-Control-Allow-Origin", self.origen))
             self.wfile.write(reply("200 OK", cab, data))
             return
         if path.startswith("/trozo/"):      # a chunk that says it has <hex> bytes and does not (test_http_malo)

@@ -2034,16 +2034,10 @@ func _jsdom_entregar(js: Int, p: PeticionJS)
         _jsdom_entregar_guion(js, p)
         return
     end
-    if r.error == "" and p.pagina != "" and (u.esquema == "http" or u.esquema == "https") and url_origen(u) != p.pagina
-        permite = ""
-        if r.cabeceras.has("access-control-allow-origin")
-            permite = str_trim(r.cabeceras["access-control-allow-origin"])
-        end
-        if permite != "*" and (permite == "" or url_origen(url_parse(permite)) != p.pagina)
-            traza("bloqueada, de otro origen y sin su permiso: " + r.url)
-            _jsdom_responder(js, p.id, 0, "", "", "", "", "bloqueado (CORS)")
-            return
-        end
+    if r.error == "" and p.pagina != "" and not http_permitida(r, p.pagina)
+        traza("bloqueada, de otro origen y sin su permiso: " + r.url)
+        _jsdom_responder(js, p.id, 0, "", "", "", "", "bloqueado (CORS)")
+        return
     end
     _jsdom_responder(js, p.id, r.estado, r.razon, cab, r.url, r.cuerpo, r.error)
 end
@@ -2346,7 +2340,7 @@ end
 
 # Las de un motor que se va (antes de js_liberar: su respuesta ya no tiene a quién ir)
 func jsdom_peticiones_cancelar(js: Int)
-    if js == _jsdom_mod_js
+    if js == _jsdom_mod_js or js == _jsdom_mod_rec_js
         _jsdom_mod_olvidar()
     end
     i = 0
@@ -2814,7 +2808,6 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
     jsdom_lugar(js, pagina)
     up = url_parse(pagina)
     remota = up.esquema == "http" or up.esquema == "https"
-    _jsdom_mod_remota = remota
     en_linea = 0
     for s in scripts
         tipo = str_lower(str_trim(dom_atributo(s, "type")))
@@ -2824,7 +2817,7 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
             codigo = ""
             if dom_tiene_atributo(s, "src")
                 nombre = url_text(url_resolve(u, dom_atributo(s, "src")))
-                codigo = jsdom_modulo_traer(nombre)
+                codigo = jsdom_modulo_traer(js, nombre)
             else
                 en_linea = en_linea + 1
                 nombre = _jsdom_sin_fragmento(base) + "#modulo-" + en_linea
@@ -2917,14 +2910,15 @@ end
 
 # === Módulos de JavaScript (import) ===
 # Lo traído de la página (recursos.dash: los <script src> y los <link rel=modulepreload>) mientras se ejecutan sus
-# scripts, y si es de internet (no importa ficheros del Amiga)
+# scripts
 var _jsdom_mod_traidos: {String: String} = {}
 var _jsdom_mod_cuerpos: {String: Respuesta} = {}
-var _jsdom_mod_remota: Bool = true
-# Los que se piden por adelantado, a la vez, antes de que QuickJS los cargue uno a uno (jsdom_modulo_pedir)
-var _jsdom_mod_rec: Recursos = nil
-# El motor de la página de todo lo de arriba
+# El motor de la página de lo de arriba
 var _jsdom_mod_js: Int = 0
+# Los que se piden por adelantado, a la vez, antes de que QuickJS los cargue uno a uno (jsdom_modulo_pedir), y el motor
+# que los pide: van con el origen de su página
+var _jsdom_mod_rec: Recursos = nil
+var _jsdom_mod_rec_js: Int = 0
 
 # La dirección de un import desde el módulo base: ./, ../ y / contra él; una dirección entera, tal cual. Un nombre
 # suelto ("react", de un import map) no se resuelve: ""
@@ -2947,27 +2941,47 @@ end
 # Un módulo que se va a cargar en seguida (los que importa otro, antes de cargar el primero, y el de un import() al
 # llamarlo; third_party/quickjs, JS_SetModuleAskFunc): se pide ya, y llegan todos a la vez. Antes cada uno esperaba al
 # anterior, con una conexión nueva (github.com: 24 seguidos)
-@export func jsdom_modulo_pedir(direccion: String)
+@export func jsdom_modulo_pedir(js: Int, direccion: String)
     if not str_starts(direccion, "http:") and not str_starts(direccion, "https:")
         return
     end
-    if _jsdom_mod_cuerpos.has(direccion) or _jsdom_mod_traidos.has(direccion)
+    if _jsdom_mod_hay(js, direccion)
         return
+    end
+    if _jsdom_mod_rec != nil and _jsdom_mod_rec_js != js
+        # (lo de otra página no vale para esta)
+        _jsdom_mod_rec_soltar()
     end
     if _jsdom_mod_rec == nil
         _jsdom_mod_rec = recursos_nuevos()
         _jsdom_mod_rec.remota = true
         _jsdom_mod_rec.de_prisa = true
+        _jsdom_mod_rec.origen = _jsdom_origen(js)
+        _jsdom_mod_rec_js = js
     end
-    recursos_pedir(_jsdom_mod_rec, direccion, false, 0)
+    recursos_pedir_modulo(_jsdom_mod_rec, direccion)
     recursos_avanzar(_jsdom_mod_rec)
 end
 
+# ¿Está ya entre lo traído de la página de ese motor, y pedido como un módulo? Uno que llegó como un <script src> de los
+# de siempre no vale: fue con las cookies de ese sitio, quizá a la red de casa, y la página no puede leerlo (se pide
+# aparte). Sin cuerpo: no llegó, o no se puede leer
+func _jsdom_mod_hay(js: Int, direccion: String) -> Bool
+    if js != _jsdom_mod_js
+        return false
+    end
+    if _jsdom_mod_cuerpos.has(direccion)
+        rc = _jsdom_mod_cuerpos[direccion]
+        return rc.permitida
+    end
+    return _jsdom_mod_traidos.has(direccion) and _jsdom_mod_traidos[direccion] == ""
+end
+
 # El que se pidió por adelantado, esperándolo si aún no ha llegado; nil si no se pidió
-func _jsdom_modulo_pedido(direccion: String) -> String
+func _jsdom_modulo_pedido(js: Int, direccion: String) -> String
     var nada: String = nil
     r = _jsdom_mod_rec
-    if r == nil
+    if r == nil or js != _jsdom_mod_rec_js
         return nada
     end
     while not r.traidos.has(direccion)
@@ -2994,15 +3008,20 @@ end
 
 # Lo pedido y lo guardado que al final nadie importó, fuera (un import que falla deja sin cargar los que van detrás)
 func _jsdom_mod_olvidar()
+    _jsdom_mod_rec_soltar()
+    var sin_traidos: {String: String} = {}
+    var sin_cuerpos: {String: Respuesta} = {}
+    _jsdom_mod_traidos = sin_traidos
+    _jsdom_mod_cuerpos = sin_cuerpos
+end
+
+func _jsdom_mod_rec_soltar()
     if _jsdom_mod_rec != nil
         recursos_cancelar(_jsdom_mod_rec)
         var nada: Recursos = nil
         _jsdom_mod_rec = nada
     end
-    var sin_traidos: {String: String} = {}
-    var sin_cuerpos: {String: Respuesta} = {}
-    _jsdom_mod_traidos = sin_traidos
-    _jsdom_mod_cuerpos = sin_cuerpos
+    _jsdom_mod_rec_js = 0
 end
 
 # Lo más que se guarda de los <link rel=modulepreload> que la página aún no ha importado
@@ -3017,24 +3036,18 @@ func _jsdom_mod_guardar(doc: Nodo, base: Url)
     var cuerpos: {String: Respuesta} = {}
     bytes = 0
     for d in precargas
-        if _jsdom_mod_cuerpos.has(d)
+        if _jsdom_mod_cuerpos.has(d) and _jsdom_mod_hay(_jsdom_mod_js, d)
             n = _jsdom_mod_cuerpos[d].cuerpo.length
             if bytes + n <= JSDOM_PRECARGA_MAX
                 bytes = bytes + n
                 cuerpos[d] = _jsdom_mod_cuerpos[d]
-            end
-        elif _jsdom_mod_traidos.has(d) and _jsdom_mod_traidos[d] != ""
-            n = _jsdom_mod_traidos[d].length
-            if bytes + n <= JSDOM_PRECARGA_MAX
-                bytes = bytes + n
-                traidos[d] = _jsdom_mod_traidos[d]
             end
         end
     end
     _jsdom_mod_traidos = traidos
     _jsdom_mod_cuerpos = cuerpos
     if traza_activa and bytes > 0
-        traza("" + (cuerpos.length + traidos.length) + " módulos de los que precarga la página, sin importar aún: " + bytes + " bytes guardados")
+        traza("" + cuerpos.length + " módulos de los que precarga la página, sin importar aún: " + bytes + " bytes guardados")
     end
 end
 
@@ -3047,23 +3060,29 @@ func _jsdom_precargas(n: Nodo, base: Url, r: [String])
     end
 end
 
-# El código de un módulo: de lo ya traído, o se pide
-@export func jsdom_modulo_traer(direccion: String) -> String
-    if _jsdom_mod_cuerpos.has(direccion)
+# El código de un módulo: de lo ya traído, o se pide. Lo de la red, siempre por jsdom_modulo_pedir (recursos_pedir_modulo:
+# con los filtros de fetch); aquí solo se leen los data: y, si la página es del disco, sus ficheros
+@export func jsdom_modulo_traer(js: Int, direccion: String) -> String
+    if _jsdom_mod_hay(js, direccion)
+        if not _jsdom_mod_cuerpos.has(direccion)
+            _jsdom_mod_traidos.remove(direccion)
+            return ""
+        end
         rc = _jsdom_mod_cuerpos[direccion]
         _jsdom_mod_cuerpos.remove(direccion)
+        _jsdom_mod_traidos.remove(direccion)
         return utf8_a_js_ascii(rc.cuerpo)
     end
-    if _jsdom_mod_traidos.has(direccion)
-        t = _jsdom_mod_traidos[direccion]
-        _jsdom_mod_traidos.remove(direccion)
+    if str_starts(direccion, "http:") or str_starts(direccion, "https:")
+        jsdom_modulo_pedir(js, direccion)
+        t = _jsdom_modulo_pedido(js, direccion)
+        if t == nil
+            return ""
+        end
         return t
     end
-    t = _jsdom_modulo_pedido(direccion)
-    if t != nil
-        return t
-    end
-    return _jsdom_traer(direccion, _jsdom_mod_remota)
+    origen = _jsdom_origen(js)
+    return _jsdom_traer(direccion, origen == "x" or str_starts(origen, "http:") or str_starts(origen, "https:"))
 end
 
 func _jsdom_sin_fragmento(d: String) -> String
@@ -3227,6 +3246,15 @@ var _jsdom_origenes: {String: String} = {}
 func jsdom_lugar(js: Int, direccion: String)
     _jsdom_origenes["" + js] = url_origen(url_parse(direccion))
     js_evaluar(js, "__dashweb_lugar('" + str_replace(str_replace(direccion, "\\", "\\\\"), "'", "\\'") + "')", "dashweb")
+end
+
+# El origen de la página de ese motor; "x", que no es el de nadie, si no se sabe
+func _jsdom_origen(js: Int) -> String
+    k = "" + js
+    if _jsdom_origenes.has(k) and _jsdom_origenes[k] != ""
+        return _jsdom_origenes[k]
+    end
+    return "x"
 end
 
 # Si la dirección es del mismo origen que la página de ese motor (sin origen apuntado, no)

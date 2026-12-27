@@ -11581,3 +11581,21 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - La batería entera del Amiga con JIT del commit unido (146f991, Dash 5ed58aeb): 476 de 478. Las dos que quedaban eran de la prueba, no del
   navegador: `test_video_trozos` decodificaba más de 2 s sin mirar la red y la tarea de la red, que en las pruebas se apaga a los 2 s sin tráfico
   (en el navegador, 60), cerraba la descarga a medias; y `test_http_preconectar` contaba con que la conexión adelantada aún se estuviera abriendo.
+
+### 2026-12-27 — Los módulos de JavaScript van como un `fetch` de la página
+
+- **El fallo**: quien importa un módulo lee lo que exporta, pero los módulos se pedían como un `<script src>` de los de siempre. Una página
+  de internet llegaba con `import()` a la red de casa y al propio equipo, y una de cualquier sitio leía los módulos de otro sin su permiso y con
+  las cookies de ese otro. También con `import`, `<script type=module src>`, `<link rel=modulepreload>`, desde un Worker, saltando (302) y con un
+  nombre que lleva a una dirección de casa.
+- **El arreglo** (`recursos_pedir_modulo`, `lib/recursos.dash`): los mismos filtros que `fetch`. Nada a la red de casa desde internet, tampoco tras
+  un salto ni por DNS; a otro origen, sin cookies, con `Origin`, y solo vale con `Access-Control-Allow-Origin` (`http_permitida`, `lib/http.dash`,
+  que ahora usa también `fetch`). `crossorigin=use-credentials` no manda cookies, como `credentials: 'include'`.
+- **De quién es el módulo** (`_js_mod_motor`, `src_c/tachyon.c`): QuickJS dice qué motor lo pide, y su origen es el de la dirección de verdad de la
+  página, no el de su `<base href>`. Lo traído para una página no vale para otra, ni lo que llegó como un `<script src>` de los de siempre.
+- Un módulo se lee siempre como UTF-8, diga lo que diga su `Content-Type` (HTML).
+- Un `<script src>` de los de siempre, una `<img>` o una hoja puestos en el HTML de una página de internet sí se siguen pidiendo a la red de casa,
+  como en los navegadores sin Private Network Access: la página no lee la respuesta.
+- Tests: `test_modulos_red_local` (con el código de antes, falla en ocho de sus líneas). El salto se comprobó aparte, con el servidor en una
+  dirección de fuera dentro de `unshare -rn`. GitHub, vite.dev, three.js y Excalidraw, igual que antes: 98 ficheros de JavaScript y el mismo tiempo.
+  Batería de Linux: 438 de 458, los 20 de siempre (comprobado uno a uno con el código de antes). En el Amiga, los 16 de lo tocado, bien.
