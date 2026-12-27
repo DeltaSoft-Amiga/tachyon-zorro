@@ -64,6 +64,52 @@ LONG temporal_marca(void) {
 #endif
 }
 
+/* is a program with that number (temporal_marca) still running? In doubt, yes: its files stay */
+#ifdef _WIN32
+__declspec(dllimport) void *__stdcall OpenProcess(unsigned long, int, unsigned long);
+__declspec(dllimport) int __stdcall GetExitCodeProcess(void *, unsigned long *);
+__declspec(dllimport) int __stdcall CloseHandle(void *);
+__declspec(dllimport) unsigned long __stdcall GetLastError(void);
+#elif !defined(__amigaos__)
+#include <errno.h>
+#include <signal.h>
+#endif
+LONG temporal_vivo(LONG marca) {
+#ifdef __amigaos__
+    struct List *l[2];
+    struct Node *n;
+    LONG hay = marca == temporal_marca(), i;
+    l[0] = &SysBase->TaskReady;
+    l[1] = &SysBase->TaskWait;
+    Disable();
+    for (i = 0; i < 2 && !hay; i++)
+        for (n = l[i]->lh_Head; n->ln_Succ && !hay; n = n->ln_Succ) hay = (LONG)(((ULONG)n >> 3) % 100000) == marca;
+    Enable();
+    return hay;
+#elif defined(_WIN32)
+    unsigned long k;
+    for (k = 0; k < 12; k++) {
+        unsigned long que = 0;
+        void *p = OpenProcess(0x1000, 0, ((unsigned long)marca + k * 100000) * 4);   /* QUERY_LIMITED_INFORMATION */
+        if (!p) {
+            if (GetLastError() == 5) return 1;   /* (de otro usuario) */
+            continue;
+        }
+        if (!GetExitCodeProcess(p, &que)) que = 259;
+        CloseHandle(p);
+        if (que == 259) return 1;                /* STILL_ACTIVE */
+    }
+    return 0;
+#else
+    long k;
+    for (k = 0; k < 42; k++) {                   /* (el mayor número de proceso de Linux: 4194304) */
+        long p = marca + k * 100000L;
+        if (p > 0 && (kill((pid_t)p, 0) == 0 || errno == EPERM)) return 1;
+    }
+    return 0;
+#endif
+}
+
 #include "fuente_var.c"
 
 /* ==== lib/js.dash ==== */

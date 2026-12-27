@@ -11433,3 +11433,15 @@ Valen las comparaciones de antes entre sí, no los segundos.
 - `location = ...` en un temporizador navega al momento (esperaba hasta 3 s). `onclick="..."` y `javascript:` funcionan sin `<script>`.
 - Falta: Range y 206, `No-Vary-Search`, recuperar el desplazamiento al volver a una página que se pide otra vez, y las maquetas enteras que
   aún piden el repositorio y la portada de GitHub.
+
+### 2026-12-27 — Los temporales que deja un Tachyon que no acaba bien
+
+- Si Tachyon se cuelga o lo cierra el sistema, sus ficheros de `T:` se quedaban para siempre: en el Amiga, en la RAM; en Linux, en `/tmp`
+  (70.000 ficheros y 2,5 GB en cinco días de pruebas). Ahora los borra el siguiente que arranca (`temporales_tic`, `lib/temporal.dash`),
+  unos 10 ms cada vez y con la página ya puesta.
+- Solo los de un programa que ya no está (`temporal_vivo`, `src_c/tachyon.c`: el número va en el nombre) y con más de diez minutos. Los de
+  la ventana privada o de otro Tachyon abierto se quedan.
+- En el Amiga, con la página puesta y nada que hacer, el programa duerme hasta que pase algo: lo que se haga "a ratos" tiene que contar
+  como pendiente en la espera del bucle, también la primera vez.
+- Probado con el programa entero en Linux (3.000 restos) y en el Amiga emulado con MUI 3.8 (20). `tests/test_temporal_viejos.dash`, en los
+  dos. Batería de Linux: 404 de 429, los 20 de siempre y cinco que pasan sueltos (la máquina iba cargada). Sin probar en Windows.
