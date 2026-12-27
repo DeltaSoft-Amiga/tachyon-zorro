@@ -18,6 +18,7 @@ import "../lib/marcadores.dash"
 import "../lib/marcadores_pagina.dash"
 import "../lib/iconos_web.dash"
 import "../lib/borrar_datos.dash"
+import "../lib/viva.dash"
 import "../lib/arexx.dash"
 import "../lib/actualizar.dash"
 import "../lib/buscadores.dash"
@@ -223,6 +224,8 @@ struct Ventana
     sug_indice: Sugerencias = nil  # los marcadores y lo visto, leídos al empezar a escribir
     sug_solo: Bool = false         # el repintado pedido es solo de la lista
     sug_tapaba: Int = 0            # el alto de la lista de antes, más larga: la página vuelve a verse ahí
+    paso: Int = -1                 # la entrada de pasos de la página que se ve (visto es la pedida, que puede no haber llegado)
+    viva: PaginaViva = nil         # la página que se dejó, entera, para volver a ella al momento (lib/viva.dash)
 end
 
 # Lo de una pestaña de detrás (lo mismo que en Ventana para la de delante); quieta: sin temporizadores ni carga
@@ -244,6 +247,7 @@ struct Pestana
     estado: String = ""       # lo que decía la barra de estado
     descartada: Bool = false  # sin su página por falta de memoria (como Chrome): se carga otra vez al volver
     titulo: String = ""       # el de su página, para su botón aunque esté descartada
+    paso: Int = -1
 end
 
 # Con un mayor bloque libre por debajo de esto (bytes), al cargar otra página la de antes se suelta entera
@@ -2120,7 +2124,10 @@ func avanzar_carga(w: Ventana)
         traza("llegó la página (" + c.respuesta.cuerpo.length + " bytes): se suelta la de antes")
         vista(w)
         # la de antes se queda pintada, pero sin su JavaScript: así no suma su memoria a la de la nueva
-        if w.actual != nil
+        # (si se puede guardar viva para volver a ella, entera y parada: pagina_dejar)
+        if w.actual != nil and w.paso != w.visto and viva_vale(w.actual, VIVA_MEMORIA)
+            w.js_cuando = -1
+        elif w.actual != nil
             documento_soltar_js(w.actual)
             w.js_cuando = -1
             # sin un hueco grande seguido, fuera también lo demás (árbol, estilo, maqueta, imágenes), de vuelta al sistema:
@@ -2132,6 +2139,7 @@ func avanzar_carga(w: Ventana)
                 documento_liberar(w.actual)
                 var ninguna: Documento = nil
                 w.actual = ninguna
+                viva_fuera(w)
                 n = mem_trim()
                 traza("la página de antes, fuera por falta de memoria seguida: devueltos " + n / 1024 + " KB; mayor bloque libre " + memoria_mayor_bloque() / 1024 + " KB")
                 mui_canvas_redraw(w.v.pagina)
@@ -3056,12 +3064,21 @@ func poner_titulo(w: Ventana)
     end
 end
 
-# Pone el documento nuevo en la ventana
-func mostrar(w: Ventana, d: Documento, direccion: String)
+# La página que se ve deja su sitio a otra: guardada viva para volver a ella (lib/viva.dash) o fuera. La misma entrada
+# del historial otra vez (recargar, location.replace), fuera
+func pagina_dejar(w: Ventana, otra: Documento)
     if w.actual != nil
-        documento_liberar(w.actual)
+        if (w.paso != w.visto or str_starts(otra.direccion, "tachyon:")) and w.pasos != nil and w.paso >= 0 and w.paso < w.pasos.length and viva_vale(w.actual, VIVA_JUSTA)
+            viva_fuera(w)
+            w.viva = viva_guardar(w.actual, w.paso, w.pasos[w.paso])
+            w.viva.desde = w.desde
+            w.viva.foco = w.foco
+            w.viva.io_pagina = w.io_pagina
+            traza("la página de antes se guarda para volver a ella (" + memoria_libre() / 1024 + " KB libres)")
+        else
+            documento_liberar(w.actual)
+        end
     end
-    w.actual = d
     if w.busca != nil
         busqueda_soltar(w.busca)
     end
@@ -3075,6 +3092,59 @@ func mostrar(w: Ventana, d: Documento, direccion: String)
     jsdom_marca = sin_marca
     w.fotograma = 0
     w.animando = false
+end
+
+func viva_fuera(w: Ventana)
+    if w.viva != nil
+        viva_soltar(w.viva)
+        var ninguna: PaginaViva = nil
+        w.viva = ninguna
+    end
+end
+
+# Atrás o adelante a la entrada v del historial: su página guardada, como se dejó. false si no es la guardada
+func viva_traer(w: Ventana, v: Int) -> Bool
+    p = w.viva
+    if p == nil or p.paso != v or p.direccion != w.pasos[v]
+        return false
+    end
+    t0 = time_ms()
+    parar_carga(w)
+    var ninguna: PaginaViva = nil
+    w.viva = ninguna
+    w.visto = v
+    w.desde_volver = -1
+    pagina_dejar(w, p.d)
+    w.actual = p.d
+    w.paso = v
+    w.desde = p.desde
+    w.foco = p.foco
+    w.io_pagina = p.io_pagina
+    w.empezada = t0
+    vista(w)
+    viva_despertar(p)
+    url_poner(w, direccion_de_control(p.direccion))
+    poner_titulo(w)
+    dw_estado(w, tr(40, "Ready"))
+    mui_set_value(w.v.progreso, 0)
+    modo_carga(w, false)
+    botones(w)
+    indicadores(w)
+    ajustar_barra(w)
+    actualizar_giro(w)
+    pestanas_barra(w)
+    iconos_al_dia(w)
+    mui_canvas_redraw(w.v.pagina)
+    temporizadores(w)
+    traza("la página guardada, otra vez en " + (time_ms() - t0) + " ms")
+    return true
+end
+
+# Pone el documento nuevo en la ventana
+func mostrar(w: Ventana, d: Documento, direccion: String)
+    pagina_dejar(w, d)
+    w.actual = d
+    w.paso = w.visto
     if direccion != ""
         url_poner(w, direccion_de_control(w.actual.direccion))
     end
@@ -3593,6 +3663,11 @@ func tic(w: Ventana)
     insp_al_dia(w)
     cajas_a_su_hora(w)
     memoria_recortar()
+    if w.viva != nil and memoria_libre() / 1024 < VIVA_MINIMA
+        viva_fuera(w)
+        mem_trim()
+        traza("poca memoria: la página guardada para volver, fuera")
+    end
     # (también mientras llegan sus scripts y respuestas, sin temporizadores)
     if w.carga == nil and w.preparando == nil
         js_sin_memoria(w)
@@ -3964,7 +4039,7 @@ end
 # en la barra y en el historial de la ventana, sin cargar nada
 func historia_del_js(w: Ventana)
     d = w.actual
-    if d == nil or d.doc == nil or d.js == 0
+    if d == nil or d.doc == nil or d.js == 0 or w.preparando != nil
         return
     end
     t = jsdom_historia_tomar(d.doc)
@@ -3990,6 +4065,7 @@ func historia_del_js(w: Ventana)
             url_poner(w, direccion_de_control(arg))
             apuntar(w, arg)
             d.pason = w.visto
+            w.paso = w.visto
             # (otra página sin recargar: "entera en" cuenta desde aquí; contaba desde la primera carga, y una
             # búsqueda de YouTube de 1,6 s salía como de 55 s)
             w.empezada = time_ms()
@@ -4003,6 +4079,7 @@ func historia_del_js(w: Ventana)
             v = w.visto + Int(arg)
             if v >= 0 and v < w.pasos.length
                 w.visto = v
+                w.paso = v
                 d.direccion = w.pasos[v]
                 url_poner(w, direccion_de_control(d.direccion))
                 botones(w)
@@ -4606,9 +4683,23 @@ func paso_historial(w: Ventana, n: Int, con_js: Bool)
         temporizadores(w)
         return
     end
+    if viva_traer(w, v)
+        return
+    end
     w.visto = v
     direccion = w.pasos[w.visto]
     url_poner(w, direccion_de_control(direccion))
+    if w.carga != nil and w.actual != nil and w.paso == v
+        # (la página pedida no ha llegado: la que se ve es a la que se vuelve)
+        parar_carga(w)
+        modo_carga(w, false)
+        mui_set_value(w.v.progreso, 0)
+        dw_estado(w, tr(122, "Stopped"))
+        actualizar_giro(w)
+        botones(w)
+        temporizadores(w)
+        return
+    end
     abrir(w, direccion)
     botones(w)
 end
@@ -4673,6 +4764,20 @@ func apuntar(w: Ventana, destino: String)
     end
     w.pasos.push(destino)      # la pedida: la página aún está llegando
     w.visto = w.pasos.length - 1
+    if w.viva != nil and w.viva.paso >= w.visto
+        viva_fuera(w)
+    end
+    # (las entradas de sus history.pushState que se acaban de quitar ya no son suyas)
+    if w.actual != nil and w.actual.pason >= w.visto
+        w.actual.pason = w.visto - 1
+    end
+    if w.viva != nil and w.viva.d.pason >= w.visto
+        w.viva.d.pason = w.visto - 1
+    end
+    if w.carga == nil
+        # (una página propia o del disco, que ya se ve)
+        w.paso = w.visto
+    end
     dw_sesion_cambio = true
     botones(w)
 end
@@ -4938,6 +5043,8 @@ func pestana_guardar(w: Ventana)
     end
     p.pasos = w.pasos
     p.visto = w.visto
+    p.paso = w.paso
+    viva_fuera(w)
     p.carga = w.carga
     p.carga_dir = w.carga_dir
     p.preparando = w.preparando
@@ -4964,6 +5071,7 @@ func pestana_traer(w: Ventana, i: Int)
     w.desde = p.desde
     w.pasos = p.pasos
     w.visto = p.visto
+    w.paso = p.paso
     w.carga = p.carga
     w.carga_dir = p.carga_dir
     w.preparando = p.preparando
@@ -4974,6 +5082,7 @@ func pestana_traer(w: Ventana, i: Int)
     w.animando = p.animando
     w.fotograma = p.fotograma
     if w.actual != nil
+        documento_delante(w.actual)
         imagenes_despertar(w.actual.im)
     end
     url_poner(w, p.url)
@@ -5086,6 +5195,7 @@ func nueva_pestana(w: Ventana, direccion: String)
     w.io_pagina = sin_pagina
     w.pasos = sin_pasos
     w.visto = -1
+    w.paso = -1
     w.desde = 0
     w.js_cuando = -1
     w.animando = false
@@ -5114,6 +5224,7 @@ func cerrar_pestana(w: Ventana)
         cerradas_apuntar(dw_cerradas, g)
     end
     parar_carga(w)
+    viva_fuera(w)
     if w.actual != nil
         documento_liberar(w.actual)
     end
@@ -5132,6 +5243,12 @@ func descartar_pestanas()
 end
 
 func descartar_pestanas_bajo(kb: Int)
+    # (antes, las páginas guardadas para volver a ellas)
+    for w in dw_ventanas
+        if w.viva != nil and memoria_libre() / 1024 < kb
+            viva_fuera(w)
+        end
+    end
     for w in dw_ventanas
         if w.abierta and w.pestanas != nil
             for i in (0..w.pestanas.length - 1)
@@ -5444,6 +5561,7 @@ func cerrar_ventana(w: Ventana)
         dw_sesion_cambio = true
     end
     parar_carga(w)
+    viva_fuera(w)
     if w.actual != nil
         documento_liberar(w.actual)
         var ninguno: Documento = nil
@@ -5507,10 +5625,7 @@ func leer_pagina(w: Ventana)
     end
     if w.actual.direccion == "tachyon:lectura"
         if w.visto > 0
-            w.visto = w.visto - 1
-            url_poner(w, direccion_de_control(w.pasos[w.visto]))
-            abrir(w, w.pasos[w.visto])
-            botones(w)
+            paso_historial(w, -1, false)
         end
         return
     end
@@ -6312,7 +6427,7 @@ Main
                 mui_set_value(w.v.progreso, 0)
                 dw_estado(w, tr(122, "Stopped"))
                 actualizar_giro(w)
-                programar()
+                temporizadores(w)
             end
             if ev == ID_PAGINA
                 rueda = mui_canvas_wheel(w.v.pagina)
@@ -6513,6 +6628,7 @@ Main
         end
         for w in dw_ventanas
             parar_carga(w)
+            viva_fuera(w)
             if w.actual != nil
                 documento_liberar(w.actual)
             end
