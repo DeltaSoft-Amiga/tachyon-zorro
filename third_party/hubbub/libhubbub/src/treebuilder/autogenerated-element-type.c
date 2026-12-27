@@ -93,6 +93,7 @@ static const struct element_type_map wordlist[] = {
 	{"section", SECTION},
 	{"select", SELECT},
 	{"small", SMALL},
+	{"source", PARAM},	/* (Tachyon: sin contenido, como param) */
 	{"spacer", SPACER},
 	{"strike", STRIKE},
 	{"strong", STRONG},
@@ -108,6 +109,7 @@ static const struct element_type_map wordlist[] = {
 	{"thead", THEAD},
 	{"title", TITLE},
 	{"tr", TR},
+	{"track", PARAM},
 	{"tt", TT},
 	{"u", U},
 	{"ul", UL},

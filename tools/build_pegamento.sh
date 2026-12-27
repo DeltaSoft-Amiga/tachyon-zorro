@@ -31,6 +31,7 @@ CF="-noixemul -O2 -fno-branch-count-reg -fomit-frame-pointer -fbbb=abcfhilmnpz0 
     -ffunction-sections -fdata-sections -I$R/build -I$R/third_party/quickjs -I$R/third_party/quickjs/amiga
     -I$H/libhubbub/include -I$H/libparserutils/include -I$R/third_party/brotli/include $DASH_CFLAGS"
 . "$R/tools/emu68_cf.sh"
+[ "$LINEA" = gcc ] && CF="$CF -DDASH_POR_C"
 $GCC $CF -c "$R/src_c/tachyon.c" -o "$B/tachyon.o"
 $GCC $CF -c "$R/src_c/bombeo.c" -o "$B/bombeo.o"
 # (el preludio de JavaScript, ya compilado en este PC)

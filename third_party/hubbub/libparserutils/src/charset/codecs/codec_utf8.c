@@ -42,6 +42,14 @@ typedef struct charset_utf8_codec {
 
 } charset_utf8_codec;
 
+/* (Tachyon) does it keep part of a letter? (input/filter.c) */
+bool parserutils__utf8_codec_pending(parserutils_charset_codec *codec);
+bool parserutils__utf8_codec_pending(parserutils_charset_codec *codec)
+{
+	charset_utf8_codec *c = (charset_utf8_codec *) codec;
+	return c->inval_len != 0 || c->read_len != 0;
+}
+
 static bool charset_utf8_codec_handles_charset(const char *charset);
 static parserutils_error charset_utf8_codec_create(const char *charset,
 		parserutils_charset_codec **codec);

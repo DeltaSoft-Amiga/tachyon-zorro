@@ -2844,6 +2844,187 @@ static JSValue _jsdom_matches(JSContext *ctx, JSValueConst this_val, int argc, J
     return JS_NewBool(ctx, r > 0);
 }
 
+/* Does n match the selector? 0 no, 1 yes, 2 cannot say (pseudo-classes, attributes, siblings, shadow trees, a node whose
+   signature is not made yet): then lib/estilo.dash estilo_cumple looks at it with care. A big page asks hundreds of
+   thousands of times, and nearly always the answer is no (cnn.com: half of the time of its styles) */
+#ifdef DASH_POR_C
+/* (through ./dash --gcc a list is { data, length, capacity }: read in place, this is asked millions of times) */
+#define SEL_N(l) ((l) ? ((LONG *)(l))[1] : 0)
+#define SEL_EN(l, i) ((*(DL_P **)(l))[i])
+#else
+#define SEL_N(l) DashArray_length(l)
+#define SEL_EN(l, i) DashArray_get(l, i)
+#endif
+enum { SEL_HOVER = 1, SEL_LINK = 4, SEL_ROOT = 5, SEL_NOT = 6, SEL_IS = 7 };       /* PSEUDO_... of lib/estilo.dash */
+static int _sel_desde(_Dash_Nodo *n, DashArray *partes, LONG i, int con_pe);
+/* the pseudo-classes of a simple selector (PseudoPrep, lib/estilo.dash) */
+static int _sel_pseudos(_Dash_Nodo *n, DashArray *prep, int con_pe) {
+    LONG i, j, k = SEL_N(prep), m;
+    int r = 1, q, uno;
+    for (i = 0; i < k; i++) {
+        _Dash_PseudoPrep *pp = (_Dash_PseudoPrep *)SEL_EN(prep, i);
+        switch (pp->cod) {
+        case SEL_HOVER: if (!n->raton) return 0; break;
+        case SEL_LINK: if (strcmp((char *)n->nombre, "a")) return 0; r = 2; break;
+        case SEL_ROOT: if (!n->padre || n->padre->tipo != 9) return 0; break;
+        case SEL_NOT: case SEL_IS:
+            m = SEL_N(pp->sels);
+            uno = 0;
+            for (j = 0; j < m && uno != 1; j++) {
+                DashArray *partes = ((_Dash_Selector *)SEL_EN(pp->sels, j))->partes;
+                q = _sel_desde(n, partes, SEL_N(partes) - 1, con_pe);
+                if (q) uno = q;
+            }
+            if (uno == (pp->cod == SEL_NOT)) return 0;
+            if (uno == 2) r = 2;
+            break;
+        default: r = 2;
+        }
+    }
+    return r;
+}
+static int _sel_simple(_Dash_Nodo *n, _Dash_SelSimple *s, int con_pe) {
+    LONG i, k, j, m;
+    int r;
+    if (n->tipo != 1) return 0;                     /* DOM_ELEMENTO */
+    if (!n->firma || !s->firma) return 2;
+    if ((n->firma & s->firma) != s->firma) return 0;
+    if (!con_pe && s->pseudo_elemento[0]) return 0;
+    if (s->etiqueta[0] && strcmp((char *)s->etiqueta, (char *)n->nombre)) return 0;
+    if (!n->id_cache || !n->clases_cache) return 2;
+    if (s->id[0] && strcmp((char *)s->id, (char *)n->id_cache)) return 0;
+    k = SEL_N(s->clases);
+    if (k) {
+        m = SEL_N(n->clases_cache);
+        for (i = 0; i < k; i++) {
+            const char *c = (const char *)SEL_EN(s->clases, i);
+            for (j = 0; j < m; j++) if (!strcmp(c, (const char *)SEL_EN(n->clases_cache, j))) break;
+            if (j == m) return 0;
+        }
+    }
+    r = s->espacio[0] ? 2 : 1;
+    k = SEL_N(s->atributos);
+    for (i = 0; i < k; i++) {
+        _Dash_SelAtributo *a = (_Dash_SelAtributo *)SEL_EN(s->atributos, i);
+        const char *c = (const char *)a->nombre;
+        m = SEL_N(n->atributos);
+        for (j = 0; j < m; j++) if (!strcmp(c, (const char *)((_Dash_Atributo *)SEL_EN(n->atributos, j))->nombre)) break;
+        if (j < m) { if (a->op[0]) r = 2; }
+        else if (!strcmp(c, "href") || !strcmp(c, "lang")) r = 2;       /* (xlink:href, xml:lang) */
+        else return 0;
+    }
+    if (!SEL_N(s->pseudo)) return r;
+    if (!s->pprep) return 2;
+    k = _sel_pseudos(n, s->pprep, con_pe);
+    return k && r == 2 ? 2 : k;
+}
+static int _sel_desde(_Dash_Nodo *n, DashArray *partes, LONG i, int con_pe) {
+    _Dash_SelParte *parte = (_Dash_SelParte *)SEL_EN(partes, i);
+    int r = _sel_simple(n, parte->simple, con_pe), mejor = 0, q;
+    _Dash_Nodo *p;
+    if (!r || !i) return r;
+    if (parte->combinador != 1 && parte->combinador != 2) return 2;       /* CSS_DESCENDIENTE, CSS_HIJO */
+    for (p = n->padre; p; p = p->padre) {
+        if (p->tipo != 1 && p->padre) return 2;     /* (the root of a shadow tree) */
+        q = _sel_desde(p, partes, i - 1, con_pe);
+        if (q == 1) return r;
+        if (q) mejor = 2;
+        if (parte->combinador == 2) break;
+    }
+    return mejor;
+}
+LONG estilo_c_cumple(struct _Dash_Nodo *n, struct _Dash_Selector *sel, LONG con_pe)
+{
+    return _sel_desde(n, sel->partes, SEL_N(sel->partes) - 1, con_pe);
+}
+
+/* === lib/css.dash: the walks over the text of a stylesheet (cnn.com brings 3 MB of them) === */
+/* where the first c out of quotes, brackets and escapes is, from desde on; -1: nowhere */
+LONG css_c_buscar(STRPTR texto, LONG n, LONG c, LONG desde)
+{
+    const unsigned char *s = (const unsigned char *)texto;
+    LONG i, nivel = 0;
+    unsigned x, comilla = 0;
+    for (i = desde; i < n; i++) {
+        x = s[i];
+        if (comilla) {
+            if (x == '\\') i++;
+            else if (x == comilla || x == 10 || x == 12 || x == 13) comilla = 0;    /* (an open string ends with the line) */
+        } else if (x == '\\') i++;
+        else if (x == '"' || x == '\'') comilla = x;
+        else if (x == (unsigned)c && !nivel) return i;
+        else if (x == '(' || x == '[') nivel++;
+        else if ((x == ')' || x == ']') && nivel) nivel--;
+    }
+    return -1;
+}
+/* the } that closes the { at i (n: none); as -1 - place if there are more { inside */
+LONG css_c_cierre(STRPTR texto, LONG n, LONG i)
+{
+    const unsigned char *s = (const unsigned char *)texto;
+    LONG nivel = 0;
+    unsigned x, comilla = 0;
+    int dentro = 0;
+    for (; i < n; i++) {
+        x = s[i];
+        if (comilla) {
+            if (x == '\\') i++;
+            else if (x == comilla || x == 10 || x == 12 || x == 13) comilla = 0;
+        } else if (x == '\\') i++;
+        else if (x == '"' || x == '\'') comilla = x;
+        else if (x == '{') { if (++nivel > 1) dentro = 1; }
+        else if (x == '}' && --nivel == 0) break;
+    }
+    if (i > n) i = n;
+    return dentro ? -1 - i : i;
+}
+/* the classes and ids of a page that will not change: one bit each (two with the same bit only keep a rule too many) */
+static UBYTE _css_nombres[8192];
+static ULONG _css_cifra(const unsigned char *p, LONG n, ULONG h) {
+    while (n-- > 0) h = h * 33 + *p++;
+    return (h ^ (h >> 16)) & 65535;
+}
+void css_c_nombres_vaciar(void) { memset(_css_nombres, 0, sizeof(_css_nombres)); }
+void css_c_nombre(STRPTR s, LONG n, LONG que)
+{
+    ULONG h = _css_cifra((const unsigned char *)s, n, que);
+    _css_nombres[h >> 3] |= 1 << (h & 7);
+}
+/* 1: every selector of the list in s[i..fin) asks for a class or an id that is not on the page (in case of doubt, 0) */
+LONG css_c_sobra(STRPTR texto, LONG i, LONG fin)
+{
+    const unsigned char *s = (const unsigned char *)texto;
+    int sobra = 0;
+    while (i < fin) {
+        unsigned x = s[i++];
+        if (x == '\\' || x == '&' || x == '"' || x == '\'' || x == ')' || x == ']') return 0;
+        if (x == '(' || x == '[') {
+            LONG nivel = 1;
+            while (i < fin && nivel) {
+                x = s[i++];
+                if (x == '\\') i++;
+                else if (x == '"' || x == '\'') { while (i < fin && s[i] != x) { if (s[i] == '\\') i++; i++; } i++; }
+                else if (x == '(' || x == '[') nivel++;
+                else if (x == ')' || x == ']') nivel--;
+            }
+            if (nivel) return 0;
+        } else if (x == ',') {
+            if (!sobra) return 0;
+            sobra = 0;
+        } else if (x == '.' || x == '#') {
+            LONG j = i;
+            ULONG h;
+            while (j < fin && (s[j] >= 128 || s[j] == '-' || s[j] == '_' || (s[j] >= '0' && s[j] <= '9') ||
+                               ((s[j] | 32) >= 'a' && (s[j] | 32) <= 'z'))) j++;
+            if (j == i || (j < fin && s[j] == '\\')) return 0;
+            h = _css_cifra(s + i, j - i, x);
+            if (!(_css_nombres[h >> 3] & (1 << (h & 7)))) sobra = 1;
+            i = j;
+        }
+    }
+    return sobra;
+}
+
 /* closest(): the first of n and its parents that matches */
 static JSValue _jsdom_closest(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     char *s;

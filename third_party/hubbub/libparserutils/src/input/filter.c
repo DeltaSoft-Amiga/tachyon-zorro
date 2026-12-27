@@ -34,6 +34,8 @@ struct parserutils_filter {
 	bool leftover;			/**< Data remains from last call */
 	uint8_t *pivot_left;		/**< Remaining pivot to write */
 	size_t pivot_len;		/**< Length of pivot remaining */
+	/* (Tachyon) the input encoding keeps ASCII as it is, is UTF-8, and no letter is half read */
+	bool ascii_same, is_utf8, clean;
 #endif
 
 	struct {
@@ -41,6 +43,7 @@ struct parserutils_filter {
 	} settings;			/**< Filter settings */
 };
 
+bool parserutils__utf8_codec_pending(parserutils_charset_codec *codec);
 static parserutils_error filter_set_defaults(parserutils_filter *input);
 static parserutils_error filter_set_encoding(parserutils_filter *input,
 		const char *enc);
@@ -259,10 +262,42 @@ parserutils_error parserutils__filter_process_chunk(parserutils_filter *input,
 		parserutils_error read_error, write_error;
 		size_t pivot_len = sizeof(input->pivot_buf);
 		uint8_t *pivot = (uint8_t *) input->pivot_buf;
+		size_t rest = 0;
+
+		/* (Tachyon) ASCII goes straight: nearly all of a page */
+		if (input->ascii_same && input->clean) {
+			const uint8_t *d = *data, *end = d + (*len < *outlen ? *len : *outlen);
+			uint8_t *o = *output;
+			size_t n;
+			while (d < end && *d < 0x80) *o++ = *d++;
+			n = d - *data;
+			*data = d;
+			*len -= n;
+			*output = o;
+			*outlen -= n;
+			if (*len == 0)
+				break;
+			if (*outlen == 0)
+				return PARSERUTILS_NOMEM;
+		}
+		if (input->ascii_same) {
+			/* the others, up to where eight ASCII bytes come together: the codec never sees its text end next to
+			 * a letter, and reads a wrong one as it does in the middle of a text */
+			size_t w = 0;
+			int run = 0;
+			while (w < *len && w < 260 && run < 8) run = (*data)[w++] < 0x80 ? run + 1 : 0;
+			rest = *len - w;
+			*len = w;
+		}
 
 		read_error = parserutils_charset_codec_decode(input->read_codec,
 				data, len,
 				(uint8_t **) &pivot, &pivot_len);
+		if (input->ascii_same) {
+			*len += rest;
+			input->clean = read_error == PARSERUTILS_OK &&
+				!(input->is_utf8 && parserutils__utf8_codec_pending(input->read_codec));
+		}
 
 		pivot = (uint8_t *) input->pivot_buf;
 		pivot_len = sizeof(input->pivot_buf) - pivot_len;
@@ -284,7 +319,8 @@ parserutils_error parserutils__filter_process_chunk(parserutils_filter *input,
 		}
 
 		if (read_error != PARSERUTILS_OK && 
-				read_error != PARSERUTILS_NOMEM)
+				read_error != PARSERUTILS_NOMEM &&
+				!(read_error == PARSERUTILS_NEEDDATA && rest > 0))
 			return read_error;
 	}
 
@@ -356,6 +392,7 @@ parserutils_error filter_set_defaults(parserutils_filter *input)
 #ifdef WITHOUT_ICONV_FILTER
 	input->read_codec = NULL;
 	input->write_codec = NULL;
+	input->leftover = false;
 #endif
 
 	input->settings.encoding = 0;
@@ -412,6 +449,11 @@ parserutils_error filter_set_encoding(parserutils_filter *input,
 	error = parserutils_charset_codec_create(enc, &input->read_codec);
 	if (error != PARSERUTILS_OK)
 		return error;
+	enc = parserutils_charset_mibenum_to_name(mibenum);
+	input->ascii_same = enc != NULL && (!strncmp(enc, "UTF-8", 6) || !strncmp(enc, "ISO-8859-", 9) ||
+			!strncmp(enc, "US-ASCII", 9) || !strncmp(enc, "ANSI_X3.4-1968", 15) || !strncmp(enc, "windows-125", 11));
+	input->is_utf8 = enc != NULL && !strncmp(enc, "UTF-8", 6);
+	input->clean = true;
 #endif
 
 	input->settings.encoding = mibenum;

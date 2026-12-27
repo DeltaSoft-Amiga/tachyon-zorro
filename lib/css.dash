@@ -41,6 +41,7 @@ struct SelSimple
     # su clave y sus rasgos; un selector no cambia después de leerlo)
     clave: String = nil
     rasgos: [String] = nil
+    firma: Int = 0         # (lib/estilo.dash _firma_simple; 0: sin hacer)
     # el espacio de nombres que pide ("svg|a"): su dirección, "|" si pide que no tenga ninguno, "" si le vale cualquiera
     espacio: String = ""
     # "part(a b)" o "slotted(sel)", si acaba así: lo de antes es el anfitrión o el <slot>, y tras, las pseudoclases del
@@ -255,77 +256,33 @@ func css_sin_comentarios(s: String) -> String
     return r + s[desde:]
 end
 
+# Recorrer el texto de una hoja: src_c/tachyon.c. Una cadena sin cerrar acaba con la línea (bad-string de CSS Syntax): el
+# "margin: 0px;\"" suelto de morph.zone se comía el resto de la hoja
+@extern("css") func css_c_buscar(s: String, n: Int, c: Int, desde: Int) -> Int
+@extern("css") func css_c_cierre(s: String, n: Int, i: Int) -> Int
+@extern("css") func css_c_nombres_vaciar()
+@extern("css") func css_c_nombre(s: String, n: Int, que: Int)
+@extern("css") func css_c_sobra(s: String, i: Int, fin: Int) -> Int
+
+# Las reglas que piden una clase o un id que no hay en la página (css_c_nombre) ni se leen: solo en una página que no va a
+# cambiar (lib/estilo.dash estilo_descartar_para)
+var css_descartar: Bool = false
+
 # Posición del carácter c (código) en s desde i, fuera de comillas, paréntesis y corchetes; -1 si no está
 func _css_buscar(s: String, c: Int, desde: Int) -> Int
-    n = s.length
-    i = desde
-    nivel = 0
-    comilla = 0
-    while i < n
-        x = str_code(s, i)
-        if comilla != 0
-            if x == 92
-                i = i + 1
-            elif x == comilla or x == 10 or x == 12 or x == 13
-                # una cadena sin cerrar acaba con la línea (bad-string de CSS Syntax): el "margin: 0px;\"" suelto de
-                # morph.zone se comía el resto de la hoja
-                comilla = 0
-            end
-        elif x == 92
-            i = i + 1
-        elif x == 34 or x == 39
-            comilla = x
-        elif x == c and nivel == 0
-            return i
-        elif x == 40 or x == 91
-            nivel = nivel + 1
-        elif x == 41 or x == 93
-            if nivel > 0
-                nivel = nivel - 1
-            end
-        end
-        i = i + 1
-    end
-    return -1
+    return css_c_buscar(s, s.length, c, desde)
 end
 
 # La "}" que cierra la "{" de la posición i (bloques anidados); el final si no hay
 var _css_dentro: Bool = false      # el último bloque de _css_cierre tenía otro dentro (CSS anidado)
 
 func _css_cierre(s: String, i: Int) -> Int
-    n = s.length
-    nivel = 0
-    _css_dentro = false
-    comilla = 0
-    j = i
-    while j < n
-        x = str_code(s, j)
-        if comilla != 0
-            if x == 92
-                j = j + 1
-            elif x == comilla or x == 10 or x == 12 or x == 13
-                # una cadena sin cerrar acaba con la línea (bad-string de CSS Syntax): el "margin: 0px;\"" suelto de
-                # morph.zone se comía el resto de la hoja
-                comilla = 0
-            end
-        elif x == 92
-            j = j + 1
-        elif x == 34 or x == 39
-            comilla = x
-        elif x == 123
-            nivel = nivel + 1
-            if nivel > 1
-                _css_dentro = true
-            end
-        elif x == 125
-            nivel = nivel - 1
-            if nivel == 0
-                return j
-            end
-        end
-        j = j + 1
+    j = css_c_cierre(s, s.length, i)
+    _css_dentro = j < 0
+    if j < 0
+        return -1 - j
     end
-    return n
+    return j
 end
 
 # Trozos de s separados por el carácter c fuera de comillas y paréntesis
@@ -2007,21 +1964,22 @@ func _css_bloque(hoja: HojaCSS, s: String, orden: Int, medios: [String]) -> Int
             break
         end
         # <!-- y --> entre reglas no cuentan (CSS 2.1 4.1.1, CDO y CDC: <style><!-- ... --></style> de las páginas viejas)
-        if str_starts(s[i:i + 4], "<!--")
+        c = str_code(s, i)
+        if c == 60 and str_starts(s[i:i + 4], "<!--")
             i = i + 4
             continue
         end
-        if str_starts(s[i:i + 3], "-->")
+        if c == 45 and str_starts(s[i:i + 3], "-->")
             i = i + 3
             continue
         end
         # y <![CDATA[ y ]]> de las páginas XHTML (el analizador XML los quita; dashweb las lee como HTML: las
         # referencias de Web Platform Tests en .xht perdían su primera regla; tarea 41b)
-        if str_starts(s[i:i + 9], "<![CDATA[")
+        if c == 60 and str_starts(s[i:i + 9], "<![CDATA[")
             i = i + 9
             continue
         end
-        if str_starts(s[i:i + 3], "]]>")
+        if c == 93 and str_starts(s[i:i + 3], "]]>")
             i = i + 3
             continue
         end
@@ -2123,6 +2081,10 @@ func _css_bloque(hoja: HojaCSS, s: String, orden: Int, medios: [String]) -> Int
             end
             cierre = _css_cierre(s, llave)
             hoja.con_reglas = true
+            if css_descartar and not _css_dentro and _css_ambitos == nil and css_c_sobra(s, i, llave) != 0
+                i = cierre + 1
+                continue
+            end
             # un ";" suelto (".a { } ; .b { }") es parte del selector de la regla siguiente, que entonces no vale y
             # no cuenta (CSS Syntax 3; Acid2: ".parser { m\argin: 2em; };" deja fuera ".parser { height: 3em }")
             if _css_buscar(s[i:llave], 59, 0) >= 0

@@ -10,6 +10,7 @@
 # nadie retiene el documento). estilo: las propiedades CSS calculadas (lib/estilo.dash).
 
 import "html.dash"
+import "css.dash"
 
 const DOM_ELEMENTO = 1
 const DOM_TEXTO = 3
@@ -83,6 +84,8 @@ struct Nodo
     pseudo_telon: Nodo = nil
     clases_cache: [String] = nil   # dom_clases y dom_id: el atributo class partido y el id, la primera vez que
     id_cache: String = nil         # se piden (dom_olvidar_atributos al cambiar un atributo)
+    firma: Int = 0                 # dom_firma: un bit por su etiqueta, su id y cada clase (0: sin hacer)
+    saltado: Bool = false          # (lib/estilo.dash: no se ve, y lo de dentro no tiene estilo: Hojas.saltar)
     gan_clave: String = nil        # lib/estilo.dash: las reglas que cumple (_ganadoras_hechas) del índice gan_ind
     gan_ind: Int = 0
     # lib/estilo.dash: un número por lo que hereda de su estilo (los mismos valores heredables, el mismo número; 0 sin
@@ -667,6 +670,29 @@ func dom_id(n: Nodo) -> String
     return n.id_cache
 end
 
+# El bit de un nombre (de unas pocas de sus letras: solo sirve para descartar deprisa)
+func dom_firma_bit(t: String, que: Int) -> Int
+    l = t.length
+    if l == 0
+        return 0
+    end
+    h = que + l * 7 + str_code(t, l - 1) * 3 + str_code(t, l / 2) * 5 + str_code(t, l * 3 / 4) * 11 + str_code(t, 0) * 13
+    return 1 << (h % 30)
+end
+
+# Un bit por la etiqueta, el id y cada clase de n (y el 30, siempre): si a un selector le falta aquí uno de los suyos, n no
+# lo cumple, y no hay que comparar ni un texto. Se olvida con las clases (dom_olvidar_atributos)
+func dom_firma(n: Nodo) -> Int
+    if n.firma == 0
+        f = (1 << 30) | dom_firma_bit(n.nombre, 0) | dom_firma_bit(dom_id(n), 1)
+        for c in dom_clases(n)
+            f = f | dom_firma_bit(c, 2)
+        end
+        n.firma = f
+    end
+    return n.firma
+end
+
 # Tras cambiar un atributo: class e id se vuelven a leer
 func dom_olvidar_atributos(n: Nodo)
     dom_version = dom_version + 1
@@ -674,6 +700,7 @@ func dom_olvidar_atributos(n: Nodo)
     var sin_id: String = nil
     n.clases_cache = sin_clases
     n.id_cache = sin_id
+    n.firma = 0
 end
 
 # Los nombres con guion ("yt-icon": elementos a medida) de todos los elementos que ha habido, en cualquier documento.
@@ -1303,6 +1330,59 @@ func dom_input_imagen(n: Nodo) -> Bool
     return n.nombre == "input" and str_lower(dom_atributo(n, "type")) == "image"
 end
 
+# El <source> del <picture> de n que se usa (nil: el propio <img>): el primero de un tipo que se sabe leer y cuyo media
+# vale. El media se mira con una ventana de DOM_IMG_ANCHO, no con la de verdad: la elección no cambia al cambiarla
+var _dom_medias: {String: Bool} = nil
+
+func dom_img_fuente(n: Nodo, objetivo: Int) -> Nodo
+    var nada: Nodo = nil
+    p = n.padre
+    if p == nil or p.tipo != DOM_ELEMENTO or p.nombre != "picture" or n.nombre != "img"
+        return nada
+    end
+    for s in p.hijos
+        if s == n
+            break
+        end
+        if s.tipo == DOM_ELEMENTO and s.nombre == "source" and dom_tiene_atributo(s, "srcset") and _dom_media_vale(dom_atributo(s, "media"))
+            tipo = str_lower(dom_atributo(s, "type"))
+            if tipo == "" or tipo == "image/jpeg" or tipo == "image/png" or tipo == "image/gif" or tipo == "image/bmp" or tipo == "image/webp"
+                if _srcset_elegir(dom_atributo(s, "srcset"), objetivo) != ""
+                    return s
+                end
+            end
+        end
+    end
+    return nada
+end
+
+func _dom_media_vale(m: String) -> Bool
+    if m == ""
+        return true
+    end
+    if _dom_medias == nil
+        var d: {String: Bool} = {}
+        _dom_medias = d
+    end
+    if not _dom_medias.has(m)
+        _dom_medias[m] = css_medios_valen_con([m], DOM_IMG_ANCHO)
+    end
+    return _dom_medias[m]
+end
+
+# El width o height escrito de una imagen: el del <source> que se usa, si dice alguno de los dos, y si no el suyo (HTML
+# 4.8.4.3.12). Los Shorts de cnn.com, 270x480 en su <source>, salían a los 1080x1920 de su <img>
+func dom_img_medida(n: Nodo, k: String) -> String
+    p = n.padre
+    if p != nil and p.nombre == "picture" and n.nombre == "img"
+        s = dom_img_fuente(n, DOM_IMG_ANCHO)
+        if s != nil and (dom_tiene_atributo(s, "width") or dom_tiene_atributo(s, "height"))
+            return dom_atributo(s, k)
+        end
+    end
+    return dom_atributo(n, k)
+end
+
 func dom_img_src(n: Nodo) -> String
     if n.nombre == "object"
         return str_trim(dom_atributo(n, "data"))
@@ -1313,22 +1393,9 @@ func dom_img_src(n: Nodo) -> String
     if objetivo <= 0
         objetivo = DOM_IMG_ANCHO
     end
-    p = n.padre
-    if p != nil and p.tipo == DOM_ELEMENTO and p.nombre == "picture"
-        for s in p.hijos
-            if s == n
-                break
-            end
-            if s.tipo == DOM_ELEMENTO and s.nombre == "source" and dom_tiene_atributo(s, "srcset") and not dom_tiene_atributo(s, "media")
-                tipo = str_lower(dom_atributo(s, "type"))
-                if tipo == "" or tipo == "image/jpeg" or tipo == "image/png" or tipo == "image/gif" or tipo == "image/bmp" or tipo == "image/webp"
-                    elegida = _srcset_elegir(dom_atributo(s, "srcset"), objetivo)
-                    if elegida != ""
-                        return elegida
-                    end
-                end
-            end
-        end
+    s = dom_img_fuente(n, objetivo)
+    if s != nil
+        return _srcset_elegir(dom_atributo(s, "srcset"), objetivo)
     end
     if dom_tiene_atributo(n, "srcset")
         elegida = _srcset_elegir(dom_atributo(n, "srcset"), objetivo)

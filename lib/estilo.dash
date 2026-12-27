@@ -31,6 +31,7 @@ struct Entrada
     # antes de un combinador de descendiente o hijo): sin ello el selector no se prueba
     antes: [String] = nil
     antes_n: [Int] = nil  # (lo mismo con los números de _ant_ids)
+    firma: Int = 0       # (la de su último elemento: _firma_simple)
     num: Int = 0         # su número en el índice (la clave de _ganadoras_hechas)
     cerca: Int = ESTILO_LEJOS     # en un @scope, a cuántos pasos está su raíz (la más cercana gana a igual especificidad)
     raton: Bool = false  # su último elemento lleva :hover: si no está el ratón encima, ni se prueba
@@ -179,6 +180,8 @@ end
 struct Hojas
     lista: [HojaCSS]
     autor: [Bool]
+    # (una página ligera, sin JavaScript que mire: lo de dentro de un display: none se queda sin estilo hasta que se vea)
+    saltar: Bool = false
     traidas: {String: String} = nil    # textos de hojas ya traídos (lib/recursos.dash): no se piden otra vez
     # (al hacerlas, los textos que se usan como hoja: luego traidas se queda solo con ellos; con todo lo traído, el
     # script de 10,8 MB de YouTube seguía en memoria mientras la página estaba abierta; tarea 38c6)
@@ -367,6 +370,40 @@ func estilo_hojas_otra_vez(doc: Nodo, base: String, antes: Hojas) -> Hojas
     return _estilo_hojas(doc, base, traidas, antes)
 end
 
+# Las hojas de doc, una página que no va a cambiar (lib/ligero.dash), sin las reglas de clases e ids que no tiene: en
+# cnn.com son casi todas las de sus 3 MB
+var _estilo_descartar: Bool = false
+
+func estilo_hojas_fijas(doc: Nodo, base: String, traidas: {String: String}) -> Hojas
+    css_c_nombres_vaciar()
+    _estilo_nombres(doc)
+    _estilo_descartar = true
+    h = estilo_hojas_con(doc, base, traidas)
+    _estilo_descartar = false
+    h.saltar = true
+    return h
+end
+
+func _estilo_nombres(n: Nodo)
+    if n.tipo == DOM_ELEMENTO
+        id = dom_id(n)
+        if id != ""
+            css_c_nombre(id, id.length, 35)
+        end
+        for c in dom_clases(n)
+            css_c_nombre(c, c.length, 46)
+        end
+    end
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO
+            _estilo_nombres(h)
+        end
+    end
+    if n.sombra != nil
+        _estilo_nombres(n.sombra)
+    end
+end
+
 func _estilo_hojas(doc: Nodo, base: String, traidas: {String: String}, antes: Hojas) -> Hojas
     var lista: [HojaCSS] = [estilo_hoja_navegador()]
     var autor: [Bool] = [false]
@@ -380,7 +417,9 @@ func _estilo_hojas(doc: Nodo, base: String, traidas: {String: String}, antes: Ho
     var usadas: {String: String} = {}
     h.traidas_usadas = usadas
     h.base = base
+    css_descartar = _estilo_descartar
     _estilo_recoger(h, doc, url_parse(base))
+    css_descartar = false
     h.previas = nil
     h.traidas = h.traidas_usadas
     var nada: {String: String} = nil
@@ -1528,8 +1567,31 @@ func estilo_espacio_de(n: Nodo) -> String
     return "http://www.w3.org/1999/xhtml"
 end
 
+# Los bits que pide un selector simple (lib/dom.dash dom_firma)
+func _firma_simple(s: SelSimple) -> Int
+    if s.firma == 0
+        f = (1 << 30) | dom_firma_bit(s.etiqueta, 0) | dom_firma_bit(s.id, 1)
+        for c in s.clases
+            f = f | dom_firma_bit(c, 2)
+        end
+        s.firma = f
+    end
+    return s.firma
+end
+
 func _cumple_simple(n: Nodo, s: SelSimple) -> Bool
-    if n.tipo != DOM_ELEMENTO or (s.pseudo_elemento != "" and not _con_pseudo_elemento)
+    if n.tipo != DOM_ELEMENTO
+        return false
+    end
+    f = s.firma
+    if f == 0
+        f = _firma_simple(s)
+    end
+    nf = n.firma
+    if nf == 0
+        nf = dom_firma(n)
+    end
+    if (nf & f) != f or (s.pseudo_elemento != "" and not _con_pseudo_elemento)
         return false
     end
     if s.etiqueta != "" and s.etiqueta != n.nombre
@@ -1694,11 +1756,13 @@ func _cumple_desde(n: Nodo, sel: Selector, i: Int) -> Bool
         return p != nil and _cumple_desde(p, sel, i - 1)
     elif parte.combinador == CSS_DESCENDIENTE
         p = n.padre
+        # (solo se prueban los que tienen lo que pide la parte de antes)
+        f = _firma_simple(sel.partes[i - 1].simple)
         while p != nil
             if p.tipo == DOM_FRAGMENTO
                 return p.padre != nil and (_simple_host(sel.partes[i - 1].simple) or _simple_ambito(sel.partes[i - 1].simple, p.padre)) and _cumple_desde(p.padre, sel, i - 1)
             end
-            if _cumple_desde(p, sel, i - 1)
+            if (p.firma == 0 or (p.firma & f) == f) and _cumple_desde(p, sel, i - 1)
                 return true
             end
             p = p.padre
@@ -1747,7 +1811,18 @@ func _simple_scope(s: SelSimple) -> Bool
     return false
 end
 
+# 0 no, 1 sí, 2 no lo sabe decir: src_c/tachyon.c
+@extern("estilo") func estilo_c_cumple(n: Nodo, sel: Selector, con_pe: Int) -> Int
+
 func estilo_cumple(n: Nodo, sel: Selector) -> Bool
+    pe = 0
+    if _con_pseudo_elemento
+        pe = 1
+    end
+    r = estilo_c_cumple(n, sel, pe)
+    if r < 2
+        return r == 1
+    end
     return _cumple_desde(n, sel, sel.partes.length - 1)
 end
 
@@ -3644,9 +3719,16 @@ end
 
 func _cumplidas(n: Nodo, entradas: [Entrada], cumplidas: [Entrada])
     raton = n.raton
+    nf = dom_firma(n)
     for e in entradas
         if e.segura
             cumplidas.push(e)
+            continue
+        end
+        if e.firma == 0
+            e.firma = _firma_simple(e.sel.partes[e.sel.partes.length - 1].simple)
+        end
+        if (nf & e.firma) != e.firma
             continue
         end
         if (e.raton and not raton) or (e.antes_n != nil and not _antepasados_tienen(e.antes_n))
@@ -4155,11 +4237,26 @@ func _logica_borde(p: String) -> [String]
     return nada
 end
 
-func _es_atajo(p: String) -> Bool
+func _es_atajo_mirar(p: String) -> Bool
     if str_find(p, "-inline") > 0 or str_find(p, "-block") > 0
         return _logica_lados(p) != nil or _logica_borde(p) != nil
     end
     return p == "columns" or p == "column-rule" or p == "margin" or p == "padding" or p == "inset" or p == "place-items" or p == "place-content" or p == "place-self" or p == "border" or p == "border-top" or p == "border-right" or p == "border-bottom" or p == "border-left" or p == "border-image" or p == "-webkit-border-image" or p == "border-width" or p == "border-style" or p == "border-color" or p == "background" or p == "mask" or p == "-webkit-mask" or p == "list-style" or p == "outline" or p == "text-decoration" or p == "font" or p == "flex" or p == "flex-flow" or p == "gap" or p == "grid-gap" or p == "grid-template" or p == "grid"
+end
+
+# (se pregunta por cada propiedad de cada estilo, y son una treintena de comparaciones: una vez por nombre)
+var _atajos_vistos: {String: Bool} = {}
+
+func _es_atajo(p: String) -> Bool
+    if _atajos_vistos.has(p)
+        return _atajos_vistos[p]
+    end
+    r = _es_atajo_mirar(p)
+    # (no los de las páginas, que no acaban)
+    if not str_starts(p, "--")
+        _atajos_vistos[p] = r
+    end
+    return r
 end
 
 # Las declaraciones de una regla con los atajos partidos (margin en margin-top..., border, background,
@@ -6564,6 +6661,32 @@ func _estilo_hijos(n: Nodo, hojas: Hojas)
     end
 end
 
+# ¿Se puede dejar sin estilo lo de dentro de un elemento que no se ve? No si hay algo que otros pueden pintar: lo de un
+# <svg> que nombra un <use>, un degradado o una máscara
+func _oculto_saltable(n: Nodo) -> Bool
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO
+            if h.nombre == "symbol" or h.nombre == "defs" or h.nombre == "mask" or h.nombre == "filter" or h.nombre == "clippath" or h.nombre == "clipPath"
+                return false
+            end
+            if not _oculto_saltable(h)
+                return false
+            end
+        end
+    end
+    return true
+end
+
+# n, que se quedó sin el estilo de lo de dentro (Hojas.saltar), ya se ve: los de dentro ahora
+func _estilo_saltados(n: Nodo, hojas: Hojas)
+    n.saltado = false
+    _antepasados_cambiar(n, 1)
+    for h in n.hijos
+        _estilo_nodo(h, hojas, n.estilo, n.vars)
+    end
+    _antepasados_cambiar(n, -1)
+end
+
 func _estilo_nodo(n: Nodo, hojas: Hojas, padre: {String: String}, padre_vars: {String: String})
     if n.tipo != DOM_ELEMENTO
         return
@@ -6574,7 +6697,12 @@ func _estilo_nodo(n: Nodo, hojas: Hojas, padre: {String: String}, padre_vars: {S
     if n.sombra != nil and _hojas_doc != nil
         sh = _sombra_hojas(n.sombra, _hojas_doc)
     end
+    n.saltado = false
     _estilo_propio(n, hojas, padre, padre_vars)
+    if hojas.saltar and sh == nil and n.estilo.get("display", "") == "none" and _oculto_saltable(n)
+        n.saltado = true
+        return
+    end
     _antepasados_cambiar(n, 1)
     if sh != nil
         _estilo_hijos(n, hojas)
@@ -7066,6 +7194,9 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
                 dom_tocar(n)
             end
         end
+    end
+    if n.saltado and e.get("display", "") != "none"
+        _estilo_saltados(n, hojas)
     end
 end
 
@@ -8631,7 +8762,14 @@ func _con_content(n: Nodo, indice: {String: [Entrada]}, clave: String) -> Bool
     if not indice.has(clave)
         return false
     end
+    nf = dom_firma(n)
     for e in indice[clave]
+        if e.firma == 0
+            e.firma = _firma_simple(e.sel.partes[e.sel.partes.length - 1].simple)
+        end
+        if (nf & e.firma) != e.firma
+            continue
+        end
         r = e.regla
         if _regla_con_content(r) and (e.antes_n == nil or _antepasados_tienen(e.antes_n)) and ((r.ambitos == nil and estilo_cumple(n, e.sel)) or (r.ambitos != nil and _ambito_cerca(n, e.sel, r.ambitos) >= 0))
             return true
@@ -10181,7 +10319,7 @@ end
 # 0 si no se sabe
 func estilo_img_dim(n: Nodo, k: String) -> Int
     if not estilo_img_en_cien(n)
-        v = Int(dom_atributo(n, k))
+        v = Int(dom_img_medida(n, k))
         if v > 0
             return v
         end
@@ -10193,7 +10331,7 @@ func estilo_img_dim(n: Nodo, k: String) -> Int
 end
 
 func estilo_img_en_cien(n: Nodo) -> Bool
-    return str_ends(dom_atributo(n, "width"), "%") or str_ends(dom_atributo(n, "height"), "%")
+    return str_ends(dom_img_medida(n, "width"), "%") or str_ends(dom_img_medida(n, "height"), "%")
 end
 
 func _pista(r: [Declaracion], p: String, v: String)
@@ -10374,8 +10512,8 @@ func _pistas_html(n: Nodo) -> [Declaracion]
     # (los de una imagen y un vídeo son CSS (HTML 15.4.3): con max-width: 100% y sin height: auto, el alto es el del
     # atributo; WPT inline-replaced-width-006)
     if nombre == "img" or nombre == "video" or dom_input_imagen(n)
-        _pista(r, "width", _html_largo(dom_atributo(n, "width")))
-        _pista(r, "height", _html_largo(dom_atributo(n, "height")))
+        _pista(r, "width", _html_largo(dom_img_medida(n, "width")))
+        _pista(r, "height", _html_largo(dom_img_medida(n, "height")))
     elif nombre == "svg"
         _pista(r, "width", _svg_largo(dom_atributo(n, "width")))
         _pista(r, "height", _svg_largo(dom_atributo(n, "height")))
