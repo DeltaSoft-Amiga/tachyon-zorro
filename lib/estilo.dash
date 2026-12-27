@@ -489,7 +489,7 @@ func _estilo_leer_navegador() -> HojaCSS
     c = c + "ul, ol, menu, dir { padding-left: 40px } ol { list-style-type: decimal } ul, menu, dir { list-style-type: disc } "
     c = c + "ul ul, ol ul { list-style-type: circle } ul ul ul, ul ol ul, ol ul ul, ol ol ul { list-style-type: square } ul ul, ul ol, ol ul, ol ol { margin-top: 0; margin-bottom: 0 } blockquote { margin-left: 40px; margin-right: 40px } "
     c = c + "dd { margin-left: 40px } center { text-align: -webkit-center } th { text-align: -internal-center } table { text-align: -internal-table; box-sizing: border-box } "
-    c = c + "a:link { color: #0000ee; text-decoration: underline } small { font-size: smaller } big { font-size: larger } "
+    c = c + "a:link { color: #0000ee; text-decoration: underline } a:visited { color: #551a8b } small { font-size: smaller } big { font-size: larger } "
     c = c + "hr { color: gray; border: 1px inset #eee; margin: 0.5em auto } sub, sup { font-size: smaller } sub { vertical-align: sub } sup { vertical-align: super } "
     # (ruby: el paréntesis de <rp> es para quien no sabe de ruby; la lectura, <rt>, pequeña y alzada tras su base, no
     # encima; html5test mira que rp no se vea, tarea 76b)
@@ -1317,7 +1317,9 @@ func _cumple_pseudo(n: Nodo, p: String) -> Bool
     elif p == "only-child"
         return _es_primero(n) and _es_ultimo(n)
     elif p == "link" or p == "any-link"
-        return n.nombre == "a" and dom_tiene_atributo(n, "href")
+        return n.nombre == "a" and dom_tiene_atributo(n, "href") and (n != _visita_de or p == "any-link")
+    elif p == "visited"
+        return n == _visita_de
     elif p == "root"
         return n.padre != nil and n.padre.tipo == DOM_DOCUMENTO
     elif p == "empty"
@@ -1908,7 +1910,7 @@ func _cumple_pseudo_prep(n: Nodo, pp: PseudoPrep) -> Bool
         end
         return false
     elif c == PSEUDO_LINK
-        return n.nombre == "a" and dom_tiene_atributo(n, "href")
+        return n.nombre == "a" and dom_tiene_atributo(n, "href") and (n != _visita_de or pp.texto == "any-link")
     elif c == PSEUDO_ROOT
         return n.padre != nil and n.padre.tipo == DOM_DOCUMENTO
     elif c == PSEUDO_FIRST_CHILD or c == PSEUDO_LAST_CHILD or c == PSEUDO_ONLY_CHILD
@@ -4548,6 +4550,10 @@ func _declarar(ganadoras: {String: Candidata}, d: Declaracion, autor: Bool, esp:
     if not estilo_raro and v.length > 0 and str_code(v, v.length - 1) >= 48 and str_code(v, v.length - 1) <= 57 and _de_longitud(p) and _sin_unidad(v)
         return
     end
+    # (order y z-index son enteros: con decimales, la declaración no cuenta)
+    if (p == "order" or p == "z-index") and str_find(v, ".") >= 0 and str_find(v, "(") < 0
+        return
+    end
     if str_find(v, "var(") >= 0 and _es_atajo(p)
         # con var() se parte en _calcular, cuando ya se sabe el valor
         _proponer(ganadoras, p, Candidata(v, d.importante, autor, esp, orden))
@@ -6847,10 +6853,60 @@ func estilo_rehechos() -> Int
     return _estilo_propios_n + _estilo_heredados_n
 end
 
-func _estilo_propio(n: Nodo, hojas: Hojas, padre: {String: String}, padre_vars: Vars)
-    _estilo_propios_n = _estilo_propios_n + 1
+# El enlace visitado del que se busca el color (estilo_color_visitado). Fuera de ahí, :visited no se cumple nunca, ni
+# para getComputedStyle, matches o la maqueta: una página no puede saber por dónde se ha navegado
+var _visita_de: Nodo = nil
+
+# El color de las letras de ese enlace, ya visitado; "" si no lo dice ninguna regla
+func estilo_color_visitado(n: Nodo, hojas: Hojas) -> String
+    if hojas == nil or hojas.indice == nil
+        return ""
+    end
+    var fuera: [Nodo] = []
+    a = n.padre
+    while a != nil and a.tipo == DOM_ELEMENTO
+        fuera.push(a)
+        _antepasados_cambiar(a, 1)
+        a = a.padre
+    end
+    _visita_de = n
     _entradas_vuelta = _entradas_vuelta + 1
     var cumplidas: [Entrada] = []
+    _cumplidas_del_indice(n, hojas, cumplidas)
+    var g: {String: Candidata} = {}
+    con_revert = _declarar_todas(cumplidas, g)
+    for d in _pistas_html(n)
+        if d.propiedad == "color"
+            _declarar(g, d, true, -1, -1)
+        end
+    end
+    if dom_tiene_atributo(n, "style")
+        for d in css_declaraciones(dom_atributo(n, "style"))
+            _decl_pos = _decl_pos + 1
+            if d.propiedad == "color"
+                _declarar(g, d, true, 1500000000, 1000000)
+            end
+        end
+        _decl_pos = 0
+    end
+    var nadie: Nodo = nil
+    _visita_de = nadie
+    for a in fuera
+        _antepasados_cambiar(a, -1)
+    end
+    if con_revert or not g.has("color")
+        return ""
+    end
+    v = estilo_resolver_var(g["color"].valor, n)
+    b = str_lower(str_trim(v))
+    if v == VAR_INVALIDA or b == "inherit" or b == "currentcolor" or b == "unset" or b == "initial" or _es_revert(b)
+        return ""
+    end
+    return v
+end
+
+# Las reglas que cumple n, buscadas en el índice por su etiqueta, su id, sus clases y sus atributos
+func _cumplidas_del_indice(n: Nodo, hojas: Hojas, cumplidas: [Entrada])
     _lista_cumplidas(n, hojas.universales, cumplidas)
     if hojas.con_atributos
         for a in n.atributos
@@ -6880,6 +6936,13 @@ func _estilo_propio(n: Nodo, hojas: Hojas, padre: {String: String}, padre_vars: 
             _lista_cumplidas(n, suya, cumplidas)
         end
     end
+end
+
+func _estilo_propio(n: Nodo, hojas: Hojas, padre: {String: String}, padre_vars: Vars)
+    _estilo_propios_n = _estilo_propios_n + 1
+    _entradas_vuelta = _entradas_vuelta + 1
+    var cumplidas: [Entrada] = []
+    _cumplidas_del_indice(n, hojas, cumplidas)
     # (un anfitrión: las reglas :host de las hojas de su sombra; tarea 81a)
     if n.sombra != nil and _hojas_doc != nil and n.sombra.sombra_i > 0 and _hojas_doc.sombras != nil and n.sombra.sombra_i <= _hojas_doc.sombras.length
         sh = _hojas_doc.sombras[n.sombra.sombra_i - 1]
@@ -10850,7 +10913,7 @@ func _pistas_html(n: Nodo) -> [Declaracion]
                 end
             end
         end
-        if dom_atributo(n, "link") != ""
+        if dom_atributo(n, "link") != "" or dom_atributo(n, "vlink") != ""
             _hay_link = true
         end
     elif nombre == "a" and _hay_link and dom_tiene_atributo(n, "href")
@@ -10860,7 +10923,11 @@ func _pistas_html(n: Nodo) -> [Declaracion]
             b = b.padre
         end
         if b != nil and b.tipo == DOM_ELEMENTO
-            _pista(r, "color", str_trim(dom_atributo(b, "link")))
+            if n == _visita_de
+                _pista(r, "color", str_trim(dom_atributo(b, "vlink")))
+            else
+                _pista(r, "color", str_trim(dom_atributo(b, "link")))
+            end
         end
     end
     al = str_lower(str_trim(dom_atributo(n, "align")))
