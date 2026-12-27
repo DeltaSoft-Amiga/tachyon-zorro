@@ -11137,3 +11137,27 @@ Sobre medir en el Amiga: `--profile` infla las funciones pequeñas que se llaman
 - Un `<object>` o un `<embed>` cuya imagen no llega ya no lleva el marco gris de imagen sin cargar.
 - Queda el texto rojo de `#linktest`, que necesita `:visited`. Y un `<object>` que falla debería enseñar lo de dentro según el tipo que dice el servidor: hoy se decide por la extensión.
 - `ac.sh` compara con la captura anterior, no con la referencia: estos tres defectos llevaban ahí desde la primera.
+
+### 2026-12-27 — Maqueta parcial en casi todos los cambios
+
+Un cambio pequeño del JavaScript rehacía la página entera en Menéame y en GitHub: la caja no tenía dibujo propio, estaba dentro de `isolation: isolate`, había una caja que se desplaza, o entraba un elemento nuevo. `maqueta_rehacer` (lib/maqueta.dash) admite ahora:
+
+- Bloques sin fondo ni borde (con su `CajaNodo`), al lado de flotantes, dentro de flotantes y absolutos con `width` en px, y como límite también flex, grid y table.
+- Cajas dentro de un contexto de apilado ya ordenado: cada dibujo guarda su clave (`ClaveCtx`: capa, orden de posicionado y categoría) y lo nuevo se inserta por ella.
+- Páginas con cajas que se desplazan, con `position: sticky` y con algo animado dentro. Con la capa alta (diálogos modales, popover) distinta o dentro, no.
+- Hasta cuatro cajas por separado en vez de la que las abarca a todas. Lo que entra vacío, un `<script>` o un atributo que no se ve no piden maqueta.
+
+`lib/documento.dash` (`_documento_maquetar_solas`) decide las cajas después de calcular los estilos. El banco `tests/bench/carga.dash` con la opción `c` compara cada maqueta parcial con la entera; en Menéame, Wikipedia, tachyon.freemem.space y la portada y el repositorio de GitHub no hay diferencias.
+
+| | Antes | Ahora |
+|---|---:|---:|
+| Menéame, un anuncio, en el Amiga | la página entera | 0,2 s |
+| Menéame, carga completa, Linux (millones de instrucciones) | 4798 | 4075 |
+| Portada de GitHub, igual | 15327 | 13921 |
+| Repositorio de GitHub, igual | 13177 | 12134 |
+
+- Fallo que tapaba la maqueta entera: si una imagen llegaba mientras se pedía una `<img>` suelta (`new Image()`), su tamaño se ponía en la suelta y la de la página se quedaba con el icono de las que faltan. `imagenes_pedir_de` lo pone en las dos (test `test_imagenes_suelta`).
+- Tras una maqueta entera por el JavaScript, las imágenes que llegaron mientras ya no piden otra.
+- Pruebas: `test_maqueta_sola_varias` (28 casos, parcial contra entera). Batería de Linux sin fallos nuevos, pruebas de maqueta, documento e imágenes en el Amiga con JIT, y Acid3 100/100.
+- Sigue entera: la primera tras los scripts (estilo entero) y dos cambios de GitHub, uno con `min-height` fuera y otro en una fila flex sin ancho propio.
+- De los 0,2 s, casi todo es repasar la página: `imagenes_pedir` (42 %) y mirar de qué caja es cada dibujo (22 %). Banco: `tests/bench/cambio.dash`.

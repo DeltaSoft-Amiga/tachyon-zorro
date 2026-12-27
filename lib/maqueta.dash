@@ -116,6 +116,14 @@ struct Giro
     oculto: Bool = false    # (de canto o detrás del que mira: ni él ni sus dibujos se ven)
 end
 
+# Lo que ordenaba a un dibujo dentro de un contexto de apilado antes de que _apilar lo dejara todo con la clave de fuera
+struct ClaveCtx
+    ctx: Nodo
+    capa: Int
+    pos: Int
+    cat: Int
+end
+
 struct Dibujo
     tipo: Int
     x: Int
@@ -171,6 +179,7 @@ struct Dibujo
                          # (en un lado de un borde BORDE_BISEL, cw y ch: lo que se come cada punta por fuera a dentro, los px
                          # del lado de al lado por dos, y uno más si va suavizada)
     lim: Nodo = nil      # la caja que se puede maquetar sola que lo puso (la de más dentro; tarea 48h)
+    en_ctx: ClaveCtx = nil  # (_apilar) su clave en el contexto de apilado ordenado de más dentro donde está
     sub_de: Nodo = nil   # un subrayado: el elemento que lo pone (Pieza.sub_de)
     borde: Int = 0       # (D_DEGRADADO: 1, con background-size; una sombra: cuál de las de box-shadow, desde 1, y en negativo si se anima) D_RECT, un lado de un borde que no es liso: BORDE_RAYAS, BORDE_PUNTOS o BORDE_BISEL (sus puntas, en
                          # diagonal), más BORDE_VERTICAL y, en el de abajo y el de la derecha, BORDE_FIN
@@ -216,7 +225,7 @@ struct Limite
     linea: Int
     blanco: Int
     temporal: Int
-    ref: Dibujo = nil   # su primer dibujo propio (su fondo, su borde...)
+    ref: Dibujo = nil   # su primer dibujo propio (su fondo, su borde...); nil: no tiene, y se mira su caja
     rx: Int = 0         # dónde estaba al acabar _absoluto (antes de lo de fuera)
     ry: Int = 0
     # un bloque en el flujo (tarea 76): con qué se maquetó (_bloque_de) y el alto que dio, que no puede cambiar
@@ -229,6 +238,8 @@ struct Limite
     fmt: Int = 0        # (lo que ve su padre, además del alto: sus márgenes con los que se le juntan y si está vacío)
     fmb: Int = 0
     fvacio: Bool = false
+    fflot: [Flotante] = nil   # los flotantes de fuera que rodean sus líneas (_flot_fuera); nil, ninguno
+    fuera: Nodo = nil   # el de la caja que lleva a esta (sigue valiendo si el JavaScript quita del documento lo de dentro)
 end
 
 var _pagina_num: Int = 0
@@ -248,7 +259,9 @@ struct Pagina
     anonimas: [Nodo] = nil
     alto_flujo: Int = 0       # el alto de <html> en el flujo, sin lo absoluto (tarea 76, c2: _correr)
     rodillos: [Rodillo] = nil # las cajas que se desplazan por dentro, las de fuera antes
-    apilada: Bool = false     # tiene contextos de apilado anidados ya en su orden (_apilar): no se maquetan a trozos
+    pegajosos: [Pegajoso] = nil   # los position: sticky
+    altas: [Nodo] = nil       # los de la capa alta (diálogos modales, popover) cuando se maquetó
+    apilados: [Nodo] = nil    # los contextos de apilado que ya llevan lo suyo en su orden (_apilar): no a trozos
 end
 
 # Un trozo de una línea: una palabra (o una imagen, o un salto de línea forzado)
@@ -1796,18 +1809,29 @@ func maquetar(doc: Nodo, ancho: Int) -> Pagina
     if estilo_usa_contorno
         _contornos(m, html)
     end
-    _pegajosos(m)
+    p.pegajosos = m.pegajosos
+    _pegajosos(p)
+    if doc.altas != nil and doc.altas.length > 0
+        var suben: [Nodo] = []
+        for n in doc.altas
+            suben.push(n)
+        end
+        p.altas = suben
+    end
     _rodillos_listos(m)
     _alto_con_absolutos(p, doc)
     _por_capas(p)
     if p.rodillos != nil
-        _rodillos_puestos(p, doc)
+        _rodillos_puestos(p, doc, p.rodillos)
     end
     if _raiz_fondo != nil
         _telon(m, html, ancho)
     end
     _raiz_fondo = nil
     _opacar_todos(p, p.dibujos)
+    if p.limites != nil
+        _limites_fuera(p, p.limites)
+    end
     _anon_pagina = nil
     _guardadas = nil
     _letras_de = nil
@@ -1934,6 +1958,8 @@ func _contorno(m: Maquetador, n: Nodo)
         if ref != nil
             d.capa = ref.capa
             d.pos = ref.pos
+            d.en_ctx = ref.en_ctx
+            d.lim = ref.lim
             d.fijo = ref.fijo
             d.velado = ref.velado
             d.rueda = ref.rueda
@@ -2469,8 +2495,8 @@ func _rodar_recorte(d: Dibujo)
 end
 
 # Tras ordenar los dibujos: sus barras (encima de lo suyo) y lo que estaba desplazado, como estaba
-func _rodillos_puestos(p: Pagina, doc: Nodo)
-    for r in p.rodillos
+func _rodillos_puestos(p: Pagina, doc: Nodo, nuevos: [Rodillo])
+    for r in nuevos
         # (el tope, con su relleno; todo está aún sin desplazar)
         baj = _bajado_de(r.nodo)
         if baj != nil
@@ -2485,7 +2511,7 @@ func _rodillos_puestos(p: Pagina, doc: Nodo)
             maqueta_rodillo_medir(p, doc, r)
         end
     end
-    for r in p.rodillos
+    for r in nuevos
         # (unos pocos píxeles son la letra, algo más alta que su línea: sin barra)
         if (r.mano_x and r.max_x > 4 or r.mano_y and r.max_y > 4) and _val(r.nodo.estilo, "scrollbar-width", "auto") != "none" and not _invisible(r.nodo)
             ultimo = -1
@@ -2508,7 +2534,7 @@ func _rodillos_puestos(p: Pagina, doc: Nodo)
             end
         end
     end
-    for r in p.rodillos
+    for r in nuevos
         baj = _bajado_de(r.nodo)
         if baj != nil and (baj.x != 0 or baj.y != 0) or r.pegados != nil
             x = 0
@@ -2530,6 +2556,8 @@ func _tirador_nuevo(r: Rodillo, de: Dibujo) -> Dibujo
     d.cat = de.cat
     d.capa = de.capa
     d.pos = de.pos
+    d.en_ctx = de.en_ctx
+    d.lim = de.lim
     d.fijo = r.marca.fijo
     d.velado = de.velado
     d.pega = r.marca.pega
@@ -3327,12 +3355,16 @@ func _cajas_finales(m: Maquetador, doc: Nodo)
 end
 
 # Dónde está cada sticky y hasta dónde puede bajar: el final del contenido de su padre menos su alto
-func _pegajosos(m: Maquetador)
-    if m.pegajosos == nil
+func _pegajosos(p: Pagina)
+    if p.pegajosos == nil
         return
     end
-    for pg in m.pegajosos
+    for pg in p.pegajosos
         n = pg.nodo
+        if pg.rodillo != nil
+            # (en una caja que se desplaza: _rodillos_listos)
+            continue
+        end
         pg.y0 = n.caja_y
         pg.fin = pg.y0
         pd = n.padre
@@ -3423,8 +3455,8 @@ func _por_capas(p: Pagina)
 end
 
 # Lo de un contexto de apilado (desde el dibujo antes), en su orden: su caja, sus capas negativas, lo suyo y las demás
-# (CSS 2.1 apéndice E). Fuera cuenta como una sola cosa: si el orden del árbol no da ya ese, se ordena aquí y todo queda
-# con la misma clave
+# (CSS 2.1 apéndice E). Fuera cuenta como una sola cosa: con varias capas dentro se ordena aquí y todo queda con la misma
+# clave; la que tenía cada dibujo se guarda (en_ctx), para poder poner otros en su sitio sin maquetar el contexto entero
 func _apilar(p: Pagina, n: Nodo, antes: Int)
     if n.orden <= 0
         return
@@ -3452,20 +3484,16 @@ func _apilar(p: Pagina, n: Nodo, antes: Int)
         i = i + 1
     end
     l = _por_clave(l)
-    seguido = true
-    i = 1
-    while i < l.length and seguido
-        if l[i].pos < l[i - 1].pos or (l[i].pos == l[i - 1].pos and l[i].cat < l[i - 1].cat)
-            seguido = false
-        end
-        i = i + 1
+    if p.apilados == nil
+        var ctx: [Nodo] = []
+        p.apilados = ctx
     end
-    if seguido
-        return
-    end
-    p.apilada = true
+    p.apilados.push(n)
     i = 0
     while i < l.length
+        if l[i].en_ctx == nil
+            l[i].en_ctx = ClaveCtx(n, l[i].capa, l[i].pos, l[i].cat)
+        end
         l[i].pos = n.orden
         l[i].cat = 2
         p.dibujos[antes + i] = l[i]
@@ -3569,17 +3597,21 @@ func _bloque_de_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedo
     # solo cambia lo de dentro (tarea 76: maqueta_rehacer, si su alto no cambia)
     var flujo: Limite = nil
     pend0 = _abs_pend.length
-    peg0 = 0
-    if m.pegajosos != nil
-        peg0 = m.pegajosos.length
-    end
-    if _midiendo == 0 and maqueta_limites_flujo and _flot_fuera == nil and _flujo_candidato(n)
+    if _midiendo == 0 and maqueta_limites_flujo and _flujo_candidato(n)
         flujo = Limite(n, 0, 0, 0, 0, 0, 0, _cat_atomica, _cat_fondo, _alto_definido, m.ancho_linea, m.blanco, _abs_temporal)
         flujo.flujo = true
         flujo.fx = x
         flujo.fy = y
         flujo.fancho = ancho
         flujo.fcont = contenedor
+        if _flot_fuera != nil
+            # (una copia: la lista es la del bloque de fuera, que la sigue usando)
+            var rodean: [Flotante] = []
+            for f in _flot_fuera
+                rodean.push(f)
+            end
+            flujo.fflot = rodean
+        end
     end
     cajas0 = 0
     if m.cajas != nil
@@ -3694,10 +3726,10 @@ func _bloque_de_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedo
     if maqueta_traza > 0
         _trazar(n, x, y, ancho, r, "")
     end
-    if flujo != nil and _flot_salen == nil and _abs_pend.length == pend0 and (m.pegajosos == nil or m.pegajosos.length == peg0)
+    if flujo != nil and _flot_salen == nil and _abs_pend.length == pend0
         flujo.falto = r
         _flujo_margenes(flujo, n, contenedor)
-        _limite_apuntar(m, flujo, antes)
+        _limite_apuntar(m, flujo, antes, cajas0)
     end
     return r
 end
@@ -3722,7 +3754,7 @@ func _flujo_candidato(n: Nodo) -> Bool
     end
     e = n.estilo
     d = _val(e, "display", "inline")
-    if d != "block" and d != "flow-root"
+    if d != "block" and d != "flow-root" and d != "flex" and d != "grid" and d != "table"
         return false
     end
     pos = _val(e, "position", "static")
@@ -3756,8 +3788,8 @@ func _flujo_cadena(b: Nodo) -> Bool
 end
 
 # Si lo de fuera de b no es todo bloques hasta <html> (_flujo_cadena: hay una caja flex o grid, como en YouTube y
-# Wikipedia), vale un ancla: b o uno de fuera, con solo bloques entre medias, cuyo ancho no sale de lo de dentro. Si b
-# no cambia de alto ni de márgenes, el ancla tampoco, y lo de fuera de ella ve lo mismo
+# Wikipedia), vale que ningún ancho de los de fuera salga de lo de dentro: hasta un ancla, o hasta <html>. Si b no cambia
+# de alto ni de márgenes, los de fuera tampoco, y lo demás ve lo mismo
 func _flujo_anclado(b: Nodo) -> Bool
     x = b
     while x != nil and x.tipo == DOM_ELEMENTO
@@ -3766,18 +3798,25 @@ func _flujo_anclado(b: Nodo) -> Bool
         end
         a = x.padre
         if a == nil or a.tipo != DOM_ELEMENTO
-            return false
+            return true
         end
         e = a.estilo
         d = _val(e, "display", "inline")
-        if d != "block" and d != "flow-root" and d != "list-item"
+        if d == "flex" or d == "inline-flex"
+            if not _flex_firme(x, a)
+                return false
+            end
+        elif d != "block" and d != "flow-root" and d != "list-item"
             return false
         end
-        if _val(e, "float", "none") != "none" or e.has("column-count") or e.has("column-width")
+        if e.has("column-count") or e.has("column-width")
             return false
         end
-        pos = _val(e, "position", "static")
-        if pos == "absolute" or pos == "fixed"
+        if d == "inline-flex" or _val(e, "float", "none") != "none" or _val(e, "position", "static") == "absolute"
+            # (su sitio y lo que lo rodea solo salen de lo que mide)
+            return _ancla_flujo(a)
+        end
+        if _val(e, "position", "static") == "fixed"
             return false
         end
         x = a
@@ -3785,16 +3824,45 @@ func _flujo_anclado(b: Nodo) -> Bool
     return false
 end
 
-# Un ancla (de un bloque en el flujo): width en px (y min- y max-width sin poner o en px), sin flotar ni ir fuera
-# del flujo, y que su padre no la coloca por la línea base ni la encoge hasta lo que mide lo de dentro (en una fila
+# ¿El ancho de x en la caja flex a es el mismo tenga lo que tenga dentro? En una columna, si se estira o su width no sale
+# de su contenido; en una fila, si ni lo que pide (flex-basis o width) ni su mínimo salen de él
+func _flex_firme(x: Nodo, a: Nodo) -> Bool
+    e = x.estilo
+    if e == nil
+        return false
+    end
+    for k in ["width", "min-width", "max-width", "flex-basis"]
+        if e.has(k) and str_find(e[k], "content") >= 0
+            return false
+        end
+    end
+    al = _val(e, "align-self", "auto")
+    if al == "auto"
+        al = _val(a.estilo, "align-items", "normal")
+    end
+    if str_find(al, "baseline") >= 0
+        return false
+    end
+    medida = _val(e, "width", "auto") != "auto"
+    if str_starts(_val(a.estilo, "flex-direction", "row"), "column")
+        return _val(a.estilo, "flex-wrap", "nowrap") == "nowrap" and (medida or al == "normal" or al == "stretch")
+    end
+    if _val(e, "min-width", "auto") == "auto" and maqueta_overflow(e, 0) == "visible"
+        return false
+    end
+    return medida or _val(e, "flex-basis", "auto") != "auto"
+end
+
+# Un ancla (de un bloque en el flujo): width en px (y min- y max-width sin poner o en px), sin ir fija a la ventana
+# (flotante o absoluta vale: mide lo mismo), y que su padre no la coloca por la línea base ni la encoge hasta lo que mide lo de dentro (en una fila
 # flex que no cabe, el mínimo de un elemento sin min-width es lo que mide su contenido)
 func _ancla_flujo(x: Nodo) -> Bool
     e = x.estilo
-    if e == nil or not _px_fijo(e, "width") or _val(e, "float", "none") != "none"
+    if e == nil or not _px_fijo(e, "width")
         return false
     end
     pos = _val(e, "position", "static")
-    if pos == "absolute" or pos == "fixed"
+    if pos == "fixed"
         return false
     end
     for k in ["min-width", "max-width"]
@@ -3805,6 +3873,9 @@ func _ancla_flujo(x: Nodo) -> Bool
     a = x.padre
     if a == nil or a.tipo != DOM_ELEMENTO
         return false
+    end
+    if pos == "absolute"
+        return true
     end
     pd = _val(a.estilo, "display", "inline")
     if pd == "flex" or pd == "inline-flex" or pd == "grid" or pd == "inline-grid"
@@ -8973,7 +9044,7 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
         end
     end
     if lim != nil
-        _limite_apuntar(m, lim, antes)
+        _limite_apuntar(m, lim, antes, -1)
     end
 end
 
@@ -23966,7 +24037,10 @@ func _px_fijo(e: {String: String}, k: String) -> Bool
     return str_ends(v, "px") and str_find(v, "(") < 0 or v == "0"
 end
 
-func _limite_apuntar(m: Maquetador, l: Limite, antes: Int)
+# cajas0: desde dónde están las cajas de lo suyo (-1, no se miran). Un bloque sin fondo ni borde no tiene dibujo propio:
+# vale su caja, que acaba donde lo lleven los de fuera (Menéame rehacía la página entera, 1300 bloques, por cada anuncio
+# que cambiaba dentro de unos <div> sin nada)
+func _limite_apuntar(m: Maquetador, l: Limite, antes: Int, cajas0: Int)
     n = l.nodo
     i = antes
     while i < m.pagina.dibujos.length
@@ -23980,10 +24054,30 @@ func _limite_apuntar(m: Maquetador, l: Limite, antes: Int)
         i = i + 1
     end
     if l.ref == nil
-        return
+        if cajas0 < 0 or m.cajas == nil
+            return
+        end
+        var suya: CajaNodo = nil
+        i = m.cajas.length - 1
+        while i >= cajas0 and suya == nil
+            if m.cajas[i].nodo == n
+                suya = m.cajas[i]
+            end
+            i = i - 1
+        end
+        if suya == nil
+            return
+        end
+        l.rx = suya.x
+        l.ry = suya.y
+        if suya.ref != nil
+            l.rx = l.rx + suya.ref.x - suya.rx
+            l.ry = l.ry + suya.ref.y - suya.ry
+        end
+    else
+        l.rx = l.ref.x
+        l.ry = l.ref.y
     end
-    l.rx = l.ref.x
-    l.ry = l.ref.y
     p = m.pagina
     if p.limites == nil
         var ls: [Limite] = []
@@ -23997,6 +24091,15 @@ func _limite_apuntar(m: Maquetador, l: Limite, antes: Int)
         n.lim_pag = p.num
         n.lim_idx = p.limites.length
         p.limites.push(l)
+    end
+end
+
+# Quién lleva a cada una de las recién apuntadas en ls, con el árbol como está al maquetarlas
+func _limites_fuera(p: Pagina, ls: [Limite])
+    for lx in ls
+        if lx.fuera == nil
+            lx.fuera = maqueta_limite_de(p, lx.nodo.padre)
+        end
     end
 end
 
@@ -24061,18 +24164,69 @@ func maqueta_limite_de(p: Pagina, n: Nodo) -> Nodo
     return nada
 end
 
-func _de_limite(d: Dibujo, b: Nodo) -> Bool
-    if d.lim != nil and _dentro_de(d.lim, b)
-        return true
+# (por las cajas que lo llevan, no por el árbol: lo que el JavaScript acaba de quitar ya no cuelga de b)
+func _de_limite(p: Pagina, d: Dibujo, b: Nodo) -> Bool
+    x = d.lim
+    while x != nil
+        if x == b
+            return true
+        end
+        lx = _limite_en(p, x)
+        if lx == nil
+            # (no quedó apuntada: por el árbol)
+            return _dentro_de(x, b) or (d.nodo != nil and _dentro_de(d.nodo, b))
+        end
+        x = lx.fuera
+    end
+    if d.lim != nil and _limite_en(p, b) != nil
+        return false
     end
     return d.nodo != nil and _dentro_de(d.nodo, b)
+end
+
+func _en_orden(l: [Dibujo]) -> Bool
+    var va: Dibujo = nil
+    for d in l
+        if va != nil and _antes_que(d, va)
+            return false
+        end
+        va = d
+    end
+    return true
+end
+
+func _hay_absolutos(n: Nodo) -> Bool
+    for h in _vistos(n)
+        if h.tipo == DOM_ELEMENTO and h.estilo != nil
+            _k(h)
+            if h.k_pos == KP_ABSOLUTE or _hay_absolutos(h)
+                return true
+            end
+        end
+    end
+    return false
+end
+
+# ¿Sigue n en el documento y fuera de b?
+func _queda_fuera(n: Nodo, b: Nodo) -> Bool
+    x = n
+    while x != nil
+        if x == b
+            return false
+        end
+        if x.padre == nil
+            return x.tipo == DOM_DOCUMENTO
+        end
+        x = x.padre
+    end
+    return false
 end
 
 # Sus dibujos en la página
 func maqueta_dibujos_de(p: Pagina, b: Nodo) -> [Dibujo]
     var r: [Dibujo] = []
     for d in p.dibujos
-        if _de_limite(d, b)
+        if _de_limite(p, d, b)
             r.push(d)
         end
     end
@@ -24144,23 +24298,489 @@ func maqueta_aparte(p: Pagina, doc: Nodo, b: Nodo) -> Bool
     return b.caja_x + b.caja_w <= 0
 end
 
-func maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
-    # (las anónimas de lo que se rehace, a la página de siempre)
-    var nada: [Dibujo] = nil
-    if p.rodillos != nil
-        return nada
+# ¿Es a un contexto de apilado con lo suyo ya ordenado?
+func _apilado(p: Pagina, a: Nodo) -> Bool
+    if p.apilados != nil
+        for c in p.apilados
+            if c == a
+                return true
+            end
+        end
     end
-    _anon_pagina = p
-    _maqueta_seguir(doc)
-    r = _maqueta_rehacer(p, doc, b)
-    if r != nil
-        _opacar_todos(p, r)
+    return false
+end
+
+func _con_animacion(n: Nodo) -> Bool
+    e = n.estilo
+    return _con_algo(e, "animation-name") or _con_algo(e, "animation") or _con_algo(e, "-webkit-animation")
+end
+
+# ¿Se puede saber sin un dibujo suyo lo que le hacen a b los de fuera? Que ninguno la fije, la pegue, la anime ni le dé
+# forma, y que los que recortan lo hagan con su caja entera (_limite_corte)
+func _limite_fuera_vale(b: Nodo) -> Bool
+    a = b.padre
+    while a != nil and a.tipo == DOM_ELEMENTO
+        e = a.estilo
+        if e == nil
+            return false
+        end
+        pos = _val(e, "position", "static")
+        if pos == "fixed" or pos == "sticky" or pos == "-webkit-sticky"
+            return false
+        end
+        if _con_animacion(a) or _con_algo(e, "clip-path") or _con_algo(e, "mask-image") or _con_algo(e, "filter") or _con_algo(e, "-webkit-filter") or e.has("clip")
+            return false
+        end
+        if _recorta(e) and a.nombre != "html" and a.nombre != "body"
+            if maqueta_overflow(e, 0) == "clip" or maqueta_overflow(e, 1) == "clip" or _radios(e, a.caja_w, a.caja_h) != 0
+                return false
+            end
+        end
+        a = a.padre
     end
-    _anon_pagina = nil
+    return true
+end
+
+# Lo que recortan a b los overflow de fuera (x0, y0, x1, y1 en la página); nil si ninguno
+func _limite_corte(b: Nodo) -> [Int]
+    var r: [Int] = nil
+    a = b.padre
+    while a != nil and a.tipo == DOM_ELEMENTO
+        if _recorta(a.estilo) and a.nombre != "html" and a.nombre != "body"
+            if r == nil
+                r = [a.caja_x, a.caja_y, a.caja_x + a.caja_w - 1, a.caja_y + a.caja_h - 1]
+            else
+                r[0] = _el_mayor(r[0], a.caja_x)
+                r[1] = _el_mayor(r[1], a.caja_y)
+                r[2] = _el_menor(r[2], a.caja_x + a.caja_w - 1)
+                r[3] = _el_menor(r[3], a.caja_y + a.caja_h - 1)
+            end
+        end
+        a = a.padre
+    end
     return r
 end
 
+# Los dibujos de la página con los nuevos de b en vez de los que tenía. La lista va por clave (_antes_que): los nuevos,
+# por la suya, donde el primero de los de antes con la misma; si no había ninguno, delante del primero de esa clave que
+# vaya después de b en el árbol. En un contexto ya ordenado (ctx), eso con las claves que había dentro de él, y solo en
+# su tramo de la lista
+func _limite_poner(p: Pagina, b: Nodo, nuevos: [Dibujo], ctx: Nodo, tramo: [Int]) -> [Dibujo]
+    var r: [Dibujo] = []
+    l = _por_clave(nuevos)
+    ini = 0
+    fin = p.dibujos.length
+    var molde: Dibujo = nil
+    if ctx != nil
+        ini = tramo[0]
+        fin = tramo[1] + 1
+        molde = p.dibujos[ini]
+    end
+    # las claves de los que tenía
+    var de_b: [Bool] = []
+    var suyas: [ClaveCtx] = []
+    _ctx_de = nil
+    i = 0
+    for d in p.dibujos
+        es = i >= ini and i < fin and _de_limite(p, d, b)
+        de_b.push(es)
+        if es
+            c = _ctx_clave(p, d, ctx)
+            if suyas.length == 0 or not _clave_igual(suyas[suyas.length - 1], c)
+                suyas.push(c)
+            end
+        end
+        i = i + 1
+    end
+    j = 0
+    i = 0
+    for d in p.dibujos
+        if i >= ini and i < fin and j < l.length
+            c = _ctx_clave(p, d, ctx)
+            seguir = true
+            while seguir and j < l.length
+                k = _clave_compara(l[j], c)
+                if k > 0
+                    seguir = false
+                elif k == 0 and not de_b[i]
+                    seguir = not _clave_en(suyas, c) and _orden_de(d) > b.orden
+                end
+                if seguir
+                    r.push(l[j])
+                    j = j + 1
+                end
+            end
+        end
+        if not de_b[i]
+            r.push(d)
+        end
+        i = i + 1
+        if i == fin
+            while j < l.length
+                r.push(l[j])
+                j = j + 1
+            end
+        end
+    end
+    while j < l.length
+        r.push(l[j])
+        j = j + 1
+    end
+    if ctx != nil
+        for d in l
+            if d.en_ctx == nil
+                d.en_ctx = ClaveCtx(ctx, d.capa, d.pos, d.cat)
+            end
+            d.capa = molde.capa
+            d.pos = molde.pos
+            d.cat = molde.cat
+        end
+    end
+    return r
+end
+
+func _orden_de(d: Dibujo) -> Int
+    x = d.nodo
+    while x != nil and x.orden == 0
+        x = x.padre
+    end
+    if x == nil
+        return 0
+    end
+    return x.orden
+end
+
+func _clave_compara(d: Dibujo, c: ClaveCtx) -> Int
+    if d.capa != c.capa
+        if d.capa < c.capa
+            return -1
+        end
+        return 1
+    end
+    if d.pos != c.pos
+        if d.pos < c.pos
+            return -1
+        end
+        return 1
+    end
+    return d.cat - c.cat
+end
+
+func _clave_igual(a: ClaveCtx, b: ClaveCtx) -> Bool
+    return a.capa == b.capa and a.pos == b.pos and a.cat == b.cat
+end
+
+func _clave_en(l: [ClaveCtx], c: ClaveCtx) -> Bool
+    for k in l
+        if _clave_igual(k, c)
+            return true
+        end
+    end
+    return false
+end
+
+# La clave de d en el contexto ctx (nil: la de la página). Lo de un contexto ordenado de dentro de ctx va en él como una
+# sola cosa: su orden en el árbol y su capa, o la de otro que lo lleve
+var _ctx_de: Nodo = nil
+var _ctx_ya: ClaveCtx = nil
+
+func _ctx_clave(p: Pagina, d: Dibujo, ctx: Nodo) -> ClaveCtx
+    if ctx == nil
+        return ClaveCtx(ctx, d.capa, d.pos, d.cat)
+    end
+    if d.en_ctx.ctx == ctx
+        return d.en_ctx
+    end
+    if _ctx_de == d.en_ctx.ctx
+        return _ctx_ya
+    end
+    x = d.en_ctx.ctx
+    c = ClaveCtx(ctx, _ctx_capa(x), x.orden, 2)
+    a = x.padre
+    while a != nil and a != ctx
+        if _apilado(p, a)
+            c.pos = a.orden
+            c.capa = _ctx_capa(a)
+        elif a.tipo == DOM_ELEMENTO
+            _k(a)
+            if a.k_ctx or _ctx_con_z(a)
+                c.capa = _ctx_capa(a)
+            end
+        end
+        a = a.padre
+    end
+    _ctx_de = d.en_ctx.ctx
+    _ctx_ya = c
+    return c
+end
+
+func _ctx_con_z(a: Nodo) -> Bool
+    return a.estilo != nil and a.estilo.has("z-index") and a.estilo["z-index"] != "auto" and (_val(a.estilo, "position", "static") != "static" or _z_de_caja(a))
+end
+
+func _ctx_capa(a: Nodo) -> Int
+    if _ctx_con_z(a)
+        return Int(a.estilo["z-index"])
+    end
+    return 0
+end
+
+# De qué dibujo a qué dibujo va lo del contexto ctx ([primero, último]); nil si no va seguido, si lo de b no está ahí o,
+# sin saberlo (no tiene ninguno), si b va suelto (absoluto, él o uno de fuera: lo pinta su contenedor)
+func _ctx_tramo(p: Pagina, ctx: Nodo, b: Nodo, suelto: Bool) -> [Int]
+    var nada: [Int] = nil
+    ini = -1
+    fin = -1
+    alguno = false
+    i = 0
+    var ult: Nodo = nil
+    ult_es = false
+    for d in p.dibujos
+        es = false
+        if d.en_ctx != nil
+            if d.en_ctx.ctx != ult
+                ult = d.en_ctx.ctx
+                ult_es = _dentro_de(ult, ctx)
+            end
+            es = ult_es
+        end
+        suya = _de_limite(p, d, b)
+        if suya and d.en_ctx != nil and not es and not _queda_fuera(d.en_ctx.ctx, b)
+            # (de un contexto de b que el JavaScript ya quitó)
+            es = true
+        end
+        if es
+            if ini < 0
+                ini = i
+            elif fin != i - 1
+                return nada
+            end
+            fin = i
+        end
+        if suya
+            if not es
+                return nada
+            end
+            alguno = true
+        end
+        i = i + 1
+    end
+    if ini < 0 or (suelto and not alguno)
+        return nada
+    end
+    return [ini, fin]
+end
+
+# Lo nuevo de dentro de b (o lo que llegó de otro sitio de la página) no tiene su número de orden: el del anterior, que
+# para pintar vale (los empatados quedan como están)
+var _orden_ultimo: Int = 0
+
+func _numerar_nuevos(b: Nodo)
+    _orden_ultimo = b.orden
+    _numerar_nuevos_en(b)
+end
+
+func _numerar_nuevos_en(n: Nodo)
+    if n.orden < _orden_ultimo
+        n.orden = _orden_ultimo
+    end
+    _orden_ultimo = n.orden
+    if n.pseudo_antes != nil and n.pseudo_antes.orden < _orden_ultimo
+        n.pseudo_antes.orden = _orden_ultimo
+    end
+    for h in _vistos(n)
+        if h.tipo == DOM_ELEMENTO
+            _numerar_nuevos_en(h)
+        end
+    end
+    if n.pseudo_despues != nil and n.pseudo_despues.orden < _orden_ultimo
+        n.pseudo_despues.orden = _orden_ultimo
+    end
+end
+
+# === Lo que entra y no ocupa nada ===
+# Lo que muchas páginas cuelgan de <body> para usarlo luego: el <div> vacío donde React pone sus ventanas, el que lee los
+# cambios de página en alto (absoluto, sin nada dentro)... No mueve nada: se le da su caja y ya. Antes, la página entera
+
+# ¿Es n, recién entrado, una caja vacía que deja todo como estaba? Si lo es, su caja queda puesta
+func maqueta_entra_vacia(p: Pagina, doc: Nodo, n: Nodo) -> Bool
+    a = n.padre
+    if n.tipo != DOM_ELEMENTO or n.estilo == nil or a == nil or a.tipo != DOM_ELEMENTO or a.estilo == nil or a.sombra != nil
+        return false
+    end
+    if a.caja_pase != doc.caja_pase or a.caja_bloque != doc.caja_pase or doc.caja_pase == 0 or estilo_con_contadores or not _vacia(n)
+        return false
+    end
+    _k(n)
+    y = a.caja_y + _borde(a.estilo, "top") + _px(a.estilo, "padding-top", a.caja_w)
+    x = a.caja_x + _borde(a.estilo, "left") + _px(a.estilo, "padding-left", a.caja_w)
+    w = 0
+    if n.k_pos == KP_STATIC or n.k_pos == KP_RELATIVE
+        d = _val(a.estilo, "display", "inline")
+        if n.k_disp != KD_BLOCK or (d != "block" and d != "flow-root" and d != "list-item")
+            return false
+        end
+        # (entre bloques: en medio de unas líneas las partiría en dos)
+        var antes: Nodo = nil
+        var despues: Nodo = nil
+        pasado = false
+        for h in _vistos(a)
+            if h == n
+                pasado = true
+            elif not _vacia_salta(h)
+                if not pasado
+                    antes = h
+                elif despues == nil
+                    despues = h
+                end
+            end
+        end
+        if not pasado or (antes != nil and not _vacia_bloque(antes)) or (despues != nil and not _vacia_bloque(despues))
+            return false
+        end
+        w = a.caja_w - _borde(a.estilo, "left") - _borde(a.estilo, "right") - _px(a.estilo, "padding-left", a.caja_w) - _px(a.estilo, "padding-right", a.caja_w)
+        if antes != nil and antes.caja_pase == doc.caja_pase
+            y = antes.caja_y + antes.caja_h + _px(antes.estilo, "margin-bottom", a.caja_w)
+        end
+    end
+    n.caja_x = x
+    n.caja_y = y
+    n.caja_w = w
+    n.caja_h = 0
+    n.caja_mov = nil
+    n.caja_fija = _en_fijo(n)
+    n.caja_pase = doc.caja_pase
+    n.caja_bloque = doc.caja_pase
+    return true
+end
+
+# ¿No hace caja que cuente entre los de su padre? Un comentario, un blanco, algo con display: none o fuera del flujo
+func _vacia_salta(h: Nodo) -> Bool
+    if h.tipo == DOM_ELEMENTO
+        return h.estilo != nil and (_val(h.estilo, "display", "inline") == "none" or _fuera_del_flujo(h))
+    end
+    return h.tipo != DOM_TEXTO or str_trim(h.texto) == ""
+end
+
+func _vacia_bloque(h: Nodo) -> Bool
+    if h.tipo != DOM_ELEMENTO or h.estilo == nil
+        return false
+    end
+    _k(h)
+    return h.k_disp != KD_INLINE and _val(h.estilo, "float", "none") == "none" and not str_starts(_val(h.estilo, "display", "inline"), "inline")
+end
+
+# ¿No pinta ni mide nada, ni ella ni lo de dentro?
+func _vacia(n: Nodo) -> Bool
+    e = n.estilo
+    if e == nil
+        return false
+    end
+    if _val(e, "display", "inline") == "none"
+        return true
+    end
+    for k in ["img", "input", "button", "select", "textarea", "iframe", "frame", "canvas", "video", "audio", "object", "embed", "svg", "math", "hr", "br", "wbr", "meter", "progress", "fieldset", "legend", "table", "details", "summary", "dialog", "li", "marquee"]
+        if n.nombre == k
+            return false
+        end
+    end
+    if n.pseudo_antes != nil or n.pseudo_despues != nil or n.alta != 0
+        return false
+    end
+    d = _val(e, "display", "inline")
+    if (d != "block" and d != "inline") or _val(e, "float", "none") != "none" or _val(e, "clear", "none") != "none" or _recorta(e)
+        return false
+    end
+    for k in ["width", "height", "min-width", "min-height"]
+        if n.nombre != "" and e.has(k) and e[k] != "auto" and e[k] != "0" and e[k] != "0px" and (k == "height" or k == "min-height" or _fuera_del_flujo(n))
+            return false
+        end
+    end
+    for k in ["top", "right", "bottom", "left"]
+        if _px(e, "padding-" + k, 0) != 0 or _px(e, "margin-" + k, 0) != 0 or _con_algun_pc(e, "padding-" + k) or _con_algun_pc(e, "margin-" + k) or _borde(e, k) != 0
+            return false
+        end
+    end
+    for k in ["box-shadow", "outline-style", "aspect-ratio", "contain", "columns", "column-count", "column-width"]
+        if e.has(k) and e[k] != "none" and e[k] != "auto"
+            return false
+        end
+    end
+    for h in _vistos(n)
+        if h.tipo == DOM_ELEMENTO
+            if not _vacia(h)
+                return false
+            end
+        elif h.tipo == DOM_TEXTO and str_trim(h.texto) != ""
+            return false
+        end
+    end
+    return true
+end
+
+# ¿Hay en la capa alta otros que cuando se maquetó, o alguno dentro de b?
+func _altas_otras(p: Pagina, doc: Nodo, b: Nodo) -> Bool
+    eran = 0
+    if p.altas != nil
+        eran = p.altas.length
+    end
+    son = 0
+    if doc.altas != nil
+        son = doc.altas.length
+    end
+    if eran != son
+        return true
+    end
+    i = 0
+    while i < son
+        if p.altas[i] != doc.altas[i] or _dentro_de(doc.altas[i], b)
+            return true
+        end
+        i = i + 1
+    end
+    return false
+end
+
+func maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
+    # (las anónimas de lo que se rehace, a la página de siempre)
+    var nada: [Dibujo] = nil
+    # (la capa alta la pinta la página, no el sitio donde están en el árbol)
+    if _altas_otras(p, doc, b)
+        return nada
+    end
+    # (dentro de una caja que se desplaza, no)
+    if p.rodillos != nil
+        for r in p.rodillos
+            if r.nodo != b and _dentro_de(b, r.nodo)
+                return nada
+            end
+        end
+    end
+    _anon_pagina = p
+    _maqueta_seguir(doc)
+    r2 = _maqueta_rehacer(p, doc, b)
+    if r2 != nil
+        _opacar_todos(p, r2)
+    end
+    _anon_pagina = nil
+    return r2
+end
+
+# (la última vez que maqueta_rehacer dijo que no: porque cambió de alto dentro de una caja flex o grid, donde lo de después
+# no se corre: las de fuera que tampoco se pueden correr dirán lo mismo)
+var maqueta_por_alto: Bool = false
+
+# La caja de fuera de b con la que probar después de que con b no se pudiera; nil si ninguna
+func maqueta_limite_siguiente(p: Pagina, b: Nodo) -> Nodo
+    x = maqueta_limite_de(p, b.padre)
+    while maqueta_por_alto and x != nil and not _flujo_cadena(x)
+        x = maqueta_limite_de(p, x.padre)
+    end
+    return x
+end
+
 func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
+    maqueta_por_alto = false
     _ma_epoca = _ma_epoca + 1
     var nada: [Dibujo] = nil
     maqueta_bloques = 0
@@ -24180,7 +24800,7 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     end
     _letras_rehacer(b)
     l = _limite_en(p, b)
-    if l == nil or l.ref == nil or _en_sombra(b)
+    if l == nil or _en_sombra(b)
         return nada
     end
     # (su caja de antes, para lo de después si cambia de alto: _limite_olvidar la invalida)
@@ -24188,9 +24808,14 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     ytop = b.caja_y
     yb = b.caja_y + b.caja_h
     ref = l.ref
-    if ref.anim != nil or ref.fijo or ref.pega != nil
+    if ref != nil and (ref.anim != nil or ref.fijo or ref.pega != nil)
         return nada
     end
+    # (sin dibujo propio, su caja: lo que le harían los de fuera se mira en ellos)
+    if ref == nil and (not caja_ok or b.caja_fija or _con_animacion(b) or not _limite_fuera_vale(b))
+        return nada
+    end
+    x_antes = b.caja_x
     # (con una caja flex o grid fuera, solo con un ancla y sin cambiar de alto: lo de después no se corre)
     anclado = false
     if l.flujo and not _flujo_cadena(b)
@@ -24200,11 +24825,15 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
         anclado = true
     end
     for d in p.dibujos
-        if (d.anim != nil or (l.flujo and (d.fijo or d.pega != nil))) and _de_limite(d, b)
+        # (lo animado de dentro se vuelve a enganchar con lo nuevo: animaciones_pagina)
+        if d.anim != nil and (d.anim == b or _queda_fuera(d.anim, b)) and _de_limite(p, d, b)
             return nada
         end
     end
     # lo de fuera: su capa (la de fuera manda), si la vela y su orden de posicionado; con un transform, nada
+    # (dentro de un contexto de apilado ya ordenado, el de más dentro, su clave en él: _apilar)
+    var ctx: Nodo = nil
+    suelto = l.flujo == false
     capa = 0
     con_capa = false
     velada = false
@@ -24212,31 +24841,41 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     a = b.padre
     while a != nil and a.tipo == DOM_ELEMENTO
         _k(a)
-        if pos_fuera == 0 and a.orden > 0 and (_val(a.estilo, "position", "static") != "static" or _z_de_caja(a) or a.k_ctx)
+        if ctx == nil and _apilado(p, a)
+            ctx = a
+            if pos_fuera == 0
+                pos_fuera = a.orden
+            end
+        end
+        if ctx == nil and (a.k_pos == KP_ABSOLUTE or a.k_pos == KP_FIXED)
+            suelto = true
+        end
+        if ctx == nil and pos_fuera == 0 and a.orden > 0 and (_val(a.estilo, "position", "static") != "static" or _z_de_caja(a) or a.k_ctx)
             pos_fuera = a.orden
         end
-        if a.k_ctx and not a.estilo.has("z-index")
+        if ctx == nil and a.k_ctx and not a.estilo.has("z-index")
             # (un contexto en la capa 0 de lo de fuera)
             capa = 0
             con_capa = true
-            if p.apilada
-                return nada
-            end
         end
         if _transformacion(a.estilo) != "" or a.alta != 0 or a.estilo.has("perspective") or a.estilo.has("-webkit-perspective") or a.estilo.has("transform-style")
             return nada
         end
-        if a.estilo.has("z-index") and a.estilo["z-index"] != "auto" and (_val(a.estilo, "position", "static") != "static" or _z_de_caja(a))
+        if ctx == nil and a.estilo.has("z-index") and a.estilo["z-index"] != "auto" and (_val(a.estilo, "position", "static") != "static" or _z_de_caja(a))
             capa = Int(a.estilo["z-index"])
             con_capa = true
-            if p.apilada
-                return nada
-            end
         end
         if _invisible(a)
             velada = true
         end
         a = a.padre
+    end
+    var tramo: [Int] = nil
+    if ctx != nil
+        tramo = _ctx_tramo(p, ctx, b, suelto)
+        if tramo == nil
+            return nada
+        end
     end
     var dibs: [Dibujo] = []
     p2 = Pagina(dibs, p.ancho, 0, p.fondo)
@@ -24247,6 +24886,7 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     m2.cajas = cajas
     m2.ancho_linea = l.linea
     m2.blanco = l.blanco
+    _numerar_nuevos(b)
     _limite_olvidar(b)
     cat = _cat_atomica
     fondo = _cat_fondo
@@ -24261,8 +24901,7 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     dy_flujo = 0
     if l.flujo
         ff = _flot_fuera
-        var sin_flot: [Flotante] = nil
-        _flot_fuera = sin_flot
+        _flot_fuera = l.fflot
         r2 = _bloque_de(m2, b, l.fx, l.fy, l.fancho, l.fcont)
         _flot_fuera = ff
         alto_ok = _abs_pend.length == pend and _flot_salen == nil
@@ -24275,9 +24914,18 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
         # otro alto: lo de después baja (o sube) lo mismo, si se puede (tarea 76, c2)
         if alto_ok and r2 != l.falto and anclado
             alto_ok = false
+            maqueta_por_alto = true
         elif alto_ok and r2 != l.falto
             dy_flujo = r2 - l.falto
-            alto_ok = caja_ok and not l.fvacio and _correr_puede(p, b, ytop, yb, dy_flujo, doc.caja_pase)
+            if l.fflot != nil
+                # (lo de después puede ir al lado de un flotante que llega más abajo que ella: no baja sin más)
+                for f in l.fflot
+                    if f.y + f.alto > l.fy
+                        alto_ok = false
+                    end
+                end
+            end
+            alto_ok = alto_ok and caja_ok and not l.fvacio and _correr_puede(p, b, ytop, yb, dy_flujo, doc.caja_pase)
         end
     else
         _absoluto(m2, b, l.cx, l.cy, l.cw, l.ch, l.pl, l.pt)
@@ -24294,17 +24942,20 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
         _abs_ph.pop()
     end
     l2 = _limite_en(p2, b)
-    if p2.rodillos != nil
+    if not alto_ok or l2 == nil
         return nada
     end
-    if not alto_ok or l2 == nil or l2.ref == nil or m2.pegajosos != nil
-        return nada
-    end
-    if p2.apilada
-        return nada
+    # lo que le hicieron los de fuera a la de antes, a la nueva
+    dx = x_antes - l.rx
+    dy = ytop - l.ry
+    if ref != nil
+        dx = ref.x - l.rx
+        dy = ref.y - l.ry
     end
     for d in p2.dibujos
-        if d.anim != nil
+        # (en un contexto que no se ordenó, lo de dentro va todo en su capa y su orden ya no se sabría; lo fijo a la ventana
+        # no se mueve con lo de fuera)
+        if (con_capa and d.capa != 0) or (d.fijo and (dx != 0 or dy != 0))
             return nada
         end
     end
@@ -24314,14 +24965,20 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
         maqueta_corrido_y = yb
         maqueta_corrido_dy = dy_flujo
     end
-    # lo que le hicieron los de fuera a la de antes, a la nueva
-    dx = ref.x - l.rx
-    dy = ref.y - l.ry
+    var corte: [Int] = nil
+    if ref == nil
+        corte = _limite_corte(b)
+    else
+        dx = ref.x - l.rx
+        dy = ref.y - l.ry
+    end
     for d in p2.dibujos
         if dx != 0 or dy != 0
             _mover(d, dx, dy)
         end
-        if ref.recorte
+        if corte != nil
+            _recortar_uno(d, corte[0], corte[1], corte[2], corte[3])
+        elif ref != nil and ref.recorte and d.rueda == nil
             if d.redondeo == 0 and (not d.recorte or (d.rx0 <= ref.rx0 and d.ry0 <= ref.ry0 and d.rx1 >= ref.rx1 and d.ry1 >= ref.ry1))
                 d.redondeo = ref.redondeo
             end
@@ -24344,59 +25001,88 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
         end
     end
     _cajas_finales(m2, doc)
-    # en la lista, las de cada paso (cat: fondos, flotantes, líneas) donde estaba la primera de antes de ese paso, y las
-    # de un paso que no tenía, donde la primera de antes: _por_capas junta los pasos y deja cada montón en su orden (es
-    # estable). Antes iban todas donde la primera (su fondo) y sus textos se pintaban antes que los de toda la página
-    var de_b: [Bool] = []
-    var habia: [Bool] = [false, false, false]
-    for d in p.dibujos
-        es = _de_limite(d, b)
-        de_b.push(es)
-        if es and d.cat >= 0 and d.cat <= 2
-            habia[d.cat] = true
-        end
+    p2.pegajosos = m2.pegajosos
+    _pegajosos(p2)
+    _rodillos_listos(m2)
+    p.dibujos = _limite_poner(p, b, p2.dibujos, ctx, tramo)
+    if not _en_orden(p.dibujos)
+        _por_capas(p)
     end
-    var r: [Dibujo] = []
-    var puesta: [Bool] = [false, false, false]
-    primera = true
-    i = 0
-    for d in p.dibujos
-        if de_b[i]
-            for nd in p2.dibujos
-                c = nd.cat
-                if c < 0 or c > 2
-                    c = 2
-                end
-                if (habia[c] and c == d.cat and not puesta[c]) or (not habia[c] and primera)
-                    r.push(nd)
+    if p.apilados != nil or p2.apilados != nil
+        var quedan: [Nodo] = []
+        if p.apilados != nil
+            for c in p.apilados
+                if _queda_fuera(c, b)
+                    quedan.push(c)
                 end
             end
-            if d.cat >= 0 and d.cat <= 2
-                puesta[d.cat] = true
-            end
-            primera = false
-        else
-            r.push(d)
         end
-        i = i + 1
+        if p2.apilados != nil
+            for c in p2.apilados
+                quedan.push(c)
+            end
+        end
+        p.apilados = quedan
     end
-    p.dibujos = r
-    _por_capas(p)
+    if p.pegajosos != nil or m2.pegajosos != nil
+        # (y dónde está cada uno y hasta dónde baja: su caja o la de su padre pudieron cambiar)
+        var pegan: [Pegajoso] = []
+        if p.pegajosos != nil
+            for pg in p.pegajosos
+                if _queda_fuera(pg.nodo, b)
+                    pegan.push(pg)
+                end
+            end
+        end
+        if m2.pegajosos != nil
+            for pg in m2.pegajosos
+                pegan.push(pg)
+            end
+        end
+        p.pegajosos = pegan
+        _pegajosos(p)
+    end
     # y las de dentro y ella, las de ahora
-    k = 0
-    while k < p.limites.length
-        if _dentro_de(p.limites[k].nodo, b)
-            p.limites.remove(k)
-        else
-            k = k + 1
+    var ls: [Limite] = []
+    for lq in p.limites
+        if _queda_fuera(lq.nodo, b)
+            ls.push(lq)
         end
     end
     if p2.limites != nil
-        for nl in p2.limites
-            p.limites.push(nl)
+        for lq in p2.limites
+            ls.push(lq)
         end
     end
+    p.limites = ls
     _limites_numerar(p)
+    if p2.limites != nil
+        _limites_fuera(p, p2.limites)
+    end
+    if p.rodillos != nil or p2.rodillos != nil
+        _rodillos_quitar(p, b)
+        if p2.rodillos != nil
+            if p.rodillos == nil
+                var rs: [Rodillo] = []
+                p.rodillos = rs
+            end
+            for r in p2.rodillos
+                p.rodillos.push(r)
+            end
+            _rodillos_puestos(p, doc, p2.rodillos)
+            for r in p2.rodillos
+                for tira in [r.tira_x, r.tira_y]
+                    if tira != nil
+                        p2.dibujos.push(tira)
+                    end
+                end
+            end
+        end
+    end
+    if p.alto != p.alto_flujo or _hay_absolutos(b)
+        p.alto = p.alto_flujo
+        _alto_con_absolutos(p, doc)
+    end
     # (lo de fuera la movió: la próxima vez, desde lo nuevo, igual)
     return p2.dibujos
 end
@@ -24654,11 +25340,18 @@ func _correr_puede(p: Pagina, b: Nodo, ytop: Int, yb: Int, dy: Int, pase: Int) -
     _corr_mover = mover
     _corr_estirar = estirar
     _corr_fijar = fijar
+    if not _correr_rodillos(p, b)
+        return false
+    end
     var ult: Nodo = nil
     ult_que = 0
     for d in p.dibujos
-        if d.pega != nil
-            return _quit_no("algo pegajoso")
+        if d.rueda != nil
+            # (lo de una caja que se desplaza va con su hueco: _correr)
+            if d.anim != nil
+                return _quit_no("algo animado en una caja que se desplaza: " + _quit_quien(d))
+            end
+            continue
         end
         if d.recorte and y1s.length > 0 and _correr_en(d.ry1, y1s)
             fijar.push(d)
@@ -24679,13 +25372,13 @@ func _correr_puede(p: Pagina, b: Nodo, ytop: Int, yb: Int, dy: Int, pase: Int) -
                 end
                 if ult_que < 0
                     return _quit_no("un absoluto colgado de abajo: " + _quit_quien(d))
-                elif ult_que > 0 and not _de_limite(d, b)
+                elif ult_que > 0 and not _de_limite(p, d, b)
                     _correr_mueve(d)
                 end
             end
             continue
         end
-        if _de_limite(d, b)
+        if _de_limite(p, d, b)
             continue
         end
         if d.anim != nil
@@ -24743,6 +25436,99 @@ func _correr_puede(p: Pagina, b: Nodo, ytop: Int, yb: Int, dy: Int, pase: Int) -
     return true
 end
 
+# Las cajas que se desplazan por dentro: cuáles bajan con lo de después (_corr_ruedan; las de dentro de otra, con ella) y
+# a qué huecos les crece el recorte de fuera. false si alguna no se sabe
+var _corr_ruedan: [Rodillo] = nil
+
+func _correr_rodillos(p: Pagina, b: Nodo) -> Bool
+    var ruedan: [Rodillo] = []
+    _corr_ruedan = ruedan
+    if p.rodillos == nil
+        return true
+    end
+    for r in p.rodillos
+        if not _queda_fuera(r.nodo, b)
+            continue
+        end
+        if _dentro_de(b, r.nodo)
+            return _quit_no("dentro de una caja que se desplaza")
+        end
+        if r.pegados != nil
+            return _quit_no("algo pegajoso en una caja que se desplaza")
+        end
+        k = r.marca
+        if k.rueda != nil or k.fijo
+            continue
+        end
+        if k.recorte and _corr_rec_y1.length > 0 and _correr_en(k.ry1, _corr_rec_y1)
+            _corr_fijar.push(k)
+        end
+        baja = r.nodo.orden > b.orden and (_corr_tope == nil or _dentro_de(r.nodo, _corr_tope))
+        ab = _correr_absoluto(r.nodo)
+        if ab != nil
+            que = _correr_que_absoluto(ab, b)
+            if que < 0
+                return _quit_no("una caja que se desplaza en un absoluto que no se sabe")
+            end
+            baja = que > 0
+        end
+        if baja
+            ruedan.push(r)
+            _correr_mueve(k)
+        end
+    end
+    return true
+end
+
+# Las de dentro de b, fuera de la lista
+func _rodillos_quitar(p: Pagina, b: Nodo)
+    if p.rodillos == nil
+        return
+    end
+    var quedan: [Rodillo] = []
+    for r in p.rodillos
+        if _queda_fuera(r.nodo, b)
+            quedan.push(r)
+        end
+    end
+    p.rodillos = quedan
+    if quedan.length == 0
+        var ninguno: [Rodillo] = nil
+        p.rodillos = ninguno
+    end
+end
+
+# Hecho: las de dentro de otra y lo de todas, con su hueco (que ya está en su sitio)
+func _correr_lo_rodado(p: Pagina, dy: Int)
+    if p.rodillos == nil
+        return
+    end
+    for r in p.rodillos
+        if r.marca.rueda != nil
+            _correr_rodado(r.marca, dy)
+        end
+    end
+    for d in p.dibujos
+        if d.rueda != nil
+            _correr_rodado(d, dy)
+        end
+    end
+end
+
+func _correr_rodado(d: Dibujo, dy: Int)
+    r = d.rueda
+    while r.marca.rueda != nil
+        r = r.marca.rueda
+    end
+    for k in _corr_ruedan
+        if k == r
+            _rodar_dibujo(d, 0, dy)
+            return
+        end
+    end
+    _rodar_recorte(d)
+end
+
 # Las cajas (las del JavaScript) de n y lo de dentro, dy más abajo (lo absoluto que se queda, no)
 func _correr_cajas(doc: Nodo, b: Nodo, n: Nodo, dy: Int)
     if n.tipo == DOM_ELEMENTO and n.estilo != nil
@@ -24785,6 +25571,7 @@ func _correr(p: Pagina, doc: Nodo, b: Nodo, dy: Int)
     for d in _corr_estirar
         d.alto = d.alto + dy
     end
+    _correr_lo_rodado(p, dy)
     x = b
     while x.padre != nil and x.padre.tipo == DOM_ELEMENTO
         a = x.padre
@@ -24820,6 +25607,8 @@ func _correr(p: Pagina, doc: Nodo, b: Nodo, dy: Int)
     _corr_mover = nada
     _corr_estirar = nada
     _corr_fijar = nada
+    var ruedan: [Rodillo] = nil
+    _corr_ruedan = ruedan
     var ninguna: [Nodo] = nil
     _corr_cadena = ninguna
     var ninguno: Nodo = nil
@@ -24965,7 +25754,7 @@ func maqueta_quitar_puede(p: Pagina, doc: Nodo, b: Nodo, viejo: {String: String}
     yb = b.caja_y + b.caja_h
     # (lo suyo, dentro de su caja: un flotante suyo que asoma por debajo apartaba lo de después)
     for d in p.dibujos
-        if not d.sombra and d.difuso == 0 and (d.y < ytop or d.y + d.alto > yb) and _de_limite(d, b)
+        if not d.sombra and d.difuso == 0 and (d.y < ytop or d.y + d.alto > yb) and _de_limite(p, d, b)
             return _quit_no("algo suyo se sale de su caja: " + _quit_quien(d))
         end
     end
@@ -24983,7 +25772,7 @@ func maqueta_quitar(p: Pagina, doc: Nodo, b: Nodo)
     yb = b.caja_y + b.caja_h
     var quedan: [Dibujo] = []
     for d in p.dibujos
-        if not _de_limite(d, b)
+        if not _de_limite(p, d, b)
             quedan.push(d)
         end
     end
@@ -25000,6 +25789,17 @@ func maqueta_quitar(p: Pagina, doc: Nodo, b: Nodo)
         _limites_numerar(p)
     end
     _correr(p, doc, b, dy)
+    _rodillos_quitar(p, b)
+    if p.pegajosos != nil
+        var pegan: [Pegajoso] = []
+        for pg in p.pegajosos
+            if _queda_fuera(pg.nodo, b)
+                pegan.push(pg)
+            end
+        end
+        p.pegajosos = pegan
+        _pegajosos(p)
+    end
     _limite_olvidar(b)
     maqueta_corrido_y = yb
     maqueta_corrido_dy = dy
