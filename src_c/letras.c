@@ -13,11 +13,12 @@
 long dash_fontweb_covers(const char *file, long code);
 void *dash_fontweb_table(const char *file, long size, const unsigned long *table);
 
-#define LT_FUENTES 32
+#define LT_FUENTES 48
 #define LT_HOJAS 200
 #define LT_PALABRA 256
 static char lt_f[LT_FUENTES][108];
 static int lt_nf = -1, lt_np;
+static int lt_emoji;           /* a font of emoji is there: they keep their place in the text (_js_parecido, lib/texto.dash) */
 typedef struct { ULONG t[224]; UBYTE f, n, cerrada, rtl; } LtHoja;     /* t: the code of each byte from 32 */
 static LtHoja *lt_p[LT_HOJAS];
 static ULONG *lt_k;             /* code -> sheet * 128 + place: open addressing, lt_n of lt_max taken */
@@ -41,6 +42,7 @@ static void lt_cajon(const char *cajon, int solo)
                 if (solo && strcasecmp(n, "LiberationSans-Regular.ttf")) continue;
                 strcpy(lt_f[lt_nf], cajon);
                 AddPart((STRPTR)lt_f[lt_nf], (STRPTR)n, 108);
+                if (strstr(n, "Emoji")) lt_emoji = 1;
                 lt_nf++;
             }
         FreeDosObject(DOS_FIB, fib);
@@ -53,6 +55,7 @@ static void lt_cajon(const char *cajon, int solo)
         }
 }
 
+LONG _letras_emoji(void) { return lt_emoji; }
 /* How many fonts there are (0: everything as without this) */
 LONG _letras_fuentes(void)
 {
@@ -90,7 +93,8 @@ static int lt_leer(const UBYTE **ps, ULONG *c)
 static int lt_invisible(ULONG c)
 {
     return c < 32 || (c >= 0x7F && c < 0xA0) || c == 0xAD || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) ||
-           (c >= 0x2060 && c <= 0x2069) || (c >= 0xFE00 && c <= 0xFE0F) || c == 0xFEFF;
+           (c >= 0x2060 && c <= 0x2069) || (c >= 0xFE00 && c <= 0xFE0F) || c == 0xFEFF ||
+           c == 0x20E3 || (c >= 0x1F3FB && c <= 0x1F3FF);     /* (the key around a digit; the colours of a skin) */
 }
 static int lt_marca(ULONG c)
 {
@@ -294,7 +298,7 @@ static int lt_lado(ULONG c)
 {
     if (lt_rtl(c)) return 2;
     if (c < 128) return (c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z');
-    return !(c < 0xC0 || (c >= 0x2000 && c < 0x2C00) || (c >= 0x3000 && c < 0x3020));
+    return !(c < 0xC0 || (c >= 0x2000 && c < 0x2C00) || (c >= 0x1F000 && c < 0x20000) || (c >= 0x3000 && c < 0x3020));
 }
 
 /* A text in pieces of one sheet and one direction each; how many. 0: it stays as it was (nothing in it needs this).
@@ -460,6 +464,8 @@ void _letras_fin(void)          /* (the fonts themselves, dash_fontweb_cleanup) 
     lt_k = NULL; lt_v = NULL; lt_n = lt_max = 0;
 }
 #else
+static int lt_emoji;
+LONG _letras_emoji(void) { return 0; }
 LONG _letras_fuentes(void) { return 0; }
 void _letras_ver(STRPTR u) { (void)u; }
 LONG _letras_partir(STRPTR u, LONG base, LONG vista) { (void)u; (void)base; (void)vista; return 0; }

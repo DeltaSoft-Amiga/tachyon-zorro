@@ -682,6 +682,8 @@ static const char *_js_parecido(unsigned long c) {
     case 9484: case 9488: case 9492: case 9496: case 9500: case 9508: case 9516: case 9524: case 9532: case 9556: case 9559: case 9562: case 9565: return "+";
     case 8260: case 8725: return "/";
     }
+    /* (an emoji keeps its place, as a dot, when a font has it: lib/texto.dash) */
+    if (lt_emoji && c >= 0x1F000 && c < 0x20000 && !(c >= 0x1F3FB && c <= 0x1F3FF)) return "\xB7";
     /* (los emojis, los selectores de variante y la tecla que rodea: nada) */
     if ((c >= 0x1F000 && c < 0x20000) || (c >= 0xFE00 && c < 0xFE10) || c == 0x20E3) return "";
     /* (los demas de cada grupo: flechas, rayas de cuadros, bloques, formas y dibujitos) */
