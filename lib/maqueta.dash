@@ -20,6 +20,7 @@ import "degradados.dash"
 import "formas.dash"
 import "fuente_web.dash"
 import "letras.dash"
+import "svg_camino.dash"
 
 const D_RECT = 1
 const D_TEXTO = 2
@@ -1749,7 +1750,8 @@ func _k(n: Nodo)
         end
     end
     n.k_recorta = e.has("overflow") and e["overflow"] != "visible" or e.has("overflow-x") and e["overflow-x"] != "visible" or e.has("overflow-y") and e["overflow-y"] != "visible"
-    n.k_caja = _con_transform(e)
+    # (<foreignObject>: la caja de referencia de lo que lleva, y un contexto suyo; un <image> de SVG, para ir encima del dibujo)
+    n.k_caja = _con_transform(e) or n.nombre == "foreignobject" or (n.en_svg and n.nombre == "image")
     n.k_ctx = (n.k_caja or _con_contexto(e)) and n.nombre != "html" and n.nombre != "body"
     n.k_opaca = 1000
     if e.has("opacity") and e["opacity"] != "1"
@@ -5219,6 +5221,10 @@ end
 # Un bloque (no flotante, ni absoluto, ni de lista) cuyo ancho no depende de lo de dentro: su padre es un bloque
 # (lo de más arriba se mira al rehacerlo: _flujo_cadena)
 func _flujo_candidato(n: Nodo) -> Bool
+    # (lo que un <svg> coloca por su cuenta: su sitio y su medida salen de _svg_ajeno, no de su estilo)
+    if n.nombre == "foreignobject" or n.nombre == "image"
+        return false
+    end
     if n.tipo != DOM_ELEMENTO or n.nombre == "html" or n.nombre == "body" or n.padre == nil or n.padre.tipo != DOM_ELEMENTO
         return false
     end
@@ -9209,7 +9215,7 @@ func _componible(d: Dibujo) -> Bool
     elif d.tipo == D_DEGRADADO
         return d.borde == 0 or d.borde == 1 and d.nodo != nil and d.nodo.estilo != nil and _val(d.nodo.estilo, "background-attachment", "scroll") != "fixed"
     elif d.tipo == D_IMAGEN
-        return d.nodo != nil and (d.nodo.nombre == "img" or d.nodo.nombre == "svg")
+        return d.nodo != nil and (d.nodo.nombre == "img" or d.nodo.nombre == "svg" or d.nodo.nombre == "image")
     elif d.tipo == D_FONDO
         return d.estilo == 0 and d.nodo != nil and d.nodo.estilo != nil and _val(d.nodo.estilo, "background-attachment", "scroll") != "fixed"
     end
@@ -12847,28 +12853,216 @@ func _svg_textos(m: Maquetador, d: Dibujo)
     if n == nil or n.nombre != "svg" or d.ancho <= 0 or d.alto <= 0
         return
     end
-    vx = 0
-    vy = 0
-    vw = d.ancho
-    vh = d.alto
-    vb = css_partir(str_trim(str_replace(svg_viewbox(n), ",", " ")), 32)
-    if vb.length == 4 and estilo_px(vb[2], 0, 0) > 0 and estilo_px(vb[3], 0, 0) > 0
-        vx = estilo_px(vb[0], 0, 0)
-        vy = estilo_px(vb[1], 0, 0)
-        vw = estilo_px(vb[2], 0, 0)
-        vh = estilo_px(vb[3], 0, 0)
-    end
-    # (preserveAspectRatio por defecto: la escala menor, centrado)
-    esc = d.ancho * 1000 / vw
-    if d.alto * 1000 / vh < esc
-        esc = d.alto * 1000 / vh
-    end
-    ox = d.x + (d.ancho - vw * esc / 1000) / 2
-    oy = d.y + (d.alto - vh * esc / 1000) / 2
-    _svg_textos_de(m, d, n, ox - vx * esc / 1000, oy - vy * esc / 1000, esc)
+    var sitio: [Double] = [1.0, 0.0, 0.0, 1.0, Double(d.x), Double(d.y)]
+    _svg_textos_de(m, d, n, matriz_por(sitio, _svg_vista_de(n, Double(d.ancho), Double(d.alto))), _svg_medida_dentro(n, Double(d.ancho), Double(d.alto)))
 end
 
-func _svg_textos_de(m: Maquetador, d: Dibujo, n: Nodo, ox: Int, oy: Int, esc: Int)
+# De lo de dentro de un <svg> de w x h a su caja: el viewBox y preserveAspectRatio
+func _svg_vista_de(n: Nodo, w: Double, h: Double) -> [Double]
+    vb = svg_numeros(svg_viewbox(n))
+    if vb.length != 4 or vb[2] <= 0.0 or vb[3] <= 0.0
+        return matriz_nada()
+    end
+    var ex: Double = w / vb[2]
+    var ey: Double = h / vb[3]
+    var ax: Double = 0.5
+    var ay: Double = 0.5
+    par = str_lower(dom_atributo(n, "preserveaspectratio"))
+    if str_find(par, "none") < 0
+        if str_find(par, "slice") >= 0
+            if ey > ex
+                ex = ey
+            end
+        elif ey < ex
+            ex = ey
+        end
+        ey = ex
+        if str_find(par, "xmin") >= 0
+            ax = 0.0
+        elif str_find(par, "xmax") >= 0
+            ax = 1.0
+        end
+        if str_find(par, "ymin") >= 0
+            ay = 0.0
+        elif str_find(par, "ymax") >= 0
+            ay = 1.0
+        end
+    end
+    var r: [Double] = [ex, 0.0, 0.0, ey, (w - vb[2] * ex) * ax - vb[0] * ex, (h - vb[3] * ey) * ay - vb[1] * ey]
+    return r
+end
+
+# Lo que mide un <svg> por dentro, en sus unidades: de eso van los % de lo que lleva
+func _svg_medida_dentro(n: Nodo, w: Double, h: Double) -> [Double]
+    vb = svg_numeros(svg_viewbox(n))
+    if vb.length != 4 or vb[2] <= 0.0 or vb[3] <= 0.0
+        var suya: [Double] = [w, h]
+        return suya
+    end
+    var r: [Double] = [vb[2], vb[3]]
+    return r
+end
+
+# x, y, width o height de un elemento de SVG: lo del CSS o lo de su atributo
+func _svg_lado(n: Nodo, cual: String, de: Double, siempre: Double) -> Double
+    v = ""
+    if n.estilo != nil and n.estilo.has(cual) and n.estilo[cual] != "auto"
+        v = n.estilo[cual]
+    end
+    if v == ""
+        v = str_trim(estilo_resolver_var(dom_atributo(n, cual), n))
+    end
+    if v == "" or v == "auto"
+        return siempre
+    end
+    if str_ends(v, "%")
+        return str_to_double(v[:v.length - 1]) * de / 100.0
+    end
+    nums = svg_numeros(v)
+    if nums.length == 0
+        return siempre
+    end
+    u = str_lower(v[v.length - 1:])
+    if (u >= "0" and u <= "9") or u == "." or str_ends(str_lower(v), "px")
+        return nums[0]
+    end
+    return Double(estilo_px(v, 16, Int(de)))
+end
+
+func _svg_redondo(v: Double) -> Int
+    if v < 0.0
+        return 0 - Int(0.5 - v)
+    end
+    return Int(v + 0.5)
+end
+
+# <foreignObject> e <image>: se maquetan como un bloque de la página, en su sitio, y con la escala o el giro del <svg>
+func _svg_ajeno(m: Maquetador, h: Nodo, mt: [Double], dentro: [Double])
+    var w: Double = _svg_lado(h, "width", dentro[0], 0.0)
+    var alto: Double = _svg_lado(h, "height", dentro[1], 0.0)
+    foto = h.nombre == "image"
+    if foto and h.nat_w > 0 and h.nat_h > 0
+        # (sin decirlo: lo suyo, o en proporción)
+        var pro: Double = Double(h.nat_h) / Double(h.nat_w)
+        falta_w = _svg_lado(h, "width", dentro[0], -1.0) < 0.0
+        falta_h = _svg_lado(h, "height", dentro[1], -1.0) < 0.0
+        if falta_w and falta_h
+            w = Double(h.nat_w)
+            alto = Double(h.nat_h)
+        elif falta_w
+            w = alto / pro
+        elif falta_h
+            alto = w * pro
+        end
+    end
+    if w <= 0.0 or alto <= 0.0 or h.estilo == nil
+        return
+    end
+    var x: Double = _svg_lado(h, "x", dentro[0], 0.0)
+    var y: Double = _svg_lado(h, "y", dentro[1], 0.0)
+    px = _svg_redondo(mt[0] * x + mt[2] * y + mt[4])
+    py = _svg_redondo(mt[1] * x + mt[3] * y + mt[5])
+    e = h.estilo
+    var ex: Double = 1.0
+    var ey: Double = 1.0
+    if foto and mt[0] > 0.0 and mt[3] > 0.0 and not _svg_lejos(mt[1], 0.0) and not _svg_lejos(mt[2], 0.0)
+        # (solo a otra escala: ya a su tamaño)
+        ex = mt[0]
+        ey = mt[3]
+        w = w * ex
+        alto = alto * ey
+    end
+    claves = ["width", "height", "transform", "transform-origin", "display"]
+    var antes: [String] = []
+    for k in claves
+        antes.push(_val(e, k, ""))
+    end
+    e["width"] = str_from_double(w, 3) + "px"
+    e["height"] = str_from_double(alto, 3) + "px"
+    e.remove("transform")
+    e.remove("transform-origin")
+    e["display"] = "block"
+    if _svg_lejos(mt[0], ex) or _svg_lejos(mt[1], 0.0) or _svg_lejos(mt[2], 0.0) or _svg_lejos(mt[3], ey)
+        e["transform"] = "matrix(" + str_from_double(mt[0], 6) + ", " + str_from_double(mt[1], 6) + ", " + str_from_double(mt[2], 6) + ", " + str_from_double(mt[3], 6) + ", 0, 0)"
+        e["transform-origin"] = "0 0"
+    end
+    var nada: {String: String} = nil
+    h.kc_est = nada
+    definido = _alto_definido
+    leido = _alto_leido
+    # (lo medido de un <svg> de bloque es suyo, no de lo que lleva dentro)
+    sola = _imagen_sola
+    media_w = _media_w
+    fondo = _cat_fondo
+    _imagen_sola = false
+    _media_w = -1
+    _cat_fondo = false
+    _bloque_de(m, h, px, py, _svg_redondo(w), _svg_redondo(w))
+    _imagen_sola = sola
+    _media_w = media_w
+    _cat_fondo = fondo
+    _alto_definido = definido
+    _alto_leido = leido
+    i = 0
+    for k in claves
+        if antes[i] == ""
+            e.remove(k)
+        else
+            e[k] = antes[i]
+        end
+        i = i + 1
+    end
+    h.kc_est = nada
+end
+
+# ¿Hay algo dibujado en n antes de h? 0: no se ha llegado a h; 1: se ha llegado sin dibujar nada; 2: sí
+func _svg_nada_antes(n: Nodo, h: Nodo) -> Int
+    for k in n.hijos
+        if k == h
+            return 1
+        end
+        nm = k.nombre
+        if k.tipo != DOM_ELEMENTO or nm == "defs" or nm == "symbol" or nm == "clippath" or nm == "mask" or nm == "pattern" or nm == "marker" or nm == "image"
+            continue
+        end
+        if nm == "rect" or nm == "path" or nm == "circle" or nm == "ellipse" or nm == "line" or nm == "polygon" or nm == "polyline" or nm == "text" or nm == "use" or nm == "foreignobject"
+            return 2
+        end
+        r = _svg_nada_antes(k, h)
+        if r != 0
+            return r
+        end
+    end
+    return 0
+end
+
+# Un <image> que es lo primero de su <svg> (el fondo de un esquema o de un mapa) va debajo del dibujo, no encima
+func _svg_debajo(m: Maquetador, d: Dibujo, previos: Int)
+    l = m.pagina.dibujos
+    sitio = previos - 1
+    while sitio >= 0 and l[sitio] != d
+        sitio = sitio - 1
+    end
+    if sitio < 0
+        return
+    end
+    for i in (previos..l.length - 1)
+        dib = l[i]
+        dib.pos = d.pos
+        dib.capa = d.capa
+        dib.cat = d.cat
+        l.remove(i)
+        l.insert(sitio, dib)
+        sitio = sitio + 1
+    end
+end
+
+func _svg_lejos(a: Double, b: Double) -> Bool
+    return a - b > 0.0005 or b - a > 0.0005
+end
+
+# mt: de las unidades de n a la página; dentro: lo que mide su <svg>, para los %
+func _svg_textos_de(m: Maquetador, d: Dibujo, n: Nodo, mt: [Double], dentro: [Double])
     for h in n.hijos
         if h.tipo != DOM_ELEMENTO or (h.estilo != nil and h.estilo.has("display") and h.estilo["display"] == "none")
             continue
@@ -12876,23 +13070,12 @@ func _svg_textos_de(m: Maquetador, d: Dibujo, n: Nodo, ox: Int, oy: Int, esc: In
         if h.nombre == "defs" or h.nombre == "clippath" or h.nombre == "mask" or h.nombre == "symbol" or h.nombre == "style"
             continue
         end
-        # un translate(x[, y]) en su transform
-        hx = ox
-        hy = oy
         tr = dom_atributo(h, "transform")
-        p = str_find(tr, "translate(")
-        if p >= 0
-            q = str_find(tr[p:], ")")
-            if q > 0
-                args = css_partir(str_trim(str_replace(tr[p + 10:p + q], ",", " ")), 32)
-                if args.length > 0
-                    hx = hx + estilo_px(args[0], 0, 0) * esc / 1000
-                end
-                if args.length > 1
-                    hy = hy + estilo_px(args[1], 0, 0) * esc / 1000
-                end
-            end
+        if h.estilo != nil and _val(h.estilo, "transform", "none") != "none"
+            tr = _val(h.estilo, "transform", "")
         end
+        # (sin transform, la de nada)
+        mh = matriz_por(mt, svg_matriz(tr))
         if h.nombre == "text"
             t = str_trim(str_replace(dom_texto(h), "\n", " "))
             if t != ""
@@ -12903,7 +13086,7 @@ func _svg_textos_de(m: Maquetador, d: Dibujo, n: Nodo, ox: Int, oy: Int, esc: In
                 elif e != nil and e.has("font-size")
                     fs = estilo_px(e["font-size"], 0, 0)
                 end
-                tam = fs * esc / 1000
+                tam = Int(Double(fs) * matriz_escala(mh))
                 if tam < 6
                     tam = 6
                 end
@@ -12924,8 +13107,10 @@ func _svg_textos_de(m: Maquetador, d: Dibujo, n: Nodo, ox: Int, oy: Int, esc: In
                 estilo = _estilo_con(f, estilo)
                 font_style(estilo)
                 w = font_text_width(t)
-                x = hx + estilo_px(dom_atributo(h, "x"), 0, 0) * esc / 1000
-                y = hy + estilo_px(dom_atributo(h, "y"), 0, 0) * esc / 1000 - font_baseline()
+                var tx: Double = _svg_lado(h, "x", dentro[0], 0.0)
+                var ty: Double = _svg_lado(h, "y", dentro[1], 0.0)
+                x = Int(mh[0] * tx + mh[2] * ty + mh[4])
+                y = Int(mh[1] * tx + mh[3] * ty + mh[5]) - font_baseline()
                 ancla = dom_atributo(h, "text-anchor")
                 if ancla == "" and e != nil and e.has("text-anchor")
                     ancla = e["text-anchor"]
@@ -12955,8 +13140,22 @@ func _svg_textos_de(m: Maquetador, d: Dibujo, n: Nodo, ox: Int, oy: Int, esc: In
                 m.pagina.dibujos.push(td)
                 font_style(0)
             end
+        elif h.nombre == "foreignobject" or h.nombre == "image"
+            previos = m.pagina.dibujos.length
+            _svg_ajeno(m, h, mh, dentro)
+            if h.nombre == "image" and _midiendo == 0 and m.pagina.dibujos.length > previos and d.nodo != nil and _svg_nada_antes(d.nodo, h) == 1
+                _svg_debajo(m, d, previos)
+            end
+        elif h.nombre == "svg"
+            var sw: Double = _svg_lado(h, "width", dentro[0], dentro[0])
+            var sh: Double = _svg_lado(h, "height", dentro[1], dentro[1])
+            if sw > 0.0 and sh > 0.0
+                var hueco: [Double] = [1.0, 0.0, 0.0, 1.0, _svg_lado(h, "x", dentro[0], 0.0), _svg_lado(h, "y", dentro[1], 0.0)]
+                puesto = matriz_por(mh, hueco)
+                _svg_textos_de(m, d, h, matriz_por(puesto, _svg_vista_de(h, sw, sh)), _svg_medida_dentro(h, sw, sh))
+            end
         elif h.nombre == "g" or h.nombre == "a" or h.nombre == "switch"
-            _svg_textos_de(m, d, h, hx, hy, esc)
+            _svg_textos_de(m, d, h, mh, dentro)
         end
     end
 end
@@ -20710,7 +20909,8 @@ func _apilar_linea(m: Maquetador, e: {String: String}, inicio: Int)
                 if q.k_bloque
                     break
                 end
-                if q.k_pos == KP_RELATIVE or q.k_pos == KP_STICKY or q.k_ctx
+                # (el de un <image> de SVG ya se decidió: _svg_debajo)
+                if q.k_pos == KP_RELATIVE or q.k_pos == KP_STICKY or (q.k_ctx and not (q.en_svg and q.nombre == "image"))
                     orden = q.orden
                     if q.k_pos != KP_STATIC and _val(q.estilo, "z-index", "auto") != "auto"
                         capa_n = Int(q.estilo["z-index"])
@@ -24933,7 +25133,7 @@ end
 # Un elemento que no tiene hijos que maquetar (se pone como una pieza dentro de una caja anónima)
 func _reemplazado(h: Nodo) -> Bool
     n = h.nombre
-    return n == "img" or n == "video" or n == "iframe" or n == "input" or n == "select" or n == "textarea" or n == "button" or n == "svg" or n == "canvas" or n == "object" or n == "embed" or n == "progress" or n == "meter" or dom_es_video(h)
+    return n == "img" or n == "video" or n == "iframe" or n == "input" or n == "select" or n == "textarea" or n == "button" or n == "svg" or n == "canvas" or n == "object" or n == "embed" or n == "progress" or n == "meter" or dom_es_video(h) or (n == "image" and h.en_svg)
 end
 
 # Una caja anónima con lo que hereda de n (el texto suelto de un contenedor flex)

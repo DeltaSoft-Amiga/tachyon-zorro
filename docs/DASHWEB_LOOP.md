@@ -11581,3 +11581,20 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
   `height` que no vale deja mandar al `viewBox`. WPT svg/shapes/reftests: 2 → 5 de 5; svg/coordinate-systems: 4 → 8 de 10.
 - Falta en SVG: `<foreignObject>` e `<image>` dentro de un `<svg>` (no se pintan), `text-shadow` en `<text>` y el trazo que no
   escala cuando la escala no es igual a lo ancho que a lo alto.
+
+### 2026-12-27 — `<foreignObject>`, `<image>` y los atributos de presentación de SVG
+
+- **`<foreignObject>`** (`lib/maqueta.dash`, `_svg_ajeno`): lo de dentro se maqueta como un bloque de la página, en su sitio, con el
+  `viewBox`, `preserveAspectRatio`, los `transform` y los `<svg>` anidados de fuera (`_svg_textos_de` lleva la matriz entera, y los
+  `<text>` también la usan). Es la caja de sus absolutos y un contexto de apilado.
+- **`<image>`** por el mismo camino: tamaño de `width`/`height` o el suyo, `preserveAspectRatio` como `object-fit` y
+  `object-position`, giro, opacidad y máscara. Si es lo primero que dibuja su `<svg>` va debajo del dibujo; si no, encima
+  (`_svg_debajo`): entre dos formas aún no se puede.
+- **Atributos de presentación** (`lib/estilo.dash`, `_pistas_svg`): en los elementos de SVG (`Nodo.en_svg`) llegan al estilo por debajo
+  de las reglas, así que se heredan, los ve `getComputedStyle` y `mask`, `clip-path` o `opacity` valen en lo que pone la maqueta.
+- **Cambios por JavaScript** dentro de un `<svg>`: los que tocan un `<text>`, un `<image>` o un `<foreignObject>` piden maqueta (la del
+  `<svg>`, si puede ir sola); antes solo se rehacía el dibujo y lo demás se quedaba como estaba. Lo que solo cambia formas, igual que antes.
+- `dom_hay_ajenos`: los recorridos de imágenes entran en los `<svg>` solo si la página tiene algo de esto.
+- WPT: foreignObject 5 → 15 de 18, svg/styling 19 → 91 de 133, svg/text 5 → 6 de 12, clip-path 45 → 46 de 70. Se pierde
+  will-change-in-foreign-object-paint-order (el orden entre formas y `<foreignObject>`, que antes acertaba por no pintar nada).
+- Pruebas: `test_svg_ajeno`; `test_svg_imagen_dentro` mira solo el fichero del `<svg>` (el de la imagen va aparte).

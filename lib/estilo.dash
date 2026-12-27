@@ -564,7 +564,7 @@ end
 func _estilo_leer_navegador() -> HojaCSS
     c = "html, body, div, p, h1, h2, h3, h4, h5, h6, ul, ol, li, dl, dt, dd, pre, blockquote, form, "
     c = c + "table, center, address, hr, header, footer, nav, section, article, aside, main, figure, "
-    c = c + "fieldset, legend, details, summary, menu, dir, figcaption, hgroup, search { display: block } "
+    c = c + "fieldset, legend, details, summary, menu, dir, figcaption, hgroup, search { display: block } foreignObject { display: block; overflow: hidden } "
     # (mark, con su fondo amarillo; html5test lo mira, tarea 76)
     c = c + "mark { background-color: yellow; color: black } "
     # (noscript: dashweb ejecuta el JavaScript, y con él el HTML pide esconderlo; su contenido es texto crudo: el
@@ -7432,7 +7432,7 @@ func _estilo_toque(t: Toque, hojas: Hojas) -> Bool
     end
     if t.tipo == TOQUE_ATRIBUTO
         var rasgos: [String] = []
-        propio = t.nombre == "style" or str_find(" align background bgcolor border cellspacing cellpadding height text valign width hidden ", " " + t.nombre + " ") >= 0 or _pseudo_dice(n.pseudo_antes, t.nombre) or _pseudo_dice(n.pseudo_despues, t.nombre)
+        propio = t.nombre == "style" or str_find(" align background bgcolor border cellspacing cellpadding height text valign width hidden ", " " + t.nombre + " ") >= 0 or _pseudo_dice(n.pseudo_antes, t.nombre) or _pseudo_dice(n.pseudo_despues, t.nombre) or (n.en_svg and (_svg_es_pista(t.nombre) or t.nombre == "preserveaspectratio"))
         if t.nombre == "class"
             for c in _estilo_clases_distintas(t.antes, t.despues)
                 if hojas.clases_usadas.has(c) or hojas.pend.has(c)
@@ -12883,8 +12883,82 @@ end
 # (alguna página ha traído un <body link>: sin eso, sus <a> no lo buscan)
 var _hay_link: Bool = false
 
+# Los atributos de presentación de SVG (SVG 2, 6.6) que valen como CSS en cualquiera de sus elementos: 1, tal cual; 2, un número
+# a secas son píxeles; 3, se leen como una declaración (los que valen por varias propiedades). Los de la forma (x, y, r, d...) y
+# transform los lee quien los dibuja
+var _svg_pistas: {String: Int} = nil
+
+func _svg_es_pista(nombre: String) -> Bool
+    if _svg_pistas == nil
+        var h: {String: Int} = {}
+        for k in ["alignment-baseline", "clip-path", "clip-rule", "color", "color-interpolation", "cursor", "direction", "display", "dominant-baseline", "fill", "fill-opacity", "fill-rule", "filter", "flood-color", "flood-opacity", "font-family", "font-size-adjust", "font-stretch", "font-style", "font-variant", "font-weight", "image-rendering", "lighting-color", "marker-end", "marker-mid", "marker-start", "mask-type", "opacity", "paint-order", "pointer-events", "shape-rendering", "stop-color", "stop-opacity", "stroke", "stroke-dasharray", "stroke-dashoffset", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-opacity", "stroke-width", "text-anchor", "text-overflow", "text-rendering", "unicode-bidi", "vector-effect", "visibility", "writing-mode"]
+            h[k] = 1
+        end
+        for k in ["font-size", "letter-spacing", "word-spacing", "baseline-shift"]
+            h[k] = 2
+        end
+        for k in ["mask", "overflow", "text-decoration", "white-space"]
+            h[k] = 3
+        end
+        _svg_pistas = h
+    end
+    return _svg_pistas.has(nombre)
+end
+
+func _pistas_svg(r: [Declaracion], n: Nodo)
+    for a in n.atributos
+        if not _svg_es_pista(a.nombre)
+            continue
+        end
+        v = str_trim(a.valor)
+        como = _svg_pistas[a.nombre]
+        if v == ""
+            continue
+        elif como == 3
+            for d in css_declaraciones(a.nombre + ":" + v)
+                r.push(d)
+            end
+            continue
+        elif como == 2
+            u = str_code(v, v.length - 1)
+            if (u >= 48 and u <= 57) or u == 46
+                v = v + "px"
+            end
+        end
+        if a.nombre != "font-family" and str_find(v, "(") < 0
+            v = str_lower(v)
+        end
+        r.push(Declaracion(a.nombre, v, false))
+    end
+end
+
+# El preserveAspectRatio de un <image>, dicho con object-fit y object-position
+func _pista_encaje(r: [Declaracion], par: String)
+    encaja = "contain"
+    if str_find(par, "none") >= 0
+        encaja = "fill"
+    elif str_find(par, "slice") >= 0
+        encaja = "cover"
+    end
+    px_x = "50%"
+    px_y = "50%"
+    if str_find(par, "xmin") >= 0
+        px_x = "0%"
+    elif str_find(par, "xmax") >= 0
+        px_x = "100%"
+    end
+    if str_find(par, "ymin") >= 0
+        px_y = "0%"
+    elif str_find(par, "ymax") >= 0
+        px_y = "100%"
+    end
+    _pista(r, "object-fit", encaja)
+    _pista(r, "object-position", px_x + " " + px_y)
+end
+
 func _pistas_html(n: Nodo) -> [Declaracion]
     var r: [Declaracion] = []
+    n.en_svg = n.nombre == "svg" or (n.padre != nil and n.padre.en_svg and n.padre.nombre != "foreignobject")
     if n.atributos.length == 0 and not (n.nombre == "body" and dom_marcos.length > 0) and n.nombre != "td" and n.nombre != "th" and n.nombre != "thead" and n.nombre != "tbody" and n.nombre != "tfoot" and n.nombre != "colgroup" and not (estilo_raro and (n.nombre == "form" or n.nombre == "input" or n.nombre == "textarea"))
         return r
     end
@@ -12924,7 +12998,13 @@ func _pistas_html(n: Nodo) -> [Declaracion]
     if nombre == "img" or nombre == "video" or dom_input_imagen(n)
         _pista(r, "width", _html_largo(dom_atributo(n, "width")))
         _pista(r, "height", _html_largo(dom_atributo(n, "height")))
-    elif nombre == "svg"
+    elif n.en_svg
+        _pistas_svg(r, n)
+        if nombre == "image"
+            _pista_encaje(r, str_lower(dom_atributo(n, "preserveaspectratio")))
+        end
+    end
+    if nombre == "svg"
         _pista(r, "width", _svg_largo(dom_atributo(n, "width")))
         _pista(r, "height", _svg_largo(dom_atributo(n, "height")))
     end
