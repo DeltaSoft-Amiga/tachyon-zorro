@@ -5016,6 +5016,8 @@ void _jsdom_responder(LONG js, LONG id, LONG estado, STRPTR razon, STRPTR cabece
     const char *d = cuerpo ? (const char *)cuerpo : "";
     char *des = NULL;
     int i;
+    /* (un script de otro origen sin su permiso: su texto y sus errores no llegan al JavaScript) */
+    int ciega = cabeceras && !strncmp((const char *)cabeceras, "x-tachyon-ciega:", 16);
     if (!m || !m->extra) return;
     /* (el cuerpo llega escapado, lib/red.dash red_texto_escapado: el 0 es 1 2 y el 1, 1 1; aquí, sus bytes) */
     if (n > 0 && memchr(d, 1, n) && (des = (char *)malloc(n + 1)) != NULL) {
@@ -5052,10 +5054,21 @@ void _jsdom_responder(LONG js, LONG id, LONG estado, STRPTR razon, STRPTR cabece
             b[2] = JS_IsException(v) ? JS_TRUE : JS_FALSE;
             b[1] = JS_IsException(v) ? JS_GetException(m->ctx) : JS_UNDEFINED;
             JS_FreeValue(m->ctx, v);
+            if (ciega && JS_ToBool(m->ctx, b[2])) {
+                const char *e = JS_ToCString(m->ctx, b[1]);
+                char t[600];
+                snprintf(t, sizeof t, "script de otro origen %.200s: %.300s", url ? (const char *)url : "", e ? e : "?");
+                jsdom_traza((STRPTR)t);
+                if (e) JS_FreeCString(m->ctx, e);
+                else JS_FreeValue(m->ctx, JS_GetException(m->ctx));
+                JS_FreeValue(m->ctx, b[1]);
+                b[1] = JS_NewString(m->ctx, "Script error.");
+            }
             JS_FreeValue(m->ctx, _jsdom_llamar(m->ctx, "__dashweb_script_despues", 3, b));
             JS_FreeValue(m->ctx, b[1]);
         }
     }
+    if (ciega) { d = ""; n = 0; }      /* (haya corrido o no) */
     a[0] = JS_NewInt32(m->ctx, id);
     a[1] = JS_NewInt32(m->ctx, estado);
     a[2] = _jsdom_cadena(m->ctx, razon);

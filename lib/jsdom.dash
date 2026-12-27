@@ -1753,6 +1753,8 @@ struct PeticionJS
     binario: Bool = false  # el cuerpo son bytes (escapados: lib/http.dash http_binario_largo)
     pagina: String = ""    # el origen de la página que la pide (url_origen); "" si no se sabe
     motivo: String = "bloqueado (rastreo)"   # sin carga: por qué no se pidió
+    guion: Bool = false    # un <script src> que metió la página: de otro origen, sin permiso, pero no se lee
+    en_orden: Bool = false # uno con async = false: se entrega detrás de los que metió antes
 end
 
 # La respuesta de una petición del JavaScript, como la ve la página: de otro origen, solo si el servidor lo permite
@@ -1770,12 +1772,60 @@ func _jsdom_entregar(js: Int, p: PeticionJS)
         if r.cabeceras.has("access-control-allow-origin")
             permite = str_trim(r.cabeceras["access-control-allow-origin"])
         end
+        if p.guion
+            _jsdom_entregar_guion(js, p)
+            return
+        end
         if permite != "*" and (permite == "" or url_origen(url_parse(permite)) != p.pagina)
+            traza("bloqueada, de otro origen y sin su permiso: " + r.url)
             _jsdom_responder(js, p.id, 0, "", "", "", "", "bloqueado (CORS)")
             return
         end
     end
     _jsdom_responder(js, p.id, r.estado, r.razon, cab, r.url, r.cuerpo, r.error)
+end
+
+# Un <script src> de otro origen no necesita Access-Control-Allow-Origin (HTML, "fetch a classic script": no-cors), y
+# muchos servidores no lo mandan: sin esto no corrían. A cambio, la página no ve nada de él: "x-tachyon-ciega" dice al C
+# que lo ejecute sin dar su texto al JavaScript (_jsdom_responder), y no van sus cabeceras ni adónde redirigió
+func _jsdom_entregar_guion(js: Int, p: PeticionJS)
+    r = p.carga.respuesta
+    if not _jsdom_guion_vale(r)
+        _jsdom_responder(js, p.id, 0, "", "", "", "", "bloqueado (no es un script)")
+        return
+    end
+    cuerpo = r.cuerpo
+    if r.juego == "iso-8859-1" or r.juego == "windows-1252" or r.juego == "latin1" or texto_es_latin9(r.juego)
+        cuerpo = texto_occidental_a_utf8(cuerpo, r.juego)
+    elif r.juego != "" and r.juego != "utf-8" and r.juego != "utf8"
+        cuerpo = texto_a_utf8(cuerpo, r.juego)
+    end
+    _jsdom_responder(js, p.id, r.estado, "", "x-tachyon-ciega: 1\r\n", p.url, cuerpo, r.error)
+end
+
+# ¿Puede ser un script? Ni imágenes, sonido, vídeo o CSV, ni con nosniff algo que no diga ser JavaScript (Fetch, "should
+# response to request be blocked due to its MIME type" y "...due to nosniff")
+func _jsdom_guion_vale(r: Respuesta) -> Bool
+    t = r.tipo
+    if str_starts(t, "image/") or str_starts(t, "audio/") or str_starts(t, "video/") or t == "text/csv"
+        return false
+    end
+    if r.cabeceras.has("x-content-type-options") and str_starts(str_lower(str_trim(r.cabeceras["x-content-type-options"])), "nosniff")
+        return str_find(t, "javascript") >= 0 or str_find(t, "ecmascript") >= 0 or str_find(t, "jscript") >= 0 or str_find(t, "livescript") >= 0
+    end
+    return true
+end
+
+# ¿Hay antes que el i otro script en orden de ese motor sin entregar?
+func _jsdom_guion_espera(js: Int, i: Int) -> Bool
+    k = 0
+    while k < i
+        if jsdom_peticiones[k].js == js and jsdom_peticiones[k].en_orden
+            return true
+        end
+        k = k + 1
+    end
+    return false
 end
 
 # Las que van a la vez por motor; las demás esperan en cola (YouTube lanza decenas y llenaba la tabla de 48
@@ -1817,6 +1867,8 @@ var jsdom_peticiones: [PeticionJS] = []
     agente = ""
     binario = false
     uso_cache = CACHE_NORMAL
+    guion = false
+    en_orden = false
     for linea in str_split(cabeceras, "\n")
         p = str_find(linea, ":")
         if p <= 0
@@ -1829,6 +1881,10 @@ var jsdom_peticiones: [PeticionJS] = []
         elif nombre == "x-tachyon-binario"
             # (la marca del preludio: el cuerpo son bytes escapados; no sale)
             binario = true
+        elif nombre == "x-tachyon-script"
+            # (un <script src>: "orden", con async = false. Lo que llega así no lo lee nadie: da igual quién lo ponga)
+            guion = metodo == "GET"
+            en_orden = valor == "orden"
         elif nombre == "x-tachyon-cache"
             # (el cache de fetch, del preludio: no sale)
             uso_cache = Int(valor)
@@ -1877,6 +1933,8 @@ var jsdom_peticiones: [PeticionJS] = []
     p.binario = binario
     p.uso_cache = uso_cache
     p.pagina = pagina
+    p.guion = guion
+    p.en_orden = en_orden
     jsdom_peticiones.push(p)
     _jsdom_peticiones_empezar(js)
 end
@@ -1954,7 +2012,7 @@ func jsdom_peticiones_avanzar(js: Int) -> Int
             hechas = hechas + 1
             continue
         end
-        if p.js == js and http_avanzar(p.carga)
+        if p.js == js and http_avanzar(p.carga) and not (p.en_orden and _jsdom_guion_espera(js, i))
             jsdom_peticiones.remove(i)
             _jsdom_entregar(js, p)
             hechas = hechas + 1
