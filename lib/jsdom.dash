@@ -33,43 +33,118 @@ end
 @export func jsdom_selector(raiz: Nodo, texto: String, todos: Bool) -> [Nodo]
     var r: [Nodo] = []
     leido = _jsdom_leer(texto)
-    sels = leido.sels
+    if leido.busca == nil
+        leido.busca = _jsdom_buscas(leido.sels)
+    end
+    # (los que piden una etiqueta de la que no se ha creado ningún elemento no pueden dar nada: ni se recorre)
+    var bs: [BuscaSel] = []
+    for bus in leido.busca
+        if bus.et == 0 or dom_et_hay(bus.et)
+            bs.push(bus)
+        end
+    end
+    if bs.length == 0
+        return r
+    end
     # (:scope es raiz, si es un elemento; en un documento, su raíz: WPT dom/nodes ParentNode-querySelector-scope)
     var nadie: Nodo = nil
     antes = estilo_ambito(nadie)
     if raiz.tipo == DOM_ELEMENTO
         estilo_ambito(raiz)
     end
-    for h in raiz.hijos
-        if _jsdom_buscar(h, sels, todos, r)
+    antes_anf = estilo_anfitrion_poner(_jsdom_anfitrion_de(raiz, leido))
+    var primero: Nodo = nil
+    if not todos and bs.length == 1 and raiz.tipo == DOM_DOCUMENTO and bs[0].id != ""
+        # (con un id: el del índice del documento, si es el que cumple)
+        primero = dom_por_id(raiz, bs[0].id)
+        if primero == nil or estilo_cumple(primero, bs[0].sel)
+            if primero != nil
+                r.push(primero)
+            end
+            estilo_anfitrion_poner(antes_anf)
             estilo_ambito(antes)
             return r
         end
     end
+    if bs.length == 1
+        _jsdom_buscar_uno(raiz, bs[0], bs[0].et, todos, r)
+    else
+        _jsdom_buscar(raiz, bs, todos, r)
+    end
+    estilo_anfitrion_poner(antes_anf)
     estilo_ambito(antes)
     return r
 end
 
-# true cuando ya no hace falta seguir (encontró uno y no se buscan todos)
-func _jsdom_buscar(n: Nodo, sels: [Selector], todos: Bool, r: [Nodo]) -> Bool
-    if n.tipo != DOM_ELEMENTO
-        return false
+# El anfitrión de la sombra en que está n, si alguno de los selectores lleva :host; todo lo de dentro de n tiene el mismo
+func _jsdom_anfitrion_de(n: Nodo, leido: SelLeido) -> Nodo
+    if dom_hay_sombras and leido.host
+        return dom_anfitrion(n)
     end
+    var nadie: Nodo = nil
+    return nadie
+end
+
+# Un selector de querySelector con lo que tiene que tener el elemento (su último compuesto), para descartar deprisa: el
+# número de su etiqueta (0, cualquiera), una clase y su id ("" si no pide)
+struct BuscaSel
+    sel: Selector
+    et: Int
+    clase: String
+    id: String
+end
+
+func _jsdom_buscas(sels: [Selector]) -> [BuscaSel]
+    var r: [BuscaSel] = []
     for s in sels
-        if estilo_cumple_dentro(n, s)
-            r.push(n)
+        x = s.partes[s.partes.length - 1].simple
+        estilo_simple_et(x)
+        clase = ""
+        if x.clases.length > 0
+            clase = x.clases[0]
+        end
+        r.push(BuscaSel(s, x.et, clase, x.id))
+    end
+    return r
+end
+
+# Los elementos de dentro de n que cumplen alguno, en r; true cuando ya no hace falta seguir (encontró uno y no se
+# buscan todos)
+func _jsdom_buscar(n: Nodo, bs: [BuscaSel], todos: Bool, r: [Nodo]) -> Bool
+    for h in n.hijos
+        if h.tipo != DOM_ELEMENTO
+            continue
+        end
+        for bus in bs
+            if (bus.et == 0 or bus.et == h.et) and (bus.clase == "" or estilo_tiene_clase(h, bus.clase)) and estilo_cumple(h, bus.sel)
+                r.push(h)
+                if not todos
+                    return true
+                end
+                break
+            end
+        end
+        # (lo de dentro de un <template> está en su content, aparte: no se encuentra desde fuera)
+        if h.hijos.length > 0 and h.nombre != "template" and _jsdom_buscar(h, bs, todos, r)
+            return true
+        end
+    end
+    return false
+end
+
+# Lo mismo con un solo selector, lo corriente
+func _jsdom_buscar_uno(n: Nodo, b: BuscaSel, et: Int, todos: Bool, r: [Nodo]) -> Bool
+    for h in n.hijos
+        if h.tipo != DOM_ELEMENTO
+            continue
+        end
+        if (et == 0 or et == h.et) and (b.clase == "" or estilo_tiene_clase(h, b.clase)) and estilo_cumple(h, b.sel)
+            r.push(h)
             if not todos
                 return true
             end
-            break
         end
-    end
-    # (lo de dentro de un <template> está en su content, aparte: no se encuentra desde fuera)
-    if n.nombre == "template"
-        return false
-    end
-    for h in n.hijos
-        if _jsdom_buscar(h, sels, todos, r)
+        if h.hijos.length > 0 and h.nombre != "template" and _jsdom_buscar_uno(h, b, et, todos, r)
             return true
         end
     end
@@ -924,6 +999,8 @@ end
 struct SelLeido
     vale: Bool            # se entiende entero (si no, un SyntaxError)
     sels: [Selector]      # los que pueden casar con un elemento: ni los que no se entienden ni los de pseudo-elemento
+    host: Bool            # alguno lleva :host (o :host(), :host-context()): hay que saber el anfitrión
+    busca: [BuscaSel] = nil   # lo que mira querySelector antes de comprobarlo entero (la primera vez que se usa)
 end
 
 # Los ya leídos, por su texto: las webs preguntan lo mismo muchísimas veces (la página de un repositorio de GitHub, cinco
@@ -986,7 +1063,7 @@ func _jsdom_leer_ya(texto: String) -> SelLeido
             sels.push(sel)
         end
     end
-    return SelLeido(vale, sels)
+    return SelLeido(vale, sels, str_find(str_lower(texto), "host") >= 0)
 end
 
 # ¿Se entiende el selector? (si no, querySelector y matches dan un SyntaxError, como en los
@@ -1040,7 +1117,7 @@ end
 # matches(): ¿n cumple alguno de los selectores?
 func jsdom_cumple(n: Nodo, texto: String) -> Bool
     leido = _jsdom_leer(texto)
-    return _jsdom_casa_alguno(n, leido.sels)
+    return _jsdom_casa_alguno(n, leido)
 end
 
 # Lo mismo, diciendo también si el selector no se entiende: 1 sí, 0 no, -1 no vale
@@ -1054,7 +1131,7 @@ end
     end
     # (:scope es el propio n)
     antes = estilo_ambito(n)
-    si = _jsdom_casa_alguno(n, leido.sels)
+    si = _jsdom_casa_alguno(n, leido)
     estilo_ambito(antes)
     if si
         return 1
@@ -1074,7 +1151,7 @@ end
     i = 0
     p = n
     while p != nil and p.tipo == DOM_ELEMENTO
-        if _jsdom_casa_alguno(p, leido.sels)
+        if _jsdom_casa_alguno(p, leido)
             r = i
             break
         end
@@ -1085,9 +1162,19 @@ end
     return r
 end
 
-func _jsdom_casa_alguno(n: Nodo, sels: [Selector]) -> Bool
+func _jsdom_casa_alguno(n: Nodo, leido: SelLeido) -> Bool
+    if dom_hay_sombras and leido.host
+        antes = estilo_anfitrion_poner(dom_anfitrion(n))
+        si = _jsdom_cumple_alguno(n, leido.sels)
+        estilo_anfitrion_poner(antes)
+        return si
+    end
+    return _jsdom_cumple_alguno(n, leido.sels)
+end
+
+func _jsdom_cumple_alguno(n: Nodo, sels: [Selector]) -> Bool
     for sel in sels
-        if estilo_cumple_dentro(n, sel)
+        if estilo_cumple(n, sel)
             return true
         end
     end

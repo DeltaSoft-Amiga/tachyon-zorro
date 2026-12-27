@@ -11107,3 +11107,16 @@ CPU de una carga en Linux, en ms, con lo de estilos ya hecho (perfilador, espejo
 - Barras grises de la tabla de ficheros del repositorio (animadas): a veces salen corridas a la derecha, fuera de la tabla. Ya pasaba en bef2e87.
 - El "Looks like something went wrong" de la portada y el "Unable to load page" del repositorio son del espejo local: en Chrome el repositorio también falla.
 - Al perfilar con libprofiler: activarlo solo en Tachyon, no en `stdbuf` (su reloj lo mata al arrancar). Lo que carga a `poll` del hilo de red no es verdad: ese hilo gasta 2 ms por segundo.
+
+### 2026-12-27 — querySelector sin recorrer lo que no puede dar nada
+
+El perfil de una carga en el Amiga (`tests/bench/carga.dash`, nuevo) enseñó que `querySelector` recorría la página entera en cada consulta, casi siempre buscando algo que no existe: `base[href]` (lo pide el preludio), `projects-v2`, `dialog[open]`, `iframe`.
+
+- Cada nombre de elemento tiene un número (`dom_et`): va en `Nodo.et` y en `SelSimple.et`, y al comprobar un selector se comparan números. Se cuentan los creados de cada uno: de una etiqueta que no se ha creado nunca no se busca nada.
+- Antes de comprobar el selector entero se descarta por etiqueta y clase (`BuscaSel`). `#id` en un documento va por su índice.
+- El anfitrión de la sombra se calcula una vez por consulta y solo si el selector lleva `:host`; antes, en cada nodo, subiendo hasta la raíz.
+- Linux, carga entera: repositorio 14434 → 13419 millones de instrucciones, Menéame 2954 → 2771, portada de GitHub 16657 → 15805. Amiga emulado, hasta la primera vista: repositorio 670 → 608 miles de millones (−9 %), Menéame 255 → 248 (−3 %).
+- `Nodo` y `SelSimple` tienen un campo más: hay que rehacer el pegamento (`tools/build_pegamento.sh` y el de Linux), o el C lee los campos corridos.
+- Prueba nueva: `test_jsdom_buscar_deprisa`. Batería de Linux sin fallos nuevos, 54 pruebas en el Amiga con JIT y Acid3 100/100.
+
+Sobre medir en el Amiga: `--profile` infla las funciones pequeñas que se llaman mucho (a las consultas les daba el 12 % del repositorio); para comparar versiones, contar instrucciones del emulador sin él. Sus líneas `perfil-pc:` dan también lo que pasa dentro del C, con los sitios de los símbolos del enlazador.
