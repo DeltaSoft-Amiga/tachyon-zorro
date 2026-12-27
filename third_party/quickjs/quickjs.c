@@ -566,6 +566,7 @@ struct JSContext {
                              const char *input, size_t input_len,
                              const char *filename, int flags, int scope_idx);
     void *user_opaque;
+    struct JSContext *familia;  /* JS_NewContextShared: con qué contexto comparte los objetos (solo se compara) */
 };
 
 typedef union JSFloat64Union {
@@ -39267,6 +39268,42 @@ JSValue JS_CompiledFunction(JSContext *ctx, JSValueConst obj)
     return JS_DupValue(ctx, obj);
 }
 
+uint8_t *JS_WriteCompiled(JSContext *ctx, size_t *psize, JSValueConst obj, JSValueConst func, int flags);
+static JSValue js_leer(JSContext *ctx, const uint8_t *buf, size_t buf_len, int flags,
+                       const char *text, size_t text_len, JSTexto *hecho);
+
+/* el texto del script de b: el suyo o, si no lo guarda (JS_STRIP_SOURCE), el de alguna función de dentro que espere a
+   compilarse */
+static JSTexto *js_texto_de_funcion(JSFunctionBytecode *b)
+{
+    int i;
+    if (b->has_debug && b->debug.texto)
+        return b->debug.texto;
+    for (i = 0; i < b->cpool_count; i++) {
+        if (JS_VALUE_GET_TAG(b->cpool[i]) == JS_TAG_FUNCTION_BYTECODE) {
+            JSTexto *x = js_texto_de_funcion(JS_VALUE_GET_PTR(b->cpool[i]));
+            if (x)
+                return x;
+        }
+    }
+    return NULL;
+}
+
+/* Lo mismo que JS_Eval(COMPILE_ONLY) en otro contexto del mismo motor, a partir de lo ya compilado en 'from' (obj y func,
+   como en JS_WriteCompiled): sin volver a compilar y con el texto compartido */
+JSValue JS_CloneCompiled(JSContext *ctx, JSContext *from, JSValueConst obj, JSValueConst func)
+{
+    JSFunctionBytecode *b = JS_VALUE_GET_PTR(func);
+    size_t len;
+    uint8_t *buf = JS_WriteCompiled(from, &len, obj, func, JS_WRITE_OBJ_NO_TEXT);
+    JSValue v;
+    if (!buf)
+        return JS_EXCEPTION;
+    v = js_leer(ctx, buf, len, JS_READ_OBJ_BYTECODE, NULL, 0, js_texto_de_funcion(b));
+    js_free(from, buf);
+    return v;
+}
+
 /* Cuánto texto de su script se ha compilado después, en la primera llamada de sus funciones */
 uint32_t JS_LazyCompiled(JSValueConst func)
 {
@@ -39306,6 +39343,7 @@ typedef struct BCReaderState {
     JSTexto *texto;             /* el del script que se está leyendo */
     const char *dado;           /* JS_ReadObjectText: el que da quien lee */
     size_t dado_len;
+    JSTexto *hecho;             /* o el que ya está hecho en este motor (JS_CloneCompiled) */
 
 #ifdef DUMP_READ_OBJECT
     const uint8_t *ptr_last;
@@ -39866,12 +39904,12 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
                     }
                     de = (const char *)s->ptr;
                     s->ptr += largo;
-                } else if (!de || largo != s->dado_len) {
+                } else if (s->hecho ? s->hecho->len != largo : !de || largo != s->dado_len) {
                     JS_ThrowSyntaxError(ctx, "bytecode of another text");
                     goto fail;
                 }
                 js_texto_soltar(ctx->rt, s->texto);
-                s->texto = js_texto_nuevo(ctx, de, largo);
+                s->texto = como == 1 && s->hecho ? js_texto_dup(s->hecho) : js_texto_nuevo(ctx, de, largo);
                 if (!s->texto)
                     goto fail;
             }
@@ -40446,6 +40484,12 @@ JSValue JS_ReadObject(JSContext *ctx, const uint8_t *buf, size_t buf_len,
 JSValue JS_ReadObjectText(JSContext *ctx, const uint8_t *buf, size_t buf_len,
                           int flags, const char *text, size_t text_len)
 {
+    return js_leer(ctx, buf, buf_len, flags, text, text_len, NULL);
+}
+
+static JSValue js_leer(JSContext *ctx, const uint8_t *buf, size_t buf_len, int flags,
+                       const char *text, size_t text_len, JSTexto *hecho)
+{
     BCReaderState ss, *s = &ss;
     JSValue obj;
 
@@ -40459,6 +40503,7 @@ JSValue JS_ReadObjectText(JSContext *ctx, const uint8_t *buf, size_t buf_len,
     s->ptr = buf;
     s->dado = text;
     s->dado_len = text_len;
+    s->hecho = hecho;
     s->allow_bytecode = ((flags & JS_READ_OBJ_BYTECODE) != 0);
     s->is_rom_data = ((flags & JS_READ_OBJ_ROM_DATA) != 0);
     s->allow_sab = ((flags & JS_READ_OBJ_SAB) != 0);
@@ -42028,6 +42073,108 @@ static JSValue js_function_proto(JSContext *ctx, JSValueConst this_val,
 }
 
 /* XXX: add a specific eval mode so that Function("}), ({") is rejected */
+/* Tachyon: a context for the window of a frame: its own global object (which inherits from the one of 'from') and its own
+   eval, with the rest of the objects (Object, Array, the prototypes...) those of 'from' */
+JSContext *JS_NewContextShared(JSContext *from)
+{
+    JSRuntime *rt = from->rt;
+    JSContext *ctx;
+    JSObject *p;
+    JSValue f;
+    int i;
+
+    ctx = js_mallocz_rt(rt, sizeof(JSContext));
+    if (!ctx)
+        return NULL;
+    ctx->class_proto = js_malloc_rt(rt, sizeof(ctx->class_proto[0]) * rt->class_count);
+    if (!ctx->class_proto) {
+        js_free_rt(rt, ctx);
+        return NULL;
+    }
+    js_rc(ctx)->ref_count = 1;
+    add_gc_object(rt, &ctx->header, JS_GC_OBJ_TYPE_JS_CONTEXT);
+    ctx->rt = rt;
+    list_add_tail(&ctx->link, &rt->context_list);
+    init_list_head(&ctx->loaded_modules);
+    for(i = 0; i < rt->class_count; i++)
+        ctx->class_proto[i] = JS_DupValue(ctx, from->class_proto[i]);
+    for(i = 0; i < JS_NATIVE_ERROR_COUNT; i++)
+        ctx->native_error_proto[i] = JS_DupValue(ctx, from->native_error_proto[i]);
+    ctx->function_proto = JS_DupValue(ctx, from->function_proto);
+    ctx->function_ctor = JS_DupValue(ctx, from->function_ctor);
+    ctx->array_ctor = JS_DupValue(ctx, from->array_ctor);
+    ctx->regexp_ctor = JS_DupValue(ctx, from->regexp_ctor);
+    ctx->promise_ctor = JS_DupValue(ctx, from->promise_ctor);
+    ctx->iterator_ctor = JS_DupValue(ctx, from->iterator_ctor);
+    ctx->async_iterator_proto = JS_DupValue(ctx, from->async_iterator_proto);
+    ctx->array_proto_values = JS_DupValue(ctx, from->array_proto_values);
+    ctx->throw_type_error = JS_DupValue(ctx, from->throw_type_error);
+    ctx->array_shape = from->array_shape ? js_dup_shape(from->array_shape) : NULL;
+    ctx->arguments_shape = from->arguments_shape ? js_dup_shape(from->arguments_shape) : NULL;
+    ctx->mapped_arguments_shape = from->mapped_arguments_shape ? js_dup_shape(from->mapped_arguments_shape) : NULL;
+    ctx->regexp_shape = from->regexp_shape ? js_dup_shape(from->regexp_shape) : NULL;
+    ctx->regexp_result_shape = from->regexp_result_shape ? js_dup_shape(from->regexp_result_shape) : NULL;
+    ctx->random_state = from->random_state;
+    ctx->interrupt_counter = from->interrupt_counter;
+    ctx->compile_regexp = from->compile_regexp;
+    ctx->eval_internal = from->eval_internal;
+    ctx->user_opaque = from->user_opaque;
+    ctx->familia = from->familia ? from->familia : from;
+    ctx->eval_obj = ctx->global_obj = ctx->global_var_obj = JS_UNDEFINED;
+
+    ctx->global_obj = JS_NewObjectProtoClassAlloc(ctx, from->global_obj, JS_CLASS_GLOBAL_OBJECT, 48);
+    if (JS_IsException(ctx->global_obj))
+        goto fail;
+    p = JS_VALUE_GET_OBJ(ctx->global_obj);
+    p->u.global_object.uninitialized_vars = JS_NewObjectProtoClassAlloc(ctx, JS_NULL, JS_CLASS_OBJECT, 4);
+    if (JS_IsException(p->u.global_object.uninitialized_vars))
+        goto fail;
+    ctx->global_var_obj = JS_NewObjectProtoClassAlloc(ctx, JS_NULL, JS_CLASS_OBJECT, 16);
+    if (JS_IsException(ctx->global_var_obj))
+        goto fail;
+    if (JS_DefinePropertyValue(ctx, ctx->global_obj, JS_ATOM_globalThis, JS_DupValue(ctx, ctx->global_obj),
+                               JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0)
+        goto fail;
+    f = JS_NewCFunction(ctx, js_global_eval, "eval", 1);
+    if (JS_IsException(f))
+        goto fail;
+    ctx->eval_obj = JS_DupValue(ctx, f);
+    if (JS_DefinePropertyValue(ctx, ctx->global_obj, JS_ATOM_eval, f, JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE) < 0)
+        goto fail;
+    return ctx;
+ fail:
+    JS_FreeContext(ctx);
+    return NULL;
+}
+
+/* the opaque value of every context that had 'from' */
+void JS_ReplaceContextOpaque(JSRuntime *rt, void *from, void *to)
+{
+    struct list_head *el;
+    list_for_each(el, &rt->context_list) {
+        JSContext *ctx = list_entry(el, JSContext, link);
+        if (ctx->user_opaque == from)
+            ctx->user_opaque = to;
+    }
+}
+
+/* Tachyon: el Function de la página, llamado desde el código de un marco (JS_NewContextShared), hace la función con el
+   global del marco: el constructor es el mismo para los dos, y así lo que haga new Function ve lo suyo */
+static JSContext *js_contexto_llamante(JSContext *ctx)
+{
+    JSStackFrame *sf = ctx->rt->current_stack_frame;
+    for (; sf; sf = sf->prev_frame) {
+        if (JS_IsObject(sf->cur_func)) {
+            JSObject *p = JS_VALUE_GET_OBJ(sf->cur_func);
+            if (js_class_has_bytecode(p->class_id)) {
+                JSContext *realm = p->u.func.function_bytecode->realm;
+                return realm && realm->familia == ctx ? realm : ctx;
+            }
+        }
+    }
+    return ctx;
+}
+
 static JSValue js_function_constructor(JSContext *ctx, JSValueConst new_target,
                                        int argc, JSValueConst *argv, int magic)
 {
@@ -42036,6 +42183,7 @@ static JSValue js_function_constructor(JSContext *ctx, JSValueConst new_target,
     JSValue s, proto, obj = JS_UNDEFINED;
     StringBuffer b_s, *b = &b_s;
 
+    ctx = js_contexto_llamante(ctx);
     string_buffer_init(ctx, b, 0);
     string_buffer_putc8(b, '(');
 

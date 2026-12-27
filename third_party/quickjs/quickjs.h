@@ -397,6 +397,9 @@ JSValue JS_GetClassProto(JSContext *ctx, JSClassID class_id);
 /* the following functions are used to select the intrinsic object to
    save memory */
 JSContext *JS_NewContextRaw(JSRuntime *rt);
+/* Tachyon: another global object, with the rest of the objects those of 'from' (the window of a frame) */
+JSContext *JS_NewContextShared(JSContext *from);
+void JS_ReplaceContextOpaque(JSRuntime *rt, void *from, void *to);
 int JS_AddIntrinsicBaseObjects(JSContext *ctx);
 int JS_AddIntrinsicDate(JSContext *ctx);
 int JS_AddIntrinsicEval(JSContext *ctx);
@@ -1013,6 +1016,8 @@ int JS_ExecutePendingJob(JSRuntime *rt, JSContext **pctx);
    the JS_CompiledFunction() taken before JS_EvalFunction() */
 JSValue JS_CompiledFunction(JSContext *ctx, JSValueConst obj);
 uint32_t JS_LazyCompiled(JSValueConst func);
+/* the same script in another context of the same runtime, from what 'from' has already compiled */
+JSValue JS_CloneCompiled(JSContext *ctx, JSContext *from, JSValueConst obj, JSValueConst func);
 uint8_t *JS_WriteCompiled(JSContext *ctx, size_t *psize, JSValueConst obj, JSValueConst func, int flags);
 uint8_t *JS_WriteObject(JSContext *ctx, size_t *psize, JSValueConst obj,
                         int flags);

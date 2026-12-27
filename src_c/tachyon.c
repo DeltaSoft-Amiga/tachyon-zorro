@@ -1378,11 +1378,15 @@ static JSValue _jsc_compilar(JSContext *ctx, const char *fuente, size_t n, const
     ULONG suma = 0;
     JSValue v;
     if (cache) {
+        _JscPendiente *p;
         /* (un módulo y un script del mismo texto se compilan distinto: otra suma) */
         suma = _jsc_suma(fuente, n) ^ (tipo == JS_EVAL_TYPE_MODULE ? 0x4d4f4455UL : 0);
-        v = _jsc_leer(ctx, nombre, fuente, n, suma);
+        /* (el mismo, ya compilado en esta página para otro de sus contextos: un marco, un Worker) */
+        for (p = _jsc_pend; p && !(p->rt == JS_GetRuntime(ctx) && p->suma == suma && p->n == (ULONG)n && strcmp(p->url, nombre) == 0); p = p->sig) ;
+        v = p ? JS_CloneCompiled(ctx, p->ctx, p->obj, p->func) : _jsc_leer(ctx, nombre, fuente, n, suma);
+        if (JS_IsException(v)) { JS_FreeValue(ctx, JS_GetException(ctx)); v = JS_UNDEFINED; }
         if (!JS_IsUndefined(v)) {
-            _jsc_apuntar(ctx, v, nombre, n, suma, TRUE);
+            if (!p) _jsc_apuntar(ctx, v, nombre, n, suma, TRUE);
             if (tipo == JS_EVAL_TYPE_MODULE && JS_ResolveModule(ctx, v) < 0) {
                 JS_FreeValue(ctx, v);
                 return JS_EXCEPTION;
@@ -1402,24 +1406,25 @@ static JSValue _jsc_compilar(JSContext *ctx, const char *fuente, size_t n, const
    errores de sintaxis que no son, como "unexpected end of comment"). Compilar y ejecutar por separado, para
    js_ms_compilar (como JS_Eval sin COMPILE_ONLY). Lo usan js_evaluar y los scripts que aÃ±ade la pÃ¡gina
    (_jsdom_responder). */
-static JSValue _js_compilar_correr(_JsMotor *m, const char *fuente, size_t n, const char *nombre)
+static JSValue _js_compilar_correr(JSContext *ctx, const char *fuente, size_t n, const char *nombre)
 {
+    JSRuntime *rt = JS_GetRuntime(ctx);
     int grande = n > 1048576, quitar = 0;
     ULONG t0;
     JSValue v;
     if (grande) {
         _js_extra = (LONG)(n / 1048576) * 20;
-        quitar = JS_GetStripInfo(m->rt);
-        JS_SetStripInfo(m->rt, quitar | JS_STRIP_SOURCE);
+        quitar = JS_GetStripInfo(rt);
+        JS_SetStripInfo(rt, quitar | JS_STRIP_SOURCE);
     }
     t0 = _js_ms();
     /* (de la caché en disco si ya se compiló otra vez; si no, se compila y se guarda) */
-    v = _jsc_compilar(m->ctx, fuente, n, nombre, JS_EVAL_TYPE_GLOBAL);
+    v = _jsc_compilar(ctx, fuente, n, nombre, JS_EVAL_TYPE_GLOBAL);
     _js_compilado_ms = (LONG)(_js_ms() - t0);
     if (grande)
-        JS_SetStripInfo(m->rt, quitar);
+        JS_SetStripInfo(rt, quitar);
     if (!JS_IsException(v))
-        v = JS_EvalFunction(m->ctx, v);
+        v = JS_EvalFunction(ctx, v);
     return v;
 }
 /* Una pagina que dice ser UTF-8 y lleva bytes sueltos que no lo son (amigaworld.net: 0xBB en el menu) es casi siempre
@@ -1489,7 +1494,7 @@ STRPTR js_evaluar(LONG js, STRPTR codigo, STRPTR nombre)
     if (!fuente) { m->error = strdup("sin memoria"); return (STRPTR)""; }
     _js_entra();
     _js_empieza();
-    v = _js_compilar_correr(m, fuente, strlen(fuente), nombre ? (const char *)nombre : "<js>");
+    v = _js_compilar_correr(m->ctx, fuente, strlen(fuente), nombre ? (const char *)nombre : "<js>");
     if (copia) free(fuente);
     _js_trabajos(m->rt);
     _js_sale();
@@ -2468,7 +2473,7 @@ static void _jsdom_liberar(_JsMotor *m) {
     if (d->doc) _dash_release(d->doc);
     free(d);
     m->extra = NULL;
-    JS_SetContextOpaque(m->ctx, NULL);
+    JS_ReplaceContextOpaque(m->rt, d, NULL);
 }
 
 static _Dash_Nodo *_jsdom_nodo(JSContext *ctx, JSValueConst v) {
@@ -4898,17 +4903,22 @@ static _Reino *_reino_de(JSContext *ctx, JSValueConst v) {
     if (!r || !r->ctx) { JS_ThrowTypeError(ctx, "worker closed"); return NULL; }
     return r;
 }
+static void _reino_traza(const char *que, const char *nombre, size_t largo, ULONG t0, LONG leidos);
 static JSValue _reino_evaluar(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     _Reino *r = _reino_de(ctx, this_val);
     const char *codigo, *nombre;
     size_t largo;
+    ULONG t0;
+    LONG leidos = _js_cache_js_leidos;
     JSValue v;
     if (!r) return JS_EXCEPTION;
+    t0 = _js_ms();
     codigo = argc > 0 ? JS_ToCStringLen(ctx, &largo, argv[0]) : NULL;
     if (!codigo) return JS_EXCEPTION;
     nombre = argc > 1 ? JS_ToCString(ctx, argv[1]) : NULL;
     _js_empieza();
-    v = JS_Eval(r->ctx, codigo, largo, nombre ? nombre : "<worker>", JS_EVAL_TYPE_GLOBAL);
+    v = _js_compilar_correr(r->ctx, codigo, largo, nombre ? nombre : "<worker>");
+    _reino_traza("un Worker", nombre, largo, t0, leidos);
     JS_FreeCString(ctx, codigo);
     if (nombre) JS_FreeCString(ctx, nombre);
     if (JS_IsException(v)) {
@@ -4919,6 +4929,44 @@ static JSValue _reino_evaluar(JSContext *ctx, JSValueConst this_val, int argc, J
     }
     JS_FreeValue(r->ctx, v);
     return JS_NewString(ctx, "");
+}
+/* A la traza, lo que ha costado un script grande de un marco o de un Worker (los de la página los apunta lib/jsdom.dash) */
+static void _reino_traza(const char *que, const char *nombre, size_t largo, ULONG t0, LONG leidos) {
+    char b[320];
+    if (largo < _JSC_MINIMO) return;
+    sprintf(b, "script de %s de %lu bytes en %lu ms (compilar %ld%s): %.160s", que, (unsigned long)largo, (unsigned long)(_js_ms() - t0),
+        (long)_js_compilado_ms, _js_cache_js_leidos != leidos ? ", ya compilado" : "", nombre ? nombre : "");
+    jsdom_traza((STRPTR)b);
+}
+/* La ventana de un marco (lib/jsdom_preludio.js marcoNuevo): un contexto con su propio global, que hereda del de la
+   página, y el resto de los objetos de ella (JS_NewContextShared). __dashweb_ventana() da una función: sin argumentos,
+   ese global; con (código, nombre), ejecuta un script en él, por la caché de compilados. El contexto vive mientras viva
+   ella o alguna función del marco */
+static JSValue _marco_evaluar(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    const char *codigo, *nombre;
+    size_t largo;
+    ULONG t0;
+    LONG leidos = _js_cache_js_leidos;
+    JSValue v;
+    if (argc < 1) return JS_GetGlobalObject(ctx);
+    codigo = JS_ToCStringLen(ctx, &largo, argv[0]);
+    if (!codigo) return JS_EXCEPTION;
+    nombre = argc > 1 ? JS_ToCString(ctx, argv[1]) : NULL;
+    _js_empieza();
+    t0 = _js_ms();
+    v = _js_compilar_correr(ctx, codigo, largo, nombre ? nombre : "<marco>");
+    _reino_traza("un marco", nombre, largo, t0, leidos);
+    JS_FreeCString(ctx, codigo);
+    if (nombre) JS_FreeCString(ctx, nombre);
+    return v;
+}
+static JSValue _marco_ventana(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    JSContext *c = JS_NewContextShared(ctx);
+    JSValue f;
+    if (!c) return JS_ThrowOutOfMemory(ctx);
+    f = JS_NewCFunction(c, _marco_evaluar, "", 2);
+    JS_FreeContext(c);
+    return f;
 }
 /* de un contexto al otro: escrito con JS_WriteObject y leÃ­do en el de destino (objetos, arrays, ArrayBuffer, arrays
    con tipo, Date, RegExp; con referencias, como structuredClone; una funciÃ³n da error) */
@@ -5021,6 +5069,7 @@ static void _jsdom_reino_clase(JSContext *ctx) {
     JS_SetPropertyFunctionList(ctx, proto, _reino_metodos, sizeof(_reino_metodos) / sizeof(_reino_metodos[0]));
     JS_SetClassProto(ctx, _reino_clase, proto);
     global = JS_GetGlobalObject(ctx);
+    JS_SetPropertyStr(ctx, global, "__dashweb_ventana", JS_NewCFunction(ctx, _marco_ventana, "__dashweb_ventana", 0));
     JS_SetPropertyStr(ctx, global, "__dashweb_reino", JS_NewCFunction(ctx, _reino_nuevo, "__dashweb_reino", 0));
     JS_FreeValue(ctx, global);
 }
@@ -5223,7 +5272,7 @@ void _jsdom_responder(LONG js, LONG id, LONG estado, STRPTR razon, STRPTR cabece
         corre = JS_ToBool(m->ctx, si);
         JS_FreeValue(m->ctx, si);
         if (corre) {
-            JSValue v = _js_compilar_correr(m, d, (size_t)n, url ? (const char *)url : "<script>");
+            JSValue v = _js_compilar_correr(m->ctx, d, (size_t)n, url ? (const char *)url : "<script>");
             if (des) { free(des); des = NULL; }
             d = "";
             n = 0;
