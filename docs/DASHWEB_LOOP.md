@@ -12149,3 +12149,11 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
   rejilla y su subgrid, ni `justify-items: baseline`.
 - WPT: css-grid/alignment 55 → 100 de 125; css-grid/grid-definition 10 → 17 de 27; subgrid 44 → 43 (subgrid-baseline-003 salía
   bien de casualidad).
+
+### 2026-12-27 — La rejilla: altos en % y de derecha a izquierda
+
+- Un alto en % de un elemento va con el alto de su fila si es fijo, y si no, cuenta como `auto` hasta saberlo
+  (`GridHijo.fila_mide`). Antes iba con el de toda la rejilla: dos filas de `1fr` con un `height: 100%` dentro salían desiguales.
+- `direction: rtl`: las columnas van en espejo, también lo absoluto que se coloca por líneas. Medido contra Chrome.
+- WPT: css-grid/grid-items 95 → 101 de 120, css-grid (raíz) 42 → 44 de 54, abspos 74 → 76 de 131, layout-algorithm 28 → 29 de 41;
+  subgrid 43 → 42: falta pasar el alto fijo de la fila a través de varias subgrid anidadas al medir el ancho.
