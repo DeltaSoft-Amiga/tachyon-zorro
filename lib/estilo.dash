@@ -28,10 +28,9 @@ struct Entrada
     sel: Selector
     regla: Regla
     autor: Bool
-    # lo que tiene que haber entre los antecesores ("#id", ".clase" o la etiqueta de cada parte de
-    # antes de un combinador de descendiente o hijo): sin ello el selector no se prueba
-    antes: [String] = nil
-    antes_n: [Int] = nil  # (lo mismo con los números de _ant_ids)
+    # lo que tiene que haber entre los antecesores ("#id", ".clase" o etiqueta, con los números de _ant_ids; _requisitos):
+    # sin ello el selector no se prueba. Tras un -1, un grupo: basta con una de las suyas
+    antes_n: [Int] = nil
     num: Int = 0         # su número en el índice (la clave de _ganadoras_hechas)
     cerca: Int = ESTILO_LEJOS     # en un @scope, a cuántos pasos está su raíz (la más cercana gana a igual especificidad)
     raton: Bool = false  # su último elemento lleva :hover: si no está el ratón encima, ni se prueba
@@ -45,6 +44,53 @@ struct Entrada
     propio: Selector = nil
     nombres: [String] = nil          # los de part()
     pe: String = ""                  # el ::before o ::after de detrás
+end
+
+# Las entradas de una clave del índice, juntas por algo que piden a los antecesores: si falta, se salta el grupo entero
+# mirando un número. GitHub tiene 200 reglas ".x > *" que hay que mirar en todos los elementos, y casi ninguna cuenta
+struct ListaReglas
+    resto: [Entrada]             # las que no piden nada
+    ids: [Int]                   # lo que pide cada grupo (de _ant_ids)
+    grupos: [[Entrada]]
+    donde: {Int: Int}            # el grupo de cada uno (mientras se hace el índice)
+end
+
+func _lista_nueva() -> ListaReglas
+    var r: [Entrada] = []
+    var ids: [Int] = []
+    var g: [[Entrada]] = []
+    var d: {Int: Int} = {}
+    return ListaReglas(r, ids, g, d)
+end
+
+func _lista_meter(l: ListaReglas, e: Entrada)
+    if e.antes_n == nil or e.antes_n[0] < 0
+        l.resto.push(e)
+        return
+    end
+    id = e.antes_n[0]
+    k = l.donde.get(id, -1)
+    if k < 0
+        var g: [Entrada] = []
+        k = l.ids.length
+        l.donde[id] = k
+        l.ids.push(id)
+        l.grupos.push(g)
+    end
+    l.grupos[k].push(e)
+end
+
+func _lista_cumplidas(n: Nodo, l: ListaReglas, cumplidas: [Entrada])
+    if l.resto.length > 0
+        _cumplidas(n, l.resto, cumplidas)
+    end
+    i = 0
+    for id in l.ids
+        if _ant_cuenta[id] > 0
+            _cumplidas(n, l.grupos[i], cumplidas)
+        end
+        i = i + 1
+    end
 end
 
 # El número del elemento que está buscando sus reglas (Entrada.vista)
@@ -63,7 +109,7 @@ var _vars_usadas: {String: Int} = nil
 var estilo_vars_todas: Bool = false
 # Las propiedades --x del último _calcular: van aparte del estilo y un hijo comparte las de su padre
 # (el mismo diccionario) mientras no declare otro valor
-var _calc_vars: {String: String} = nil
+var _calc_vars: Vars = nil
 # Lo que declaran las reglas que cumple un elemento, por la lista de sus números ("3,17,40"): muchos
 # elementos cumplen las mismas reglas (todos los <p> sin clase...) y no hace falta repasarlas otra vez
 var _ganadoras_hechas: {String: {String: Candidata}} = {}
@@ -106,6 +152,47 @@ func _antepasado(clave: String, cuanto: Int)
     end
 end
 
+# Los números de lo suyo que pide alguna regla (nil si no tiene elementos dentro: nadie lo va a mirar)
+func _antepasados_de(n: Nodo) -> [Int]
+    var no: [Int] = nil
+    hay = false
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO
+            hay = true
+            break
+        end
+    end
+    if not hay
+        return no
+    end
+    var l: [Int] = []
+    i = _ant_ids.get(n.nombre, -1)
+    if i >= 0
+        l.push(i)
+    end
+    if dom_id(n) != ""
+        i = _ant_ids.get("#" + dom_id(n), -1)
+        if i >= 0
+            l.push(i)
+        end
+    end
+    for c in dom_clases(n)
+        i = _ant_ids.get("." + c, -1)
+        if i >= 0
+            l.push(i)
+        end
+    end
+    return l
+end
+
+func _antepasados_mover(l: [Int], cuanto: Int)
+    if l != nil
+        for i in l
+            _ant_cuenta[i] = _ant_cuenta[i] + cuanto
+        end
+    end
+end
+
 func _antepasados_cambiar(n: Nodo, cuanto: Int)
     _antepasado(n.nombre, cuanto)
     if dom_id(n) != ""
@@ -139,26 +226,101 @@ func _pseudo_elemento_de(sel: Selector) -> String
     return pe
 end
 
-# Las claves que el selector pide a los antecesores (solo por la cadena de descendiente/hijo desde el sujeto)
-func _requisitos(sel: Selector) -> [String]
+# Las claves que el selector pide a los antecesores de quien lo cumple: todas las de cada parte que esté por encima.
+# Un hermano (+ o ~) tiene los mismos antecesores, así que se sigue por él, y un :is() de una sola alternativa (lo que
+# dejan las reglas anidadas) pide lo de dentro. Las hojas de GitHub traen ".Prose * + *" cuatro veces, y sin esto se
+# probaban en todos los elementos, subiendo por los antecesores de cada hermano
+func _requisitos(sel: Selector, grupos: [[String]]) -> [String]
     var r: [String] = []
+    _req_arriba(sel, r, grupos)
+    return r
+end
+
+# (grupos: de un :is() con varias alternativas, una clave de cada una; tiene que haber alguna)
+func _req_arriba(sel: Selector, r: [String], grupos: [[String]])
     i = sel.partes.length - 1
-    while i > 0
+    encima = false
+    while i >= 0
+        s = sel.partes[i].simple
+        if encima
+            _req_simple(s, r)
+        end
+        dentro = _req_alternativas(s)
+        if dentro != nil
+            if dentro.length == 1
+                _req_arriba(dentro[0], r, grupos)
+            else
+                _req_grupo(dentro, encima, grupos)
+            end
+        end
         comb = sel.partes[i].combinador
-        if comb != CSS_DESCENDIENTE and comb != CSS_HIJO
-            break
-        end
-        k = _clave(sel.partes[i - 1].simple)
-        if k != ""
-            r.push(k)
-        end
+        encima = comb == CSS_DESCENDIENTE or comb == CSS_HIJO
         i = i - 1
     end
-    if r.length == 0
-        var nada: [String] = nil
-        return nada
+end
+
+func _req_grupo(sels: [Selector], encima: Bool, grupos: [[String]])
+    var g: [String] = []
+    for sel in sels
+        var suyas: [String] = []
+        var nada: [[String]] = []
+        if encima
+            _req_simple(sel.partes[sel.partes.length - 1].simple, suyas)
+        end
+        _req_arriba(sel, suyas, nada)
+        if suyas.length == 0
+            return
+        end
+        # (la de más a la izquierda que no sea una etiqueta: la que menos sale)
+        k = suyas[0]
+        for x in suyas
+            if str_starts(x, ".") or str_starts(x, "#")
+                k = x
+            end
+        end
+        if not g.has(k)
+            g.push(k)
+        end
     end
-    return r
+    grupos.push(g)
+end
+
+func _req_simple(s: SelSimple, r: [String])
+    if s.id != "" and not r.has("#" + s.id)
+        r.push("#" + s.id)
+    end
+    for c in s.clases
+        if not r.has("." + c)
+            r.push("." + c)
+        end
+    end
+    if s.etiqueta != "" and not r.has(s.etiqueta)
+        r.push(s.etiqueta)
+    end
+    dentro = _req_alternativas(s)
+    if dentro != nil and dentro.length == 1
+        una = dentro[0]
+        _req_simple(una.partes[una.partes.length - 1].simple, r)
+    end
+end
+
+# Las alternativas de su primer :is() o :where(); nil si no tiene
+func _req_alternativas(s: SelSimple) -> [Selector]
+    var no: [Selector] = nil
+    for p in s.pseudo
+        if str_starts(p, "is(") or str_starts(p, "where(")
+            if s.pprep == nil
+                s.pprep = _pseudo_preparar(s.pseudo)
+            end
+            for pp in s.pprep
+                if pp.cod == PSEUDO_IS and pp.sels != nil and pp.sels.length > 0
+                    return pp.sels
+                end
+            end
+            return no
+        end
+    end
+    return no
 end
 
 # Un :has() de los selectores (tarea 38c7): el elemento que lo lleva (su clave, como _clave; "" cualquiera) y lo que
@@ -172,6 +334,7 @@ struct HasAncla
                                  # tiene que llevar una para que cambie (salvo con + o ~)
     hermanos: Bool = false       # dentro hay + o ~: también los hermanos de antes, y cualquier cosa que entre o salga
     hijo: Bool = false           # ":has(> x)", una parte: solo el padre del que cambia
+    a_hermanos: Bool = false     # detrás del elemento va + o ~ ("a:has(x) ~ b"): también cambian sus hermanos
     todo: Bool = false           # una parte de dentro no nombra nada de eso (:focus-visible, *): cualquier cambio
     # "body:has(.x)" o "html:has(.x)": solo hay uno, así que se guarda si lo cumplía en el último estilo (1, 0; -1 no se
     # sabe) y solo se rehace lo suyo, que es toda la página, si eso cambia
@@ -192,8 +355,8 @@ struct Hojas
     leidas: {String: HojaCSS} = nil
     previas: {String: HojaCSS} = nil
     # los selectores por su parte de la derecha: "#id", ".clase" o la etiqueta; los demás en universales
-    indice: {String: [Entrada]} = nil
-    universales: [Entrada] = nil
+    indice: {String: ListaReglas} = nil
+    universales: ListaReglas = nil
     # los que no tienen ni id, ni clase, ni etiqueta pero sí un atributo ("[data-color-mode=dark] ...", "[hidden]"),
     # en el índice con la clave "[nombre": solo se prueban en los elementos con ese atributo (tarea 61: en GitHub eran
     # unos 300 de sus 550 universales, probados en cada elemento)
@@ -208,7 +371,7 @@ struct Hojas
     # (las claves de indice_pe sin el "before "/"after ": un elemento sin ninguna no tiene ::before ni ::after;
     # pe_todos: hay reglas sin clave, que se prueban en todos)
     pe_claves: {String: Int} = nil
-    pe_todos: Bool = false
+    pe_todos: Int = 0
     hay_letra: Bool = false     # alguna regla con ::first-letter
     hay_ayuda: Bool = false     # y con ::placeholder
     # las propiedades --x que algún var() nombra: las demás no se guardan (Tailwind declara unas 45 en cada
@@ -2302,7 +2465,9 @@ func _estilo_usos(h: Hojas, sel: Selector)
     for parte in sel.partes
         for ps in parte.simple.pseudo
             if str_find(ps, "has(") >= 0
-                h.has_anclas.push(_has_ancla(parte.simple, ps, k == ultima))
+                ancla = _has_ancla(parte.simple, ps, k == ultima)
+                ancla.a_hermanos = k < ultima and (sel.partes[k + 1].combinador == CSS_ADYACENTE or sel.partes[k + 1].combinador == CSS_HERMANO)
+                h.has_anclas.push(ancla)
             end
         end
         k = k + 1
@@ -2466,7 +2631,7 @@ func _estilo_vars_raiz(doc: Nodo, hojas: Hojas, nuevas: [String]) -> Bool
     marcar = estilo_marcar
     estilo_apuntar = false
     estilo_marcar = false
-    var sin_vars: {String: String} = {}
+    sin_vars = vars_nuevas()
     _estilo_propio(html, hojas, _estilo_raiz(), sin_vars)
     ahora = html.vars
     html.estilo = viejo
@@ -2481,8 +2646,8 @@ func _estilo_vars_raiz(doc: Nodo, hojas: Hojas, nuevas: [String]) -> Bool
     var mas: {String: String} = {}
     if ahora != nil
         for k in nuevas
-            if ahora.has(k) and (viejas == nil or not viejas.has(k))
-                mas[k] = ahora[k]
+            if vars_hay(ahora, k) and (viejas == nil or not vars_hay(viejas, k))
+                mas[k] = vars_valor(ahora, k)
             end
         end
     end
@@ -2492,15 +2657,15 @@ func _estilo_vars_raiz(doc: Nodo, hojas: Hojas, nuevas: [String]) -> Bool
     if not _vars_sin_style(html, nuevas)
         return false
     end
-    if viejas == nil or viejas.length == 0
+    if vars_vacias(viejas)
         # (sin ninguna hasta ahora: un diccionario nuevo, con su número)
-        var d: {String: String} = {}
-        html.vars = d
+        html.vars = vars_nuevas()
         _vid_sig = _vid_sig + 1
         html.vid = _vid_sig
+        html.vars.num = _vid_sig
     end
     for k in mas.keys()
-        html.vars[k] = mas[k]
+        vars_poner(html.vars, k, mas[k])
     end
     _vars_bajar_en(html, mas)
     if traza_activa
@@ -2569,13 +2734,13 @@ end
 func _vars_bajar_en(n: Nodo, mas: {String: String})
     for h in n.hijos
         if h.tipo == DOM_ELEMENTO
-            if h.vars == nil or h.vars.length == 0
+            if vars_vacias(h.vars)
                 h.vars = n.vars
                 h.vid = n.vid
             elif h.vars != n.vars
                 for k in mas.keys()
-                    if not h.vars.has(k)
-                        h.vars[k] = mas[k]
+                    if not vars_hay(h.vars, k)
+                        vars_poner(h.vars, k, mas[k])
                     end
                 end
             end
@@ -2782,6 +2947,9 @@ func _rasgo_de_pseudo(p: String) -> String
         return "[value"
     elif p == "disabled" or p == "enabled"
         return "[disabled"
+    elif p == "checked" or p == "indeterminate" or p == "default"
+        # (jsdom_marcar y formulario_marcar lo avisan con ese nombre, también el de un <option>)
+        return "[checked"
     elif p == "required" or p == "optional"
         return "[required"
     elif p == "read-only" or p == "read-write"
@@ -3134,6 +3302,16 @@ func estilo_indexar(h: Hojas)
     end
 end
 
+func _indice_meter(indice: {String: ListaReglas}, clave: String, e: Entrada)
+    var ninguna: ListaReglas = nil
+    l = indice.get(clave, ninguna)
+    if l == nil
+        l = _lista_nueva()
+        indice[clave] = l
+    end
+    _lista_meter(l, e)
+end
+
 func _estilo_indexar(h: Hojas)
     _estilo_ind_num = _estilo_ind_num + 1
     h.ind_num = _estilo_ind_num
@@ -3165,8 +3343,8 @@ func _estilo_indexar(h: Hojas)
     h.via_claves = vc
     var invh: {String: Int} = {}
     h.invalida_hermanos = invh
-    var indice: {String: [Entrada]} = {}
-    var universales: [Entrada] = []
+    var indice: {String: ListaReglas} = {}
+    universales = _lista_nueva()
     var indice_pe: {String: [Entrada]} = {}
     var del_host: [Entrada] = nil
     var del_slot: [Entrada] = nil
@@ -3251,7 +3429,6 @@ func _estilo_indexar(h: Hojas)
                             del_host = dh
                         end
                         eh = Entrada(sel, regla, h.autor[k])
-                        eh.antes = e.antes
                         eh.antes_n = e.antes_n
                         eh.num = numero
                         eh.arbol = -100
@@ -3274,12 +3451,7 @@ func _estilo_indexar(h: Hojas)
                                 if str_starts(k_o, "[")
                                     h.con_atributos = true
                                 end
-                                if indice.has(k_o)
-                                    indice[k_o].push(e)
-                                else
-                                    var lista_o: [Entrada] = [e]
-                                    indice[k_o] = lista_o
-                                end
+                                _indice_meter(indice, k_o, e)
                             end
                             continue
                         end
@@ -3289,16 +3461,18 @@ func _estilo_indexar(h: Hojas)
                         h.con_atributos = true
                     end
                     if clave == ""
-                        universales.push(e)
-                    elif indice.has(clave)
-                        indice[clave].push(e)
+                        _lista_meter(universales, e)
                     else
-                        var lista: [Entrada] = [e]
-                        indice[clave] = lista
+                        _indice_meter(indice, clave, e)
                     end
                 end
             end
         end
+    end
+    var sin_donde: {Int: Int} = nil
+    universales.donde = sin_donde
+    for k in indice.keys()
+        indice[k].donde = sin_donde
     end
     h.indice = indice
     h.universales = universales
@@ -3307,7 +3481,7 @@ func _estilo_indexar(h: Hojas)
     h.slotted_entradas = del_slot
     h.part_entradas = de_part
     var pc: {String: Int} = {}
-    h.pe_todos = false
+    h.pe_todos = 0
     h.hay_letra = false
     h.hay_ayuda = false
     for k in indice_pe.keys()
@@ -3321,10 +3495,16 @@ func _estilo_indexar(h: Hojas)
             estilo_hay_letra = true
         end
         resto = k[str_find(k, " ") + 1:]
-        if resto == ""
-            h.pe_todos = true
+        cual = PE_OTRO
+        if str_starts(k, "before ")
+            cual = PE_ANTES
+        elif str_starts(k, "after ")
+            cual = PE_DESPUES
         end
-        pc[resto] = 1
+        if resto == ""
+            h.pe_todos = h.pe_todos | cual
+        end
+        pc[resto] = pc.get(resto, 0) | cual
     end
     h.pe_claves = pc
     var usadas: {String: Int} = {}
@@ -3409,23 +3589,51 @@ func estilo_cambia_con(h: Hojas, ancho: Int) -> Bool
 end
 
 func _entrada_antes(e: Entrada, sel: Selector)
-    e.antes = _requisitos(sel)
-    if e.antes != nil
+    if sel.partes.length == 1 and sel.partes[0].simple.pseudo.length == 0
+        return
+    end
+    var grupos: [[String]] = []
+    pide = _requisitos(sel, grupos)
+    if pide.length > 0 or grupos.length > 0
         var l: [Int] = []
-        for k in e.antes
-            l.push(_ant_id(k))
+        # (la primera, la que menos sale: una clase o un id antes que una etiqueta; es la de su grupo en ListaReglas)
+        for k in pide
+            if str_starts(k, ".") or str_starts(k, "#")
+                l.push(_ant_id(k))
+            end
+        end
+        for k in pide
+            if not (str_starts(k, ".") or str_starts(k, "#"))
+                l.push(_ant_id(k))
+            end
+        end
+        for g in grupos
+            l.push(-1)
+            for k in g
+                l.push(_ant_id(k))
+            end
         end
         e.antes_n = l
     end
 end
 
 func _antepasados_tienen(claves: [Int]) -> Bool
+    en_grupo = false
+    alguna = true
     for k in claves
-        if _ant_cuenta[k] <= 0
+        if k < 0
+            if not alguna
+                return false
+            end
+            en_grupo = true
+            alguna = false
+        elif _ant_cuenta[k] > 0
+            alguna = true
+        elif not en_grupo
             return false
         end
     end
-    return true
+    return alguna
 end
 
 # Las entradas cuyo selector cumple n, a la lista
@@ -5230,7 +5438,7 @@ func estilo_aplicar(doc: Nodo, hojas: Hojas)
     _registradas = hojas.registradas
     _ganadoras_hechas = hojas.gan_hechas
     raiz = _estilo_raiz()
-    var sin_vars: {String: String} = {}
+    sin_vars = vars_nuevas()
     var nadie: Nodo = nil
     _sombra_anfitrion = nadie
     _hojas_doc = hojas
@@ -5647,7 +5855,7 @@ func estilo_calcular_uno(n: Nodo, desde: Nodo, hojas: Hojas) -> {String: String}
         _estilo_indexar(hojas)
     end
     var estilos: [{String: String}] = []
-    var varss: [{String: String}] = []
+    var varss: [Vars] = []
     var antes: [Nodo] = []
     var letras: [Letra] = []
     var despues: [Nodo] = []
@@ -5963,8 +6171,9 @@ func _estilo_has(t: Toque, hojas: Hojas) -> Bool
                 toca = _has_cruza(a.rasgos, rasgos)
                 # un atributo de n que nombra una parte de antes de la última: el :has() solo cambia si debajo de n
                 # hay alguno de la última (":has(>[role=dialog]:not([aria-hidden=true]) .x)" sin .x dentro: nada)
+                # (o n es de la última, y lo que cambia lo dice una pseudoclase: ":has(#r:checked)")
                 if toca and not a.hermanos and not _has_cruza(a.sujeto, rasgos)
-                    toca = _has_sujeto_dentro(n, a.sujeto)
+                    toca = _has_es_sujeto(n, a.sujeto) or _has_sujeto_dentro(n, a.sujeto)
                 end
             end
         end
@@ -5994,22 +6203,25 @@ end
 # ¿Hay debajo de n (sin contarlo) alguno con una etiqueta, id, clase o atributo de sujeto?
 func _has_sujeto_dentro(n: Nodo, sujeto: {String: Int}) -> Bool
     for h in n.hijos
-        if h.tipo == DOM_ELEMENTO
-            var r: {String: Int} = {}
-            r[h.nombre] = 1
-            for at in h.atributos
-                r["[" + at.nombre] = 1
-            end
-            id = dom_id(h)
-            if id != ""
-                r["#" + id] = 1
-            end
-            for c in dom_clases(h)
-                r["." + c] = 1
-            end
-            if _has_cruza(sujeto, r) or _has_sujeto_dentro(h, sujeto)
-                return true
-            end
+        if h.tipo == DOM_ELEMENTO and (_has_es_sujeto(h, sujeto) or _has_sujeto_dentro(h, sujeto))
+            return true
+        end
+    end
+    return false
+end
+
+func _has_es_sujeto(n: Nodo, sujeto: {String: Int}) -> Bool
+    if sujeto.has(n.nombre) or (dom_id(n) != "" and sujeto.has("#" + dom_id(n)))
+        return true
+    end
+    for c in dom_clases(n)
+        if sujeto.has("." + c)
+            return true
+        end
+    end
+    for at in n.atributos
+        if sujeto.has("[" + at.nombre)
+            return true
         end
     end
     return false
@@ -6118,6 +6330,9 @@ func _has_uno(e: Nodo, a: HasAncla, hojas: Hojas) -> Bool
     if a.ultima and not _estilo_solo(e, hojas)
         return true
     end
+    if a.a_hermanos and e.padre != nil and e.padre.tipo == DOM_ELEMENTO and e.padre.nombre != "html"
+        return _estilo_subarbol(e.padre, hojas)
+    end
     return _estilo_subarbol(e, hojas)
 end
 
@@ -6164,9 +6379,9 @@ func _estilo_subarbol_hereda(n: Nodo, hojas: Hojas, claves: {String: Int}) -> Bo
     # 80c). Con algo heredado distinto, no: sus clases nombran casi toda la página y por partes, solapadas, costaba
     # 7 s frente a 2 del estilo entero (probado el 2026-11-17)
     if n != nil and n.tipo == DOM_ELEMENTO and n.nombre == "html" and n.padre != nil and n.padre.tipo == DOM_DOCUMENTO
-        if not _estilo_iguales(_solo_viejas, n.vars)
+        if not vars_iguales(_solo_viejas, n.vars)
             if traza_activa
-                _entero_por = _entero_por + "; sus --x cambian:" + _estilo_dif_texto(_solo_viejas, n.vars)
+                _entero_por = _entero_por + "; sus --x cambian:" + _estilo_dif_texto(vars_planas(_solo_viejas), vars_planas(n.vars))
             end
             return false
         end
@@ -6195,7 +6410,7 @@ func _estilo_subarbol_hereda(n: Nodo, hojas: Hojas, claves: {String: Int}) -> Bo
     # (sin marcarlo como hecho: un cambio de después dentro de él, como un hermano que entra, rehace lo suyo entero)
     _partes_cuantas = _partes_cuantas + 1
     var d: {String: Int} = nil
-    if _estilo_iguales(_solo_viejas, n.vars)
+    if vars_iguales(_solo_viejas, n.vars)
         d = _estilo_dif_heredado(_solo_viejo, n.estilo)
     end
     _estilo_cadena(n.padre, 1)
@@ -6217,9 +6432,9 @@ func _estilo_subarbol_hereda(n: Nodo, hojas: Hojas, claves: {String: Int}) -> Bo
 end
 
 var _solo_viejo: {String: String} = nil
-var _solo_viejas: {String: String} = nil
+var _solo_viejas: Vars = nil
 
-func _estilo_hereda_nodo(n: Nodo, hojas: Hojas, padre: {String: String}, padre_vars: {String: String}, claves: {String: Int}, d: {String: Int})
+func _estilo_hereda_nodo(n: Nodo, hojas: Hojas, padre: {String: String}, padre_vars: Vars, claves: {String: Int}, d: {String: Int})
     if n.tipo != DOM_ELEMENTO
         return
     end
@@ -6246,7 +6461,7 @@ func _estilo_hereda_nodo(n: Nodo, hojas: Hojas, padre: {String: String}, padre_v
         _estilo_propio(n, hojas, padre, padre_vars)
     end
     var dn: {String: Int} = nil
-    if _estilo_iguales(viejas, n.vars)
+    if vars_iguales(viejas, n.vars)
         dn = _estilo_dif_heredado(viejo, n.estilo)
     end
     if dn != nil and dn.length == 0
@@ -6381,7 +6596,7 @@ func _estilo_solo(n: Nodo, hojas: Hojas) -> Bool
     _solo_viejas = viejas
     _partes_cuantas = _partes_cuantas + 1
     if raiz_html
-        var sin_vars: {String: String} = {}
+        sin_vars = vars_nuevas()
         _estilo_propio(n, hojas, _estilo_raiz(), sin_vars)
     else
         _estilo_cadena(n.padre, 1)
@@ -6389,7 +6604,7 @@ func _estilo_solo(n: Nodo, hojas: Hojas) -> Bool
         _estilo_propio(n, hojas, q.estilo, _estilo_vars_de(q))
         _estilo_cadena(n.padre, -1)
     end
-    if not _estilo_iguales(viejas, n.vars)
+    if not vars_iguales(viejas, n.vars)
         return true
     end
     # lo que cambia y no llega a los de dentro (view-transition-name de React, transform y opacity de GSAP): solo él
@@ -6423,6 +6638,9 @@ func _estilo_no_baja(k: String) -> Bool
 end
 
 func _estilo_iguales(a: {String: String}, b: {String: String}) -> Bool
+    if a == b
+        return true
+    end
     if a == nil or b == nil
         return a == nil and b == nil
     end
@@ -6468,7 +6686,7 @@ func _estilo_invalidar(n: Nodo, hojas: Hojas, claves: {String: Int})
                 q = _estilo_de_quien(h)
                 _estilo_propio(h, hojas, q.estilo, _estilo_vars_de(q))
                 var dh: {String: Int} = nil
-                if _estilo_iguales(viejas, h.vars)
+                if vars_iguales(viejas, h.vars)
                     dh = _estilo_dif_heredado(viejo, h.estilo)
                 end
                 if dh != nil and dh.length == 0
@@ -6567,7 +6785,7 @@ func _estilo_hijos(n: Nodo, hojas: Hojas)
     end
 end
 
-func _estilo_nodo(n: Nodo, hojas: Hojas, padre: {String: String}, padre_vars: {String: String})
+func _estilo_nodo(n: Nodo, hojas: Hojas, padre: {String: String}, padre_vars: Vars)
     if n.tipo != DOM_ELEMENTO
         return
     end
@@ -6578,15 +6796,19 @@ func _estilo_nodo(n: Nodo, hojas: Hojas, padre: {String: String}, padre_vars: {S
         sh = _sombra_hojas(n.sombra, _hojas_doc)
     end
     _estilo_propio(n, hojas, padre, padre_vars)
-    _antepasados_cambiar(n, 1)
+    var suyos: [Int] = nil
     if sh != nil
+        _antepasados_cambiar(n, 1)
         _estilo_hijos(n, hojas)
+        _antepasados_cambiar(n, -1)
     else
+        suyos = _antepasados_de(n)
+        _antepasados_mover(suyos, 1)
         for h in n.hijos
             _estilo_nodo(h, hojas, n.estilo, n.vars)
         end
+        _antepasados_mover(suyos, -1)
     end
-    _antepasados_cambiar(n, -1)
 end
 
 # El estilo de n (y de sus ::before y ::after), sin sus hijos
@@ -6599,32 +6821,38 @@ func estilo_rehechos() -> Int
     return _estilo_propios_n + _estilo_heredados_n
 end
 
-func _estilo_propio(n: Nodo, hojas: Hojas, padre: {String: String}, padre_vars: {String: String})
+func _estilo_propio(n: Nodo, hojas: Hojas, padre: {String: String}, padre_vars: Vars)
     _estilo_propios_n = _estilo_propios_n + 1
     _entradas_vuelta = _entradas_vuelta + 1
     var cumplidas: [Entrada] = []
-    _cumplidas(n, hojas.universales, cumplidas)
+    var ninguna: ListaReglas = nil
+    _lista_cumplidas(n, hojas.universales, cumplidas)
     if hojas.con_atributos
         for a in n.atributos
-            k = "[" + a.nombre
-            if hojas.indice.has(k)
-                _cumplidas(n, hojas.indice[k], cumplidas)
+            suya = hojas.indice.get("[" + a.nombre, ninguna)
+            if suya != nil
+                _lista_cumplidas(n, suya, cumplidas)
             end
         end
     end
-    if hojas.indice.has(n.nombre)
-        _cumplidas(n, hojas.indice[n.nombre], cumplidas)
+    suya = hojas.indice.get(n.nombre, ninguna)
+    if suya != nil
+        _lista_cumplidas(n, suya, cumplidas)
     end
     if n.padre != nil and n.padre.tipo == DOM_DOCUMENTO and hojas.indice.has(":root")
-        _cumplidas(n, hojas.indice[":root"], cumplidas)
+        _lista_cumplidas(n, hojas.indice[":root"], cumplidas)
     end
     id = dom_id(n)
-    if id != "" and hojas.indice.has("#" + id)
-        _cumplidas(n, hojas.indice["#" + id], cumplidas)
+    if id != ""
+        suya = hojas.indice.get("#" + id, ninguna)
+        if suya != nil
+            _lista_cumplidas(n, suya, cumplidas)
+        end
     end
     for c in dom_clases(n)
-        if hojas.indice.has("." + c)
-            _cumplidas(n, hojas.indice["." + c], cumplidas)
+        suya = hojas.indice.get("." + c, ninguna)
+        if suya != nil
+            _lista_cumplidas(n, suya, cumplidas)
         end
     end
     # (un anfitrión: las reglas :host de las hojas de su sombra; tarea 81a)
@@ -6692,7 +6920,7 @@ func _estilo_propio(n: Nodo, hojas: Hojas, padre: {String: String}, padre_vars: 
             _ganadoras_hechas[propia] = ganadoras
         end
     else
-        clave = _clave_cumplidas(cumplidas)
+        clave = _clave_corta(cumplidas)
         if _ganadoras_cache
             n.gan_clave = clave
             n.gan_ind = hojas.ind_num
@@ -6740,15 +6968,71 @@ func _estilo_propio(n: Nodo, hojas: Hojas, padre: {String: String}, padre_vars: 
 end
 
 # Las reglas que cumple un elemento, en texto (los números de sus entradas en el índice)
-func _clave_cumplidas(cumplidas: [Entrada]) -> String
-    clave = ""
+# Un texto corto por cada lista de reglas distinta, siempre el mismo: es la clave de varios diccionarios, y la lista
+# escrita ("3,17,40,...") pasaba de cien letras en GitHub. Al empezar una pasada con demasiadas se olvidan
+struct ClaveCorta
+    cual: Int                   # el resumen de la lista
+    nums: [Int]                 # el número y la cercanía de cada regla
+    texto: String
+end
+
+const CLAVES_CUBOS = 256
+const CLAVES_TOPE = 6000
+
+var _claves_cubos: [[ClaveCorta]] = nil
+var _claves_textos: {String: String} = {}
+var _claves_n: Int = 0
+var _claves_sig: Int = 0
+
+func _claves_olvidar()
+    var cubos: [[ClaveCorta]] = []
+    for i in (1..CLAVES_CUBOS)
+        var cubo: [ClaveCorta] = []
+        cubos.push(cubo)
+    end
+    _claves_cubos = cubos
+    var ct: {String: String} = {}
+    _claves_textos = ct
+    _claves_n = 0
+end
+
+func _clave_nueva() -> String
+    _claves_n = _claves_n + 1
+    _claves_sig = _claves_sig + 1
+    return "" + _claves_sig
+end
+
+func _clave_corta(cumplidas: [Entrada]) -> String
+    if _claves_cubos == nil
+        _claves_olvidar()
+    end
+    h = 7
     for ce in cumplidas
-        clave = clave + ce.num + ","
-        if ce.cerca != ESTILO_LEJOS
-            clave = clave + "s" + ce.cerca + ","
+        h = (h * 31 + ce.num + ce.cerca) & 0xffffff
+    end
+    cubo = _claves_cubos[h & (CLAVES_CUBOS - 1)]
+    for cc in cubo
+        if cc.cual == h and cc.nums.length == cumplidas.length * 2
+            i = 0
+            for ce in cumplidas
+                if cc.nums[i] != ce.num or cc.nums[i + 1] != ce.cerca
+                    break
+                end
+                i = i + 2
+            end
+            if i == cc.nums.length
+                return cc.texto
+            end
         end
     end
-    return clave
+    var nums: [Int] = []
+    for ce in cumplidas
+        nums.push(ce.num)
+        nums.push(ce.cerca)
+    end
+    nueva = ClaveCorta(h, nums, _clave_nueva())
+    cubo.push(nueva)
+    return nueva.texto
 end
 
 # La clave (Nodo.gan_clave) de un elemento con atributos de presentación o con style: sus reglas y lo que dicen ellos.
@@ -6764,14 +7048,20 @@ func _clave_propia(n: Nodo, pistas: [Declaracion], tabla_rara: Bool, cumplidas: 
     if s != "" and (s.length > 200 or _ganadoras_hechas.length > 3000 or str_find(s, "var(") >= 0)
         return no
     end
-    clave = _clave_cumplidas(cumplidas) + "|"
+    clave = _clave_corta(cumplidas) + "|"
     if tabla_rara
         clave = clave + "t"
     end
     for d in pistas
         clave = clave + d.propiedad + ":" + d.valor + ";"
     end
-    return clave + "|" + s
+    clave = clave + "|" + s
+    corta = _claves_textos.get(clave, "")
+    if corta == ""
+        corta = _clave_nueva()
+        _claves_textos[clave] = corta
+    end
+    return corta
 end
 
 # Las animaciones en pausa se quedan donde están (con su retardo): lo que valen ahí sus propiedades, a la lista
@@ -6837,7 +7127,7 @@ end
 
 # Un elemento que solo tiene que heredar otra vez (las reglas que cumple no cambian): con lo que declaran sus reglas,
 # guardado; false si no lo hay (un atributo style, una animación, otro índice de las hojas)
-func _estilo_heredar(n: Nodo, hojas: Hojas, padre: {String: String}, padre_vars: {String: String}) -> Bool
+func _estilo_heredar(n: Nodo, hojas: Hojas, padre: {String: String}, padre_vars: Vars) -> Bool
     if n.gan_clave == nil or n.gan_ind != hojas.ind_num or not _ganadoras_cache or not hojas.gan_hechas.has(n.gan_clave)
         return false
     end
@@ -6854,11 +7144,19 @@ end
 # elementos (tarea 80). Solo dentro de una pasada (lo de fuera, como rem, vw o el zoom del texto, no cambia en ella).
 # Nadie cambia el estilo calculado de un elemento en su sitio (el fondo resuelto de lib/imagenes.dash sale igual para
 # los que lo comparten).
-var _memo_e: {String: {String: String}} = {}
-var _memo_vars: {String: {String: String}} = {}
-var _memo_gan: {String: {String: Candidata}} = {}
-var _memo_her: {String: Int} = {}
-var _memo_vid: {String: Int} = {}
+struct MemoEstilo
+    gan: {String: Candidata}
+    e: {String: String}
+    vars: Vars
+    her: Int
+    vid: Int
+end
+
+var _memo: {String: MemoEstilo} = {}
+# Las --x de quien las declara, por sus reglas y las que le llegan: las de un tema de GitHub (data-color-mode) son más de
+# mil, y cada trozo de la portada con el tema puesto las calculaba otra vez
+var _memo_vars: {String: MemoEstilo} = {}
+var _calc_vid: Int = -1          # (el número de las --x que le llegan a lo que se calcula ahora; -1, no se sabe)
 # los números de lo heredado: el texto de los valores heredables, y el siguiente número (no se repiten nunca: los nodos
 # guardan el suyo de pasadas anteriores)
 var _her_numeros: {String: Int} = {}
@@ -6866,16 +7164,13 @@ var _her_sig: Int = 0
 var _vid_sig: Int = 0
 
 func _memo_olvidar()
-    var me: {String: {String: String}} = {}
-    _memo_e = me
-    var mv: {String: {String: String}} = {}
+    var m: {String: MemoEstilo} = {}
+    _memo = m
+    var mv: {String: MemoEstilo} = {}
     _memo_vars = mv
-    var mg: {String: {String: Candidata}} = {}
-    _memo_gan = mg
-    var mh: {String: Int} = {}
-    _memo_her = mh
-    var mi: {String: Int} = {}
-    _memo_vid = mi
+    if _claves_n > CLAVES_TOPE
+        _claves_olvidar()
+    end
     if _her_numeros.length > 20000
         var h: {String: Int} = {}
         _her_numeros = h
@@ -6941,13 +7236,13 @@ func _boton_de_fabrica(e: {String: String}, con_caja: Bool)
     end
 end
 
-func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, debajo: [Declaracion], padre: {String: String}, padre_vars: {String: String})
+func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, debajo: [Declaracion], padre: {String: String}, padre_vars: Vars)
     clave = n.gan_clave
     var e: {String: String} = nil
-    var vars: {String: String} = nil
+    var vars: Vars = nil
     pa = n.padre
     # (el padre con su estilo de ahora: el que se le pasa)
-    valido = pa != nil and pa.her != 0 and pa.estilo == padre and (pa.vars == padre_vars or (pa.vid == 0 and padre_vars.length == 0))
+    valido = pa != nil and pa.her != 0 and pa.estilo == padre and (pa.vars == padre_vars or (pa.vid == 0 and vars_vacias(padre_vars)))
     gk = ""
     es_boton = n.nombre == "button" or n.nombre == "input"
     if es_boton and n.nombre == "input"
@@ -6964,17 +7259,22 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
         if n.alta != 0
             gk = gk + "@a"
         end
-        if _memo_e.has(gk) and _memo_gan[gk] == ganadoras
-            e = _memo_e[gk]
-            vars = _memo_vars[gk]
+        var sin_memo: MemoEstilo = nil
+        hecho = _memo.get(gk, sin_memo)
+        if hecho != nil and hecho.gan == ganadoras
+            e = hecho.e
+            vars = hecho.vars
             _calc_vars = vars
-            n.her = _memo_her[gk]
-            n.vid = _memo_vid[gk]
+            n.her = hecho.her
+            n.vid = hecho.vid
         end
     end
     if e == nil
         if clave != nil and debajo == nil
             _calc_clave = clave
+        end
+        if valido
+            _calc_vid = pa.vid
         end
         e = _calcular(ganadoras, padre, padre_vars, "inline")
         if es_boton
@@ -6999,13 +7299,16 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
             # (un <form> suelto en una tabla no ocupa sitio; los navegadores, igual: display: none !important)
             e["display"] = "none"
         end
-        if vars == nil or vars.length == 0
+        if vars_vacias(vars)
             n.vid = 0
         elif valido and vars == padre_vars
             n.vid = pa.vid
         else
-            _vid_sig = _vid_sig + 1
-            n.vid = _vid_sig
+            if vars.num == 0
+                _vid_sig = _vid_sig + 1
+                vars.num = _vid_sig
+            end
+            n.vid = vars.num
         end
         if valido and not _calc_toca_her and debajo == nil
             n.her = pa.her
@@ -7013,11 +7316,7 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
             n.her = _her_de(e)
         end
         if gk != "" and not _calc_lee_padre
-            _memo_e[gk] = e
-            _memo_vars[gk] = vars
-            _memo_gan[gk] = ganadoras
-            _memo_her[gk] = n.her
-            _memo_vid[gk] = n.vid
+            _memo[gk] = MemoEstilo(ganadoras, e, vars, n.her, n.vid)
         end
     end
     viejo = n.estilo
@@ -7037,9 +7336,18 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
     if css_hay_contadores and not estilo_con_contadores and (e.has("counter-reset") or e.has("counter-increment") or e.has("counter-set"))
         estilo_con_contadores = true
     end
-    if _con_pseudo_posible(n, hojas)
-        n.pseudo_antes = _pseudo_nodo(n, _estilo_pseudo(n, hojas, e, vars, "before"), "::before")
-        n.pseudo_despues = _pseudo_nodo(n, _estilo_pseudo(n, hojas, e, vars, "after"), "::after")
+    cuales = _pseudo_posibles(n, hojas)
+    if cuales != 0
+        var de_antes: {String: String} = nil
+        if (cuales & PE_ANTES) != 0
+            de_antes = _estilo_pseudo(n, hojas, e, vars, "before")
+        end
+        n.pseudo_antes = _pseudo_nodo(n, de_antes, "::before")
+        var de_despues: {String: String} = nil
+        if (cuales & PE_DESPUES) != 0
+            de_despues = _estilo_pseudo(n, hojas, e, vars, "after")
+        end
+        n.pseudo_despues = _pseudo_nodo(n, de_despues, "::after")
         if (estilo_con_contadores or antes_a != nil or antes_d != nil)
             _pseudo_misma_cuenta(antes_a, n.pseudo_antes)
             _pseudo_misma_cuenta(antes_d, n.pseudo_despues)
@@ -7077,30 +7385,37 @@ end
 
 # ¿Puede tener n un ::before o ::after? (alguna regla de pseudoelemento lleva su etiqueta, su id o una de sus clases;
 # antes se miraban las dos en cada elemento con textos nuevos para cada clave: el 15 % del estilo de Wikipedia, tarea 80)
+const PE_ANTES = 1
+const PE_DESPUES = 2
+const PE_OTRO = 4
+const PE_TODO = 7
+
 func _con_pseudo_posible(n: Nodo, hojas: Hojas) -> Bool
+    return _pseudo_posibles(n, hojas) != 0
+end
+
+# (cuáles: PE_ANTES, PE_DESPUES y PE_OTRO)
+func _pseudo_posibles(n: Nodo, hojas: Hojas) -> Int
     if dom_hay_sombras and (dom_tiene_atributo(n, "part") or dom_slot_de(n) != nil)
-        return true
+        return PE_TODO
     end
     if hojas.indice_pe == nil or hojas.indice_pe.length == 0
-        return false
+        return 0
     end
-    if hojas.pe_todos or hojas.pe_claves == nil
-        return true
+    r = hojas.pe_todos
+    if r == PE_TODO
+        return r
     end
     pc = hojas.pe_claves
-    if pc.has(n.nombre)
-        return true
-    end
+    r = r | pc.get(n.nombre, 0)
     id = dom_id(n)
-    if id != "" and pc.has("#" + id)
-        return true
+    if id != ""
+        r = r | pc.get("#" + id, 0)
     end
     for c in dom_clases(n)
-        if pc.has("." + c)
-            return true
-        end
+        r = r | pc.get("." + c, 0)
     end
-    return false
+    return r
 end
 
 # Con estilo_apuntar (lib/documento.dash, tarea 37d), cada elemento cuyo estilo calculado cambió al rehacerlo,
@@ -7248,23 +7563,18 @@ end
 
 # Lo heredado del padre y encima lo propio; var() resuelto; font-size en px. Las --x quedan en _calc_vars:
 # las del padre (el mismo diccionario) o, si alguna cambia, una copia con los cambios.
-# Las ganadoras de un elemento, ya mirado lo que es cada una (_calcular_rapido): se hace una vez por cada juego de
-# ganadoras, que comparten todos los elementos con las mismas reglas (gan_clave), y no en cada elemento: _calcular
-# era el 25 % del estilo de Wikipedia, casi todo por mirar en cada uno si era atajo, var(), inherit... (tarea 80)
-const PREP_LLANO = 0
-const PREP_VAR = 1
-const PREP_INHERIT = 2
-const PREP_UNSET = 3
-const PREP_INITIAL = 4
-const PREP_DISPLAY_INLINE = 5
-
+# Las ganadoras de un elemento, ya mirado lo que es cada una: se hace una vez por cada juego de ganadoras, que comparten
+# todos los elementos con las mismas reglas (gan_clave), y no en cada elemento. Mirar si cada propiedad es un atajo (40
+# comparaciones), si lleva var() o si es inherit era una cuarta parte del estilo de Wikipedia (tarea 80)
 struct PrepGan
-    nombres: [String]
-    valores: [String]
-    clases: [Int]
-    custom: [String]            # las --x
-    con_atajos: Bool = false    # (entonces, el camino de siempre)
-    con_tam: Bool = false
+    propias: [String]           # las --x
+    propias_c: [Candidata]
+    propias_var: [String]       # (las que llevan un var())
+    atajos: [String]            # (los que se quedan enteros, por un var())
+    atajos_c: [Candidata]
+    nombres: [String]           # las demás, menos font-size
+    cuales: [Candidata]
+    con_var: [Bool]             # (con un var() en su valor)
     toca_her: Bool = false      # declara algo que se hereda (si no, lo heredable es lo del padre)
     lee_padre: Bool = false     # un inherit de algo que no se hereda (lee el padre más allá de lo heredable)
 end
@@ -7278,54 +7588,46 @@ var _calc_toca_her: Bool = true
 var _calc_lee_padre: Bool = true
 
 func _prep_ganadoras(ganadoras: {String: Candidata}) -> PrepGan
+    var propias: [String] = []
+    var propias_c: [Candidata] = []
+    var propias_var: [String] = []
+    var atajos: [String] = []
+    var atajos_c: [Candidata] = []
     var nombres: [String] = []
-    var valores: [String] = []
-    var clases: [Int] = []
-    var custom: [String] = []
-    r = PrepGan(nombres, valores, clases, custom)
+    var cuales: [Candidata] = []
+    var con_var: [Bool] = []
+    r = PrepGan(propias, propias_c, propias_var, atajos, atajos_c, nombres, cuales, con_var)
     for p in ganadoras.keys()
+        c = ganadoras[p]
+        v = c.valor
+        lleva = str_find(v, "var(") >= 0
         if str_starts(p, "--")
-            custom.push(p)
+            propias.push(p)
+            propias_c.push(c)
+            if lleva
+                propias_var.push(p)
+            end
         elif _es_atajo(p)
-            r.con_atajos = true
             r.toca_her = true
-            if str_find(str_lower(ganadoras[p].valor), "inherit") >= 0
+            if str_find(str_lower(v), "inherit") >= 0
                 r.lee_padre = true
             end
+            atajos.push(p)
+            atajos_c.push(c)
         elif p == "font-size"
-            r.con_tam = true
             r.toca_her = true
-        elif p == "zoom"
-            _hay_zoom = true
-            r.toca_her = true
-            nombres.push(p)
-            valores.push(ganadoras[p].valor)
-            clases.push(PREP_LLANO)
         else
-            v = ganadoras[p].valor
-            c = PREP_LLANO
-            if str_lower(v) == "inherit"
-                c = PREP_INHERIT
-            elif str_find(v, "var(") >= 0
-                c = PREP_VAR
-            else
-                vl = str_lower(str_trim(v))
-                if p == "display" and (vl == "unset" or vl == "initial")
-                    c = PREP_DISPLAY_INLINE
-                elif vl == "unset"
-                    c = PREP_UNSET
-                elif vl == "initial"
-                    c = PREP_INITIAL
-                end
-            end
-            if _se_hereda(p)
+            if p == "zoom"
+                _hay_zoom = true
                 r.toca_her = true
-            elif c == PREP_INHERIT
+            elif _se_hereda(p)
+                r.toca_her = true
+            elif str_lower(v) == "inherit"
                 r.lee_padre = true
             end
             nombres.push(p)
-            valores.push(v)
-            clases.push(c)
+            cuales.push(c)
+            con_var.push(lleva)
         end
     end
     return r
@@ -7580,7 +7882,7 @@ func estilo_zoom_de(e: {String: String}) -> Int
     return _zoom_entero(e["-zoom"])
 end
 
-func _calcular(todas: {String: Candidata}, padre: {String: String}, padre_vars: {String: String}, display: String) -> {String: String}
+func _calcular(todas: {String: Candidata}, padre: {String: String}, padre_vars: Vars, display: String) -> {String: String}
     var prep: PrepGan = nil
     clave = _calc_clave
     var sin: String = nil
@@ -7631,7 +7933,7 @@ func _calcular(todas: {String: Candidata}, padre: {String: String}, padre_vars: 
     end
     _calc_toca_her = prep.toca_her
     _calc_lee_padre = prep.lee_padre
-    e = _calcular_lento(ganadoras, padre, padre_vars, display)
+    e = _calcular_con(prep, clave, ganadoras, padre, padre_vars, display)
     _radios_juntar(e, padre, ganadoras)
     if css_hay_envolver and (ganadoras.has("text-wrap-mode") or ganadoras.has("white-space-collapse"))
         _envolver(e, ganadoras, padre)
@@ -7791,14 +8093,6 @@ end
 # Las --x registradas (@property) de las hojas que se están aplicando
 var _registradas: {String: Registrada} = nil
 
-func _vars_copia(vars: {String: String}) -> {String: String}
-    var copia: {String: String} = {}
-    for k in vars.keys()
-        copia[k] = vars[k]
-    end
-    return copia
-end
-
 # Pone en el estilo e el valor v de p, ya sin var(): inherit, unset (lo heredado si se hereda, ya puesto, y si no, su
 # valor inicial) e initial (su valor inicial: sin la propiedad; display, inline). Antes iban tal cual y "top: unset"
 # medía 0: el botón del modo oscuro de amigatronics.com (position: fixed; bottom: 32px; top: unset) salía arriba
@@ -7871,7 +8165,7 @@ func _poner_valor(e: {String: String}, padre: {String: String}, p: String, v: St
 end
 
 # El valor de la --x p, ya sin var(): las palabras de CSS y, si está registrada, su sintaxis
-func _var_valor(p: String, v: String, padre_vars: {String: String}, padre: {String: String}) -> String
+func _var_valor(p: String, v: String, padre_vars: Vars, padre: {String: String}) -> String
     var reg: Registrada = nil
     if _registradas != nil and _registradas.has(p)
         reg = _registradas[p]
@@ -7892,8 +8186,8 @@ func _var_valor(p: String, v: String, padre_vars: {String: String}, padre: {Stri
         return vl
     end
     if vl == "inherit" or (vl == "unset" and (reg == nil or reg.hereda))
-        if padre_vars.has(p)
-            return padre_vars[p]
+        if vars_hay(padre_vars, p)
+            return vars_valor(padre_vars, p)
         end
     end
     # (sin valor: quien la use toma el inicial de @property, si lo hay, o su respaldo)
@@ -7961,57 +8255,87 @@ func _sintaxis_vale(sintaxis: String, v: String) -> Bool
     return false
 end
 
-func _calcular_lento(ganadoras: {String: Candidata}, padre: {String: String}, padre_vars: {String: String}, display: String) -> {String: String}
-    var e: {String: String} = {}
-    for p in _heredables_de(padre)
-        e[p] = _del_padre(padre, p)
+# Las --x de un elemento: las que le llegan y encima las suyas. Las de las mismas reglas con las mismas de arriba, una vez
+func _calcular_vars(prep: PrepGan, clave: String, ganadoras: {String: Candidata}, padre: {String: String}, padre_vars: Vars) -> Vars
+    vid = _calc_vid
+    _calc_vid = -1
+    solo_quita = prep.propias.length == 0
+    if solo_quita and _registradas == nil
+        return padre_vars
     end
-    e["display"] = display
+    vk = ""
+    if vid >= 0
+        if solo_quita
+            vk = "@" + vid
+        elif clave != nil
+            vk = clave + "@" + vid
+        end
+        var sin_memo: MemoEstilo = nil
+        hecho = _memo_vars.get(vk, sin_memo)
+        if hecho != nil and (solo_quita or hecho.gan == ganadoras)
+            return hecho.vars
+        end
+    end
+    vars = _calcular_vars_de(prep, ganadoras, padre, padre_vars)
+    if vk != "" and _registradas != nil
+        # (el valor de una registrada puede ir en em del elemento)
+        for p in prep.propias
+            if _registradas.has(p)
+                return vars
+            end
+        end
+    end
+    if vk != ""
+        var sin_e: {String: String} = nil
+        _memo_vars[vk] = MemoEstilo(ganadoras, sin_e, vars, 0, 0)
+    end
+    return vars
+end
+
+func _calcular_vars_de(prep: PrepGan, ganadoras: {String: Candidata}, padre: {String: String}, padre_vars: Vars) -> Vars
     vars = padre_vars
     propias = false
     # las registradas que no se heredan, fuera las del padre
-    if _registradas != nil and vars.length > 0
+    if _registradas != nil and not vars_vacias(vars)
         for p in _registradas.keys()
-            if not _registradas[p].hereda and vars.has(p)
+            if not _registradas[p].hereda and vars_hay(vars, p)
                 if not propias
-                    vars = _vars_copia(vars)
+                    vars = vars_copia(vars)
                     propias = true
                 end
-                vars.remove(p)
+                vars_quitar(vars, p)
             end
         end
     end
     # primero las --x (las demás pueden usarlas): todas tal cual y luego sus var(), que pueden nombrar otra del mismo
     # elemento en cualquier orden (--font-reloj: var(--font-doto) con las dos en <html>, tarea 37g)
-    var con_var: [String] = []
-    for p in ganadoras.keys()
-        if str_starts(p, "--")
-            v = ganadoras[p].valor
-            if str_find(v, "var(") >= 0
-                con_var.push(p)
-            elif _es_palabra(v) or (_registradas != nil and _registradas.has(p))
-                v = _var_valor(p, v, padre_vars, padre)
-            end
-            if v == VAR_INVALIDA
-                if vars.has(p)
-                    if not propias
-                        vars = _vars_copia(vars)
-                        propias = true
-                    end
-                    vars.remove(p)
-                end
-            elif not vars.has(p) or vars[p] != v
+    con_var = prep.propias_var
+    i = 0
+    for p in prep.propias
+        v = prep.propias_c[i].valor
+        i = i + 1
+        if _es_palabra(v) or (_registradas != nil and _registradas.has(p) and str_find(v, "var(") < 0)
+            v = _var_valor(p, v, padre_vars, padre)
+        end
+        if v == VAR_INVALIDA
+            if vars_hay(vars, p)
                 if not propias
-                    vars = _vars_copia(vars)
+                    vars = vars_copia(vars)
                     propias = true
                 end
-                vars[p] = v
+                vars_quitar(vars, p)
             end
+        elif vars_valor(vars, p) != v
+            if not propias
+                vars = vars_copia(vars)
+                propias = true
+            end
+            vars_poner(vars, p, v)
         end
     end
     if con_var.length > 0
         if not propias
-            vars = _vars_copia(vars)
+            vars = vars_copia(vars)
             propias = true
         end
         # (una --x que se nombra a sí misma, directamente o por otras, es un ciclo: inválida, como si no estuviera;
@@ -8019,16 +8343,16 @@ func _calcular_lento(ganadoras: {String: Candidata}, padre: {String: String}, pa
         var cicladas: [String] = []
         for p in con_var
             var vistas: {String: Int} = {}
-            if _var_cicla(p, vars[p], vars, vistas)
+            if _var_cicla(p, vars_valor(vars, p), vars, vistas)
                 cicladas.push(p)
             end
         end
         for p in cicladas
-            vars.remove(p)
+            vars_quitar(vars, p)
         end
         for p in con_var
-            if vars.has(p)
-                v = _var_valor(p, _resolver_var(vars[p], vars, 0), padre_vars, padre)
+            if vars_hay(vars, p)
+                v = _var_valor(p, _resolver_var(vars_valor(vars, p), vars, 0), padre_vars, padre)
                 if _es_revert(v)
                     v = _var_valor(p, _revertir_tras(p, v, ganadoras[p]), padre_vars, padre)
                     if str_find(v, "var(") >= 0
@@ -8036,13 +8360,23 @@ func _calcular_lento(ganadoras: {String: Candidata}, padre: {String: String}, pa
                     end
                 end
                 if v == VAR_INVALIDA
-                    vars.remove(p)
+                    vars_quitar(vars, p)
                 else
-                    vars[p] = v
+                    vars_poner(vars, p, v)
                 end
             end
         end
     end
+    return vars
+end
+
+func _calcular_con(prep: PrepGan, clave: String, ganadoras: {String: Candidata}, padre: {String: String}, padre_vars: Vars, display: String) -> {String: String}
+    var e: {String: String} = {}
+    for p in _heredables_de(padre)
+        e[p] = _del_padre(padre, p)
+    end
+    e["display"] = display
+    vars = _calcular_vars(prep, clave, ganadoras, padre, padre_vars)
     # los atajos con var(): se sustituye y se parte; cada parte compite en la cascada con la propiedad suelta (el
     # padding: 0 de un * no le gana al padding-inline: var(...) de una clase)
     var de_atajo: {String: Candidata} = {}
@@ -8050,60 +8384,62 @@ func _calcular_lento(ganadoras: {String: Candidata}, padre: {String: String}, pa
     # var(--h2-size, 24px) } en una capa y :where(.Heading):where([data-variant=small]) { font: var(...) } en otra
     # de después)
     tam_atajo = ""
-    for p in ganadoras.keys()
-        if _es_atajo(p)
-            ca = ganadoras[p]
-            var partes: {String: Candidata} = {}
-            v = _resolver_var(ca.valor, vars, 0)
-            if v == VAR_INVALIDA or str_trim(v) == ""
-                # (sin valor: todas sus partes, como unset)
-                v = "unset"
+    i = 0
+    for p in prep.atajos
+        ca = prep.atajos_c[i]
+        i = i + 1
+        var partes: {String: Candidata} = {}
+        v = _resolver_var(ca.valor, vars, 0)
+        if v == VAR_INVALIDA or str_trim(v) == ""
+            # (sin valor: todas sus partes, como unset)
+            v = "unset"
+        end
+        _declarar(partes, Declaracion(p, v, false), true, 0, 0)
+        for k0 in partes.keys()
+            pv = partes[k0].valor
+            k = k0
+            if _log_hay and _log_mapa_ahora != nil and _log_mapa_ahora.has(k0)
+                k = _log_mapa_ahora[k0]
             end
-            _declarar(partes, Declaracion(p, v, false), true, 0, 0)
-            for k0 in partes.keys()
-                pv = partes[k0].valor
-                k = k0
-                if _log_hay and _log_mapa_ahora != nil and _log_mapa_ahora.has(k0)
-                    k = _log_mapa_ahora[k0]
+            if _es_revert(pv)
+                pv = _resolver_var(_revertir_tras(k, pv, ca), vars, 0)
+                if pv == VAR_INVALIDA
+                    pv = "unset"
                 end
-                if _es_revert(pv)
-                    pv = _resolver_var(_revertir_tras(k, pv, ca), vars, 0)
-                    if pv == VAR_INVALIDA
-                        pv = "unset"
-                    end
+            end
+            if k == "font-size"
+                if not ganadoras.has("font-size") or _gana(ca, ganadoras["font-size"])
+                    tam_atajo = pv
                 end
-                if k == "font-size"
-                    if not ganadoras.has("font-size") or _gana(ca, ganadoras["font-size"])
-                        tam_atajo = pv
-                    end
-                elif not de_atajo.has(k) or _gana_pos(ca, de_atajo[k])
-                    _poner_valor(e, padre, k, pv)
-                    de_atajo[k] = ca
-                end
+            elif not de_atajo.has(k) or _gana_pos(ca, de_atajo[k])
+                _poner_valor(e, padre, k, pv)
+                de_atajo[k] = ca
             end
         end
     end
-    for p in ganadoras.keys()
-        v = ganadoras[p].valor
-        if str_starts(p, "--") or _es_atajo(p)
+    hay_atajos = de_atajo.length > 0
+    i = 0
+    for p in prep.nombres
+        ca = prep.cuales[i]
+        v = ca.valor
+        lleva = prep.con_var[i]
+        i = i + 1
+        if hay_atajos and de_atajo.has(p) and not _gana_pos(ca, de_atajo[p])
             continue
-        elif de_atajo.has(p) and not _gana_pos(ganadoras[p], de_atajo[p])
-            continue
-        elif p != "font-size"
-            if str_find(v, "var(") >= 0
-                v = _resolver_var(v, vars, 0)
-                if v == VAR_INVALIDA or str_trim(v) == ""
-                    # un var() sin valor ni respaldo: inválido al calcular, como si no estuviera (lo heredado se queda)
-                    continue
-                end
-                if _es_revert(v)
-                    v = _resolver_var(_revertir_tras(p, v, ganadoras[p]), vars, 0)
-                elif not css_valor_valido(p, v) or (not estilo_raro and _de_longitud(p) and _sin_unidad(v))
-                    continue
-                end
-            end
-            _poner_valor(e, padre, p, v)
         end
+        if lleva
+            v = _resolver_var(v, vars, 0)
+            if v == VAR_INVALIDA or str_trim(v) == ""
+                # un var() sin valor ni respaldo: inválido al calcular, como si no estuviera (lo heredado se queda)
+                continue
+            end
+            if _es_revert(v)
+                v = _resolver_var(_revertir_tras(p, v, ca), vars, 0)
+            elif not css_valor_valido(p, v) or (not estilo_raro and _de_longitud(p) and _sin_unidad(v))
+                continue
+            end
+        end
+        _poner_valor(e, padre, p, v)
     end
     # (lo que la letra de máquina mira de su tamaño: _letra_maquina)
     palabra = false
@@ -8268,7 +8604,7 @@ func estilo_resolver_var(v: String, n: Nodo) -> String
 end
 
 # (VAR_INVALIDA si alguno no tiene valor ni respaldo: entonces la declaración entera no vale)
-func _resolver_var(v: String, e: {String: String}, nivel: Int) -> String
+func _resolver_var(v: String, e: Vars, nivel: Int) -> String
     p = str_find(v, "var(")
     if p < 0
         return v
@@ -8323,8 +8659,9 @@ func _resolver_var(v: String, e: {String: String}, nivel: Int) -> String
         end
         nombre = str_trim(v[p + 4:hasta])
         valor = VAR_INVALIDA
-        if e.has(nombre) and e[nombre] != VAR_INVALIDA
-            valor = e[nombre]
+        guardado = vars_valor(e, nombre)
+        if guardado != VAR_INVALIDA
+            valor = guardado
             if str_find(valor, "var(") >= 0
                 valor = _resolver_var(valor, e, nivel + 1)
             end
@@ -8359,12 +8696,9 @@ func _es_de_nombre(c: Int) -> Bool
     return (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 45 or c == 95 or c >= 128
 end
 
-# El valor de una --x en un ciclo (CSS Variables 1, 2.3): no vale, y quien la usa toma su respaldo
-const VAR_INVALIDA = "<var-invalida>"
-
 # ¿El valor v de la --x nombre la nombra a ella, directamente o por las --x que usa?
 # (vistas: por cuáles se ha pasado ya)
-func _var_cicla(nombre: String, v: String, vars: {String: String}, vistas: {String: Int}) -> Bool
+func _var_cicla(nombre: String, v: String, vars: Vars, vistas: {String: Int}) -> Bool
     i = str_find(v, "var(")
     while i >= 0
         j = i + 4
@@ -8375,13 +8709,13 @@ func _var_cicla(nombre: String, v: String, vars: {String: String}, vistas: {Stri
         if otra == nombre
             return true
         end
-        if not vistas.has(otra) and vars.has(otra) and str_find(vars[otra], "var(") >= 0
+        if not vistas.has(otra) and vars_hay(vars, otra) and str_find(vars_valor(vars, otra), "var(") >= 0
             vistas[otra] = 1
-            if _var_cicla(nombre, vars[otra], vars, vistas)
+            if _var_cicla(nombre, vars_valor(vars, otra), vars, vistas)
                 return true
             end
         end
-        if vars.has(otra) and str_find(vars[otra], "var(") < 0
+        if vars_hay(vars, otra) and str_find(vars_valor(vars, otra), "var(") < 0
             # (tiene valor: su respaldo no se mira, y un ciclo por él no lo es)
             hondo = 1
             j = i + 4
@@ -8403,7 +8737,7 @@ func _var_cicla(nombre: String, v: String, vars: {String: String}, vistas: {Stri
 end
 
 # El ::backdrop de un elemento de la capa alta: un nodo aparte con su estilo; nil si no se ve
-func _telon(n: Nodo, hojas: Hojas, e: {String: String}, vars: {String: String}) -> Nodo
+func _telon(n: Nodo, hojas: Hojas, e: {String: String}, vars: Vars) -> Nodo
     var nada: Nodo = nil
     if n.alta == 0 or hojas.indice_pe == nil
         return nada
@@ -8434,7 +8768,7 @@ func _telon(n: Nodo, hojas: Hojas, e: {String: String}, vars: {String: String}) 
 end
 
 # El estilo de un elemento de lista con el color de su ::marker (en una copia: el suyo lo comparten otros)
-func _con_marca(n: Nodo, hojas: Hojas, e: {String: String}, vars: {String: String}) -> {String: String}
+func _con_marca(n: Nodo, hojas: Hojas, e: {String: String}, vars: Vars) -> {String: String}
     var claves: [String] = ["marker ", "marker " + n.nombre]
     if dom_id(n) != ""
         claves.push("marker #" + dom_id(n))
@@ -8505,66 +8839,83 @@ func _con_marca(n: Nodo, hojas: Hojas, e: {String: String}, vars: {String: Strin
 end
 
 # El estilo de n::before o n::after si alguna regla le da un content que se pinta; nil si no
-func _estilo_pseudo(n: Nodo, hojas: Hojas, e: {String: String}, vars: {String: String}, cual: String) -> {String: String}
+func _estilo_pseudo(n: Nodo, hojas: Hojas, e: {String: String}, vars: Vars, cual: String) -> {String: String}
     var nada: {String: String} = nil
-    var otras: [Entrada] = []
+    var cumplidas: [Entrada] = []
     if dom_hay_sombras
-        _cumplidas_de_otros(n, cual, otras)
+        _cumplidas_de_otros(n, cual, cumplidas)
     end
-    if hojas.indice_pe == nil or (hojas.indice_pe.length == 0 and otras.length == 0)
+    if hojas.indice_pe == nil or (hojas.indice_pe.length == 0 and cumplidas.length == 0)
         return nada
+    end
+    var listas: [[Entrada]] = []
+    _pseudo_lista(hojas.indice_pe, cual + " ", listas)
+    _pseudo_lista(hojas.indice_pe, cual + " " + n.nombre, listas)
+    if dom_id(n) != ""
+        _pseudo_lista(hojas.indice_pe, cual + " #" + dom_id(n), listas)
+    end
+    for c in dom_clases(n)
+        _pseudo_lista(hojas.indice_pe, cual + " ." + c, listas)
     end
     # solo si alguna de las reglas que podrían aplicarse da un content (Tailwind pone ::before y ::after
     # con sus --tw en todos los elementos, sin content)
+    algo = false
+    for eo in cumplidas
+        algo = algo or _regla_con_content(eo.regla)
+    end
     _con_pseudo_elemento = true
-    algo = _con_content(n, hojas.indice_pe, cual + " ")
-    if not algo
-        algo = _con_content(n, hojas.indice_pe, cual + " " + n.nombre)
+    for l in listas
+        algo = algo or _con_content(n, l)
     end
-    if not algo and dom_id(n) != ""
-        algo = _con_content(n, hojas.indice_pe, cual + " #" + dom_id(n))
-    end
-    if not algo
-        for c in dom_clases(n)
-            if _con_content(n, hojas.indice_pe, cual + " ." + c)
-                algo = true
-                break
-            end
+    if algo
+        for l in listas
+            _pseudo_cumplidas(n, l, cumplidas)
         end
     end
     _con_pseudo_elemento = false
-    if not algo
-        for eo in otras
-            algo = algo or _regla_con_content(eo.regla)
-        end
-    end
     if not algo
         return nada
     end
-    var ganadoras: {String: Candidata} = {}
-    for eo in otras
-        _declarar_entrada(eo, ganadoras)
+    # (los de las mismas reglas en elementos que heredan lo mismo, una vez, como en _estilo_propio_fin)
+    clave = _clave_corta(cumplidas)
+    var ganadoras: {String: Candidata} = nil
+    var sin_g: {String: Candidata} = nil
+    if _ganadoras_cache
+        ganadoras = _ganadoras_hechas.get(clave, sin_g)
     end
-    _con_pseudo_elemento = true
-    if hojas.indice_pe.has(cual + " ")
-        _probar(n, hojas.indice_pe[cual + " "], ganadoras)
-    end
-    if hojas.indice_pe.has(cual + " " + n.nombre)
-        _probar(n, hojas.indice_pe[cual + " " + n.nombre], ganadoras)
-    end
-    if dom_id(n) != "" and hojas.indice_pe.has(cual + " #" + dom_id(n))
-        _probar(n, hojas.indice_pe[cual + " #" + dom_id(n)], ganadoras)
-    end
-    for c in dom_clases(n)
-        if hojas.indice_pe.has(cual + " ." + c)
-            _probar(n, hojas.indice_pe[cual + " ." + c], ganadoras)
+    if ganadoras == nil
+        var nuevas: {String: Candidata} = {}
+        ganadoras = nuevas
+        if _declarar_todas(cumplidas, ganadoras) or not _ganadoras_cache
+            var sin_clave: String = nil
+            clave = sin_clave
+        else
+            _ganadoras_hechas[clave] = ganadoras
         end
     end
-    _con_pseudo_elemento = false
     if not ganadoras.has("content")
         return nada
     end
-    pe = _calcular(ganadoras, e, vars, "inline")
+    var pe: {String: String} = nil
+    gk = ""
+    if clave != nil and n.her != 0
+        gk = clave + "@" + n.her + "@" + n.vid
+        var sin_memo: MemoEstilo = nil
+        hecho = _memo.get(gk, sin_memo)
+        if hecho != nil and hecho.gan == ganadoras
+            pe = hecho.e
+        end
+    end
+    if pe == nil
+        if gk != ""
+            _calc_clave = clave
+            _calc_vid = n.vid
+        end
+        pe = _calcular(ganadoras, e, vars, "inline")
+        if gk != "" and not _calc_lee_padre
+            _memo[gk] = MemoEstilo(ganadoras, pe, vars, 0, 0)
+        end
+    end
     c = str_trim(pe["content"])
     if c == "none" or c == "normal" or pe["display"] == "none"
         return nada
@@ -8591,7 +8942,7 @@ func _letra_admite(p: String) -> Bool
 end
 
 # El estilo de un pseudoelemento sin content (::first-letter) de n; nil si ninguna regla se lo da
-func _estilo_pseudo_suelto(n: Nodo, hojas: Hojas, e: {String: String}, vars: {String: String}, cual: String) -> {String: String}
+func _estilo_pseudo_suelto(n: Nodo, hojas: Hojas, e: {String: String}, vars: Vars, cual: String) -> {String: String}
     var nada: {String: String} = nil
     var ganadoras: {String: Candidata} = {}
     if dom_hay_sombras
@@ -8640,7 +8991,7 @@ func _estilo_pseudo_suelto(n: Nodo, hojas: Hojas, e: {String: String}, vars: {St
 end
 
 # El ::first-letter de n (solo en una caja de bloque); true si cambia
-func _letra_estilo(n: Nodo, hojas: Hojas, e: {String: String}, vars: {String: String}) -> Bool
+func _letra_estilo(n: Nodo, hojas: Hojas, e: {String: String}, vars: Vars) -> Bool
     var pe: {String: String} = nil
     d = e["display"]
     if hojas.hay_letra and (d == "block" or d == "list-item" or d == "inline-block" or d == "flow-root" or d == "table-cell" or d == "table-caption") and _con_pseudo_posible(n, hojas)
@@ -8717,18 +9068,40 @@ func _regla_con_content(r: Regla) -> Bool
     return r.con_content == 1
 end
 
-# ¿Cumple n alguna de las entradas de esa clave que son de una regla que declara content?
-func _con_content(n: Nodo, indice: {String: [Entrada]}, clave: String) -> Bool
-    if not indice.has(clave)
-        return false
-    end
-    for e in indice[clave]
+# ¿Cumple n alguna de esas entradas que son de una regla que declara content?
+func _con_content(n: Nodo, lista: [Entrada]) -> Bool
+    for e in lista
         r = e.regla
         if _regla_con_content(r) and (e.antes_n == nil or _antepasados_tienen(e.antes_n)) and ((r.ambitos == nil and estilo_cumple(n, e.sel)) or (r.ambitos != nil and _ambito_cerca(n, e.sel, r.ambitos) >= 0))
             return true
         end
     end
     return false
+end
+
+func _pseudo_lista(indice: {String: [Entrada]}, clave: String, listas: [[Entrada]])
+    var ninguna: [Entrada] = nil
+    l = indice.get(clave, ninguna)
+    if l != nil
+        listas.push(l)
+    end
+end
+
+# Las de la lista que cumple n, a cumplidas
+func _pseudo_cumplidas(n: Nodo, lista: [Entrada], cumplidas: [Entrada])
+    for e in lista
+        if e.antes_n != nil and not _antepasados_tienen(e.antes_n)
+            continue
+        end
+        if e.regla.ambitos != nil
+            cerca = _ambito_cerca(n, e.sel, e.regla.ambitos)
+            if cerca >= 0
+                cumplidas.push(_entrada_cerca(e, cerca))
+            end
+        elif estilo_cumple(n, e.sel)
+            cumplidas.push(e)
+        end
+    end
 end
 
 # El nodo de un ::before o ::after con ese estilo (nil si no hay): sus hijos, lo que dice el content

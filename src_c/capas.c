@@ -446,6 +446,60 @@ LONG capa_girar(LONG dst, LONG dw, LONG dh, LONG src, LONG w, LONG h, LONG mg, L
     return 0;
 }
 
+/* Un plano con su transform (skew, perspective, preserve-3d): en dst (dw x dh), la capa src (w x h) vista por una homografía. La vuelta,
+   de dst a src, en _cap_v: cada número, en dos mitades (parte entera por 2^-exp) */
+static double _cap_v[9];
+LONG capa_vuelta(LONG i, LONG n, LONG e) {
+    double v = (double)n;   /* (sin ldexp: el runtime del Amiga no lo trae) */
+    for (; e > 0; e--) v *= 0.5;
+    for (; e < 0; e++) v += v;
+    if (i >= 0 && i < 9) _cap_v[i] = v;
+    return 0;
+}
+LONG capa_plano(LONG dst, LONG dw, LONG dh, LONG src, LONG w, LONG h)
+{
+    UBYTE *d = (UBYTE *)dst; const UBYTE *s = (const UBYTE *)src; const double *m = _cap_v; LONG i, j, q;
+    for (j = 0; j < dh; j++) for (i = 0; i < dw; i++, d += 4) {
+        double x = i + 0.5, y = j + 0.5, k = m[6] * x + m[7] * y + m[8], u, v, ux, uy, vx, vy, pu, pv;
+        d[0] = d[1] = d[2] = d[3] = 0;
+        if (k > 1e-9) {
+            u = (m[0] * x + m[1] * y + m[2]) / k; v = (m[3] * x + m[4] * y + m[5]) / k;
+            /* (cuánto se mueve en src con un píxel de dst) */
+            ux = fabs((m[0] - u * m[6]) / k); uy = fabs((m[1] - u * m[7]) / k); vx = fabs((m[3] - v * m[6]) / k); vy = fabs((m[4] - v * m[7]) / k);
+            pu = ux > uy ? ux + uy * 0.5 : uy + ux * 0.5; pv = vx > vy ? vx + vy * 0.5 : vy + vx * 0.5;
+            if (u < -pu || v < -pv || u > w + pu || v > h + pv) { if (pu < 64 && pv < 64) continue; }
+            else if (u > pu && v > pv && u < w - pu && v < h - pv && pu < 1.6 && pv < 1.6) {
+                /* (dentro y sin encoger: entre los cuatro vecinos) */
+                double fu = u - 0.5, fv = v - 0.5; LONG a = (LONG)floor(fu), b = (LONG)floor(fv); ULONG fx = (ULONG)((fu - a) * 256.0), fy = (ULONG)((fv - b) * 256.0), r = 0, g = 0, z = 0, t = 0;
+                for (q = 0; q < 4; q++) {
+                    LONG xx = a + (q & 1), yy = b + (q >> 1); const UBYTE *p; ULONG f;
+                    if (xx < 0) xx = 0; if (yy < 0) yy = 0; if (xx >= w) xx = w - 1; if (yy >= h) yy = h - 1;
+                    p = s + (yy * w + xx) * 4;
+                    f = ((q & 1) ? fx : 256 - fx) * ((q >> 1) ? fy : 256 - fy) * p[3];
+                    r += p[0] * (f >> 8); g += p[1] * (f >> 8); z += p[2] * (f >> 8); t += f >> 8;
+                }
+                if (t) { d[0] = (UBYTE)(r / t); d[1] = (UBYTE)(g / t); d[2] = (UBYTE)(z / t); d[3] = (UBYTE)((t + 128) >> 8); }
+                continue;
+            }
+        }
+        {   /* (el borde, o algo que encoge: 16 muestras) */
+            ULONG r = 0, g = 0, z = 0, t = 0;
+            for (q = 0; q < 16; q++) {
+                double xx = i + ((q & 3) + 0.5) / 4, yy = j + ((q >> 2) + 0.5) / 4, kk = m[6] * xx + m[7] * yy + m[8]; LONG a, b; const UBYTE *p;
+                if (kk <= 1e-9) continue;
+                u = (m[0] * xx + m[1] * yy + m[2]) / kk; v = (m[3] * xx + m[4] * yy + m[5]) / kk;
+                if (u < -1e-6 || v < -1e-6 || u > w + 1e-6 || v > h + 1e-6) continue;
+                a = (LONG)u; b = (LONG)v;
+                if (a >= w) a = w - 1; if (b >= h) b = h - 1;
+                p = s + (b * w + a) * 4;
+                r += p[0] * p[3]; g += p[1] * p[3]; z += p[2] * p[3]; t += p[3];
+            }
+            if (t) { d[0] = (UBYTE)(r / t); d[1] = (UBYTE)(g / t); d[2] = (UBYTE)(z / t); d[3] = (UBYTE)((t + 8) >> 4); }
+        }
+    }
+    return 0;
+}
+
 /* clip-path: los puntos de un pol�gono, en 1/16 de p�xel */
 #define CAP_PUNTOS 1024
 static LONG _cap_px[CAP_PUNTOS], _cap_py[CAP_PUNTOS]; static LONG _cap_n = 0;

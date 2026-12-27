@@ -700,8 +700,8 @@ tarea, con el estilo de Dash.
       caja Amiga de DashOS con AmigaOS 3.2).** (a) Tachyon.cookies, prefs, marcadores, historial y Tachyon.bc van a
       PROGDIR:; si no se puede escribir ahí (un disco del sistema o un paquete), a ENVARC:Tachyon/ (leer de los dos);
       (b) el temporal de las imágenes (T:dashweb_img0) falla sin aviso si no hay T:: decirlo. Nada urgente.
-- [ ] 74. **Favicon (idea de Alex Agauser, grupo Dash Amiga, 2026-11-14: si Tachyon muestra el favicon en algún
-      lado).** No lo muestra. Leer <link rel="icon"> (o /favicon.ico) y ponerlo junto a la dirección, en las pestañas o
+- [x] 74. **Favicon (idea de Alex Agauser, grupo Dash Amiga, 2026-11-14: si Tachyon muestra el favicon en algún
+      lado).** Hecho el 2026-12-27 (82h). No lo mostraba. Leer <link rel="icon"> (o /favicon.ico) y ponerlo junto a la dirección, en las pestañas o
       en los marcadores. Nada urgente.
 - [ ] 77. **Antes de la próxima versión: probar paquete/Instalar lanzado desde un Shell en otra carpeta** (lo vio
       dash-lienzo-2.6: copiaba el directorio actual a SYS:Tachyon; cambiado a pathonly @icon, sin probar). Con
@@ -722,8 +722,8 @@ tarea, con el estilo de Dash.
       a. [x] buscar en la página; b. [x] recuperar las pestañas al arrancar y reabrir la última cerrada; c. [x]
       sugerencias y atajos de búsqueda en la dirección; d. [x] instalar desde Aminet (bajar, descomprimir y abrir el
       cajón); e. [x] marcar y copiar texto, copiar direcciones y guardar imagen, con el botón derecho (la imagen al portapapeles
-      necesita Dash); f. [ ] ventana de preferencias; g. [ ] marcadores con carpetas, importar y exportar; h. [ ]
-      favicon (la 74); i. [ ] pestaña privada y borrar datos; j. [ ] más ARexx y scripts en el menú; k. [ ] lector de
+      necesita Dash); f. [x] ventana de preferencias; g. [x] marcadores con carpetas, importar y exportar; h. [x]
+      favicon (la 74); i. [x] ventana privada y borrar datos; j. [ ] más ARexx y scripts en el menú; k. [ ] lector de
       RSS; l. [ ] JavaScript, imágenes y rastreadores por web (toca el motor); m. [ ] capturar la página entera
       (necesita Dash: dibujar fuera de la pantalla y leer los píxeles); n. [ ] imprimir (la 63 f; printer.device en
       Dash); ñ. [ ] traducir; o. [ ] contraseñas cifradas (la 63 g; AES, derivar la clave y un azar seguro en Dash).
@@ -10958,3 +10958,106 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
 ### 2026-12-26 — Imágenes pedidas en cadena
 
 - Lo que cambia un script en el `load` o el `error` de un `<img>` se recoge en la misma vuelta (`documento_img_recoger`, en el tic de src/dashweb.dash). Antes esperaba a que pasara otra cosa: una cadena de imágenes, cada una pedida al acabar la anterior, se paraba. Nueve imágenes en local: ya no se quedan a la segunda, acaban en unos 0,3 s. Con otras imágenes por llegar, como mucho una vez en el triple de lo que costó la última maqueta. Test nuevo: `test_documento_img_cadena`.
+
+### 2026-12-27 — Tarea 82f: la ventana de preferencias
+
+- Herramientas, Preferencias (Amiga+P): página de inicio, qué abrir al arrancar, buscador, tamaño del texto, cajón de las descargas, avisar
+  de versiones nuevas y, en el Amiga, las direcciones de otros programas en pestaña nueva y la pantalla propia. Nada cambia hasta Guardar.
+- Fuera del menú: Buscador, No avisar de versiones nuevas, y las tres marcas (pantalla propia, pestañas de la última vez, direcciones de
+  otros programas). "Buscar actualizaciones" ya no vuelve a encender el aviso. Textos nuevos, 583-597; retirados: 21, 23, 126, 533, 534,
+  554, 555 y 556 (no reutilizar).
+- `lib/ajustes.dash` lee y guarda (solo escribe lo que cambia, en las mismas claves de Tachyon.prefs); `lib/ventana_ajustes.dash`, la ventana.
+- Falta en Dash, en Linux y Windows: mui_columns_begin, mui_frame_begin, mui_register_begin, mui_combo, mui_slider, mui_window_activate y
+  mui_window_modal. Aquí se evita con filas de proporción fija, calculada con el nombre más largo del idioma.
+- `tools/amiga/clicar.dash`: "c X Y" cuenta desde la ventana activa; para pulsar en otra ventana abierta encima, "l X Y X Y".
+- Probado: abrir, cambiar, guardar y volver a abrir en Linux (en español) y en el Amiga emulado con MUI 3.8 y MUI 5 (en inglés). Test:
+  `test_ajustes`, en Linux y en el Amiga. Batería de Linux: 342 de 362, los 20 de siempre. Sin probar: Windows, ARM64, los demás idiomas en el Amiga y elegir el cajón con su botón.
+
+### 2026-12-27 — Tarea 82g: marcadores con carpetas, importar y exportar
+
+- `tachyon:marcadores`: cada carpeta en un `<details>` con su cuenta (cerrados si hay más de 40 marcadores), y enlaces para cambiar uno
+  (título, dirección, carpeta de las que hay o una nueva), quitarlo, cambiar el nombre de una carpeta (vacío: lo suyo queda fuera), importar
+  y exportar. Se atienden en `marcadores_atender` (src/dashweb.dash); una web no puede pedirlos (`tachyon_sin_accion`).
+- El fichero es el de antes, con un tercer campo opcional: `dirección<TAB>título<TAB>carpeta`. Una carpeta existe mientras tenga algo. Las
+  que vienen una dentro de otra quedan como "una / otra".
+- Importar y exportar: el HTML de Netscape, el de Chrome y Firefox. Entran http, https, ftp, file, gemini y gopher; lo ya guardado se salta.
+- `lib/marcadores.dash` (leer, escribir, cambiar, sumar) y `lib/marcadores_pagina.dash` (la página y el HTML). Textos nuevos, 598-615.
+- Arreglo de paso: en una página sin JavaScript, un `<details>` no se abría ni se cerraba al pulsarlo (cambiaba, pero `_documento_al_dia`
+  no maquetaba con js == 0). Ahora `clic` avisa del cambio.
+- `:checked ~ .menu` no abría el menú al marcar la casilla, con JavaScript o sin él: arreglado en el motor (bbd9765).
+- En el Amiga emulado, 300 marcadores en 12 carpetas: la página, en 1,2 s; 60 en 3 carpetas, en 0,4-1 s.
+- Probado: en Linux, importar, cambiar de carpeta, exportar y abrir una carpeta cerrada; en el Amiga, la página, abrir una carpeta y el
+  formulario con MUI 3.8, y la página y el diálogo de importar con MUI 5. Tests: `test_marcadores` y `test_marcadores_carpetas`, en Linux y
+  en el Amiga. Batería de Linux: 343 de 363, los 20 de siempre. Sin probar: Windows, ARM64 y los demás idiomas en el Amiga.
+
+### 2026-12-27 — Tareas 74 y 82h: el icono de cada web (idea de Alex Agauser)
+
+- Junto a la dirección, delante de cada pestaña y en la página de los marcadores. El del `<link rel="icon">` (16 puntos mejor que 32, y
+  luego lo demás; no los de modo oscuro ni los de Apple) o `/favicon.ico`. PNG, GIF, SVG, WebP y .ico.
+- `lib/iconos_web.dash`: se piden de uno en uno cuando no se está cargando ninguna página, y cada dirección una vez mientras el programa
+  está abierto (hasta 64; con más, se empieza otra vez). Una página de internet no puede pedir el suyo a la red de casa.
+- Los .ico los lee Tachyon: el tamaño que mejor vale, de 1 a 32 bits con su máscara o su alfa, a un BMP de 32 bits; o el PNG de dentro.
+- Los de los marcadores se guardan en `PROGDIR:Tachyon.iconos` al marcar la página o al volver a una web que ya lo está. Al quitar un
+  marcador, su icono se queda (1 KB).
+- Un lienzo no dice cuál es cuando toca pintarlo: cada uno de los 36 (4 ventanas, 8 pestañas y la dirección) lleva su función.
+- En el escritorio un lienzo sale gris y no con el fondo de la ventana (en MUI, sí): de momento, fondo blanco. Pedido a Dash.
+- Probado: Linux, con Wikipedia, Aminet y GitHub; Amiga emulado, con MUI 3.8 y MUI 5, un .ico y un SVG. Test: `test_iconos_web`, en Linux y
+  en el Amiga. Batería de Linux: 344 de 364, los 20 de siempre. Sin probar: Windows, ARM64, pantallas de 256 colores o AGA.
+
+### 2026-12-27 — Transformaciones en 3D, espejos y contextos de apilado
+
+- `skew`, `matrix` que deforma, `perspective`, `rotateX/Y`, `rotate3d`, `translateZ` y `matrix3d`: matrices de 4x4 (`_m4_*`, `_planos` en lib/maqueta.dash). Lo del elemento se compone en un grupo (`D_GIRADO`) y se pinta con la homografía inversa (`capa_plano`, `capa_vuelta` en src_c/capas.c), bilineal dentro y con 16 muestras en el borde. Los originales quedan escondidos donde los pondría la transformación sin deformar, para clics y medidas.
+- `transform-style: preserve-3d`: los planos de dentro siguen sueltos (`_sueltos`) hasta el que aplana, y se ordenan por la z de su centro. No se cortan entre ellos. Con `animation`, como antes (sin planos).
+- `scale` negativo: también con un plano; antes la caja cambiaba de lado pero su contenido no se daba la vuelta.
+- Contextos de apilado sin `z-index`: `transform`, `opacity` menor que 1, `filter`, `perspective`, `isolation`, `clip-path`, `mask-image` y `mix-blend-mode` (`Nodo.k_ctx`) se pintan como un posicionado con `z-index: 0`.
+- `<img>`, `<svg>`, `<canvas>` y `<video>` con `position: absolute`, y los elementos en línea con `position: relative`, llevan su orden y su `z-index` (`_apilar_linea`); antes quedaban debajo de cualquier otro posicionado.
+- `background-attachment: fixed` dentro de un `transform` va como `scroll`. Un `transform` que no vale no crea contexto.
+- css-transforms (dibujos): de 182 a 217 de 250. Tests: `test_planos`; cambia el orden de lo dibujado en `test_maqueta_caras`, `_css`, `_girado` y `_transform`.
+- Ojo con `for i in (antes..n - 1)` si puede no haber nada: el rango cuenta hacia atrás.
+- Falta: fondo fijo girado, planos que se cruzan, hijos de SVG con `perspective`, `transform: inherit`.
+
+### 2026-12-27 — Calcular estilos cuesta menos de la mitad
+
+- Banco nuevo: `tests/bench/estilo.dash URL [VECES [uh]]`. Da lo que tarda en leer hojas y cada pasada de estilo y, con `h`, una huella de todos los estilos (con `--x`, `::before` y `::after`): un cambio que solo acelera tiene que dejarla igual. Con el equipo cargado los milisegundos no valen; lo medido va en instrucciones del procesador.
+- Las `--x` (`lib/variables.dash`): cada elemento que cambiaba una se llevaba copia de las miles que hereda. Ahora comparten la lista grande y guardan solo lo suyo. Un trozo con el tema puesto (`data-color-mode`) calcula sus `--x` una vez, no en cada elemento con las mismas reglas.
+- El filtro de antecesores (`_requisitos`) sigue por los hermanos y entra en los `:is()`: GitHub trae `.Prose * + *` cuatro veces y se probaba en todos los elementos. Pruebas de selectores en su portada: 409 000 → 41 000. Las reglas de cada clave del índice van en grupos por lo que piden (`ListaReglas`), y un grupo se salta mirando un número.
+- Las propiedades se clasifican una vez por juego de reglas (`PrepGan`); las claves de los juegos son cortas (`_clave_corta`); un solo almacén de estilos hechos (`_memo`), en el que entran también los `::before` y `::after`.
+- Instrucciones de una pasada en Linux, en millones: portada de GitHub 2258 → 711; repositorio 563 → 239; Wikipedia 154 → 110; Menéame 316 → 160.
+- En el Amiga emulado (68040 con JIT), en miles de millones de instrucciones del emulador: portada de GitHub, primera pasada 236 → 105 y siguientes 177 → 50; Wikipedia, 16,8 → 13,9 y 10,5 → 7,4. Los estilos salen iguales que en Linux (misma huella en las dos). Se cuentan instrucciones porque los milisegundos del emulador cambian hasta el triple con la carga del equipo. La huella del banco gasta más que antes (junta las `--x` de cada elemento): para medir, sin `h`.
+- `:checked` no se seguía en los cambios parciales: un menú hecho con `#m:checked ~ .menu` no se abría al marcar la casilla (lo encontró la sesión tachyon-funciones). Los radios y opciones que se desmarcan avisan también. Y dos de `:has()`: lo que depende de una pseudoclase del último (`:has(#r:checked)`) y lo de detrás de un `+` o `~` (`a:has(x) ~ b`). Test nuevo: `test_estilo_checked`; `test_variables`, de las `--x`.
+- Batería de Linux: 347 de 367, los 20 que fallan ya fallaban. Amiga con JIT: pasan las 66 de estilo, variables, jsdom_c*, formularios y maqueta_c*/transform. Acid3 100/100 (Linux).
+- Pendiente: leer las hojas (en el Amiga, 11-13 s las de la portada de GitHub), a falta de `str_find_any` en Dash.
+
+### 2026-12-27 — Tarea 82i: ventana privada y borrar datos
+
+- Proyecto, Nueva ventana privada: otro Tachyon, lanzado con el argumento `PRIVADA`, y no una pestaña. Las cookies y lo que guardan las
+  webs son de todo el programa; con otro proceso no hay camino por el que lo de una llegue a la otra. En el Amiga gasta su memoria aparte.
+- La privada no lee ni escribe cookies, almacén, historial, sesión ni la lista de descargas, ni la caché de scripts (`js_cache_apagar`,
+  src_c/tachyon.c), ni guarda iconos de webs. Los certificados que se acepten van a una copia en T: que se borra al salir. No abre el puerto
+  ARexx: las direcciones de otros programas van a la de siempre. Se quedan los ficheros bajados y los marcadores que se añadan.
+- Herramientas, Borrar datos (`tachyon:borrar`, `lib/borrar_datos.dash`): historial, cookies y almacén, lista de descargas, caché de scripts y,
+  si se marca, certificados. Con el historial se van las pestañas cerradas y los iconos que ya no son de ningún marcador.
+- Textos nuevos, 616-634. ID 88 y 89.
+- Probado: en Linux, la privada no deja ningún fichero, no ve las cookies de la normal y deja los suyos igual (md5); borrar deja a cero
+  historial, cookies, almacén y caché. En el Amiga emulado, abrirla desde el menú con MUI 3.8 y MUI 5. Test: `test_borrar_datos`, en Linux y
+  en el Amiga. Sin probar: Windows, ARM64, y la privada con poca memoria o con Tachyon en su propia pantalla (ahí sale en el Workbench).
+
+### 2026-12-27 — Selección, innerText y copiar desde la página
+
+- `getSelection()` entera (Selection API) y `selectionchange`. Lo que marca el ratón y lo que selecciona un script son lo mismo: `marcado_avisar` lleva lo marcado al JavaScript ("campo:marcado:x0:y0:x1:y1", `seleccion_puntas`) cuando deja de cambiar, y antes de cada clic; `__dashweb_marcar` trae lo del script (`jsdom_marca`, `marcado_de_js`).
+- `innerText`, `outerText` y `Selection.toString()`: el texto como se lee (bloques, celdas, `white-space`, `text-transform`, `visibility`, `user-select: none`), con el estilo calculado (`textoPintado` en lib/jsdom_preludio.js).
+- `document.execCommand('copy' | 'cut' | 'selectAll')`, `navigator.clipboard.writeText` y `write` (solo texto), y el evento `copy` al copiar con el menú o el teclado. Escribir en el portapapeles exige un clic o una tecla de los últimos 5 segundos; leerlo desde una página se rechaza siempre. `navigator.clipboard`, solo en páginas seguras (`isSecureContext`).
+- El JavaScript no sabe su dirección mientras se prepara: `isSecureContext` y `navigator.clipboard` se miran al pedirlos.
+- WPT: innerText, de 383 a 1394 de 1406; clipboard-apis, de 30 a 103 de 172 (lo que falta, casi todo leer).
+- Test: `test_jsdom_seleccion`.
+- Falta: `::selection`, seleccionar dentro de un `<iframe>` desde un script, `modify` por líneas con flex o grid, `::first-line` y `::first-letter` en `innerText`.
+
+### 2026-12-27 — Flex: huecos, última línea base y altos en %
+
+- `visibility: collapse` en un elemento flex: ni se ve ni ocupa en la línea, que conserva su alto (`_flex_plegado`). `last baseline`: por la última línea de cada uno, apoyados en el final (`_flex_ultima`).
+- `space-between` y los márgenes `auto` reparten desde el principio: el último llega al borde (sumando partes redondeadas faltaban uno o dos puntos). `space-around` y `space-evenly` sin sitio empiezan en el principio, no centrados. `row-gap` en % es del alto del contenedor; sin él, cero.
+- Un % de alto dentro de una columna con solo `min-height` o `max-height` no cuenta (`_flex_sin_definir`), salvo que el elemento tenga el alto puesto. Al revés, los % dentro de un flex estirado sí, también a dos niveles.
+- El `overflow` de `<body>` es de la ventana: ya no impide que su margen se junte con el del primer hijo.
+- XHTML: `<div/>` se cierra, y los `<!-- -->` de un `<style>` se quitan (`_xhtml_cerrados` en lib/html5.dash).
+- css-flexbox (dibujos): de 720 a 733 de 886. Test: `test_maqueta_flex_huecos`.
+- Falta: tablas con `caption` como elementos flex, `align-self` que vuelve a encoger al ancho de su línea, elementos en línea en RTL sin invertir, y las de escritura vertical (44).
