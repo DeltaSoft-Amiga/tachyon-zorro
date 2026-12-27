@@ -11531,3 +11531,20 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - Tests: `test_jsdom_busca_recordada`, `test_maqueta_sola_corre`, `test_rejilla_primera_linea`,
   `test_contadores_veces`, `test_js_textos_directos`. Batería de Linux: 427 de 447, los 20 de siempre. Amiga con
   JIT, lo tocado: 133 de 133 de JavaScript y contadores, 115 de 115 de maqueta. Acid3, sin un punto distinto.
+
+### 2026-12-27 — Mezclas con lo de detrás: mix-blend-mode, background-blend-mode y backdrop-filter
+
+- Con `maqueta_grupos` (Linux y Windows). El elemento es un grupo (D_GIRADO) con `mezcla` o `telon` en su `Giro`; la pantalla no se
+  lee: `maqueta_telon` junta en otro grupo los dibujos de antes que tocan su sitio (desde la última caja opaca que lo tapa entero) y
+  `_giro_sobre` lo compone, lo filtra y mezcla los colores (`capa_tinte`: la opacidad del elemento no cambia y después se pinta
+  encima como siempre). La imagen se guarda con las dos claves, la suya y la de lo de detrás.
+- Hasta dónde se mira: para mix-blend-mode, el contexto de apilado donde está (`_contexto_de`); el blanco de la ventana no cuenta
+  si la página no dice su fondo (`Pagina.con_fondo`). Para backdrop-filter, `_raiz_de_telon` (opacity, filter, máscaras, will-change).
+- `backdrop-filter: blur()` no trae nada de fuera de su caja: los bordes se repiten en espejo (`capa_espejo`). Sin contenido, un
+  dibujo D_NADA hace sitio en el grupo. Con transform (suyo o de uno de fuera), sube al grupo girado y lo recorta su silueta
+  (`telon_forma`, `_subir_mezcla`).
+- `background-blend-mode`: cada capa en su grupo, y todas en otro que no mira fuera (`_mezclar_fondos`).
+- El degradado de una caja con borde y esquinas redondas llevaba el radio de fuera en la caja de dentro: asomaba el color.
+- Contra Chrome: 61 casillas nuevas, 7 distintas (letras y puntos del borde). WPT: css/compositing/mix-blend-mode 1 → 20 de 41,
+  filter-effects +29 en los primeros 80. Quedan: filtros de SVG en backdrop-filter, iframe y canvas dentro del grupo, y
+  opacity/filter en `<html>`. Test: `test_mezclas`.

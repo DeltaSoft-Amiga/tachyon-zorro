@@ -42,6 +42,7 @@ const D_TRAZO = 9        # una barra girada 45 grados (transform: rotate): estil
                          # abajo a la derecha, 1 de abajo a la izquierda arriba a la derecha; fuente, su grosor
 
 const D_MARCA = 16       # el hueco de una caja que se desplaza (Rodillo.marca), mientras se maqueta
+const D_NADA = 17        # una caja que no pinta nada: solo hace sitio en un grupo (backdrop-filter)
 const D_GIRADO = 15      # una caja girada (transform: rotate) cuyo contenido son cajas e imágenes: giro, lo que lleva
 
 const EST_SUBRAYADO = 1
@@ -121,6 +122,15 @@ struct Giro
     clave_sin: String = ""
     clave_con: String = ""
     trozo: Bool = false     # (de un borde o de una sombra de dentro: _borde_curvo, _sombra_dentro_borrosa)
+    # mix-blend-mode (mezcla_modo) y backdrop-filter: de quién, hasta qué contexto de apilado mira lo de detrás (nil, la página),
+    # los filtros de lo de detrás y la caja donde van (x, y, ancho, alto y radios, dentro del grupo). lib/pintor.dash, _giro_sobre
+    mezcla: Int = 0
+    mezcla_de: Nodo = nil
+    aisla: Nodo = nil
+    telon: [Int] = nil
+    telon_caja: [Int] = nil
+    telon_de: Nodo = nil    # (hasta dónde mira backdrop-filter: _raiz_de_telon)
+    telon_forma: Dibujo = nil   # (y si el transform es suyo o de uno de fuera, su caja sin girar: _subir_mezcla)
 end
 
 # Lo que ordenaba a un dibujo dentro de un contexto de apilado antes de que _apilar lo dejara todo con la clave de fuera
@@ -281,6 +291,7 @@ struct Pagina
     opacas: [Nodo] = nil      # los de opacity entre 0 y 1 que se pintan en un grupo (_dar_opacidad)
     guardados: [Guardado] = nil   # los bloques ya maquetados que valen para otra vez (_bloque_guardado)
     gu_alto: Int = 0          # (y el alto de la ventana con que se hicieron)
+    con_fondo: Bool = false # (el color de fondo lo dice <html> o <body>: mix-blend-mode se mezcla con él)
 end
 
 # Un trozo de una línea: una palabra (o una imagen, o un salto de línea forzado)
@@ -1983,6 +1994,7 @@ func maquetar(doc: Nodo, ancho: Int) -> Pagina
         end
         if raiz.estilo.has("background-color") and css_color(raiz.estilo["background-color"]) >= 0
             p.fondo = css_color(raiz.estilo["background-color"])
+            p.con_fondo = true
         end
     end
     marcos = _frameset_de(html)
@@ -4898,6 +4910,13 @@ func _giro_clon(g: Giro, dx: Int, dy: Int) -> Giro
     r.clave_sin = g.clave_sin
     r.clave_con = g.clave_con
     r.trozo = g.trozo
+    r.mezcla = g.mezcla
+    r.mezcla_de = g.mezcla_de
+    r.aisla = g.aisla
+    r.telon = g.telon
+    r.telon_caja = g.telon_caja
+    r.telon_de = g.telon_de
+    r.telon_forma = g.telon_forma
     hay = false
     for d in g.dibujos
         if d.giro != nil
@@ -6426,8 +6445,19 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     if con_filtro
         _dar_forma(m, n, inicio, x + ml, caja_y, interior + bl + br + pl + pr, alto_caja)
     end
+    if maqueta_grupos and _midiendo == 0 and e.has("background-blend-mode") and e["background-blend-mode"] != "normal"
+        _mezclar_fondos(m, n, inicio)
+    end
     if d_celda != "table-cell"
+        if maqueta_grupos and _midiendo == 0 and _con_algo(e, "backdrop-filter")
+            _telon_de = n
+            _telon_caja = [x + ml, caja_y, interior + bl + br + pl + pr, alto_caja, radios_c]
+        end
         _dar_opacidad(m, n, inicio)
+        if _telon_de != nil
+            var ya: Nodo = nil
+            _telon_de = ya
+        end
     end
     # su caja para el JavaScript (no al medir: _ancho_flotante maqueta en 0,0 para saber el ancho)
     if _midiendo == 0
@@ -6493,6 +6523,10 @@ func _fondo_colocar(d: Dibujo, x: Int, y: Int, w: Int, h: Int, o: [Int], c: [Int
     end
     if sale
         d.sobra = fuera
+    end
+    if d.radio != 0
+        # (el suyo es el de su caja, no el de fuera del borde)
+        d.radio = _radios_entra(radios, o[0], o[1], o[2], o[3])
     end
     if dentro or radios != 0
         _recortar_uno(d, x + c[3], y + c[0], x + w - c[1] - 1, y + h - c[2] - 1)
@@ -8314,6 +8348,7 @@ func _plano_nuevo(m: Maquetador, n: Nodo, antes: Int, mt: [Double], t: String) -
         end
     end
     g.clave0 = clave
+    _subir_mezcla(g, n)
     g.m4 = mt
     g.de = n
     g.gx = x1
@@ -9106,6 +9141,7 @@ func _girar_grupo(m: Maquetador, n: Nodo, antes: Int, grados: Int, ox: Int, oy: 
         ultimo = d
     end
     g.clave = clave
+    _subir_mezcla(g, n)
     r = _dibujo(D_GIRADO, nx, ny, nw, nh, 0)
     r.capa = ultimo.capa
     r.pos = ultimo.pos
@@ -9120,7 +9156,7 @@ func _componible(d: Dibujo) -> Bool
     if d.rueda != nil or d.pega != nil or d.anim != nil or d.velado
         return false
     end
-    if d.tipo == D_REDONDO or d.tipo == D_ELIPSE or d.tipo == D_GIRADO
+    if d.tipo == D_REDONDO or d.tipo == D_ELIPSE or d.tipo == D_GIRADO or d.tipo == D_NADA
         return true
     elif d.tipo == D_RECT
         return d.borde == 0 and d.difuso == 0
@@ -9197,14 +9233,18 @@ const F_SOMBRA = 10
 # De seis en seis: cuál, cuánto (diezmilésimas; el giro del tono, en centésimas de grado; lo borroso, en centésimas de px), y
 # de una sombra, x, y, color y alfa. nil si no hay o algo no se entiende (url(), sin hacer)
 func _filtros_de(e: {String: String}) -> [Int]
-    var nada: [Int] = nil
     v = "none"
     if e.has("filter")
         v = e["filter"]
     elif e.has("-webkit-filter")
         v = e["-webkit-filter"]
     end
-    v = str_trim(v)
+    return _filtros_leer(v, e)
+end
+
+func _filtros_leer(dado: String, e: {String: String}) -> [Int]
+    var nada: [Int] = nil
+    v = str_trim(dado)
     if v == "" or v == "none"
         return nada
     end
@@ -9467,11 +9507,14 @@ func _filtros_mas(g: Giro, f: [Int])
 end
 
 # Los dibujos de desde a hasta, en un grupo que mide de x1, y1 a x2, y2; su dibujo, o nil si no se puede
+# (con mix-blend-mode o backdrop-filter, hasta una ventana entera)
+var _grupo_tope: Int = 1000000
+
 func _grupo_con_filtros(m: Maquetador, desde: Int, hasta: Int, x1: Int, y1: Int, x2: Int, y2: Int, f: [Int]) -> Dibujo
     var nada: Dibujo = nil
     w = x2 - x1
     h = y2 - y1
-    if w <= 0 or h <= 0 or w > 4000 or h > 4000 or w * h > 1000000
+    if w <= 0 or h <= 0 or w > 4000 or h > 4000 or w * h > _grupo_tope
         return nada
     end
     var lista: [Dibujo] = []
@@ -10060,6 +10103,268 @@ end
 var maqueta_grupos: Bool = false
 var _borde_entero: Bool = false
 
+# background-blend-mode: cada capa del fondo de n, en su grupo, mezclada con las de debajo; y todas, en uno (solo se mezclan
+# entre ellas)
+func _mezclar_fondos(m: Maquetador, n: Nodo, antes: Int)
+    l = m.pagina.dibujos
+    a = -1
+    b = -1
+    capas = 0
+    x1 = 1000000
+    y1 = 1000000
+    x2 = -1000000
+    y2 = -1000000
+    i = antes
+    while i < l.length
+        d = l[i]
+        capa = d.tipo == D_FONDO or d.tipo == D_DEGRADADO
+        liso = (d.tipo == D_RECT and d.borde == 0 and d.difuso == 0) or ((d.tipo == D_REDONDO or d.tipo == D_ELIPSE) and d.estilo == 0)
+        suyo = d.nodo == n and not d.sombra and not _en_grupo(d) and _componible(d) and (capa or (liso and capas == 0))
+        if suyo
+            if a < 0
+                a = i
+            end
+            b = i
+            if capa
+                capas = capas + 1
+            end
+            so = _sobra_de(d)
+            x1 = _el_menor(x1, d.x - so[3])
+            y1 = _el_menor(y1, d.y - so[0])
+            x2 = _el_mayor(x2, d.x + d.ancho + so[1])
+            y2 = _el_mayor(y2, d.y + d.alto + so[2])
+        elif a >= 0
+            break
+        end
+        i = i + 1
+    end
+    if capas == 0 or (b == a)
+        return
+    end
+    modos = css_partir(n.estilo["background-blend-mode"], 44)
+    var sin: [Int] = []
+    # (la primera capa de la lista es la de encima)
+    k = 0
+    i = b
+    while i >= a
+        d = l[i]
+        if d.tipo == D_FONDO or d.tipo == D_DEGRADADO
+            r = _grupo_con_filtros(m, i, i, x1, y1, x2, y2, sin)
+            if r == nil
+                return
+            end
+            r.giro.mezcla = mezcla_modo(str_lower(str_trim(modos[k % modos.length])))
+            r.giro.mezcla_de = n
+            r.giro.clave = r.giro.clave + "b" + r.giro.mezcla
+            l.insert(i + 1, r)
+            b = b + 1
+            k = k + 1
+        end
+        i = i - 1
+    end
+    r = _grupo_con_filtros(m, a, b, x1, y1, x2, y2, sin)
+    if r != nil
+        l.insert(b + 1, r)
+    end
+end
+
+# La caja de n para su backdrop-filter (con sus radios), apuntada justo antes de _dar_opacidad
+var _telon_de: Nodo = nil
+var _telon_caja: [Int] = [0, 0, 0, 0, 0]
+
+# El contexto de apilado donde está n, si no es el de la página: lo que se mezcla con él no sale de ahí
+func _contexto_de(n: Nodo) -> Nodo
+    a = n.padre
+    while a != nil and a.tipo == DOM_ELEMENTO and a.nombre != "html"
+        _k(a)
+        if a.k_ctx or (a.nombre != "body" and a.estilo.has("z-index") and a.estilo["z-index"] != "auto" and (a.k_pos != KP_STATIC or _padre_flex(a))) or a.k_pos == KP_FIXED or a.k_pos == KP_STICKY
+            return a
+        end
+        a = a.padre
+    end
+    var nadie: Nodo = nil
+    return nadie
+end
+
+# Lo que backdrop-filter ve de detrás no sale de aquí (Filter Effects 2, "Backdrop Root"); nil, la página
+func _raiz_de_telon(n: Nodo) -> Nodo
+    a = n.padre
+    while a != nil and a.tipo == DOM_ELEMENTO and a.nombre != "html"
+        _k(a)
+        e = a.estilo
+        if a.k_opaca < 1000 or _con_algo(e, "filter") or _con_algo(e, "backdrop-filter") or _con_algo(e, "clip-path") or _con_algo(e, "mask-image") or _val(e, "mix-blend-mode", "normal") != "normal"
+            return a
+        end
+        if e.has("will-change")
+            v = e["will-change"]
+            for p in ["opacity", "filter", "clip-path", "mask", "mix-blend-mode"]
+                if str_find(v, p) >= 0
+                    return a
+                end
+            end
+        end
+        a = a.padre
+    end
+    var nadie: Nodo = nil
+    return nadie
+end
+
+func _padre_flex(n: Nodo) -> Bool
+    if n.padre == nil or n.padre.tipo != DOM_ELEMENTO
+        return false
+    end
+    d = _val(n.padre.estilo, "display", "block")
+    return d == "flex" or d == "inline-flex" or d == "grid" or d == "inline-grid"
+end
+
+# El transform de n rodea un grupo que mira lo de detrás: lo que se mezcla (o se filtra) es ya lo girado
+func _subir_mezcla(g: Giro, n: Nodo)
+    if g.dibujos.length != 1 or g.dibujos[0].tipo != D_GIRADO
+        return
+    end
+    d = g.dibujos[0]
+    suyo = d.giro
+    if suyo.mezcla != 0 and suyo.mezcla_de == n
+        g.mezcla = suyo.mezcla
+        g.mezcla_de = n
+        g.aisla = suyo.aisla
+        suyo.mezcla = 0
+    end
+    if suyo.telon == nil or suyo.m4 != nil or (suyo.telon_de != nil and _dentro_de(suyo.telon_de, n))
+        return
+    end
+    c = suyo.telon_caja
+    var caja: Dibujo = nil
+    if suyo.telon_forma == nil
+        # (la caja, en blanco, con la opacidad del elemento)
+        t = D_RECT
+        if c[4] != 0
+            t = D_REDONDO
+        end
+        caja = _dibujo(t, d.x + c[0], d.y + c[1], c[2], c[3], 16777215)
+        caja.radio = c[4]
+        if suyo.filtros != nil
+            for i in (0..suyo.filtros.length / 6)
+                if i * 6 < suyo.filtros.length and suyo.filtros[i * 6] == F_OPACO
+                    caja.espaciado = _el_mayor(1, suyo.filtros[i * 6 + 1] * 255 / 10000)
+                end
+            end
+        end
+    else
+        var una: [Dibujo] = [suyo.telon_forma]
+        caja = _dibujo(D_GIRADO, d.x, d.y, suyo.dw, suyo.dh, 0)
+        caja.giro = Giro(una, suyo.w, suyo.h, suyo.grados, suyo.ox2, suyo.oy2, suyo.px2, suyo.py2, suyo.dw, suyo.dh)
+    end
+    g.telon = suyo.telon
+    g.telon_de = suyo.telon_de
+    g.telon_caja = [0, 0, g.dw, g.dh, 0]
+    g.telon_forma = caja
+    var nada: [Int] = nil
+    suyo.telon = nada
+end
+
+# Lo que hay detrás de d en la zona x, y, w, h (en la página), como un grupo: los dibujos de l antes del número hasta, los que
+# tocan la zona; con aisla, solo los de dentro de ese elemento. desde, lo desplazado; fondo, el color de la página (-1, ninguno)
+func maqueta_telon(l: [Dibujo], hasta: Int, d: Dibujo, desde: Int, x: Int, y: Int, w: Int, h: Int, aisla: Nodo, fondo: Int) -> Giro
+    var lista: [Dibujo] = []
+    g = Giro(lista, w, h, 0, 0, 0, 0, 0, w, h)
+    clave = "t" + w + " " + h
+    dd = desde
+    if d.fijo
+        dd = 0
+    end
+    ini = 0
+    i = hasta - 1
+    # (lo que una caja opaca tapa entera no hace falta)
+    while i >= 0 and ini == 0
+        c = l[i]
+        if c.tipo == D_RECT and c.espaciado <= 0 and c.difuso == 0 and c.borde == 0 and c.giro == nil and c.anim == nil and not c.velado and not c.sombra and c.pega == nil and c.salvo == nil and not c.recorte
+            cy = y - dd
+            if not c.fijo
+                cy = cy + desde
+            end
+            if c.x <= x and c.y <= cy and c.x + c.ancho >= x + w and c.y + c.alto >= cy + h and (aisla == nil or _dentro_de(c.nodo, aisla))
+                ini = i
+            end
+        end
+        i = i - 1
+    end
+    if fondo >= 0
+        clave = clave + _componer(g, _dibujo(D_RECT, 0, 0, w, h, fondo), 0, 0)
+    end
+    for k in (ini..hasta)
+        if k >= hasta
+            break
+        end
+        c = l[k]
+        if _en_grupo(c) or c.velado or c.ancho <= 0 or c.alto <= 0
+            continue
+        end
+        if c.sombra
+            if not _sombra_girable(c)
+                continue
+            end
+        elif not _componible(c) and not _girable(c) and c.tipo != D_FONDO and c.tipo != D_DEGRADADO and c.tipo != D_IMAGEN and c.tipo != D_VIDEO and c.tipo != D_LIENZO
+            continue
+        end
+        oy = y - dd
+        if not c.fijo
+            oy = oy + desde
+        end
+        vuelo = 0
+        if c.sombra
+            vuelo = c.difuso + 1
+        end
+        so = _sobra_de(c)
+        if c.x - vuelo - so[3] >= x + w or c.x + c.ancho + vuelo + so[1] <= x or c.y - vuelo - so[0] >= oy + h or c.y + c.alto + vuelo + so[2] <= oy
+            continue
+        end
+        if c.recorte and (c.rx0 >= x + w or c.rx1 < x or c.ry0 >= oy + h or c.ry1 < oy)
+            continue
+        end
+        if aisla != nil
+            de = c.nodo
+            if de == nil and c.giro != nil and c.giro.dibujos.length > 0
+                de = c.giro.dibujos[0].nodo
+            end
+            if de == nil or not _dentro_de(de, aisla)
+                continue
+            end
+        end
+        if not c.sombra and not _componible(c) and not _girable(c)
+            # (sin lo que no se sabe componer, lo de detrás sería otro: no se mezcla)
+            if c.tipo != D_FONDO or c.estilo != 0 or c.fijo or c.anim != nil or c.velado or maqueta_vista_w <= 0 or maqueta_en_transform(c.nodo)
+                var nada: Giro = nil
+                return nada
+            end
+            clave = clave + _componer_fijo(g, c, x, oy, desde)
+            continue
+        end
+        clave = clave + _componer(g, c, x, oy)
+    end
+    g.clave = clave
+    return g
+end
+
+# Lo que mide la ventana, mientras se pinta lo de la página (lib/pintor.dash, _giro_mezclado); si no, 0
+var maqueta_vista_w: Int = 0
+var maqueta_vista_h: Int = 0
+
+# Un fondo con background-attachment: fixed: colocado en la ventana y recortado a su caja
+func _componer_fijo(g: Giro, d: Dibujo, ox: Int, oy: Int, desde: Int) -> String
+    c = _copia_en(d, ox, oy)
+    so = _sobra_de(d)
+    _recortar_uno(c, c.x - so[3], c.y - so[0], c.x + c.ancho + so[1] - 1, c.y + c.alto + so[2] - 1)
+    var nada: [Int] = nil
+    c.sobra = nada
+    c.x = 0 - ox
+    c.y = desde - oy
+    c.ancho = maqueta_vista_w
+    c.alto = maqueta_vista_h
+    g.dibujos.push(c)
+    return _componer_clave(c)
+end
+
 func _dar_opacidad(m: Maquetador, n: Nodo, antes: Int)
     if not maqueta_grupos or _midiendo != 0 or n == nil or n.tipo != DOM_ELEMENTO or n.nombre == "html"
         return
@@ -10082,11 +10387,35 @@ func _dar_opacidad(m: Maquetador, n: Nodo, antes: Int)
             a = a.padre
         end
     end
-    if mil <= 0 or mil >= 995
+    # (mix-blend-mode y backdrop-filter: también un grupo, que se mezcla con lo de detrás al pintarlo)
+    mezcla = 0
+    if n.estilo.has("mix-blend-mode")
+        mezcla = mezcla_modo(n.estilo["mix-blend-mode"])
+    end
+    var telon: [Int] = nil
+    if _con_algo(n.estilo, "backdrop-filter")
+        telon = _filtros_leer(n.estilo["backdrop-filter"], n.estilo)
+    end
+    if n.nombre == "body" or _con_animacion(n)
+        mezcla = 0
+        telon = nil
+    end
+    con_detras = mezcla != 0 or (telon != nil and telon.length > 0)
+    if mil <= 0 or (mil >= 995 and not con_detras)
         return
     end
     p = m.pagina
-    cajas = false
+    if con_detras
+        if _telon_de == n and telon != nil
+            hueco = _dibujo(D_NADA, _telon_caja[0], _telon_caja[1], _telon_caja[2], _telon_caja[3], 0)
+            hueco.nodo = n
+            p.dibujos.insert(antes, hueco)
+        end
+        if p.dibujos.length == antes
+            return
+        end
+    end
+    cajas = con_detras
     i = antes
     while i < p.dibujos.length and not cajas
         t = p.dibujos[i].tipo
@@ -10108,7 +10437,39 @@ func _dar_opacidad(m: Maquetador, n: Nodo, antes: Int)
             i = i + 1
         end
         _ordenar_grupo(p, n, antes)
-        _filtrar_grupo(m, antes, [F_OPACO, mil * 10, 0, 0, 0, 0])
+        var suyos_f: [Int] = []
+        if mil < 995
+            suyos_f = [F_OPACO, mil * 10, 0, 0, 0, 0]
+        end
+        if con_detras
+            _grupo_tope = 4500000
+        end
+        _filtrar_grupo(m, antes, suyos_f)
+        _grupo_tope = 1000000
+    end
+    if con_detras and p.dibujos.length > hay
+        r = p.dibujos[hay]
+        r.giro.mezcla = mezcla
+        r.giro.mezcla_de = n
+        r.giro.aisla = _contexto_de(n)
+        if telon != nil
+            # (y su propio filter, que va también con lo de detrás)
+            propio = _filtros_de(n.estilo)
+            if propio != nil
+                for v in propio
+                    telon.push(v)
+                end
+            end
+            r.giro.telon = telon
+            r.giro.telon_de = _raiz_de_telon(n)
+            r.giro.telon_caja = [0, 0, r.ancho, r.alto, 0]
+            if _telon_de == n
+                r.giro.telon_caja = [_telon_caja[0] - r.x, _telon_caja[1] - r.y, _telon_caja[2], _telon_caja[3], _telon_caja[4]]
+            end
+        end
+    end
+    if mil >= 995
+        return
     end
     if p.dibujos.length > hay
         g = p.dibujos[hay].giro

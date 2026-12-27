@@ -592,7 +592,11 @@ func _pintar_en(p: Pagina, im: Imagenes, desde: Int, x0: Int, y0: Int, ancho: In
             _redondo_pintar(d, x, y, cx0, cy0, cx1, cy1)
         elif d.tipo == D_GIRADO
             if im != nil and d.giro.listo
-                _imagen_recortada(imagenes_girada(d.giro.clave), x, y, d.ancho, d.alto, cx0, cy0, cx1, cy1)
+                compuesto = imagenes_girada(d.giro.clave)
+                if d.giro.mezcla != 0 or d.giro.telon != nil
+                    compuesto = _giro_mezclado(im, p, d, i_dib - 1, desde, compuesto)
+                end
+                _imagen_recortada(compuesto, x, y, d.ancho, d.alto, cx0, cy0, cx1, cy1)
             end
         elif d.tipo == D_RECT and d.difuso > 0
             _sombra_difusa(d, x, y, cx0, cy0, cx1, cy1)
@@ -1643,6 +1647,8 @@ end
 @extern("fuente") func capa_matriz(b: Int, n: Int) -> Int
 @extern("fuente") func capa_luz(b: Int, n: Int) -> Int
 @extern("fuente") func capa_mezclar(dst: Int, src: Int, n: Int, modo: Int) -> Int
+@extern("fuente") func capa_tinte(a: Int, b: Int, n: Int, modo: Int) -> Int
+@extern("fuente") func capa_espejo(dst: Int, src: Int, w: Int, h: Int, mg: Int) -> Int
 @extern("fuente") func capa_opaca(b: Int, n: Int, v: Int) -> Int
 @extern("fuente") func capa_trozo(dst: Int, tw: Int, th: Int, src: Int, w: Int, h: Int, k: Int, x: Int, y: Int) -> Int
 
@@ -3763,7 +3769,9 @@ func _giro_componer(im: Imagenes, g: Giro) -> Int
     end
     buffer_fill(derecho, 0, g.w * g.h * 4, 0)
     bien = true
+    i_c = -1
     for c in g.dibujos
+        i_c = i_c + 1
         capa_dentro(0, 0, 0, 0, 0)
         if c.recorte
             capa_dentro(c.rx0, c.ry0, c.rx1 - c.rx0 + 1, c.ry1 - c.ry0 + 1, _radios_capa(c.redondeo, 1))
@@ -3800,10 +3808,13 @@ func _giro_componer(im: Imagenes, g: Giro) -> Int
             _capa_mosaico(derecho, g.w, g.h, c)
         elif c.tipo == D_DEGRADADO
             _capa_tonos(derecho, g.w, g.h, c)
-        elif c.tipo == D_GIRADO and c.giro.oculto
+        elif c.tipo == D_NADA or (c.tipo == D_GIRADO and c.giro.oculto)
             continue
         elif c.tipo == D_GIRADO
             otro = _giro_componer(im, c.giro)
+            if otro != 0 and (c.giro.mezcla != 0 or c.giro.telon != nil)
+                _giro_sobre(im, otro, c.giro, _telon_filtrado(c.giro, g.dibujos, i_c, c, 0, -1), _telon_mezcla(c.giro, g.dibujos, i_c, c, 0, -1))
+            end
             if otro == 0
                 bien = false
             else
@@ -3874,6 +3885,182 @@ func _giro_componer(im: Imagenes, g: Giro) -> Int
     end
     buffer_free(derecho)
     return girado
+end
+
+# === mix-blend-mode y backdrop-filter ===
+# Lo de detrás no se lee de la pantalla: se vuelve a componer en memoria con los dibujos de antes (maqueta_telon)
+
+# Dónde va lo de detrás, en el grupo: x, y, ancho, alto y radios (girado, en todo él: lo recorta su silueta)
+func _telon_sitio(g: Giro) -> [Int]
+    if g.telon_forma != nil
+        return [0, 0, g.dw, g.dh, 0]
+    end
+    return g.telon_caja
+end
+
+func _telon_filtrado(g: Giro, l: [Dibujo], hasta: Int, d: Dibujo, desde: Int, fondo: Int) -> Giro
+    var nada: Giro = nil
+    if g.telon == nil
+        return nada
+    end
+    c = _telon_sitio(g)
+    if c[2] <= 0 or c[3] <= 0
+        return nada
+    end
+    color = fondo
+    if g.telon_de != nil
+        color = -1
+    end
+    return maqueta_telon(l, hasta, d, desde, d.x + c[0], d.y + c[1], c[2], c[3], g.telon_de, color)
+end
+
+func _telon_mezcla(g: Giro, l: [Dibujo], hasta: Int, d: Dibujo, desde: Int, fondo: Int) -> Giro
+    var nada: Giro = nil
+    if g.mezcla == 0
+        return nada
+    end
+    color = fondo
+    if g.aisla != nil
+        color = -1
+    end
+    return maqueta_telon(l, hasta, d, desde, d.x, d.y, g.dw, g.dh, g.aisla, color)
+end
+
+# El grupo de d, con lo de detrás ya en cuenta: su imagen (guardada con la clave de los dos); la de siempre si no se puede
+func _giro_mezclado(im: Imagenes, p: Pagina, d: Dibujo, hasta: Int, desde: Int, solo: Int) -> Int
+    g = d.giro
+    maqueta_vista_w = _pintor_vw
+    maqueta_vista_h = _pintor_vh
+    a = _telon_filtrado(g, p.dibujos, hasta, d, desde, p.fondo)
+    fondo = p.fondo
+    if not p.con_fondo
+        # (el blanco de la ventana no es de la página: Compositing 1, 3.1)
+        fondo = -1
+    end
+    b = _telon_mezcla(g, p.dibujos, hasta, d, desde, fondo)
+    maqueta_vista_w = 0
+    clave = g.clave + "^" + g.mezcla
+    if a != nil
+        clave = clave + a.clave
+        for v in g.telon
+            clave = clave + "~" + v
+        end
+        for v in _telon_sitio(g)
+            clave = clave + "." + v
+        end
+    end
+    if b != nil
+        clave = clave + b.clave
+    end
+    ya = imagenes_girada(clave)
+    if ya > 0
+        return ya
+    elif ya == 0
+        return solo
+    end
+    img = 0
+    q = _giro_componer(im, g)
+    if q != 0
+        _giro_sobre(im, q, g, a, b)
+        img = image_from_rgb(q, g.dw, g.dh, true)
+        buffer_free(q)
+    end
+    imagenes_girada_guardar(clave, img)
+    if img == 0
+        return solo
+    end
+    return img
+end
+
+# Para los tests: el color "r,v,a,alfa" en x, y del grupo que es el dibujo i de p, con lo de detrás en cuenta
+func mezcla_probar(im: Imagenes, p: Pagina, i: Int, x: Int, y: Int) -> String
+    g = p.dibujos[i].giro
+    q = _giro_componer(im, g)
+    if q == 0 or x >= g.dw or y >= g.dh
+        return "nada"
+    end
+    fondo = p.fondo
+    if not p.con_fondo
+        fondo = -1
+    end
+    _giro_sobre(im, q, g, _telon_filtrado(g, p.dibujos, i, p.dibujos[i], 0, p.fondo), _telon_mezcla(g, p.dibujos, i, p.dibujos[i], 0, fondo))
+    k = (y * g.dw + x) * 4
+    r = "" + buffer_get_byte(q, k) + "," + buffer_get_byte(q, k + 1) + "," + buffer_get_byte(q, k + 2) + "," + buffer_get_byte(q, k + 3)
+    buffer_free(q)
+    return r
+end
+
+# q, el grupo g ya compuesto: debajo, lo de detrás filtrado (a: backdrop-filter); y sus colores, mezclados con lo de detrás (b)
+func _giro_sobre(im: Imagenes, q: Int, g: Giro, a: Giro, b: Giro)
+    n = g.dw * g.dh
+    if a != nil
+        t = _giro_componer(im, a)
+        base = buffer_alloc(n * 4)
+        if t != 0 and base != 0
+            c = _telon_sitio(g)
+            _filtrar_telon(t, c[2], c[3], g.telon)
+            if g.telon_forma != nil
+                # (su silueta, girada como él)
+                var una: [Dibujo] = [g.telon_forma]
+                f = Giro(una, g.w, g.h, g.grados, g.ox2, g.oy2, g.px2, g.py2, g.dw, g.dh)
+                f.vuelta = g.vuelta
+                m = _giro_componer(im, f)
+                if m != 0
+                    capa_recortar(t, m, n, 0)
+                    buffer_free(m)
+                end
+            elif g.filtros != nil
+                for i in (0..g.filtros.length / 6)
+                    if i * 6 < g.filtros.length and g.filtros[i * 6] == F_OPACO
+                        capa_opaca(t, c[2] * c[3], g.filtros[i * 6 + 1] * 255 / 10000)
+                    end
+                end
+            end
+            buffer_fill(base, 0, n * 4, 0)
+            capa_dentro(0, 0, 0, 0, 0)
+            capa_imagen(base, g.dw, g.dh, c[0], c[1], c[2], c[3], t, c[2], c[3], 4, _radios_capa(c[4], 0))
+            capa_juntar(base, q, n)
+            capa_trozo(q, g.dw, g.dh, base, g.dw, g.dh, 4, 0, 0)
+        end
+        if t != 0
+            buffer_free(t)
+        end
+        if base != 0
+            buffer_free(base)
+        end
+    end
+    if b != nil
+        t = _giro_componer(im, b)
+        if t != 0
+            capa_tinte(q, t, n, g.mezcla)
+            buffer_free(t)
+        end
+    end
+end
+
+# Los filtros de lo de detrás: lo borroso no sale de la caja (en el borde, como en un espejo)
+func _filtrar_telon(t: Int, w: Int, h: Int, f: [Int])
+    mg = 0
+    for i in (0..f.length / 6)
+        if i * 6 < f.length and f[i * 6] == F_BORROSO
+            mg = mg + f[i * 6 + 1] * 3 / 100 + 1
+        end
+    end
+    if mg == 0
+        _filtrar(t, w, h, f)
+        return
+    end
+    if mg > 150
+        mg = 150
+    end
+    grande = buffer_alloc((w + 2 * mg) * (h + 2 * mg) * 4)
+    if grande == 0
+        return
+    end
+    capa_espejo(grande, t, w, h, mg)
+    _filtrar(grande, w + 2 * mg, h + 2 * mg, f)
+    capa_trozo(t, w, h, grande, w + 2 * mg, h + 2 * mg, 4, mg, mg)
+    buffer_free(grande)
 end
 
 # Un <mask> o un <clipPath> de la página (c.texto, "#id") para la caja de c, en la capa b; true si vale por lo claro
