@@ -11522,12 +11522,19 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
   una lista más abajo. Menéame lo hacía 17 veces al cargar: en Linux, de 3,85 a 3,54 s de CPU y la carga de 2,25 a 1,87 s.
   Al colocarse sola una caja con `overflow: hidden` y borde, el borde se recortaba con el de su texto y desaparecía.
 - `grid-row: auto / 1` en una rejilla cerraba el navegador (seis páginas de WPT). La pista de delante que pide CSS no se crea: va en la primera.
+- **¿Se sale un icono SVG de su caja?** (`camino_cabe`, `lib/svg_camino.dash`): con `overflow: visible`, que GitHub pone a todos, se troceaban las
+  curvas y los arcos de cada icono para medir su caja. Ahora se miran los puntos de control y los extremos de los arcos; solo lo que no cabe
+  seguro se mide como antes. Los 168 iconos de un repositorio: en Linux, de 142 a 22 ms; en Amiberry con JIT, de 1739 a 178 ms. Cargar la
+  página, un 14 % menos de instrucciones.
+- **Los decimales por el camino directo de Dash**: el programa de esos iconos (`Double` por todas partes) tarda en Amiberry 1500 ms con el Dash de
+  hoy, 842 con main 7141f590, 170 con la rama `dashc-rapido` y 56 por C. Con esa rama, Menéame en Linux baja de 11.567 a 7.799 millones de
+  instrucciones, y su maqueta, de 156 a 84 ms.
 - **Textos** (`JS_ToLatin1`, `JS_NewStringLatin1`, `js_array_join`): iban de Latin-1 a UTF-8 y vuelta, letra a letra. Casi todos caben en un byte por
   letra y ahora se copian tal cual; `join` pide la memoria una vez. bbc.com reescribe su `<style>` entero unas 700 veces, 27 MB de texto: de 684 a
   265 ms en Linux.
 - **Al medir en Linux con Xvfb**: SDL presenta la ventana con OpenGL emulado unas veces sí y otras no, y eso dobla las instrucciones de una carga.
   Hacen falta las dos: `SDL_RENDER_DRIVER=software` y `SDL_FRAMEBUFFER_ACCELERATION=0`. Y `TACHYON_SIN_CACHE_JS=1` si dos ejecutables comparten carpeta.
 - Reparto del tiempo de una carga en Linux, en ms: ahora manda ejecutar JavaScript (Menéame, 1413 y 902 de maqueta; BBC, 3117 y 532).
-- Tests: `test_jsdom_busca_recordada`, `test_maqueta_sola_corre`, `test_rejilla_primera_linea`,
+- Tests: `test_jsdom_busca_recordada`, `test_maqueta_sola_corre`, `test_rejilla_primera_linea`, `test_svg_cabe`,
   `test_contadores_veces`, `test_js_textos_directos`. Batería de Linux: 427 de 447, los 20 de siempre. Amiga con
   JIT, lo tocado: 133 de 133 de JavaScript y contadores, 115 de 115 de maqueta. Acid3, sin un punto distinto.

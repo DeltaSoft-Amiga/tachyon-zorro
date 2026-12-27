@@ -3836,13 +3836,16 @@ func _svg_num(n: Nodo, cual: String, lado: Int) -> Double
     return _svg_largo(str_replace(dom_atributo(n, cual), "px", ""), lado, 0.0)
 end
 
+func _svg_d(n: Nodo) -> String
+    if n.svg_sobre != nil and n.svg_sobre.has("@d")
+        return n.svg_sobre["@d"]
+    end
+    return dom_atributo(n, "d")
+end
+
 func _svg_camino_de(n: Nodo) -> Camino
     if n.nombre == "path"
-        d = dom_atributo(n, "d")
-        if n.svg_sobre != nil and n.svg_sobre.has("@d")
-            d = n.svg_sobre["@d"]
-        end
-        return camino_leer(d)
+        return camino_leer(_svg_d(n))
     elif n.nombre == "polyline" or n.nombre == "polygon"
         return camino_puntos(dom_atributo(n, "points"), n.nombre == "polygon")
     elif n.nombre == "line"
@@ -3887,16 +3890,51 @@ func _svg_caja_de(n: Nodo, raiz: Nodo) -> [Double]
     return caja
 end
 
+# El sitio (ancho y alto) del que se quiere saber si se sale algo: lo que cabe seguro en él no se junta a la caja. Trocear las
+# curvas de los iconos de GitHub, que están enteros en su sitio, era el 9 % de cargar un repositorio
+var _svg_cabe_en: [Double] = nil
+
+func _svg_cabe(n: Nodo, m: [Double], trazo: String) -> Bool
+    if m[1] != 0.0 or m[2] != 0.0 or m[0] <= 0.0 or m[3] <= 0.0
+        return false
+    end
+    var g: Double = 0.0
+    if trazo != "none"
+        g = _svg_largo(str_replace(_svg_valor(n, "stroke-width", "1"), "px", ""), _svg_vista[2], 1.0) / 2.0
+    end
+    var x0: Double = (0.0 - m[4]) / m[0] + g
+    var y0: Double = (0.0 - m[5]) / m[3] + g
+    var x1: Double = (_svg_cabe_en[0] - m[4]) / m[0] - g
+    var y1: Double = (_svg_cabe_en[1] - m[5]) / m[3] - g
+    if n.nombre == "path"
+        return camino_cabe(_svg_d(n), x0, y0, x1, y1)
+    elif n.nombre == "circle" or n.nombre == "ellipse"
+        var rx: Double = _svg_num(n, "r", _svg_vista[2])
+        var ry: Double = rx
+        if n.nombre == "ellipse"
+            rx = _svg_num(n, "rx", _svg_vista[2])
+            ry = _svg_num(n, "ry", _svg_vista[3])
+        end
+        var cx: Double = _svg_num(n, "cx", _svg_vista[2])
+        var cy: Double = _svg_num(n, "cy", _svg_vista[3])
+        return cx - rx >= x0 and cy - ry >= y0 and cx + rx <= x1 and cy + ry <= y1
+    end
+    return false
+end
+
 func _svg_caja_en(n: Nodo, raiz: Nodo, m: [Double], caja: [Double], hondo: Int)
     if n.tipo != DOM_ELEMENTO or hondo > 24
         return
     end
     if _svg_figura(n.nombre)
-        c = _svg_camino_de(n)
         trazo = "none"
         if _svg_caja_trazo
             trazo = _svg_valor(n, "stroke", "none")
         end
+        if _svg_cabe_en != nil and _svg_cabe(n, m, trazo)
+            return
+        end
+        c = _svg_camino_de(n)
         if trazo != "none" and c.puntos.length > 0
             # (con su trazo)
             var suya: [Double] = []
@@ -4786,6 +4824,23 @@ func _svg_fuera_poner(im: Imagenes, n: Nodo, raiz: Nodo, color: String, w: Int, 
     end
     var caja: [Double] = []
     _svg_caja_trazo = true
+    if antes == ""
+        # (medio px de margen por los dos lados, como abajo)
+        var nada: [Double] = nil
+        var sitio: [Double] = [Double(w) + 1.0, Double(h) + 1.0]
+        m[4] = m[4] + 0.5
+        m[5] = m[5] + 0.5
+        _svg_cabe_en = sitio
+        _svg_caja_en(n, raiz, m, caja, 0)
+        _svg_cabe_en = nada
+        m[4] = m[4] - 0.5
+        m[5] = m[5] - 0.5
+        if caja.length < 4 or (caja[0] >= 0.0 and caja[1] >= 0.0 and caja[2] <= Double(w) + 1.0 and caja[3] <= Double(h) + 1.0)
+            _svg_caja_trazo = false
+            return
+        end
+        caja.clear()
+    end
     _svg_caja_en(n, raiz, m, caja, 0)
     _svg_caja_trazo = false
     if caja.length < 4
