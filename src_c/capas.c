@@ -527,6 +527,8 @@ LONG capa_sombra(LONG b, LONG w, LONG h, LONG x, LONG y, LONG cw, LONG ch, LONG 
     return 0;
 }
 
+void dash_fontweb_ready(void *fuente, const char *texto, long n);     /* Dash (dash_fontweb.h) */
+
 /* Un texto en Latin-1 con esa fuente (un TextFont, de font_open o font_from_ttf), con su esquina de arriba en x, y: de sus
    puntos o, en el escritorio, de sus grises (el plano de cobertura que Dash pone detrás). estilo, el de font_style;
    aparte, los px de más tras cada letra. 0 si esa fuente no se sabe leer */
@@ -537,6 +539,7 @@ LONG capa_texto(LONG b, LONG w, LONG h, LONG fuente, LONG estilo, const char *te
     LONG mod, extra;
     int sola = 0;
     if (!f || !t || !f->tf_CharData) return 0;
+    dash_fontweb_ready((void *)f, texto, (long)strlen(texto));     /* (las de font_from_ttf se dibujan al pintarlas) */
 #ifndef __amigaos__
     sola = !f->tf_CharLoc;      /* la topaz 8 del escritorio: ocho bytes por letra */
 #endif
