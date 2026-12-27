@@ -253,6 +253,21 @@ static LONG _js_extra = 0;
    test_maqueta_sola_flex; lo encarg� jefe-dash) */
 static ULONG _jm_sin_memoria = 0, _jm_marca = 0;
 static void _js_empieza(void) { _js_desde = _js_ms(); _js_avisado = 0; _js_extra = 0; _jm_marca = _jm_sin_memoria; }
+/* El tiempo que la página ha tenido el JavaScript ocupado de un tirón (vueltas de JS_ATASCO ms o más: un script de
+   900 KB en un PiStorm son 15 s; la prueba de trabajo de un reCAPTCHA, 50): mientras, no entran ni sus mensajes, ni
+   sus respuestas, ni sus otros temporizadores. Los límites de espera de la página (setTimeout largos) no lo cuentan:
+   __dashweb_atasco(), en lib/jsdom_preludio.js. Cada entrada desde fuera va entre _js_entra y _js_sale */
+#define JS_ATASCO 500
+static ULONG _js_atasco = 0, _js_entro = 0;
+static int _js_hondo = 0;
+static void _js_entra(void) { if (_js_hondo++ == 0) _js_entro = _js_ms(); }
+static void _js_sale(void)
+{
+    if (--_js_hondo == 0) {
+        ULONG t = _js_ms() - _js_entro;
+        if (t >= JS_ATASCO) _js_atasco += t;
+    }
+}
 /* lo que tardó en compilarse el último script de js_evaluar */
 static LONG _js_compilado_ms = 0;
 /* el código de js_evaluar ya está en UTF-8 (js_evaluar_utf8): va a QuickJS tal cual */
@@ -1094,10 +1109,12 @@ STRPTR js_evaluar_modulo(LONG js, STRPTR codigo, STRPTR nombre)
     m->error = NULL;
     fuente = _js_utf8(codigo ? (const char *)codigo : "");
     if (!fuente) { m->error = strdup("sin memoria"); return (STRPTR)""; }
+    _js_entra();
     _js_empieza();
     v = _js_modulo(m->ctx, fuente, strlen(fuente), nombre ? (const char *)nombre : "<module>", 1);
     free(fuente);
     _js_trabajos(m->rt);
+    _js_sale();
     if (JS_IsException(v)) {
         m->error = _js_excepcion(m->ctx);
         if (!m->error) m->error = strdup("error");
@@ -1388,10 +1405,12 @@ STRPTR js_evaluar(LONG js, STRPTR codigo, STRPTR nombre)
         }
     }
     if (!fuente) { m->error = strdup("sin memoria"); return (STRPTR)""; }
+    _js_entra();
     _js_empieza();
     v = _js_compilar_correr(m, fuente, strlen(fuente), nombre ? (const char *)nombre : "<js>");
     if (copia) free(fuente);
     _js_trabajos(m->rt);
+    _js_sale();
     if (JS_IsException(v)) {
         m->error = _js_excepcion(m->ctx);
         if (!m->error) m->error = strdup("error");
@@ -4371,6 +4390,29 @@ static JSValue _jsdom_sombra_js(JSContext *ctx, JSValueConst this_val, int argc,
 static JSValue _jsdom_reloj(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     return JS_NewInt32(ctx, _dash_time_ms());
 }
+/* alert(texto): se guarda para la barra de estado (js_aviso, src/dashweb.dash); el primero, hasta que se lee */
+static char *_js_alerta = NULL;
+static JSValue _jsdom_alerta(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    char *t = _js_alerta ? NULL : _jsdom_arg(ctx, argc, argv, 0), *p;
+    if (t) {
+        for (p = t; *p; p++) if ((unsigned char)*p < 32) *p = ' ';
+        _js_alerta = t;
+    }
+    return JS_UNDEFINED;
+}
+STRPTR js_aviso(void)
+{
+    STRPTR r;
+    if (!_js_alerta) return (STRPTR)"";
+    r = _dash_str_dup((STRPTR)_js_alerta, TRUE);
+    free(_js_alerta);
+    _js_alerta = NULL;
+    return r;
+}
+/* __dashweb_atasco(): los ms de _js_atasco, con lo que lleva la vuelta de ahora */
+static JSValue _jsdom_atasco(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    return JS_NewInt64(ctx, (int64_t)(_js_atasco + (_js_hondo > 0 ? _js_ms() - _js_entro : 0)));
+}
 
 /* __dashweb_traza(texto): a line in Tachyon's trace (lib/jsdom.dash jsdom_traza), if it is on */
 static JSValue _jsdom_traza_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -4401,11 +4443,13 @@ static JSValue _jsdom_copiar(JSContext *ctx, JSValueConst this_val, int argc, JS
    writing the exception in one line */
 static JSValue _jsdom_llamar(JSContext *ctx, const char *name, int argc, JSValueConst *argv) {
     JSValue global = JS_GetGlobalObject(ctx), f = JS_GetPropertyStr(ctx, global, name), r;
+    _js_entra();
     _js_empieza();
     r = JS_Call(ctx, f, global, argc, argv);
     JS_FreeValue(ctx, f);
     JS_FreeValue(ctx, global);
     _js_trabajos(JS_GetRuntime(ctx));
+    _js_sale();
     if (JS_IsException(r)) {
         char *e = _js_excepcion(ctx), *p;
         for (p = e; p && *p; p++) if (*p == '\n') *p = ' ';
@@ -4956,6 +5000,8 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_sin_opcion", JS_NewCFunctionMagic(m->ctx, _forma_js, "__dashweb_sin_opcion", 1, JS_CFUNC_generic_magic, 2));
     JS_SetPropertyStr(m->ctx, global, "window", JS_DupValue(m->ctx, global));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_reloj", JS_NewCFunction(m->ctx, _jsdom_reloj, "__dashweb_reloj", 0));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_alerta", JS_NewCFunction(m->ctx, _jsdom_alerta, "__dashweb_alerta", 1));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_atasco", JS_NewCFunction(m->ctx, _jsdom_atasco, "__dashweb_atasco", 0));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_traza", JS_NewCFunction(m->ctx, _jsdom_traza_js, "__dashweb_traza", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_version", JS_NewCFunction(m->ctx, _jsdom_version, "__dashweb_version", 0));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_url_facil", JS_NewCFunction(m->ctx, _jsdom_url_facil, "__dashweb_url_facil", 4));
@@ -5065,6 +5111,7 @@ void _jsdom_responder(LONG js, LONG id, LONG estado, STRPTR razon, STRPTR cabece
     /* (un script de otro origen sin su permiso: su texto y sus errores no llegan al JavaScript) */
     int ciega = cabeceras && !strncmp((const char *)cabeceras, "x-tachyon-ciega:", 16);
     if (!m || !m->extra) return;
+    _js_entra();
     /* (el cuerpo llega escapado, lib/red.dash red_texto_escapado: el 0 es 1 2 y el 1, 1 1; aquí, sus bytes) */
     if (n > 0 && memchr(d, 1, n) && (des = (char *)malloc(n + 1)) != NULL) {
         for (j = 0, k = 0; j < n; j++) {
@@ -5126,6 +5173,7 @@ void _jsdom_responder(LONG js, LONG id, LONG estado, STRPTR razon, STRPTR cabece
     if (des) free(des);
     JS_FreeValue(m->ctx, _jsdom_llamar(m->ctx, "__dashweb_respuesta", 8, a));
     for (i = 0; i < 8; i++) JS_FreeValue(m->ctx, a[i]);
+    _js_sale();
 }
 /* Lo que llega de un WebSocket (lib/jsdom.dash): __dashweb_ws(id, tipo, bytes, texto); tipo "cabeceras" (texto, la
    respuesta al Upgrade), "datos" (los n bytes de buf, copiados antes de llamar), "error" (texto) o "cerrado" */
@@ -5176,6 +5224,7 @@ void jsdom_raton(LONG js, struct _Dash_Nodo * nuevo, struct _Dash_Nodo * viejo, 
     JS_FreeValue(m->ctx, args[0]);
     JS_FreeValue(m->ctx, args[1]);
 }
+#define JS_TURNO 250UL
 LONG jsdom_temporizadores(LONG js)
 {
     _JsMotor *m = (_JsMotor *)js;
@@ -5183,10 +5232,13 @@ LONG jsdom_temporizadores(LONG js)
     int32_t ms = -1;
     JSValue uno = JS_TRUE;
     int vueltas;
+    ULONG t0;
     if (!m || !m->extra) return -1;
     /* one timer per call, and the promises (run by _jsdom_llamar) between them, as between two HTML tasks; -2: more
-       timers of this round are due */
-    for (vueltas = 0; vueltas < 1000; vueltas++) {
+       timers of this round are due. Past JS_TURNO ms the rest wait for the next call: in between, the window answers
+       and what came from the network gets in (a round of a reCAPTCHA in a PiStorm took 54 s) */
+    t0 = _js_ms();
+    for (vueltas = 0; vueltas < 1000 && _js_ms() - t0 < JS_TURNO; vueltas++) {
         ms = -1;
         r = _jsdom_llamar(m->ctx, "__dashweb_tick", 1, &uno);
         if (JS_IsNumber(r)) JS_ToInt32(m->ctx, &ms, r);
