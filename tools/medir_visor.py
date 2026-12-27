@@ -44,6 +44,10 @@ MAQUINAS = {
     "rtgancha": "cpu = 68040\nfpu = 68040\njit_compiler = 1\nuae_cpu_speed = max\nzorro_iii_memory = 131072\n"
                 "graphics_card = uaegfx\ngraphics_card_memory = 16384\n"
                 "fullscreen_width = 1680\nfullscreen_height = 1050\n",
+    # el CoffinOS de pruebas de Dash (tools/coffin) en Amiberry: un 68040 con JIT que sí compila (el de FS-UAE no lo
+    # hace en este equipo), a 1280x1024 en 32 bits. Lo más parecido a una PiStorm: los tiempos se miden aquí. Arranca
+    # una copia del disco ($DASH_EMU_DISK_COFFIN, por defecto ~/Amiberry/HardDrives/DashCoffin.hdf)
+    "coffin": "",
 }
 
 
@@ -230,20 +234,39 @@ def main():
                 fondo.append((str(ROOT / "tools" / "amiga" / "arexx.dash"), args.arexx_puerto + ' "' + args.arexx + '"'))
             if args.latido:
                 fondo.append((str(ROOT / "tools" / "amiga" / "latido.dash"), f'"Tachyon" {args.latido * 50}'))
-            out = run_programs(programs, timeout=args.segundos + 60,
-                               kickstart=os.environ.get("DASH_KICKSTART_32" if args.maquina.startswith("rtg") else "DASH_KICKSTART"),
-                               extra_config=red + (MAQUINAS[args.maquina] if not (args.memoria or args.memoria_alta) else
-                                                   # (con la Z3 en su sitio real, FS-UAE no deja RTG con JIT; su JIT de
-                                                   # todos modos no compila nada: ver la bitácora del 2026-11-11)
-                                                   MAQUINAS[args.maquina].replace("jit_compiler = 1",
-                                                                                  "jit_compiler = 0" if args.memoria_alta
-                                                                                  else "jit_compiler = 1").replace("zorro_iii_memory = 131072",
-                                                                                  "zorro_iii_memory = 1048576\nuae_z3mem2_size = 512"
-                                                                                  if args.memoria_alta else
-                                                                                  f"zorro_iii_memory = {args.memoria * 1024}")),
-                               screenshot=shot, system=args.sistema, keep=args.guardar,
-                               background=fondo or None, args=prog_args, workbench=args.workbench,
-                               on_disk=(lambda hd: [shutil.copy(f, hd) for f in args.semillas.split(",")]) if args.semillas else None)[0]
+            def al_disco(hd):
+                if args.maquina == "coffin" and iconos.is_dir():
+                    shutil.copytree(iconos, Path(hd) / "iconos", dirs_exist_ok=True)
+                for f in (args.semillas or "").split(","):
+                    if f:
+                        shutil.copy(f, hd)
+
+            if args.maquina == "coffin":
+                rom = os.environ.get("DASH_KICKSTART_32") or os.path.expanduser("~/Amiberry/kickstarts/ks323_A1200_47.115_noSCSI.rom")
+                disco = os.environ.get("DASH_EMU_DISK_COFFIN") or os.path.expanduser("~/Amiberry/HardDrives/DashCoffin.hdf")
+                # (sin la coma flotante estricta de UAE, que hace las letras de la web cuatro veces más lentas: la de una
+                # PiStorm es la del propio chip)
+                config = Path(tmp) / "coffin.uae.in"
+                config.write_text((DASH / "tools" / "coffin" / "coffin.uae.in").read_text()
+                                  .replace("fpu_strict=true", "fpu_strict=false").replace("cpu_compatible=true", "cpu_compatible=false"))
+                out = run_programs(programs, timeout=args.segundos + 90, kickstart=rom, emulator="amiberry", disk=disco,
+                                   amiberry_config=config, screenshot=shot,
+                                   keep=args.guardar, background=fondo or None, args=prog_args, on_disk=al_disco)[0]
+            else:
+                out = run_programs(programs, timeout=args.segundos + 60,
+                                   kickstart=os.environ.get("DASH_KICKSTART_32" if args.maquina.startswith("rtg") else "DASH_KICKSTART"),
+                                   extra_config=red + (MAQUINAS[args.maquina] if not (args.memoria or args.memoria_alta) else
+                                                       # (con la Z3 en su sitio real, FS-UAE no deja RTG con JIT; su JIT de
+                                                       # todos modos no compila nada: ver la bitácora del 2026-11-11)
+                                                       MAQUINAS[args.maquina].replace("jit_compiler = 1",
+                                                                                      "jit_compiler = 0" if args.memoria_alta
+                                                                                      else "jit_compiler = 1").replace("zorro_iii_memory = 131072",
+                                                                                      "zorro_iii_memory = 1048576\nuae_z3mem2_size = 512"
+                                                                                      if args.memoria_alta else
+                                                                                      f"zorro_iii_memory = {args.memoria * 1024}")),
+                                   screenshot=shot, system=args.sistema, keep=args.guardar,
+                                   background=fondo or None, args=prog_args, workbench=args.workbench,
+                                   on_disk=al_disco if args.semillas else None)[0]
         finally:
             if server:
                 server.kill()

@@ -11270,3 +11270,16 @@ Valen las comparaciones de antes entre sí, no los segundos.
 - Defectos vistos y sin tocar: una columna que envuelve, con alto o tope, se mide más ancha de lo que sale; un `width: max-content` dentro de
   `overflow: hidden` se encierra en el ancho de la ventana (`_bloque_en`, `_en_rodillo_x`).
 - Queda: al llegar letras se mide la página entera (2,2 s en la portada de GitHub); una hoja que mete el JavaScript recalcula todo el estilo.
+
+### 2026-12-27 — El navegador entero en CoffinOS con JIT, y las letras de una vez
+
+- `tools/medir_visor.py --maquina coffin`: Tachyon en una copia del CoffinOS de pruebas de Dash (Amiberry, 68040 con JIT, 1280x1024 en 32 bits).
+  Es lo más parecido a una PiStorm que hay aquí. La coma flotante, sin el modo estricto de UAE, que hacía las letras cuatro veces más lentas.
+- Se ve a los (servidor local): Wikipedia 1,7 s, Menéame 1,8 s, repositorio de GitHub 3,6 s. Pintar la ventana, 12 ms de media.
+- En el Amiga las letras de la página bajan de una en una y ahora se usan todas a la vez (`_letra_espera`, hasta 15 s): con cada una se medía el
+  texto otra vez, y mientras faltaba la de su peso salía con otra. En Menéame, la ventana deja de estar parada 3,7 s de 7,8 (parte, por la coma
+  flotante).
+- dashc contra la vía de C en el mismo Amiga: la maqueta, entre un 6 y un 28 % más rápida por C; el estilo, entre un 0 y un 17 %; la carga entera,
+  igual. Se sigue con dashc.
+- Queda: cada letra a cada tamaño cuesta 28-60 ms (`font_from_ttf` dibuja los 224 caracteres aunque solo se mida; encargado a Dash), y guardar las
+  letras hechas de una página a otra del mismo sitio.
