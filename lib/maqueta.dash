@@ -18864,7 +18864,7 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
                 continue
             end
             k = m.pagina.dibujos.length
-            cy = cy + _bloque(m, h, x, cy, ancho)
+            cy = cy + _titulo(m, t, h, x, cy, ancho)
             if fuera_arriba != 0
                 while k < m.pagina.dibujos.length
                     _mover(m.pagina.dibujos[k], 0, -fuera_arriba)
@@ -19660,6 +19660,16 @@ func _titulo_medido(m: Maquetador, h: Nodo, x: Int, y: Int) -> Int
     return 1
 end
 
+# Un título: tan ancho como la tabla con su borde y su relleno, que quedan debajo de él (CSS 2.1 17.4)
+func _titulo(m: Maquetador, t: Nodo, h: Nodo, x: Int, y: Int, ancho: Int) -> Int
+    if _midiendo > 0
+        return _bloque(m, h, x, y, ancho)
+    end
+    izq = _borde(t.estilo, "left") + _px(t.estilo, "padding-left", ancho)
+    der = _borde(t.estilo, "right") + _px(t.estilo, "padding-right", ancho)
+    return _bloque(m, h, x - izq, y, ancho + izq + der)
+end
+
 func _es_titulo(h: Nodo) -> Bool
     if h.tipo != DOM_ELEMENTO or _oculto(h)
         return false
@@ -19680,7 +19690,7 @@ func _titulos_abajo(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int, cap_a: I
                 continue
             end
             k = m.pagina.dibujos.length
-            cy = cy + _bloque(m, h, x, cy, ancho)
+            cy = cy + _titulo(m, t, h, x, cy, ancho)
             if fuera != 0
                 while k < m.pagina.dibujos.length
                     _mover(m.pagina.dibujos[k], 0, fuera)
@@ -20958,6 +20968,7 @@ struct FlexHijo
     llena: Bool = false      # estirado al ancho de su columna o de su celda
     img_c: Int = -1          # una imagen: su tamaño cruzado, si está fijado
     base_l: Int = 0          # con align baseline: su línea base, desde su borde exterior de arriba
+    con_titulo: Bool = false # una tabla con título, mientras se vuelve a maquetar sin su alto
     ultima: Bool = false     # con last baseline: la de su última línea, y se apoya en el final
 end
 
@@ -21132,6 +21143,15 @@ end
 
 # Maqueta el elemento en 0,0 con ese ancho exterior y, si no son -1, ese ancho y alto de contenido (forzados
 # mientras tanto en su estilo); guarda sus dibujos aparte y devuelve el alto exterior (márgenes incluidos)
+func _con_titulo(t: Nodo) -> Bool
+    for h in t.hijos
+        if _es_titulo(h)
+            return true
+        end
+    end
+    return false
+end
+
 func _flex_maquetar(m: Maquetador, it: FlexHijo, ancho_ext: Int, contenedor: Int, w0: Int, h: Int) -> Int
     e = it.nodo.estilo
     w = w0
@@ -21208,6 +21228,28 @@ func _flex_maquetar(m: Maquetador, it: FlexHijo, ancho_ext: Int, contenedor: Int
     if m.cajas != nil
         it.caj1 = m.cajas.length
     end
+    if h > 0 and _val(e, "display", "") == "table" and _con_titulo(it.nodo)
+        # (el alto que le da el flex es el de la tabla con sus títulos; su height, sin ellos: CSS Tables 3, 3.7)
+        sobra = alto - h - _marco_alto(e, contenedor)
+        if sobra > 0 and not it.con_titulo
+            it.con_titulo = true
+            for k in nombres
+                if guardado.has(k)
+                    e[k] = guardado[k]
+                elif e.has(k)
+                    e.remove(k)
+                end
+            end
+            if m.cajas != nil
+                while m.cajas.length > it.caj0
+                    m.cajas.pop()
+                end
+            end
+            alto = _flex_maquetar(m, it, ancho_ext, contenedor, w0, _mayor_de(h - sobra, 0))
+            it.con_titulo = false
+            return alto
+        end
+    end
     if fuerza
         for k in nombres
             if guardado.has(k)
@@ -21279,6 +21321,10 @@ func _ancho_por_contenido(m: Maquetador, n: Nodo, v: String, sitio: Int, contene
 end
 
 # Los márgenes, los bordes y el relleno a los lados
+func _marco_alto(e: {String: String}, cien: Int) -> Int
+    return _px(e, "margin-top", cien) + _px(e, "margin-bottom", cien) + _borde(e, "top") + _borde(e, "bottom") + _px(e, "padding-top", cien) + _px(e, "padding-bottom", cien)
+end
+
 func _marco_ancho(e: {String: String}, cien: Int) -> Int
     return _px(e, "margin-left", cien) + _px(e, "margin-right", cien) + _borde(e, "left") + _borde(e, "right") + _px(e, "padding-left", cien) + _px(e, "padding-right", cien)
 end
@@ -21612,6 +21658,9 @@ func _flex_base(m: Maquetador, it: FlexHijo, fila: Bool, ancho: Int, alto_fijo: 
             como = -1
             if fb == "content" or (str_ends(fb, "%") and _val(e, "flex-basis", "auto") == fb)
                 como = -2
+            elif _val(e, "height", "auto") == "auto" and (e.has("min-height") or e.has("max-height"))
+                # (la base es la de su contenido; su min-height y su max-height la limitan después, no antes de repartir)
+                como = -2
             end
             base = _flex_maquetar(m, it, it.ancho_usado, ancho, -1, como) - it.mi - it.mf - it.bp
             it.medido = base
@@ -21619,6 +21668,14 @@ func _flex_base(m: Maquetador, it: FlexHijo, fila: Bool, ancho: Int, alto_fijo: 
     end
     if base < 0
         base = 0
+    end
+    tabla = _val(e, "display", "") == "table"
+    if tabla and not fila and it.medido < 0 and (_con_titulo(it.nodo) or (_val(e, "flex-basis", "auto") == "auto" and _alto_puesto(e)))
+        # (su height es la de la tabla sin sus títulos, y no baja de lo de sus celdas)
+        it.ancho_usado = _flex_ancho_columna(m, it, ancho, estirar)
+        it.con_titulo = true
+        base = _mayor_de(base, _flex_maquetar(m, it, it.ancho_usado, ancho, -1, base) - it.mi - it.mf - it.bp)
+        it.con_titulo = false
     end
     it.base = base
     it.maximo = _flex_tam(e, "max-" + prop, cien, it.bp)
@@ -21628,6 +21685,14 @@ func _flex_base(m: Maquetador, it: FlexHijo, fila: Bool, ancho: Int, alto_fijo: 
     end
     if _por_contenido(e, "min-" + prop)
         minimo = _flex_tope(m, it, fila, "min-" + prop, ancho)
+    end
+    if minimo >= 0 and tabla
+        # (una tabla no baja de lo que piden sus celdas, diga lo que diga su min-width o su min-height)
+        if fila
+            minimo = _mayor_de(minimo, _flex_contenido_ancho(m, it, false) - it.mi - it.mf - it.bp)
+        else
+            minimo = _mayor_de(minimo, _flex_tope(m, it, fila, "min-height", ancho))
+        end
     end
     if minimo < 0
         minimo = 0
@@ -21988,6 +22053,25 @@ func _flex_plegado(n: Nodo) -> Bool
     return n.estilo.has("visibility") and n.estilo["visibility"] == "collapse"
 end
 
+# Lo que miden en el eje cruzado los plegados de una línea (los que van detrás de ini..fin - 1 elementos; en la última,
+# también los del final)
+func _flex_cruz_plegados(m: Maquetador, plegados: [FlexHijo], fila: Bool, ancho: Int, alto_fijo: Int, ini: Int, fin: Int, ultima: Bool) -> Int
+    c = 0
+    for it in plegados
+        if (it.pos >= ini and it.pos < fin) or (it.pos == fin and ultima)
+            _flex_base(m, it, fila, ancho, alto_fijo, false, -1)
+            w = 0
+            if not fila
+                w = _flex_ancho_columna(m, it, ancho, false)
+            elif not _es_media(it.nodo)
+                w = _flex_maquetar(m, it, it.hip + it.bp + it.mi + it.mf, ancho, it.hip, -1)
+            end
+            c = _mayor_de(c, w)
+        end
+    end
+    return c
+end
+
 func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, alto_min: Int, alto_max: Int) -> Int
     e = n.estilo
     _flex_ejes(e)
@@ -22051,7 +22135,10 @@ func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
         items.push(it)
     end
     if items.length == 0
-        return 0
+        if plegados == nil or not fila
+            return 0
+        end
+        return _flex_cruz_plegados(m, plegados, fila, ancho, alto_fijo, 0, 0, true)
     end
     # una columna sin alto fijado, dentro de su min-height y su max-height (body con min-height: 100vh y el centro con
     # flex: 1, para que el pie quede abajo)
@@ -22170,20 +22257,7 @@ func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
             c = l.sube_u + l.baja_u
         end
         if plegados != nil
-            for it in plegados
-                if (it.pos >= l.ini and it.pos < l.fin) or (it.pos == items.length and l.fin == items.length)
-                    _flex_base(m, it, fila, ancho, alto_fijo, false, -1)
-                    w = 0
-                    if not fila
-                        w = _flex_ancho_columna(m, it, ancho, false)
-                    elif not _es_media(it.nodo)
-                        w = _flex_maquetar(m, it, it.hip + it.bp + it.mi + it.mf, ancho, it.hip, -1)
-                    end
-                    if w > c
-                        c = w
-                    end
-                end
-            end
+            c = _mayor_de(c, _flex_cruz_plegados(m, plegados, fila, ancho, alto_fijo, l.ini, l.fin, l.fin == items.length))
         end
         if not envolver and cruz_fija >= 0
             c = cruz_fija

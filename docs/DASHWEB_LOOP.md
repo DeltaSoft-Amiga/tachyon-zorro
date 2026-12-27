@@ -11120,3 +11120,13 @@ El perfil de una carga en el Amiga (`tests/bench/carga.dash`, nuevo) enseñó qu
 - Prueba nueva: `test_jsdom_buscar_deprisa`. Batería de Linux sin fallos nuevos, 54 pruebas en el Amiga con JIT y Acid3 100/100.
 
 Sobre medir en el Amiga: `--profile` infla las funciones pequeñas que se llaman mucho (a las consultas les daba el 12 % del repositorio); para comparar versiones, contar instrucciones del emulador sin él. Sus líneas `perfil-pc:` dan también lo que pasa dentro del C, con los sitios de los símbolos del enlazador.
+
+### 2026-12-27 — Tablas como elementos flex
+
+- El alto que un flex le da a una tabla incluye sus títulos: `_flex_maquetar` la vuelve a maquetar sin lo que ellos miden. Con `height` o `flex-basis` puestos, la base les suma los títulos (`_flex_base`).
+- Una tabla no baja de lo que piden sus celdas, con cualquier `min-width` o `min-height`.
+- El título mide lo que la tabla con su borde y su relleno (`_titulo`), también fuera de flex: arregla además CSS2/tables/border-collapse-offset-002.
+- La base de un elemento de una columna es la de su contenido, sin su `min-height` ni su `max-height`, que limitan después de repartir.
+- Un flex en fila con todos sus elementos plegados conserva su alto (`_flex_cruz_plegados`).
+- css-flexbox (dibujos): de 738 a 750 de 886; CSS2/tables, 300 de 306. Test: `test_maqueta_flex_tablas`.
+- Falta: tabla con `table-layout: fixed` y ancho en % dentro de un elemento flex, relleno en % en `inline-flex` anidados, y la segunda vuelta de líneas de `visibility: collapse` con `flex-wrap`.
