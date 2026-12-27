@@ -11653,3 +11653,23 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
   Batería de Linux: 449 de 469, los 20 fallos de siempre. En el Amiga con JIT, las 29 de red, recursos, módulos, almacén y marcos; el navegador
   entero abre y cierra bien con MUI 3.8. GitHub, vite.dev, three.js, Excalidraw, YouTube, BBC, El Mundo y Wikipedia, como con el código de antes.
   Las baterías de Linux y del Amiga no van a la vez si comparten pruebas con servidor: usan los mismos puertos y fallan en falso.
+
+### 2026-12-27 — Los marcos con `sandbox` piden sin las cookies de la página, y los datos, solo para su dueño
+
+- **Marcos** (`Marco.aparte`, `jsdom_marco_sitio`): lo que pide la página de un `<iframe>` con `sandbox` sin `allow-same-origin`, y lo de dentro de
+  ella, no es del sitio de la página que lo lleva: sus hojas, lo que importan, imágenes, fondos, vídeos, marcos y enlaces van como los de otra web,
+  igual que en Chrome. Se decide al poner su documento. En el preludio, `__suelto` y la marca `x-tachyon-ajena`, que solo quita cookies. Si es la
+  página quien lleva el marco a otra dirección, va como suya.
+- Las hojas de un marco del mismo sitio se pedían también sin cookies (de la entrada anterior: `jsdom_estilo_marco` no decía de quién eran). Ya no.
+- Un marco de otra web no pide nada suyo: no se pinta. Se comprobó por si acaso.
+- Un marco con otro dentro que va a otra página dejaba apuntado el de dentro (`dom_marcos`, `_marco_paginas`), y al buscar su página se leía memoria ya
+  liberada: lo cazó memcheck en la prueba nueva, y ya pasaba antes. Ahora se van con ella (`_dom_marcos_fuera`, `Marco.fuera`).
+- **Permisos** (`lib/privado.dash`, `datos_privados`): en Linux, los ficheros `Tachyon.*` con datos nacían con los permisos de siempre. Ahora son 0600, y
+  los cajones de la caché, los iconos y los scripts compilados, 0700; al arrancar se corrigen los que ya estaban. Son cookies, almacenes, historial,
+  sesión, descargas, marcadores, preferencias, certificados y el registro de depuración. Se escriben siempre encima, así que basta con el arranque; el de
+  cookies se hace aparte y se renombra, y se pone cada vez. Lo que se baja o se guarda donde se elige sigue con los permisos normales. Un `cache_cajon`
+  puesto a mano en las preferencias no se toca. En el Amiga y en Windows no hace nada. No hizo falta cambiar Dash.
+- `timeout` manda la señal dos veces y Tachyon, a la segunda, se corta sin guardar: para probar lo que queda al cerrar, `kill -TERM` una vez.
+- Tests: `test_marcos_red`, `test_marco_cambia`, `test_privado`. Batería de Linux: 452 de 472, los 20 fallos de siempre. Amiga (emulador, JIT), batería entera:
+  485 de 496; las 11 que fallaron chocaron con los servidores de otra batería (mismos puertos) y pasan repetidas aparte. Sin probar: MUI 5 y AmigaOS 4.
+- La batería de Linux se puede aislar para que no choque: `unshare -rn sh -c 'ip link set lo up; exec python3 tools/tests_nativo.py …'`.

@@ -387,6 +387,15 @@ class Handler(socketserver.StreamRequestHandler):
                 data = (b"<body onstorage=\"top.corrio += ' storage'\"><p id=p onclick=\"top.corrio += ' onclick'\">x</p>"
                         b"<a id=a href=\"javascript:top.corrio += ' enlace'\">y</a><script>top.corrio += ' script'</script>"
                         b"<iframe srcdoc=\"<script>top.corrio += ' dentro'</script>\"></iframe></body>")
+            if nombre.startswith("lleno"):      # (test_marcos_red) /datos/lleno?http://.../datos/xx-: a page with a bit of everything from there
+                cab[3] = ("Content-Type", "text/html")
+                data = ("<!DOCTYPE html><link rel=stylesheet href='{0}hoja'><style>@import url('{0}import'); div {{ background: url('{0}fondo'); "
+                        "width: 9px; height: 9px }}</style><div></div><img src='{0}img' width=9 height=9><iframe src='{0}dentro'></iframe>"
+                        "<a href='{0}enlace'>x</a>").format(path.split("?", 1)[1]).encode("latin-1")
+            if nombre.endswith(("-dentro", "-enlace", "-pagina")):
+                cab[3] = ("Content-Type", "text/html")
+            elif nombre.endswith(("-hoja", "-import")):
+                cab[3] = ("Content-Type", "text/css")
             self.wfile.write(reply("200 OK", cab + [("Content-Length", str(len(data)))], data))
             return
         if path.startswith("/mod/"):        # JavaScript modules that export the cookies and the Origin they were asked with:
