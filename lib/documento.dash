@@ -201,10 +201,14 @@ func _documento_al_dia_exacto(d: Documento) -> Bool
     end
     if d.sin_maquetar + d.im.cambiados > 0 and not d.im.letras and d.pagina != nil and d.ancho > 0
         # (imágenes que acaban de decir su tamaño: su load ya mide con él)
-        maqueta_conservar = true
-        d.aparte = nil
-        d.pagina = maquetar(d.doc, d.ancho)
-        _documento_vistas(d)
+        if _documento_imagenes_solas(d)
+            _documento_vistas_de(d, _solas_hechas, false)
+        else
+            maqueta_conservar = true
+            d.aparte = nil
+            d.pagina = maquetar(d.doc, d.ancho)
+            _documento_vistas(d)
+        end
         d.im.cambiados = 0
         d.sin_maquetar = 0
         d.remaquetada = true
@@ -1364,6 +1368,7 @@ end
 
 # Lo mismo tras maquetar solo esas cajas: los <svg> de fuera siguen igual (con_svg: puede haber cambiado alguno)
 func _documento_vistas_de(d: Documento, cajas: [Nodo], con_svg: Bool)
+    imagenes_notar_fuentes(d.im)
     if iconos_sin_dibujo
         iconos_sin_dibujo = false
         if d.hojas != nil and not d.im.iconos_fuera
@@ -1658,6 +1663,9 @@ func documento_raton(d: Documento, x: Int, y: Int, y_vista: Int) -> Bool
     viejo = d.raton
     cambia = false
     if n != viejo
+        if d.hojas != nil
+            estilo_usos_listos(d.hojas)
+        end
         usa_hover = d.hojas != nil and d.hojas.con_hover
         # (se marcan los de la cadena nueva; los de la vieja que no estén, se desmarcan)
         _lig_vuelta = _lig_vuelta + 1
@@ -1869,6 +1877,8 @@ end
 # que compense ir una a una: cada una repasa todos los dibujos de la página
 const DOCUMENTO_SOLAS_TOPE = 4
 const DOCUMENTO_SOLAS_JUNTAS = 200
+# (lo que cuesta rehacer una, aparte de lo de dentro, en elementos: mirar los dibujos y las cajas de la página)
+const DOCUMENTO_SOLAS_CUESTA = 40
 
 # ¿Tiene n más de tope elementos dentro?
 func _documento_mas_de(n: Nodo, tope: Int) -> Bool
@@ -2052,37 +2062,16 @@ func _documento_traza_sin_caja(t: Toque)
     traza("sin caja que maquetar sola: " + t.nodo.nombre + "." + dom_atributo(t.nodo, "class") + " (toque " + t.tipo + ")" + cad)
 end
 
-# Maqueta solo las cajas con todo lo que cambió dentro; false si no se puede (y entonces hay que maquetar la página)
-func _documento_maquetar_solas(d: Documento, toques: [Toque], cambios: [EstiloCambio], t0: Int) -> Bool
-    mueven = _documento_mueven(d, toques, cambios)
-    cajas = _documento_limites(d, mueven)
-    if cajas == nil
-        return false
-    end
-    if cajas.length == 0
-        d.zona = not d.zona_entera
-        d.lig_fin = time_ms()
-        d.lig_ms = d.lig_fin - t0
-        if traza_activa
-            traza("el JavaScript hizo " + toques.length + " cambios que no se ven: sin maqueta en " + d.lig_ms + " ms")
-        end
-        return true
-    end
-    if cajas.length > 1
-        comun = cajas[0]
-        while comun != nil and not _documento_todas_en(cajas, comun)
-            comun = maqueta_limite_de(d.pagina, comun.padre)
-        end
-        if comun != nil and (cajas.length > DOCUMENTO_SOLAS_TOPE or not _documento_mas_de(comun, DOCUMENTO_SOLAS_JUNTAS))
-            cajas.clear()
-            cajas.push(comun)
-        elif cajas.length > DOCUMENTO_SOLAS_TOPE
-            return false
-        end
-    end
-    bloques = 0
-    dicho = ""
+# Las cajas de la lista, maquetadas una a una (_solas_hechas, las que han sido: una que no puede sola va con la de fuera) y
+# lo que cambia de ellas, a la zona que se repinta. false: no se puede con alguna, y hay que maquetar la página entera
+var _solas_hechas: [Nodo] = nil
+var _solas_bloques: Int = 0
+var _solas_dicho: String = ""
+func _documento_rehacer_cajas(d: Documento, cajas: [Nodo]) -> Bool
+    _solas_bloques = 0
+    _solas_dicho = ""
     var hechas: [Nodo] = []
+    _solas_hechas = hechas
     while cajas.length > 0
         limite = cajas[0]
         cajas.remove(0)
@@ -2136,22 +2125,70 @@ func _documento_maquetar_solas(d: Documento, toques: [Toque], cambios: [EstiloCa
                 _documento_zona(d, Dibujo(D_RECT, 0, y0, d.ancho, abajo, 0, "", 0, 0, ""))
             end
         end
-        bloques = bloques + maqueta_bloques
+        _solas_bloques = _solas_bloques + maqueta_bloques
         if traza_activa
-            dicho = dicho + " " + limite.nombre + "." + str_replace(str_trim(dom_atributo(limite, "class")), " ", ".")
+            _solas_dicho = _solas_dicho + " " + limite.nombre + "." + str_replace(str_trim(dom_atributo(limite, "class")), " ", ".")
             if maqueta_corrido_dy != 0
-                dicho = dicho + " (lo de después, " + maqueta_corrido_dy + " px)"
+                _solas_dicho = _solas_dicho + " (lo de después, " + maqueta_corrido_dy + " px)"
             end
         end
     end
+    return true
+end
+
+# Maqueta solo las cajas con todo lo que cambió dentro; false si no se puede (y entonces hay que maquetar la página)
+func _documento_maquetar_solas(d: Documento, toques: [Toque], cambios: [EstiloCambio], t0: Int) -> Bool
+    mueven = _documento_mueven(d, toques, cambios)
+    cajas = _documento_limites(d, mueven)
+    if cajas == nil
+        return false
+    end
+    if cajas.length == 0
+        d.zona = not d.zona_entera
+        d.lig_fin = time_ms()
+        d.lig_ms = d.lig_fin - t0
+        if traza_activa
+            traza("el JavaScript hizo " + toques.length + " cambios que no se ven: sin maqueta en " + d.lig_ms + " ms")
+        end
+        return true
+    end
+    if cajas.length > 1
+        comun = cajas[0]
+        while comun != nil and not _documento_todas_en(cajas, comun)
+            comun = maqueta_limite_de(d.pagina, comun.padre)
+        end
+        # (muchas: una a una solo si entre todas son bastante menos que la que las tiene a todas, o que la página. Los siete
+        # <react-partial> de un repositorio de GitHub, 1700 bloques en vez de 60)
+        juntas = cajas.length > DOCUMENTO_SOLAS_TOPE
+        if juntas and cajas.length <= DOCUMENTO_IMAGENES_SOLAS
+            suyos = cajas.length * DOCUMENTO_SOLAS_CUESTA
+            for c in cajas
+                suyos = suyos + _documento_contar(c, 100000)
+            end
+            todo = d.doc
+            if comun != nil
+                todo = comun
+            end
+            juntas = suyos * 2 > _documento_contar(todo, 100000)
+        end
+        if comun != nil and (juntas or not _documento_mas_de(comun, DOCUMENTO_SOLAS_JUNTAS))
+            cajas.clear()
+            cajas.push(comun)
+        elif juntas
+            return false
+        end
+    end
+    if not _documento_rehacer_cajas(d, cajas)
+        return false
+    end
     d.zona = not d.zona_entera
-    _documento_vistas_de(d, hechas, _documento_con_svg(d, toques, cambios))
+    _documento_vistas_de(d, _solas_hechas, _documento_con_svg(d, toques, cambios))
     d.maqueta_fin = time_ms()
     d.maqueta_ms = d.maqueta_fin - t0
     d.n_maquetas = d.n_maquetas + 1
     d.ms_maquetas = d.ms_maquetas + d.maqueta_ms
     if traza_activa
-        traza("el JavaScript hizo " + toques.length + " cambios dentro de" + dicho + ": maquetada sola en " + (time_ms() - t0) + " ms (" + bloques + " bloques)")
+        traza("el JavaScript hizo " + toques.length + " cambios dentro de" + _solas_dicho + ": maquetada sola en " + (time_ms() - t0) + " ms (" + _solas_bloques + " bloques)")
     end
     return true
 end
@@ -2430,6 +2467,9 @@ func _documento_puede_ligero(d: Documento, toques: [Toque]) -> Bool
             # (uno que nombra el CSS, como title en Wikipedia, solo cambia su estilo, y eso se mira en
             # _documento_sin_maqueta; tarea 76)
             if _documento_atributo_mueve(k)
+                if traza_activa and k == "src"
+                    traza("src: " + dom_atributo(t.nodo, "src")[:80])
+                end
                 return _lig_no("el atributo " + k, t.nodo)
             end
         elif t.tipo != TOQUE_CONTENIDO and t.tipo != TOQUE_ENTRA and t.tipo != TOQUE_VECINO and t.tipo != TOQUE_SALE
@@ -3161,8 +3201,10 @@ func _documento_avisar_imagenes(d: Documento, n: Nodo, avisos: {String: String})
     end
 end
 
-# Las <img> que acaban de saber su tamaño: maqueta solo la caja que las lleva a todas, si se puede (como con lo que
-# cambia el JavaScript). Con la maqueta entera, Aminet tardaba 9 s más en el emulador por tres iconos
+# Las <img> que acaban de saber su tamaño: maqueta solo sus cajas, si se puede (como con lo que cambia el JavaScript). Con
+# la maqueta entera, Aminet tardaba 9 s más en el emulador por tres iconos; y con una sola caja para todas, las 25 fotos de
+# Menéame rehacían la página, 6,6 s
+const DOCUMENTO_IMAGENES_SOLAS = 40
 func _documento_imagenes_solas(d: Documento) -> Bool
     if d.pagina == nil or d.im.tocados == nil or d.im.tocados.length == 0 or d.im.tocados.length > 200
         return false
@@ -3171,16 +3213,18 @@ func _documento_imagenes_solas(d: Documento) -> Bool
     for n in d.im.tocados
         toques.push(Toque(TOQUE_ATRIBUTO, n, "width", "", ""))
     end
-    b = _documento_limite(d, toques)
-    intentos = 0
-    while b != nil and intentos < 3
-        if maqueta_rehacer(d.pagina, d.doc, b) != nil
-            return true
+    cajas = _documento_limites(d, toques)
+    if cajas == nil or cajas.length > DOCUMENTO_IMAGENES_SOLAS
+        if traza_activa and cajas != nil
+            traza("" + toques.length + " imágenes en " + cajas.length + " cajas: la página entera")
         end
-        b = maqueta_limite_siguiente(d.pagina, b)
-        intentos = intentos + 1
+        return false
     end
-    return false
+    if not _documento_rehacer_cajas(d, cajas)
+        return false
+    end
+    maqueta_bloques = _solas_bloques
+    return true
 end
 
 # ¿Toca recoger lo que cambió el JavaScript en el load o el error de una imagen? Con otras por llegar, no más de una
@@ -3266,6 +3310,9 @@ func documento_imagenes(d: Documento) -> Bool
         imagenes_saber_medidas(d.im, d.doc, true)
         d.sin_maquetar = d.sin_maquetar + d.im.cambiados
         d.im.cambiados = 0
+        if traza_activa and d.im.letras
+            traza("llegaron letras: se mide todo otra vez")
+        end
         solo = not d.im.letras and _documento_imagenes_solas(d)
         if not solo
             # (sin fuentes nuevas, lo medido en la maqueta de antes vale: el <img> ya está tocado, _imagen_tamano)
@@ -3274,12 +3321,16 @@ func documento_imagenes(d: Documento) -> Bool
             d.pagina = maquetar(d.doc, d.ancho)
         end
         d.im.letras = false
-        _documento_vistas(d)
+        if solo
+            _documento_vistas_de(d, _solas_hechas, false)
+        else
+            _documento_vistas(d)
+        end
         d.remaquetada = true
         if traza_activa
             como = "maquetada otra vez"
             if solo
-                como = "maquetada solo su caja"
+                como = "maquetadas solo " + _solas_hechas.length + " cajas"
             end
             traza(como + " por " + d.sin_maquetar + " imágenes o fuentes en " + (time_ms() - t0) + " ms (" + maqueta_bloques + " bloques, " + maqueta_guardadas + " guardadas)")
         end
@@ -3629,36 +3680,6 @@ func documento_video_dibujo(d: Documento, n: Nodo) -> Dibujo
     end
     var nada: Dibujo = nil
     return nada
-end
-
-# La caja que se puede maquetar sola con todo lo tocado dentro (tarea 48h: maqueta_rehacer); nil si no hay. Lo
-# tocado en sus atributos no puede ser ella misma (su class o su style la cambian a ella): entonces, la de fuera
-func _documento_limite(d: Documento, toques: [Toque]) -> Nodo
-    var nada: Nodo = nil
-    if d.pagina == nil or toques == nil or toques.length == 0
-        return nada
-    end
-    var b: Nodo = nil
-    for t in toques
-        if t.nodo == nil
-            return nada
-        end
-        # (lo que ya no está en el documento, como una fila que React tocó y luego quitó, no cuenta; ni lo que no se ve,
-        # como un <script> que entra en <head>: si algo pasó a display: none, su estilo cambiado lo dice)
-        if not _dentro_de_nodo(t.nodo, d.doc) or _documento_sin_caja(t.nodo)
-            continue
-        end
-        if b == nil
-            b = maqueta_limite_de(d.pagina, t.nodo)
-        end
-        while b != nil and not (_dentro_de_nodo(t.nodo, b) and not (t.tipo == TOQUE_ATRIBUTO and t.nodo == b))
-            b = maqueta_limite_de(d.pagina, b.padre)
-        end
-        if b == nil
-            return nada
-        end
-    end
-    return b
 end
 
 # === Cajas fuera de la vista ===

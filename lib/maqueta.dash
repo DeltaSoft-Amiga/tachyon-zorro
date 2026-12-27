@@ -711,6 +711,33 @@ func _letra_propia(e: {String: String}, elemento: Nodo) -> Bool
     return a == nil or a == elemento and (elemento.k_deco & 3 == 3 or _deco_de(elemento.padre, 3) == nil)
 end
 
+# Los dos a la vez, _deco_de(n, 1) y _deco_de(n, 2): se pide para cada texto, y sube hasta arriba
+var _deco_sub: Nodo = nil
+var _deco_tacha: Nodo = nil
+
+func _deco_dos(n: Nodo)
+    var nada: Nodo = nil
+    _deco_sub = nada
+    _deco_tacha = nada
+    a = n
+    while a != nil and a.tipo == DOM_ELEMENTO and a.estilo != nil
+        _k(a)
+        d = a.k_deco
+        if d & 3 != 0
+            if d & 1 != 0 and _deco_sub == nil
+                _deco_sub = a
+            end
+            if d & 2 != 0 and _deco_tacha == nil
+                _deco_tacha = a
+            end
+        end
+        if d & 4 != 0 or a.k_flota != 0 or a.k_pos == KP_ABSOLUTE or a.k_pos == KP_FIXED
+            return
+        end
+        a = a.padre
+    end
+end
+
 # El elemento que subraya (que = 1) o tacha (2) lo de dentro de n: él o un antepasado (CSS Text Decoration 3, 2: pasa a
 # todo lo de dentro, también a los bloques y a las celdas, salvo a lo que flota, lo absoluto y los inline-block)
 func _deco_de(n: Nodo, que: Int) -> Nodo
@@ -860,6 +887,15 @@ var _fa_tam: Int = -1
 var _fa_ancho: Int = -1
 var _fa_version: Int = -1
 var _fa_h: Int = 0
+var _fa_doc: Nodo = nil      # la página que se maqueta, y un número que cambia cuando es otra que la última vez
+var _fa_mirada: Int = 0
+func _fuentes_de(doc: Nodo)
+    if doc != _fa_doc
+        _fa_doc = doc
+        _fa_mirada = _fa_mirada + 1
+        _fa_tam = -1
+    end
+end
 func _fuente_ancha(m: Maquetador, familia: String, tam: Int, ancho: Int) -> Int
     if tam == _fa_tam and ancho == _fa_ancho and fuentes_web_version == _fa_version and familia == _fa_familia
         return _fa_h
@@ -875,7 +911,8 @@ end
 
 func _fuente_ancha_buscar(m: Maquetador, familia: String, tam: Int, ancho: Int) -> Int
     # primero por el font-family tal cual (suele ser una lista larga: mirarla entera cuesta)
-    cruda = familia + "|" + tam + "|" + fuentes_web_version + "|" + ancho
+    # (con otra página, también: que apunte las letras que pide ella, fuente_web_nota)
+    cruda = familia + "|" + tam + "|" + fuentes_web_version + "|" + ancho + "|" + _fa_mirada
     if m.fuentes.has(cruda)
         return m.fuentes[cruda]
     end
@@ -892,6 +929,7 @@ func _fuente_ancha_buscar(m: Maquetador, familia: String, tam: Int, ancho: Int) 
     if cara >= EST_CURSIVA
         estilo = "italic"
     end
+    fuente_web_nota(familia, peso, estilo)
     h = fuente_web_para_ancha(familia, peso, estilo, tam, ancho % 1000)
     if h != 0
         if ancho % 1000 == 100 and os_name() != "AmigaOS"
@@ -1725,6 +1763,7 @@ var maqueta_medidas: Int = 0
 var maqueta_guardadas: Int = 0
 
 func maquetar(doc: Nodo, ancho: Int) -> Pagina
+    _fuentes_de(doc)
     estilo_vw = ancho              # (vw: el ancho de donde se ve la página)
     _alto_definido = -1
     _abs_temporal = 0
@@ -3553,6 +3592,14 @@ end
 
 func _por_clave(l: [Dibujo]) -> [Dibujo]
     if l.length <= 1
+        return l
+    end
+    # (lo normal es que ya esté en orden, entero o a trozos)
+    i = 1
+    while i < l.length and not _antes_que(l[i], l[i - 1])
+        i = i + 1
+    end
+    if i == l.length
         return l
     end
     mitad = l.length / 2
@@ -8924,7 +8971,9 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
     _abs_ch = -1
     # (con width y height en px: se apunta para maquetarla sola si solo cambia lo de dentro; tarea 48h)
     var lim: Limite = nil
-    if _midiendo == 0 and not _en_capa_alta(n) and _val(e, "position", "absolute") == "absolute" and _px_fijo(e, "width") and _px_fijo(e, "height")
+    # (y las de tamaño automático o fijas a la ventana que cuelgan de algún lado, como un menú o una cabecera: lo de fuera
+    # no mira cuánto miden; maqueta_rehacer se fija en lo que sí)
+    if _midiendo == 0 and not _en_capa_alta(n) and (_px_fijo(e, "width") and _px_fijo(e, "height") and n.k_pos != KP_FIXED or _absoluto_colgado(e))
         # (con su sitio estático ya sabido, para rehacerla sola)
         lpl = pl
         lpt = pt
@@ -9199,8 +9248,31 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
         end
     end
     if lim != nil
-        _limite_apuntar(m, lim, antes, -1)
+        _limite_apuntar(m, lim, antes, cajas_antes)
     end
+end
+
+# ¿Es un absoluto, o va dentro de alguno?
+func _en_absoluto(n: Nodo) -> Bool
+    x = n
+    while x != nil and x.tipo == DOM_ELEMENTO
+        if x.k_pos == KP_ABSOLUTE
+            return true
+        end
+        x = x.padre
+    end
+    return false
+end
+
+# ¿Un absoluto con left o right y con top o bottom, y sin un tope de alto que salga del de su contenedor?
+func _absoluto_colgado(e: {String: String}) -> Bool
+    if _val(e, "left", "auto") == "auto" and _val(e, "right", "auto") == "auto"
+        return false
+    end
+    if _val(e, "top", "auto") == "auto" and _val(e, "bottom", "auto") == "auto"
+        return false
+    end
+    return str_find(_val(e, "min-height", ""), "%") < 0 and str_find(_val(e, "max-height", ""), "%") < 0
 end
 
 # El justify-self o align-self de un absoluto si lo coloca o lo encoge ("" con auto, normal y stretch)
@@ -10270,7 +10342,12 @@ func _tramo_medir(m: Maquetador, h: Nodo, nodos: [Nodo], ancho: Int) -> Int
     m.blanco = 0
     var piezas: [Pieza] = []
     for c in nodos
-        _piezas(m, c, h.estilo, piezas, "")
+        # (el de un elemento en línea abierto, con la letra de ese: _hijos_abiertos)
+        de = h
+        if c.padre != nil and c.padre != h and c.padre.tipo == DOM_ELEMENTO and c.padre.estilo != nil and c.padre.k_disp == KD_INLINE
+            de = c.padre
+        end
+        _piezas(m, c, de.estilo, piezas, "")
     end
     m.ancho_linea = ancho_previo
     m.blanco = 0
@@ -10284,6 +10361,33 @@ end
 # Lo más estrecho (ancho 1) o lo más ancho (FLEX_GRANDE) del contenido de h sin maquetarlo, si es un bloque sencillo:
 # solo texto y letra en línea (sus palabras) o solo bloques en el flujo (el mayor de ellos, cada uno con su medida
 # guardada). -1: hay que maquetarlo. Medir era más de la mitad de los bloques de una maqueta
+# Los elementos en línea con bloques dentro y sin márgenes, bordes ni relleno a los lados se abren para medir: sus hijos,
+# como si fueran de la caja (el <markdown-accessiblity-table> de github.com, en línea y con una tabla: obligaba a maquetar
+# el README entero)
+func _se_abre(c: Nodo) -> Bool
+    if c.tipo != DOM_ELEMENTO or _oculto(c) or c.k_disp != KD_INLINE or c.k_pos != KP_STATIC or c.k_flota != 0 or c.sombra != nil
+        return false
+    end
+    if str_find(MEDIR_APARTE, " " + c.nombre + " ") >= 0 or c.nombre == "a"
+        return false
+    end
+    e = c.estilo
+    if _val(e, "white-space", "normal") != "normal" or e.has("margin-left") or e.has("margin-right") or e.has("padding-left") or e.has("padding-right") or e.has("border-left-style") or e.has("border-right-style")
+        return false
+    end
+    return not _linea_sencilla(c)
+end
+
+func _hijos_abiertos(l: [Nodo], r: [Nodo])
+    for c in l
+        if _se_abre(c)
+            _hijos_abiertos(_hijos(c), r)
+        else
+            r.push(c)
+        end
+    end
+end
+
 func _ancho_por_dentro(m: Maquetador, h: Nodo, ancho: Int) -> Int
     e = h.estilo
     if h.tipo != DOM_ELEMENTO or h.sombra != nil or str_find(MEDIR_APARTE, " " + h.nombre + " ") >= 0
@@ -10309,7 +10413,11 @@ func _ancho_por_dentro(m: Maquetador, h: Nodo, ancho: Int) -> Int
     if d == "grid" or d == "inline-grid"
         return _ancho_grid(m, h, ancho)
     end
-    hijos = _hijos(h)
+    return _ancho_de_hijos(m, h, ancho, _hijos(h))
+end
+
+func _ancho_de_hijos(m: Maquetador, h: Nodo, ancho: Int, hijos: [Nodo]) -> Int
+    e = h.estilo
     bloques = false
     otros = false
     ws = _val(e, "white-space", "normal")
@@ -10330,9 +10438,14 @@ func _ancho_por_dentro(m: Maquetador, h: Nodo, ancho: Int) -> Int
                 return -1
             end
             if _va_en_linea(c)
-                # (con flotantes o bloques dentro, o con algo que se corre, a maquetarlo)
+                # (con flotantes dentro, o con algo que se corre, a maquetarlo; con bloques, abierto)
                 if not _linea_sencilla(c)
-                    return -1
+                    if not _se_abre(c)
+                        return -1
+                    end
+                    var sueltos: [Nodo] = []
+                    _hijos_abiertos(hijos, sueltos)
+                    return _ancho_de_hijos(m, h, ancho, sueltos)
                 end
                 otros = true
             else
@@ -10437,7 +10550,12 @@ func _ancho_flex(m: Maquetador, h: Nodo, ancho: Int) -> Int
     envuelve = _val(e, "flex-wrap", "nowrap") != "nowrap"
     fila = _fx_fila
     if envuelve and not fila
-        return -1
+        # (una columna sin alto ni max-height no se parte: como sin flex-wrap. El contenido de un repositorio de github.com
+        # es una, y se maquetaba entero dos veces para medirla)
+        if _alto_definido >= 0 or _val(e, "max-height", "none") != "none"
+            return -1
+        end
+        envuelve = false
     end
     hueco = "row-gap"
     if _fx_hileras
@@ -13458,6 +13576,7 @@ func _piezas(m: Maquetador, n: Nodo, e_padre: {String: String}, piezas: [Pieza],
         # carácter: fuente_web_icono); si no, el pintor dibuja los de Font Awesome que conoce o un cuadradito
         fi = 0
         if e.has("font-family")
+            fuente_web_nota(e["font-family"], 400, "normal")
             fi = fuente_web_icono(e["font-family"], tam, _hex_entero(dom_atributo(n, "codigo")))
             if fi == 0
                 fuente_web_icono_falta(e["font-family"], dom_atributo(n, "codigo"))
@@ -15670,13 +15789,14 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
         if e.has("text-decoration")
             deco = e["text-decoration"]
         end
-        tachado = str_find(deco, "line-through") >= 0 or _deco_de(elemento, 2) != nil
+        _deco_dos(elemento)
+        tachado = str_find(deco, "line-through") >= 0 or _deco_tacha != nil
         # (transparente: el texto ocupa su sitio y no se pinta; -2 en la pieza, velado al dibujarla. Acid3 pone un
         # "FAIL" con color: transparent)
         color = maqueta_color_letras(e)
         ed = e
         if str_find(deco, "underline") < 0 and elemento != nil
-            a = _deco_de(elemento, 1)
+            a = _deco_sub
             if a != nil
                 ed = a.estilo
                 sub_de = a
@@ -25009,6 +25129,17 @@ var maqueta_por_alto: Bool = false
 
 # La caja de fuera de b con la que probar después de que con b no se pudiera; nil si ninguna
 func maqueta_limite_siguiente(p: Pagina, b: Nodo) -> Nodo
+    # (dentro de una caja fija a la ventana, ella: las de en medio no se maquetan solas)
+    a = b.padre
+    while a != nil and a.tipo == DOM_ELEMENTO
+        if a.k_pos == KP_FIXED
+            if _limite_en(p, a) != nil
+                return a
+            end
+            break
+        end
+        a = a.padre
+    end
     x = maqueta_limite_de(p, b.padre)
     while maqueta_por_alto and x != nil and not _flujo_cadena(x)
         x = maqueta_limite_de(p, x.padre)
@@ -25019,6 +25150,7 @@ end
 func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     maqueta_por_alto = false
     _ma_epoca = _ma_epoca + 1
+    _fuentes_de(doc)
     var nada: [Dibujo] = nil
     maqueta_bloques = 0
     maqueta_corrido_dy = 0
@@ -25044,8 +25176,10 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     caja_ok = b.caja_pase == doc.caja_pase and b.caja_pase != 0
     ytop = b.caja_y
     yb = b.caja_y + b.caja_h
+    b_ancho = b.caja_w
     ref = l.ref
-    if ref != nil and (ref.anim != nil or ref.fijo or ref.pega != nil)
+    # (una caja fija a la ventana, sí, si es ella: la cabecera de Menéame; algo de dentro de una fija, con ella)
+    if ref != nil and (ref.anim != nil or (ref.fijo and _val(b.estilo, "position", "") != "fixed") or ref.pega != nil)
         return nada
     end
     # (sin dibujo propio, su caja: lo que le harían los de fuera se mira en ellos)
@@ -25192,6 +25326,18 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     if not alto_ok or l2 == nil
         return nada
     end
+    if not l.flujo and p.rodillos != nil
+        # (dentro de algo que se desplaza, lo que se puede desplazar sale también de lo que mide ella)
+        for c in m2.cajas
+            if c.nodo == b and (not caja_ok or c.w != b_ancho or c.h != yb - ytop)
+                for r in p.rodillos
+                    if r.nodo != b and _dentro_de(b, r.nodo)
+                        return nada
+                    end
+                end
+            end
+        end
+    end
     # lo que le hicieron los de fuera a la de antes, a la nueva
     dx = x_antes - l.rx
     dy = ytop - l.ry
@@ -25326,7 +25472,7 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
             end
         end
     end
-    if p.alto != p.alto_flujo or _hay_absolutos(b)
+    if p.alto != p.alto_flujo or _en_absoluto(b) or _hay_absolutos(b)
         p.alto = p.alto_flujo
         _alto_con_absolutos(p, doc)
     end

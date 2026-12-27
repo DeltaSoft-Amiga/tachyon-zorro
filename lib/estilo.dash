@@ -50,17 +50,14 @@ end
 # mirando un número. GitHub tiene 200 reglas ".x > *" que hay que mirar en todos los elementos, y casi ninguna cuenta
 struct ListaReglas
     resto: [Entrada]             # las que no piden nada
-    ids: [Int]                   # lo que pide cada grupo (de _ant_ids)
-    grupos: [[Entrada]]
-    donde: {Int: Int}            # el grupo de cada uno (mientras se hace el índice)
+    ids: [Int] = nil             # lo que pide cada grupo (de _ant_ids; nil: ninguno)
+    grupos: [[Entrada]] = nil
+    donde: {Int: Int} = nil      # el grupo de cada uno, si son muchos
 end
 
 func _lista_nueva() -> ListaReglas
     var r: [Entrada] = []
-    var ids: [Int] = []
-    var g: [[Entrada]] = []
-    var d: {Int: Int} = {}
-    return ListaReglas(r, ids, g, d)
+    return ListaReglas(r)
 end
 
 func _lista_meter(l: ListaReglas, e: Entrada)
@@ -69,13 +66,35 @@ func _lista_meter(l: ListaReglas, e: Entrada)
         return
     end
     id = e.antes_n[0]
-    k = l.donde.get(id, -1)
+    if l.ids == nil
+        var ids: [Int] = []
+        l.ids = ids
+        var gs: [[Entrada]] = []
+        l.grupos = gs
+    end
+    k = -1
+    if l.donde != nil
+        k = l.donde.get(id, -1)
+    else
+        k = l.ids.length - 1
+        while k >= 0 and l.ids[k] != id
+            k = k - 1
+        end
+    end
     if k < 0
         var g: [Entrada] = []
         k = l.ids.length
-        l.donde[id] = k
         l.ids.push(id)
         l.grupos.push(g)
+        if l.donde != nil
+            l.donde[id] = k
+        elif k >= 16
+            var d: {Int: Int} = {}
+            for i in (0..k)
+                d[l.ids[i]] = i
+            end
+            l.donde = d
+        end
     end
     l.grupos[k].push(e)
 end
@@ -83,6 +102,9 @@ end
 func _lista_cumplidas(n: Nodo, l: ListaReglas, cumplidas: [Entrada])
     if l.resto.length > 0
         _cumplidas(n, l.resto, cumplidas)
+    end
+    if l.ids == nil
+        return
     end
     i = 0
     for id in l.ids
@@ -132,11 +154,61 @@ func _ant_id(clave: String) -> Int
     i = _ant_cuenta.length
     _ant_ids[clave] = i
     _ant_cuenta.push(0)
+    # (en medio de una pasada, por una clase que sale por primera vez, _pend_sacar: los de arriba que la tengan)
+    k = 0
+    while k < _ant_activos.length
+        if _estilo_nodo_clave(_ant_activos[k], clave)
+            _ant_cuenta[i] = _ant_cuenta[i] + 1
+            if _ant_activos_l[k] != nil
+                _ant_activos_l[k].push(i)
+            end
+        end
+        k = k + 1
+    end
     return i
+end
+
+# Los que están contados ahora mismo en _ant_cuenta y, de los de _antepasados_mover, su lista de números
+var _ant_activos: [Nodo] = []
+var _ant_activos_l: [[Int]] = []
+
+func _ant_activo(n: Nodo, l: [Int], cuanto: Int)
+    if cuanto > 0
+        _ant_activos.push(n)
+        _ant_activos_l.push(l)
+        return
+    end
+    k = _ant_activos.length - 1
+    while k >= 0
+        if _ant_activos[k] == n
+            _ant_activos.remove(k)
+            _ant_activos_l.remove(k)
+            return
+        end
+        k = k - 1
+    end
+end
+
+func _estilo_nodo_clave(n: Nodo, clave: String) -> Bool
+    c = str_code(clave, 0)
+    if c == 46
+        quien = clave[1:]
+        for x in dom_clases(n)
+            if x == quien
+                return true
+            end
+        end
+        return false
+    elif c == 35
+        return dom_id(n) == clave[1:]
+    end
+    return n.nombre == clave
 end
 
 # Empezar una pasada: nadie arriba
 func _antepasados_limpiar()
+    _ant_activos.clear()
+    _ant_activos_l.clear()
     i = 0
     n = _ant_cuenta.length
     while i < n
@@ -185,8 +257,9 @@ func _antepasados_de(n: Nodo) -> [Int]
     return l
 end
 
-func _antepasados_mover(l: [Int], cuanto: Int)
+func _antepasados_mover(n: Nodo, l: [Int], cuanto: Int)
     if l != nil
+        _ant_activo(n, l, cuanto)
         for i in l
             _ant_cuenta[i] = _ant_cuenta[i] + cuanto
         end
@@ -194,6 +267,8 @@ func _antepasados_mover(l: [Int], cuanto: Int)
 end
 
 func _antepasados_cambiar(n: Nodo, cuanto: Int)
+    var sin_lista: [Int] = nil
+    _ant_activo(n, sin_lista, cuanto)
     _antepasado(n.nombre, cuanto)
     if dom_id(n) != ""
         _antepasado("#" + dom_id(n), cuanto)
@@ -421,6 +496,12 @@ struct Hojas
     # entre una vuelta y otra (tarea 76: un elemento que solo hereda algo nuevo no busca sus reglas otra vez)
     gan_hechas: {String: {String: Candidata}} = nil
     ind_num: Int = 0
+    # las reglas cuyo último elemento lleva una clase, sin preparar: se hace la primera vez que sale un elemento con ella
+    # (_pend_sacar). De las 8000 de GitHub, la página usa una de cada diez
+    pend: {String: [Entrada]} = nil
+    # las hojas de las que falta mirar qué nombran sus selectores (estilo_usos_listos)
+    usos_pend: [HojaCSS] = nil
+    de: Hojas = nil                    # las de antes, si estas son otra vez las mismas y alguna más (_indice_crecer)
     # Shadow DOM (tarea 81a): las reglas con :host en su última parte (las prueba el anfitrión, con las de fuera)
     host_entradas: [Entrada] = nil
     # y las de ::slotted(sel): lo de dentro del paréntesis, para los hijos del anfitrión que van en un <slot>
@@ -544,6 +625,14 @@ func _estilo_hojas(doc: Nodo, base: String, traidas: {String: String}, antes: Ho
     h.leidas = leidas
     if antes != nil
         h.previas = antes.leidas
+        h.de = antes
+        if antes.indice == nil
+            h.de = antes.de
+        end
+        # (y las de las sombras: cada una mira si las suyas cambiaron, _sombra_hojas)
+        h.sombras = antes.sombras
+        h.sombras_raiz = antes.sombras_raiz
+        h.sombras_firma = antes.sombras_firma
     end
     var usadas: {String: String} = {}
     h.traidas_usadas = usadas
@@ -2142,8 +2231,11 @@ func _ambito_usos(h: Hojas, sel: Selector, ambitos: [Ambito])
                     end
                     primera = false
                 end
-                _estilo_usos(h, Selector(partes, sel.especificidad))
+                junto = Selector(partes, sel.especificidad)
+                _estilo_usos(h, junto)
+                _estilo_anclas(h, junto)
                 _estilo_usos(h, s)
+                _estilo_anclas(h, s)
             end
         end
     end
@@ -2357,7 +2449,65 @@ func _claves_dentro(s: SelSimple) -> [String]
     return no
 end
 
-# Lo que nombra un selector: clases, ids, atributos, combinadores y pseudoclases de hermanos, :has()
+# Los :has() de un selector, que el estilo entero mira al empezar (_has_empezar), y si nombra :focus (jsdom_foco)
+func _estilo_anclas(h: Hojas, sel: Selector)
+    ultima = sel.partes.length - 1
+    k = 0
+    for parte in sel.partes
+        for ps in parte.simple.pseudo
+            if str_find(ps, "has(") >= 0
+                h.con_has = true
+                ancla = _has_ancla(parte.simple, ps, k == ultima)
+                ancla.a_hermanos = k < ultima and (sel.partes[k + 1].combinador == CSS_ADYACENTE or sel.partes[k + 1].combinador == CSS_HERMANO)
+                h.has_anclas.push(ancla)
+            end
+            if str_find(ps, "focus") >= 0
+                estilo_usa_foco = true
+            end
+        end
+        k = k + 1
+    end
+end
+
+# Las reglas de los elementos de clase c, a punto: la primera vez que sale uno
+func _pend_sacar(h: Hojas, c: String)
+    clave = "." + c
+    for e in h.pend[c]
+        _entrada_antes(e, e.sel)
+        _entrada_directa(e, e.sel.partes[e.sel.partes.length - 1].simple, clave)
+        _indice_meter(h.indice, clave, e)
+    end
+    h.pend.remove(c)
+end
+
+# Lo que nombran los selectores de las hojas (clases_usadas, invalida...), al día: solo hace falta cuando algo cambia, no
+# para la primera vista
+func estilo_usos_listos(h: Hojas)
+    if h.usos_pend == nil or h.usos_pend.length == 0
+        return
+    end
+    for hoja in h.usos_pend
+        var medios_ult: [String] = nil
+        medios_vale = true
+        for regla in hoja.reglas
+            if regla.medios != medios_ult
+                medios_ult = regla.medios
+                medios_vale = css_regla_vale(regla)
+            end
+            if medios_vale
+                for sel in regla.selectores
+                    _estilo_usos(h, sel)
+                    if regla.ambitos != nil
+                        _ambito_usos(h, sel, regla.ambitos)
+                    end
+                end
+            end
+        end
+    end
+    h.usos_pend.clear()
+end
+
+# Lo que nombra un selector: clases, ids, atributos, combinadores y pseudoclases de hermanos
 func _estilo_usos(h: Hojas, sel: Selector)
     ultima = sel.partes.length - 1
     clave = _clave(sel.partes[ultima].simple)
@@ -2474,17 +2624,6 @@ func _estilo_usos(h: Hojas, sel: Selector)
                 if ps == "first-child" or ps == "last-child" or ps == "only-child" or ps == "empty" or str_starts(ps, "nth-") or str_ends(ps, "-of-type")
                     h.hermanos_arriba = true
                 end
-            end
-        end
-        k = k + 1
-    end
-    k = 0
-    for parte in sel.partes
-        for ps in parte.simple.pseudo
-            if str_find(ps, "has(") >= 0
-                ancla = _has_ancla(parte.simple, ps, k == ultima)
-                ancla.a_hermanos = k < ultima and (sel.partes[k + 1].combinador == CSS_ADYACENTE or sel.partes[k + 1].combinador == CSS_HERMANO)
-                h.has_anclas.push(ancla)
             end
         end
         k = k + 1
@@ -3328,7 +3467,13 @@ func _indice_meter(indice: {String: ListaReglas}, clave: String, e: Entrada)
     _lista_meter(l, e)
 end
 
+# (cuántas veces se hizo entero, para los tests)
+var estilo_indices_enteros: Int = 0
 func _estilo_indexar(h: Hojas)
+    if _indice_crecer(h)
+        return
+    end
+    estilo_indices_enteros = estilo_indices_enteros + 1
     _estilo_ind_num = _estilo_ind_num + 1
     h.ind_num = _estilo_ind_num
     var gh: {String: {String: Candidata}} = {}
@@ -3360,154 +3505,38 @@ func _estilo_indexar(h: Hojas)
     var invh: {String: Int} = {}
     h.invalida_hermanos = invh
     var indice: {String: ListaReglas} = {}
-    universales = _lista_nueva()
-    var indice_pe: {String: [Entrada]} = {}
-    var del_host: [Entrada] = nil
-    var del_slot: [Entrada] = nil
-    var de_part: [Entrada] = nil
-    _capas_ordenar(h)
-    # (cada regla, con un número fijo de su hoja: la base de la hoja y su sitio en ella, cuente o no con este ancho;
-    # así las de una hoja salen igual aunque el JavaScript meta otras hojas delante: estilo_seguir_indice)
-    for k in (0..h.lista.length - 1)
-        hoja_k = h.lista[k]
-        if hoja_k.num_base == 0
-            hoja_k.num_base = _estilo_num_sig
-            total = 1
-            for rr in hoja_k.reglas
-                total = total + rr.selectores.length
-            end
-            _estilo_num_sig = _estilo_num_sig + total
-        end
-        numero = hoja_k.num_base
-        # (las reglas de un mismo @media llevan la misma lista: se mira una vez)
-        var medios_ult: [String] = nil
-        medios_vale = true
-        for regla in hoja_k.reglas
-            if regla.medios != medios_ult
-                medios_ult = regla.medios
-                medios_vale = css_regla_vale(regla)
-            end
-            if not medios_vale
-                numero = numero + regla.selectores.length
-                continue
-            end
-            if regla.capa_nombre != ""
-                regla.capa = _capa_puesto(h, regla.capa_nombre)
-            end
-            for sel in regla.selectores
-                numero = numero + 1
-                _estilo_usos(h, sel)
-                if regla.ambitos != nil
-                    _ambito_usos(h, sel, regla.ambitos)
-                end
-                pe = _pseudo_elemento_de(sel)
-                ult_raro = sel.partes[sel.partes.length - 1].simple
-                if ult_raro.raro != ""
-                    es = _entrada_rara(sel, regla, h.autor[k])
-                    if es != nil
-                        es.num = numero
-                        if es.nombres == nil
-                            if del_slot == nil
-                                var ds: [Entrada] = []
-                                del_slot = ds
-                            end
-                            del_slot.push(es)
-                        else
-                            if de_part == nil
-                                var dp: [Entrada] = []
-                                de_part = dp
-                                h.atributos_usados["part"] = 1
-                                h.atributos_usados["exportparts"] = 1
-                            end
-                            de_part.push(es)
-                            for ps in ult_raro.tras
-                                if str_find(ps, "hover") >= 0
-                                    h.con_hover = true
-                                end
-                            end
-                        end
-                    end
-                    continue
-                end
-                if pe != ""
-                    e = Entrada(sel, regla, h.autor[k])
-                    _entrada_antes(e, sel)
-                    e.num = numero
-                    clave = pe + " " + _clave(sel.partes[sel.partes.length - 1].simple)
-                    if indice_pe.has(clave)
-                        indice_pe[clave].push(e)
-                    else
-                        var lista_pe: [Entrada] = [e]
-                        indice_pe[clave] = lista_pe
-                    end
-                elif estilo_puede_cumplirse(sel)
-                    e = Entrada(sel, regla, h.autor[k])
-                    _entrada_antes(e, sel)
-                    e.num = numero
-                    ultima = sel.partes[sel.partes.length - 1].simple
-                    clave = _clave(ultima)
-                    if ultima.pseudo.length > 0 and (_simple_host(ultima) or (regla.ambitos != nil and _simple_scope(ultima)))
-                        if del_host == nil
-                            var dh: [Entrada] = []
-                            del_host = dh
-                        end
-                        eh = Entrada(sel, regla, h.autor[k])
-                        eh.antes_n = e.antes_n
-                        eh.num = numero
-                        eh.arbol = -100
-                        del_host.push(eh)
-                        # (:host solo lo cumple el anfitrión, que mira esa lista)
-                        if regla.ambitos == nil
-                            continue
-                        end
-                    end
-                    # (:root solo lo cumple la raíz: las hojas de GitHub traen ~100 y se probaban en cada elemento)
-                    if clave == "" and _pseudo_root(ultima)
-                        clave = ":root"
-                    end
-                    _entrada_directa(e, ultima, clave)
-                    if clave == "" and ultima.pseudo.length > 0
-                        var otras: [String] = _claves_dentro(ultima)
-                        if otras != nil
-                            e.varias = otras.length > 1
-                            for k_o in otras
-                                if str_starts(k_o, "[")
-                                    h.con_atributos = true
-                                end
-                                _indice_meter(indice, k_o, e)
-                            end
-                            continue
-                        end
-                    end
-                    if clave == "" and ultima.atributos.length > 0
-                        clave = "[" + str_lower(ultima.atributos[0].nombre)
-                        h.con_atributos = true
-                    end
-                    if clave == ""
-                        _lista_meter(universales, e)
-                    else
-                        _indice_meter(indice, clave, e)
-                    end
-                end
-            end
-        end
-    end
-    var sin_donde: {Int: Int} = nil
-    universales.donde = sin_donde
-    for k in indice.keys()
-        indice[k].donde = sin_donde
-    end
     h.indice = indice
-    h.universales = universales
+    var pend: {String: [Entrada]} = {}
+    h.pend = pend
+    var up: [HojaCSS] = []
+    h.usos_pend = up
+    h.universales = _lista_nueva()
+    var indice_pe: {String: [Entrada]} = {}
     h.indice_pe = indice_pe
-    h.host_entradas = del_host
-    h.slotted_entradas = del_slot
-    h.part_entradas = de_part
+    var ninguna: [Entrada] = nil
+    h.host_entradas = ninguna
+    h.slotted_entradas = ninguna
+    h.part_entradas = ninguna
+    var usadas: {String: Int} = nil
+    if not estilo_vars_todas
+        var vacias: {String: Int} = {}
+        usadas = vacias
+    end
+    h.vars_usadas = usadas
+    _capas_ordenar(h)
+    for k in (0..h.lista.length - 1)
+        _indexar_hoja(h, k)
+    end
+    _indice_acabar(h)
+end
+
+# Lo que sale del índice entero, con todas las hojas
+func _indice_acabar(h: Hojas)
     var pc: {String: Int} = {}
     h.pe_todos = 0
     h.hay_letra = false
     h.hay_ayuda = false
-    for k in indice_pe.keys()
+    for k in h.indice_pe.keys()
         if str_starts(k, "placeholder ")
             # (solo la miran los campos)
             h.hay_ayuda = true
@@ -3530,24 +3559,6 @@ func _estilo_indexar(h: Hojas)
         pc[resto] = pc.get(resto, 0) | cual
     end
     h.pe_claves = pc
-    var usadas: {String: Int} = {}
-    for hoja in h.lista
-        for regla in hoja.reglas
-            # (sin leer sus declaraciones: los var() de su texto)
-            if regla.declaraciones == nil
-                _vars_nombradas(regla.texto, usadas)
-            else
-                for d in regla.declaraciones
-                    _vars_nombradas(d.valor, usadas)
-                end
-            end
-        end
-    end
-    h.vars_usadas = usadas
-    if estilo_vars_todas
-        var sin_mirar: {String: Int} = nil
-        h.vars_usadas = sin_mirar
-    end
     var regs: {String: Registrada} = nil
     for hoja in h.lista
         if hoja.registradas != nil
@@ -3590,6 +3601,238 @@ func _estilo_indexar(h: Hojas)
     h.fotogramas = fotogramas
     h.cuadros = cuadros
     h.indice_ancho = css_vista_ancho()
+end
+
+# Las reglas de la hoja k de h, a su índice, y lo que nombran
+# (cada regla, con un número fijo de su hoja: la base de la hoja y su sitio en ella, cuente o no con este ancho;
+# así las de una hoja salen igual aunque el JavaScript meta otras hojas delante: estilo_seguir_indice)
+func _indexar_hoja(h: Hojas, k: Int)
+    hoja_k = h.lista[k]
+    if hoja_k.num_base == 0
+        hoja_k.num_base = _estilo_num_sig
+        total = 1
+        for rr in hoja_k.reglas
+            total = total + rr.selectores.length
+        end
+        _estilo_num_sig = _estilo_num_sig + total
+    end
+    numero = hoja_k.num_base
+    autor = h.autor[k]
+    h.usos_pend.push(hoja_k)
+    # (las reglas de un mismo @media llevan la misma lista: se mira una vez)
+    var medios_ult: [String] = nil
+    medios_vale = true
+    for regla in hoja_k.reglas
+        if regla.medios != medios_ult
+            medios_ult = regla.medios
+            medios_vale = css_regla_vale(regla)
+        end
+        if not medios_vale
+            numero = numero + regla.selectores.length
+            continue
+        end
+        if regla.capa_nombre != ""
+            regla.capa = _capa_puesto(h, regla.capa_nombre)
+        end
+        for sel in regla.selectores
+            numero = numero + 1
+            if sel.sencillo and regla.ambitos == nil
+                ult = sel.partes[sel.partes.length - 1].simple
+                if ult.id == "" and ult.clases.length > 0
+                    ep = Entrada(sel, regla, autor)
+                    ep.num = numero
+                    con_ella = h.pend.get(ult.clases[0], nil)
+                    if con_ella == nil
+                        var np: [Entrada] = [ep]
+                        h.pend[ult.clases[0]] = np
+                    else
+                        con_ella.push(ep)
+                    end
+                    continue
+                end
+            elif not sel.sencillo
+                _estilo_anclas(h, sel)
+            end
+            pe = _pseudo_elemento_de(sel)
+            ult_raro = sel.partes[sel.partes.length - 1].simple
+            if ult_raro.raro != ""
+                es = _entrada_rara(sel, regla, autor)
+                if es != nil
+                    es.num = numero
+                    if es.nombres == nil
+                        if h.slotted_entradas == nil
+                            var ds: [Entrada] = []
+                            h.slotted_entradas = ds
+                        end
+                        h.slotted_entradas.push(es)
+                    else
+                        if h.part_entradas == nil
+                            var dp: [Entrada] = []
+                            h.part_entradas = dp
+                            h.atributos_usados["part"] = 1
+                            h.atributos_usados["exportparts"] = 1
+                        end
+                        h.part_entradas.push(es)
+                        for ps in ult_raro.tras
+                            if str_find(ps, "hover") >= 0
+                                h.con_hover = true
+                            end
+                        end
+                    end
+                end
+                continue
+            end
+            if pe != ""
+                e = Entrada(sel, regla, autor)
+                _entrada_antes(e, sel)
+                e.num = numero
+                clave = pe + " " + _clave(sel.partes[sel.partes.length - 1].simple)
+                if h.indice_pe.has(clave)
+                    h.indice_pe[clave].push(e)
+                else
+                    var lista_pe: [Entrada] = [e]
+                    h.indice_pe[clave] = lista_pe
+                end
+            elif estilo_puede_cumplirse(sel)
+                e = Entrada(sel, regla, autor)
+                _entrada_antes(e, sel)
+                e.num = numero
+                ultima = sel.partes[sel.partes.length - 1].simple
+                clave = _clave(ultima)
+                if ultima.pseudo.length > 0 and (_simple_host(ultima) or (regla.ambitos != nil and _simple_scope(ultima)))
+                    if h.host_entradas == nil
+                        var dh: [Entrada] = []
+                        h.host_entradas = dh
+                    end
+                    eh = Entrada(sel, regla, autor)
+                    eh.antes_n = e.antes_n
+                    eh.num = numero
+                    eh.arbol = -100
+                    h.host_entradas.push(eh)
+                    # (:host solo lo cumple el anfitrión, que mira esa lista)
+                    if regla.ambitos == nil
+                        continue
+                    end
+                end
+                # (:root solo lo cumple la raíz: las hojas de GitHub traen ~100 y se probaban en cada elemento)
+                if clave == "" and _pseudo_root(ultima)
+                    clave = ":root"
+                end
+                _entrada_directa(e, ultima, clave)
+                if clave == "" and ultima.pseudo.length > 0
+                    var otras: [String] = _claves_dentro(ultima)
+                    if otras != nil
+                        e.varias = otras.length > 1
+                        for k_o in otras
+                            if str_starts(k_o, "[")
+                                h.con_atributos = true
+                            end
+                            _indice_meter(h.indice, k_o, e)
+                        end
+                        continue
+                    end
+                end
+                if clave == "" and ultima.atributos.length > 0
+                    clave = "[" + str_lower(ultima.atributos[0].nombre)
+                    h.con_atributos = true
+                end
+                if clave == ""
+                    _lista_meter(h.universales, e)
+                else
+                    _indice_meter(h.indice, clave, e)
+                end
+            end
+        end
+    end
+    if h.vars_usadas == nil
+        return
+    end
+    for regla in hoja_k.reglas
+        # (sin leer sus declaraciones: los var() de su texto)
+        if regla.declaraciones == nil
+            _vars_nombradas(regla.texto, h.vars_usadas)
+        else
+            for d in regla.declaraciones
+                _vars_nombradas(d.valor, h.vars_usadas)
+            end
+        end
+    end
+end
+
+# El índice de h, desde el de las hojas de antes (Hojas.de) si son las mismas, en el mismo orden, y alguna más: solo se
+# añaden las reglas de las nuevas. Cada módulo que mete el JavaScript trae la suya, y rehacerlo entero en el Amiga eran
+# 2 s cada vez en github.com. El índice de antes se queda en h (viejas sigue apuntando a él; ya no se usa). El orden de
+# las reglas en cada lista no importa: gana la de mayor Regla.orden. false: no se puede (otra página de ancho, una hoja
+# que falta o que se movió, una capa que cambia de puesto), y hay que hacerlo entero
+func _indice_crecer(h: Hojas) -> Bool
+    v = h.de
+    var nadie: Hojas = nil
+    h.de = nadie
+    if v == nil or v.indice == nil or v.indice_ancho != css_vista_ancho() or v.capas_rango == nil
+        return false
+    end
+    var nuevas: [Int] = []
+    i = 0
+    for k in (0..h.lista.length - 1)
+        if i < v.lista.length and h.lista[k] == v.lista[i] and h.autor[k] == v.autor[i]
+            i = i + 1
+        else
+            nuevas.push(k)
+        end
+    end
+    if i < v.lista.length
+        return false
+    end
+    _capas_ordenar(h)
+    for k in v.capas_rango.keys()
+        if h.capas_rango.get(k, -1) != v.capas_rango[k]
+            return false
+        end
+    end
+    _estilo_ind_num = _estilo_ind_num + 1
+    h.ind_num = _estilo_ind_num
+    var gh: {String: {String: Candidata}} = {}
+    h.gan_hechas = gh
+    h.clases_usadas = v.clases_usadas
+    h.ids_usados = v.ids_usados
+    h.atributos_usados = v.atributos_usados
+    h.hermanos = v.hermanos
+    h.hermanos_arriba = v.hermanos_arriba
+    h.hk_propio = v.hk_propio
+    h.hk_arriba = v.hk_arriba
+    h.con_empty = v.con_empty
+    h.con_has = v.con_has
+    h.con_hover = v.con_hover
+    h.con_atributos = v.con_atributos
+    h.has_anclas = v.has_anclas
+    h.invalida = v.invalida
+    h.via_de = v.via_de
+    h.invalida_hijos = v.invalida_hijos
+    h.via_claves = v.via_claves
+    h.invalida_hermanos = v.invalida_hermanos
+    h.indice = v.indice
+    h.pend = v.pend
+    h.usos_pend = v.usos_pend
+    h.universales = v.universales
+    h.indice_pe = v.indice_pe
+    h.host_entradas = v.host_entradas
+    h.slotted_entradas = v.slotted_entradas
+    h.part_entradas = v.part_entradas
+    # (las --x, en otra lista: estilo_vars_seguir mira cuáles nombran las nuevas y las de antes no)
+    var usadas: {String: Int} = nil
+    if v.vars_usadas != nil
+        var copia: {String: Int} = {}
+        for x in v.vars_usadas.keys()
+            copia[x] = 1
+        end
+        usadas = copia
+    end
+    h.vars_usadas = usadas
+    for k in nuevas
+        _indexar_hoja(h, k)
+    end
+    _indice_acabar(h)
+    return true
 end
 
 # ¿Cambia el estilo si la página pasa a medir ancho? (algún @media cambia de lado)
@@ -5648,6 +5891,7 @@ func estilo_aplicar_partes(doc: Nodo, hojas: Hojas, toques: [Toque]) -> Bool
         end
         return false
     end
+    estilo_usos_listos(hojas)
     _antepasados_limpiar()
     _vars_usadas = hojas.vars_usadas
     _registradas = hojas.registradas
@@ -6835,11 +7079,11 @@ func _estilo_nodo(n: Nodo, hojas: Hojas, padre: {String: String}, padre_vars: Va
         _antepasados_cambiar(n, -1)
     else
         suyos = _antepasados_de(n)
-        _antepasados_mover(suyos, 1)
+        _antepasados_mover(n, suyos, 1)
         for h in n.hijos
             _estilo_nodo(h, hojas, n.estilo, n.vars)
         end
-        _antepasados_mover(suyos, -1)
+        _antepasados_mover(n, suyos, -1)
     end
 end
 
@@ -6931,6 +7175,9 @@ func _cumplidas_del_indice(n: Nodo, hojas: Hojas, cumplidas: [Entrada])
         end
     end
     for c in dom_clases(n)
+        if hojas.pend.has(c)
+            _pend_sacar(hojas, c)
+        end
         suya = hojas.indice.get("." + c, nil)
         if suya != nil
             _lista_cumplidas(n, suya, cumplidas)
@@ -10366,9 +10613,36 @@ end
 # La cuenta de _calc_suma no basta: hay round(), sin(), pi, un cociente de longitudes... (lib/cuentas.dash)
 var _calc_raro: Bool = false
 
+# (las cuentas se repiten mucho: el mismo relleno de cada fila, y cada caja se mide varias veces. Se guarda la última de cada
+# texto, con lo que miró)
+struct CalcHecha
+    r: CalcValor
+    em: Int
+    cien: Int
+    rem: Int
+    vw: Int
+    vh: Int
+    ventana: Bool
+end
+var _calc_hechas: {String: CalcHecha} = {}
+
 func _calc_vale(t: String, em_px: Int, cien: Int) -> CalcValor
+    ya = _calc_hechas.get(t, nil)
+    if ya != nil and ya.em == em_px and ya.cien == cien and ya.rem == estilo_rem and ya.vw == estilo_vw and ya.vh == estilo_vh
+        _px_ventana = _px_ventana or ya.ventana
+        return ya.r
+    end
     _calc_raro = false
+    miraba = _px_ventana
+    _px_ventana = false
     r = _calc_suma(Calc(t, 0, em_px, cien))
+    if not _calc_raro
+        if _calc_hechas.length > 1000
+            _calc_hechas.clear()
+        end
+        _calc_hechas[t] = CalcHecha(r, em_px, cien, estilo_rem, estilo_vw, estilo_vh, _px_ventana)
+    end
+    _px_ventana = _px_ventana or miraba
     if _calc_raro
         cuentas_medidas(em_px, estilo_rem, cien, estilo_vw, estilo_vh)
         _px_ventana = _px_ventana or str_find(str_lower(t), "v") >= 0
