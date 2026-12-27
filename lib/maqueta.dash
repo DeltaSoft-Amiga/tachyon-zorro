@@ -22,6 +22,7 @@ import "fuente_web.dash"
 import "letras.dash"
 import "svg_camino.dash"
 import "svg_punto.dash"
+import "agente.dash"
 
 const D_RECT = 1
 const D_TEXTO = 2
@@ -1374,7 +1375,17 @@ func _fuente_de(m: Maquetador, familia: String, tam: Int, estilo: Int) -> Int
         return m.fuentes[clave]
     end
     h = 0
-    if not _tamano_de_mapa(nombre, tam)
+    if _libre_carpeta() != LIBRES_DEL_PAQUETE
+        h = _fuente_libre(nombre, tam, 0)
+        if h != 0
+            _hay_libres = true
+            if estilo != 0
+                m.fuentes[clave] = h
+                return _fuente_de(m, familia, tam, estilo)
+            end
+        end
+    end
+    if h == 0 and not _tamano_de_mapa(nombre, tam)
         # el tamaño de una vectorial del Amiga es el alto de la línea entera: las letras salen más bajas
         # que con el mismo font-size en un navegador (medido con freemem.space contra Chrome)
         h = font_open(vectorial + ".font", tam * 6 / 5)
@@ -1401,8 +1412,21 @@ end
 
 # En el escritorio (Linux, Windows) no hay helvetica.font ni las vectoriales del Amiga: solo la topaz de 8, y toda la
 # página salía con letra de máquina de escribir. El paquete lleva las Liberation (SIL OFL, con las medidas de Arial,
-# Times y Courier) en fuentes/; en el Amiga no hay esa carpeta y esto da 0
+# Times y Courier) en fuentes/; en el Amiga no hay esa carpeta y esto da 0. MorphOS trae esas mismas de serie
+# (FONTS:_ttf): el de PowerPC las usa de ahí, y antes que ninguna otra
 var _hay_libres: Bool = false
+var _libre_sitio: String = ""
+const LIBRES_DEL_PAQUETE = "PROGDIR:fuentes/"
+
+func _libre_carpeta() -> String
+    if _libre_sitio == ""
+        _libre_sitio = LIBRES_DEL_PAQUETE
+        if agente_morphos() and not file_exists(LIBRES_DEL_PAQUETE + "LiberationSans-Regular.ttf") and file_exists("FONTS:_ttf/LiberationSans-Regular.ttf")
+            _libre_sitio = "FONTS:_ttf/"
+        end
+    end
+    return _libre_sitio
+end
 
 # Su fichero, de la familia de nombre y con ese estilo; en _libre_lleva, 1 si es negrita y 2 si es cursiva
 var _libre_lleva: Int = 0
@@ -1428,7 +1452,7 @@ func _fichero_libre(nombre: String, estilo: Int) -> String
         cara = "Regular"
     end
     _libre_lleva = lleva
-    return "PROGDIR:fuentes/" + f + "-" + cara + ".ttf"
+    return _libre_carpeta() + f + "-" + cara + ".ttf"
 end
 
 # Para las letras de un <canvas>: el fichero (TTF) de la primera de esas familias que se tenga, el de la página o el del
@@ -7288,6 +7312,7 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     end
     alto_ley = _alto_definido
     alto = 0
+    var rayas: [Dibujo] = nil
     ini_contenido = 0
     ini_cajas = 0
     alto_contenido = 0
@@ -7463,7 +7488,13 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
             # (se reparten el alto entre todas: enteras; maqueta_corte)
             corte_antes = maqueta_corte
             maqueta_corte = 0
+            var sin_rayas: [Dibujo] = nil
+            _col_rayas = sin_rayas
             alto = _columnas_css(m, n, cx, cy + ley_mas, interior, _alto_definido, alto_max_col)
+            if _col_rayas != nil and _col_rayas.length > 0
+                rayas = _col_rayas
+            end
+            _col_rayas = sin_rayas
             maqueta_corte = corte_antes
         else
             # (la marca de dentro, si lo primero es un bloque: sola en una línea, y él debajo)
@@ -7582,6 +7613,11 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
             alto = minimo
         end
     end
+    if rayas != nil
+        for ln in rayas
+            ln.alto = _mayor_de(ln.alto, cy + ley_mas + alto - ln.y)
+        end
+    end
     if es_media
         alto = media[1]
     end
@@ -7635,7 +7671,9 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     # (al medir no se maquetan: no cuentan para el ancho ni para el alto de nadie, y de lo medido solo queda eso; los
     # menús desplegables ocultos de Wikipedia se maquetaban enteros en cada medida de las cajas flex de fuera: el 29 %
     # de su maqueta; tarea 80e)
-    if _midiendo == 0
+    # (ni lo de dentro de un vídeo, un <canvas> o un <svg>, que no se ve: el reproductor de la página de un vídeo de
+    # YouTube es para Tachyon un vídeo, y su cartel "Your browser can't play this video" lo tapaba entero)
+    if _midiendo == 0 and not es_media
         for h in _absolutos_de(n)
             en_linea = _rel_de(h, n)
             if en_linea != nil and _absoluto_en_linea(m, h, en_linea, ox + opl, oy + opt)
@@ -16749,6 +16787,10 @@ func _dibujo_copia(d: Dibujo) -> Dibujo
     return r
 end
 
+# Las rayas (column-rule) del último tramo de la última caja con columnas, si acaba en columnas: llegan hasta donde acabe la
+# caja, y su alto no se sabe hasta después (height, min-height)
+var _col_rayas: [Dibujo] = nil
+
 # Un tramo entre dos column-span: all: lista, en cuantas columnas de w cada paso px; lim, el alto que hay (-1: el que haga
 # falta). Da el alto
 func _col_tramo(m: Maquetador, n: Nodo, lista: [Nodo], x: Int, y: Int, w: Int, cuantas: Int, paso: Int, lim: Int, iguala: Bool, regla: Int, regla_color: Int, regla_borde: Int) -> Int
@@ -16770,6 +16812,8 @@ func _col_tramo(m: Maquetador, n: Nodo, lista: [Nodo], x: Int, y: Int, w: Int, c
     _col_de = n
     _col_lista = lista
     alto = _contenido(m, n, x, y, w)
+    var rayas: [Dibujo] = []
+    _col_rayas = rayas
     var ninguna: [Nodo] = nil
     _col_lista = ninguna
     _col_lineas = antes_l
@@ -16820,6 +16864,21 @@ func _col_tramo(m: Maquetador, n: Nodo, lista: [Nodo], x: Int, y: Int, w: Int, c
                 lineas.push(a + c.h)
             end
             # (las de los <br> y los campos de una línea no cuentan: el bloque que las lleva es de los que no llevan otros)
+            if not entera and _val(cn.estilo, "height", "auto") != "auto"
+                # (con alto propio, también ocupa lo que queda por debajo de lo suyo: WPT column-rule-002)
+                hasta = a
+                k = i - 1
+                while k >= c0 and _dentro_de(m.cajas[k].nodo, cn)
+                    if not _fuera_del_flujo(m.cajas[k].nodo)
+                        hasta = _mayor_de(hasta, cy[k - c0] + m.cajas[k].h)
+                    end
+                    k = k - 1
+                end
+                if hasta > a and hasta < a + c.h
+                    hay.push(hasta)
+                    hay.push(a + c.h)
+                end
+            end
             k = i - 1
             while k >= c0 and m.cajas[k].en_linea and (m.cajas[k].nodo.nombre == "br" or _es_control(m.cajas[k].nodo))
                 k = k - 1
@@ -16912,6 +16971,7 @@ func _col_tramo(m: Maquetador, n: Nodo, lista: [Nodo], x: Int, y: Int, w: Int, c
                 ln.cat = _cat_atomica
             end
             nuevos.push(ln)
+            rayas.push(ln)
         end
     end
     i = i0
@@ -17106,8 +17166,9 @@ func _columnas_css(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, lim: Int,
             cuantas = caben
         end
     end
-    w = _mayor_de((ancho - (cuantas - 1) * hueco) / cuantas, 1)
+    w = _mayor_de((ancho - (cuantas - 1) * hueco) / cuantas, 0)
     paso = w + hueco
+    w = _mayor_de(w, 1)
     cx = x
     if _val(e, "direction", "ltr") == "rtl"
         cx = x + ancho - w
@@ -17172,6 +17233,8 @@ func _columnas_css(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, lim: Int,
     end
     if solo.length > 0
         cy = cy + _col_de_lado(m, n, solo, x, cy, ancho)
+        var ninguna: [Dibujo] = nil
+        _col_rayas = ninguna
     end
     if lista.length > 0
         queda = lim
@@ -21525,10 +21588,61 @@ func _palabras_crudas(u: String) -> [String]
     return r
 end
 
+# ¿El texto de antes de n, en su misma línea, acaba en una letra? (la palabra de n empieza en él: "W<b>wide</b>")
+func _sigue_palabra(n: Nodo) -> Bool
+    h = n
+    p = h.padre
+    while p != nil
+        i = p.hijos.length - 1
+        while i >= 0 and p.hijos[i] != h
+            i = i - 1
+        end
+        i = i - 1
+        while i >= 0
+            r = _acaba_en_letra(p.hijos[i])
+            if r != 0
+                return r == 1
+            end
+            i = i - 1
+        end
+        if p.estilo == nil or _val(p.estilo, "display", "inline") != "inline"
+            return false
+        end
+        h = p
+        p = h.padre
+    end
+    return false
+end
+
+# 1, lo último de n es una letra; 2, es otra cosa; 0, no hay nada que mirar
+func _acaba_en_letra(n: Nodo) -> Int
+    if n.tipo == DOM_TEXTO
+        if n.texto == ""
+            return 0
+        elif letras_de_palabra(str_code(n.texto, n.texto.length - 1))
+            return 1
+        end
+        return 2
+    elif n.tipo != DOM_ELEMENTO or n.estilo == nil or _val(n.estilo, "display", "inline") == "none"
+        return 0
+    elif _val(n.estilo, "display", "inline") != "inline" or n.nombre == "br" or _es_media(n)
+        return 2
+    end
+    i = n.hijos.length - 1
+    while i >= 0
+        r = _acaba_en_letra(n.hijos[i])
+        if r != 0
+            return r
+        end
+        i = i - 1
+    end
+    return 0
+end
+
 # La fuente con que se pinta la palabra cruda (UTF-8), con letras de fuera de Latin-1; en letras_bytes, sus bytes. 0: como
 # hasta ahora, en Latin-1 (palabra: lo que hay ahí, que tiene que ser la misma)
-func _fuente_palabra(cruda: String, palabra: String, f: Int, tam: Int, estilo: Int, transformar: String) -> Int
-    if str_lower(utf8_a_latin1(cruda)) != str_lower(palabra) or not letras_palabra(cruda, transformar)
+func _fuente_palabra(cruda: String, palabra: String, f: Int, tam: Int, estilo: Int, transformar: String, sigue: Bool) -> Int
+    if str_lower(letras_transformar(utf8_a_latin1(cruda), transformar, sigue)) != str_lower(palabra) or not letras_palabra(cruda, transformar, sigue)
         return 0
     end
     r = letras_fuente(f, letras_pagina)
@@ -21590,15 +21704,10 @@ func _trozos_pre(cruda: String, f: Int, tam: Int, estilo: Int, transformar: Stri
         while j < n and str_code(cruda, j) != 32
             j = j + 1
         end
-        palabra = utf8_a_latin1(cruda[i:j])
-        if transformar == "uppercase"
-            palabra = str_upper(palabra)
-        elif transformar == "lowercase"
-            palabra = str_lower(palabra)
-        end
+        palabra = letras_transformar(utf8_a_latin1(cruda[i:j]), transformar, false)
         fp = 0
         if texto_fuera_de_latin1(cruda[i:j])
-            fp = _fuente_palabra(cruda[i:j], palabra, f, tam, estilo, transformar)
+            fp = _fuente_palabra(cruda[i:j], palabra, f, tam, estilo, transformar, false)
         end
         if fp == 0
             junto = junto + blancos + palabra
@@ -21936,10 +22045,12 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
             _letra_guardar(LetraDe(e, tam, transformar, ls, f, estilo, tachado, color, sub_color, sub_grosor, sub_sep, sub_raya))
         end
     end
-    if transformar == "uppercase"
-        texto = str_upper(texto)
-    elif transformar == "lowercase"
-        texto = str_lower(texto)
+    sigue = false
+    if transformar != "" and transformar != "none"
+        if transformar == "capitalize" and nodo_texto != nil and texto != "" and letras_de_palabra(str_code(texto, 0))
+            sigue = _sigue_palabra(nodo_texto)
+        end
+        texto = letras_transformar(texto, transformar, sigue)
     end
     font_use(f)
     font_style(estilo)
@@ -22101,6 +22212,9 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
     # con su letra: cada elemento se maqueta varias veces al medir las cajas flex, y recorrer el texto y medir cada
     # palabra con la fuente era casi el 10 % del tiempo al bajar por pre.opentimetrack.com (tarea 37e6)
     clave = "" + f + "|" + estilo + "|" + transformar + "|" + ls
+    if sigue
+        clave = clave + "|s"
+    end
     # font-variant: small-caps: las minúsculas, mayúsculas con una letra de 7 décimas
     f_chica = 0
     if e.has("font-variant") and str_find(e["font-variant"], "small-caps") >= 0
@@ -22151,13 +22265,10 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
                     j = j + 1
                 end
                 palabra = texto[i:j]
-                if transformar == "capitalize"
-                    palabra = str_upper(palabra[:1]) + palabra[1:]
-                end
                 fp = 0
                 if crudas != nil
                     if cual < crudas.length and texto_fuera_de_latin1(crudas[cual])
-                        fp = _fuente_palabra(crudas[cual], palabra, f, tam, estilo, transformar)
+                        fp = _fuente_palabra(crudas[cual], palabra, f, tam, estilo, transformar, sigue and cual == 0)
                         if fp != 0
                             palabra = letras_bytes
                             font_use(fp)

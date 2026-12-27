@@ -240,7 +240,12 @@ static size_t _js_memoria_tope(void) {
 static size_t _js_pila_tope(void) {
 #ifdef __amigaos__
     struct Task *yo = FindTask(NULL);
+#ifdef __MORPHOS__
+    /* (la del código de PowerPC: tc_SPLower y tc_SPUpper son allí la del 68000) */
+    ULONG pila = (ULONG)yo->tc_ETask->PPCSPUpper - (ULONG)yo->tc_ETask->PPCSPLower;
+#else
     ULONG pila = (ULONG)yo->tc_SPUpper - (ULONG)yo->tc_SPLower;
+#endif
     return pila > 128 * 1024 ? pila - 64 * 1024 : 64 * 1024;
 #elif defined(_WIN32)
     /* En Windows, la pila que tiene de verdad este hilo (la del programa es de 1 MB y está por debajo de 1,3 MB: con
