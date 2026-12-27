@@ -952,6 +952,9 @@ void JS_SetCanBlock(JSRuntime *rt, JS_BOOL can_block);
 #define JS_STRIP_DEBUG  (1 << 1) /* strip all debug info including source code */
 void JS_SetStripInfo(JSRuntime *rt, int flags);
 int JS_GetStripInfo(JSRuntime *rt);
+/* Tachyon: in scripts of at least 'min_size' bytes, long functions are compiled when they are first called (0, the
+   default: never). A syntax error in one of them is thrown then */
+void JS_SetLazyFunctions(JSRuntime *rt, int min_size);
 
 /* set the [IsHTMLDDA] internal slot */
 void JS_SetIsHTMLDDA(JSContext *ctx, JSValueConst obj);

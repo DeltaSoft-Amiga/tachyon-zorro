@@ -881,6 +881,12 @@ void js_perfil_volcar(LONG js, LONG cuantas)
 static char *_js_mod_normalizar(JSContext *ctx, const char *base, const char *nombre, void *opaque);
 static JSModuleDef *_js_mod_cargar(JSContext *ctx, const char *nombre, void *opaque);
 static JSValue _jsc_compilar(JSContext *ctx, const char *fuente, size_t n, const char *nombre, int tipo);
+static int _js_perezosas_min = -1;
+static int _js_perezosas(void)
+{
+    if (_js_perezosas_min < 0) _js_perezosas_min = getenv("TACHYON_JS_ENTERO") ? 0 : 4096;
+    return _js_perezosas_min;
+}
 LONG js_nuevo(void)
 {
     _JsMotor *m = (_JsMotor *)_BAJO_CALLOC(sizeof(_JsMotor));
@@ -905,6 +911,9 @@ LONG js_nuevo(void)
         JS_SetMemoryLimit(m->rt, _js_memoria_tope());
         JS_SetHostPromiseRejectionTracker(m->rt, _js_rechazo, NULL);
         JS_SetInterruptHandler(m->rt, _js_interrumpir, NULL);
+        /* las funciones largas de los scripts de más de 4 KB, al llamarlas por primera vez (quickjs/js_perezosa.h): una
+           página llama a una parte de lo que trae. TACHYON_JS_ENTERO (variable de entorno), todo de una vez */
+        JS_SetLazyFunctions(m->rt, _js_perezosas());
 #ifdef JS_PERFIL
         _jp_empezar(m->rt);
 #endif
@@ -1228,6 +1237,8 @@ static void _ja_proceso(void)
     if (rt) {
         JS_SetMaxStackSize(rt, _JA_PILA - 48 * 1024);
         JS_SetMemoryLimit(rt, _js_memoria_tope());
+        /* (the long functions, on their first call, as in js_nuevo) */
+        JS_SetLazyFunctions(rt, _js_perezosas());
         ctx = JS_NewContext(rt);
     }
     if (ctx) {
