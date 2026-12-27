@@ -11746,3 +11746,4 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
 - **Código de la página, en el Amiga**: con una de 417 KB la ventana se quedaba parada más de 20 s. El analizador (`_h5_juntar`, `src_c/tachyon.c`)
   copia el texto entero con cada trozo, y hay uno por entidad: 16 KB de código, 1677 ms. En un `<span>` por KB (`_codigo_trozos`), 212 ms.
   Le pasa a cualquier página con un texto largo y entidades: queda para el motor.
+- **Sin probar todavía** (82p, 82l y 82k): Windows, DashOS, AmigaOS 4 y un Amiga de verdad. Antes de la versión en la que entren.
