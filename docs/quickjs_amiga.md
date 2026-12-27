@@ -128,6 +128,25 @@ En `third_party/quickjs/quickjs.c` (segundo commit del repo, para ver el diff):
       intérprete.
 
     Se mide con `tests/bench/textos.js`. Lo guarda `test_js_regex` y `test_js_textos`.
+19. El texto de un script, una vez (`JSTexto`; 2026-12-27). Cada función guardaba una copia de su trozo para `toString()` y
+    para compilarse al llamarla, y las de dentro, otra. Ahora todas apuntan al mismo texto, con su cuenta de referencias.
+    - Al escribir lo compilado, el texto va aparte: `JS_WRITE_OBJ_NO_TEXT` no lo pone y quien lo lee lo da
+      (`JS_ReadObjectText`). Los 57 scripts de cinco páginas ocupan 2,3 MB y no 16,3.
+    - `JS_WriteCompiled` escribe también las funciones perezosas que ya se han compilado. `JS_LazyCompiled` dice cuántos bytes
+      van. `BC_VERSION` es 7.
+    - La caché de disco (`src_c/tachyon.c`, `_jsc_*`) guarda así: un fichero por script (`xxxxxxxx.bc`, la suma de su texto; 512
+      ficheros y 32 MB de tope), cuando el JavaScript lleva 2 s sin compilar nada o al irse la página. Si después la página
+      compila bastante más, se vuelve a guardar. Lo guarda `test_js_cache`.
+20. Contextos para los marcos y copia entre contextos (2026-12-27).
+    - `JS_NewContextShared(ctx)`: un contexto con su propio objeto global, que hereda del de `ctx`, y su `eval`; `Object`, `Array` y
+      los prototipos son los mismos. Un `<iframe>` ejecuta ahí sus scripts, y sus `var` y funciones se quedan en su ventana. Antes
+      iban dentro de `new Function` con un `with` y un Proxy: sin caché y sin funciones perezosas.
+    - `JS_CloneCompiled(ctx, from, obj, func)`: lo compilado en un contexto, para otro del mismo motor. Un script que cargan la
+      página, dos marcos y un Worker se compila una vez.
+    - Lo guarda `test_jsdom_marco_contexto`.
+21. `JS_AbandonRuntime` (2026-12-27): para quien tiene toda la memoria del motor en su pool. Desde la primera llamada no se suelta
+    ningún valor; la segunda llama a los finalizadores de las clases de fuera y ya se puede borrar el pool. Con `_JS_GUARDAS` o
+    `JS_PERFIL` se suelta como siempre.
 
 ## Problemas encontrados
 

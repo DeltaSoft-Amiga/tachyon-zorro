@@ -108,6 +108,25 @@ In `third_party/quickjs/quickjs.c` (second commit of the repo, to see the diff):
       leaving the interpreter.
 
     Measured with `tests/bench/textos.js`; kept by `test_js_regex` and `test_js_textos`.
+16. The text of a script, once (`JSTexto`; 2026-12-27). Each function kept a copy of its piece for `toString()` and to be
+    compiled when called, and the ones inside it, another. Now they all point into the same reference-counted text.
+    - When compiled code is written the text goes apart: `JS_WRITE_OBJ_NO_TEXT` leaves it out and the reader supplies it
+      (`JS_ReadObjectText`). The 57 scripts of five pages take 2.3 MB instead of 16.3.
+    - `JS_WriteCompiled` also writes the lazy functions already compiled; `JS_LazyCompiled` tells how many bytes that is.
+      `BC_VERSION` is 7.
+    - The disk cache (`src_c/tachyon.c`, `_jsc_*`) saves that: one file per script (`xxxxxxxx.bc`, the hash of its text; at most
+      512 files and 32 MB), after 2 s without compiling or when the page goes. If the page then compiles quite a lot more, it is
+      saved again. Kept by `test_js_cache`.
+17. Contexts for frames, and copies between contexts (2026-12-27).
+    - `JS_NewContextShared(ctx)`: a context with its own global object, which inherits from the one of `ctx`, and its own `eval`;
+      `Object`, `Array` and the prototypes are the same ones. An `<iframe>` runs its scripts there, and its `var`s and functions
+      stay in its window. They used to run inside `new Function` with a `with` and a Proxy: no cache, no lazy functions.
+    - `JS_CloneCompiled(ctx, from, obj, func)`: what one context compiled, for another one of the same runtime. A script loaded by
+      the page, two frames and a Worker is compiled once.
+    - Kept by `test_jsdom_marco_contexto`.
+18. `JS_AbandonRuntime` (2026-12-27): for whoever keeps all the memory of the runtime in a pool. From the first call on no value is
+    freed; the second one runs the finalizers of the embedder's classes, and the pool can go. With `_JS_GUARDAS` or `JS_PERFIL`
+    everything is freed as before.
 
 ## Problems found
 
