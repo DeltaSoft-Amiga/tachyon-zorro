@@ -74,8 +74,19 @@ __declspec(dllimport) unsigned long __stdcall GetLastError(void);
 #include <errno.h>
 #include <signal.h>
 #endif
+#ifdef __amigaos4__
+/* (its exec has no TaskReady and TaskWait to walk: dos.library tells its processes) */
+static LONG temporal_es(struct Hook *h, APTR marca, struct Process *p) {
+    return (LONG)(((ULONG)p >> 3) % 100000) == (LONG)marca;
+}
+#endif
 LONG temporal_vivo(LONG marca) {
-#ifdef __amigaos__
+#ifdef __amigaos4__
+    struct Hook h;
+    memset(&h, 0, sizeof h);
+    h.h_Entry = (HOOKFUNC)temporal_es;
+    return marca == temporal_marca() || ProcessScan(&h, (APTR)marca, 0) != 0;
+#elif defined(__amigaos__)
     struct List *l[2];
     struct Node *n;
     LONG hay = marca == temporal_marca(), i;
