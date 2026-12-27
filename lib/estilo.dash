@@ -428,6 +428,10 @@ struct HasAncla
     texto: String = ""
     valor: Int = -1
     dentro: [HasRel] = nil       # lo de dentro, leído (nil: más de un :has() en la misma pseudoclase)
+    # de qué selector viene y en qué parte; y ese selector hasta ella sin sus :has(), hecho cuando hace falta (_has_resto)
+    de: Selector = nil
+    de_parte: Int = 0
+    resto: Selector = nil
 end
 
 # Lo de dentro de un :has(), leído una vez (_has_leer): por cada parte (entre comas), con qué empieza (" ", ">", "+", "~"),
@@ -530,6 +534,12 @@ struct Hojas
     # los que van justo antes de un "> *" final (".x > :not(.y)"): solo cambian sus hijos directos (antes, una regla
     # sin clave al final era el elemento con todo lo suyo: en Wikipedia, el cuerpo del artículo, 673 elementos)
     invalida_hijos: {String: Int} = nil
+    # por cada uno de esos nombres, los selectores que lo llevan antes de su última parte: con ellos se sabe si a uno de
+    # dentro le toca de verdad (_filtro_casa; ".x .y a + a" es la clave "a", y rehacía todos los enlaces de la página). Y los
+    # nombres con los que no se puede saber (de un @scope, de un ::part() o dentro de un ":is(.a .b)")
+    filtro_sels: {String: [Selector]} = nil
+    filtro_no: {String: Int} = nil
+    filtros: {String: Filtro} = nil     # (y los que ya ha hecho falta mirar)
     invalida_hermanos: {String: Int} = nil     # los de la parte de justo antes de un + o ~
     invalida_vecinos: {String: {String: Int}} = nil   # y las claves de los hermanos de después que pueden cambiar
     estados: {String: Int} = nil                # los rasgos de :hover y :focus (_estilo_rasgos)
@@ -555,6 +565,12 @@ struct Hojas
     gan_viejas: {String: {String: Candidata}} = nil
     cambio_otras: [HojaCSS] = nil      # (las que se fueron o se movieron hacia el principio)
     cambio_mueve: [HojaCSS] = nil      # (y las que se movieron, hacia donde fuera)
+    cambio_partes: {String: Int} = nil   # los nombres de los ::part() de las que cambian (_partes_bajar)
+    # (_vars_bajan) por las reglas de un elemento, si nombran una --x que cambia o declaran alguna: 1; y si lo hace una de un
+    # ::before y demás. Vale en la bajada vj_pase
+    vj: {String: Int} = nil
+    vj_pseudo: [String] = nil            # (a quién: la clave de cada regla, ".clase", "#id", una etiqueta o "", a todos)
+    vj_pase: Int = 0
     # Shadow DOM (tarea 81a): las reglas con :host en su última parte (las prueba el anfitrión, con las de fuera)
     host_entradas: [Entrada] = nil
     # y las de ::slotted(sel): lo de dentro del paréntesis, para los hijos del anfitrión que van en un <slot>
@@ -571,6 +587,7 @@ struct Hojas
     # (_sombra_gemela). compartida: (de una sombra) la usa más de una
     sombras_por: {String: Int} = nil
     compartida: Bool = false
+    vars_en: {String: Int} = nil       # (de una sombra) las vars_usadas del documento a las que ya se han sumado las suyas
     vars_vistas: Int = 0               # (de una sombra) las --x en uso en el documento con que se hizo gan_hechas
 end
 
@@ -825,6 +842,8 @@ end
 # pone lib/documento.dash para cada estilo_hojas_con o estilo_hojas_otra_vez
 var estilo_vecinas: Hojas = nil
 # (cuántas se han aprovechado, para la traza y los tests)
+# (sube cada vez que un elemento estrena estilo: jsdom_calc_num)
+var estilo_num: Int = 0
 var estilo_compartidas: Int = 0
 
 func _estilo_de_vecina(h: Hojas, k: String, t: String) -> HojaCSS
@@ -2369,6 +2388,7 @@ const PSEUDO_NOT = 6
 const PSEUDO_IS = 7
 const PSEUDO_ONLY_CHILD = 8
 const PSEUDO_HOST = 9          # :host, :host(sel), :host-context(sel) (tarea 81a)
+const PSEUDO_YO = 10           # (no es de CSS: el elemento _filtro_yo, para los selectores de un Filtro)
 
 # El anfitrión de la sombra cuyas hojas se están aplicando (lo único que cumple :host); nil fuera de una sombra
 var _sombra_anfitrion: Nodo = nil
@@ -2450,6 +2470,8 @@ func _cumple_pseudo_prep(n: Nodo, pp: PseudoPrep) -> Bool
             end
         end
         return false
+    elif c == PSEUDO_YO
+        return n == _filtro_yo
     elif c == PSEUDO_LINK
         return n.nombre == "a" and dom_tiene_atributo(n, "href") and (n != _visita_de or pp.texto == "any-link")
     elif c == PSEUDO_ROOT
@@ -2684,10 +2706,12 @@ func _ambito_usos(h: Hojas, sel: Selector, ambitos: [Ambito])
                     primera = false
                 end
                 junto = Selector(partes, sel.especificidad)
+                _usos_ambito = true
                 _estilo_usos(h, junto)
                 _estilo_anclas(h, junto, 0)
                 _estilo_usos(h, s)
                 _estilo_anclas(h, s, 0)
+                _usos_ambito = false
             end
         end
     end
@@ -2818,6 +2842,8 @@ func _estilo_anclas(h: Hojas, sel: Selector, de_hoja: Int)
                 ancla = _has_ancla(parte.simple, ps, k == ultima)
                 ancla.a_hermanos = k < ultima and (sel.partes[k + 1].combinador == CSS_ADYACENTE or sel.partes[k + 1].combinador == CSS_HERMANO)
                 ancla.hoja = de_hoja
+                ancla.de = sel
+                ancla.de_parte = k
                 h.has_anclas.push(ancla)
             end
             if str_find(ps, "focus") >= 0
@@ -2923,6 +2949,33 @@ func _hk_cuales(sel: Selector, k: Int) -> Int
     return r
 end
 
+# ¿Lleva un paréntesis con varios elementos dentro (":is(.a .b)", ":not(.a > *)")? Uno de ellos puede ser de los de fuera. Con
+# :has() son de los de dentro y no importa (si es de los de después)
+func _parte_enredada(s: SelSimple) -> Bool
+    for ps in s.pseudo
+        q = str_find(ps, "(")
+        if q >= 0 and _con_varios(ps) and not (str_starts(ps, "nth-") and str_find(ps, " of ") < 0) and not (str_starts(ps, "has(") and str_find(ps[4:], "(") < 0)
+            return true
+        end
+    end
+    return false
+end
+
+func _parte_con_dentro(s: SelSimple) -> Bool
+    for ps in s.pseudo
+        if str_starts(ps, "has(") or str_find(ps, ":has(") >= 0
+            return true
+        end
+    end
+    return false
+end
+
+func _con_varios(ps: String) -> Bool
+    return str_find(ps, " ") >= 0 or str_find(ps, ">") >= 0 or str_find(ps, "+") >= 0 or str_find(ps, "~") >= 0
+end
+
+var _usos_ambito: Bool = false      # (los de un @scope)
+
 # Lo que nombra un selector: clases, ids, atributos, combinadores y pseudoclases de hermanos
 func _estilo_usos(h: Hojas, sel: Selector)
     ultima = sel.partes.length - 1
@@ -2965,6 +3018,17 @@ func _estilo_usos(h: Hojas, sel: Selector)
             ult_hermano = k
         end
         k = k + 1
+    end
+    # (la última parte con la que no se sabe a quién le toca: un nombre de antes o de ella puede ser de otro elemento)
+    enredada = -1
+    if ultima > 0
+        k = 0
+        for parte in sel.partes
+            if _usos_ambito or parte.simple.raro != "" or _parte_enredada(parte.simple)
+                enredada = k
+            end
+            k = k + 1
+        end
     end
     k = 0
     for parte in sel.partes
@@ -3051,6 +3115,15 @@ func _estilo_usos(h: Hojas, sel: Selector)
                 de_v2[kv] = 1
             end
             if k < ultima
+                if k <= enredada or _parte_con_dentro(parte.simple)
+                    h.filtro_no[r] = 1
+                else
+                    if not h.filtro_sels.has(r)
+                        var fsr: [Selector] = []
+                        h.filtro_sels[r] = fsr
+                    end
+                    h.filtro_sels[r].push(sel)
+                end
                 if not h.invalida.has(r)
                     var claves: {String: Int} = {}
                     h.invalida[r] = claves
@@ -3080,6 +3153,24 @@ func _estilo_usos(h: Hojas, sel: Selector)
                 else
                     var claves_r: {String: Int} = h.invalida[r]
                     claves_r[clave] = 1
+                end
+            end
+        end
+        if k == ultima and _parte_enredada(parte.simple)
+            # (".b:not(.a *)": al cambiar el .a, que es uno de los de fuera, cambian los de dentro de él)
+            for r in rasgos
+                propio = r == "#" + parte.simple.id
+                for c in parte.simple.clases
+                    propio = propio or r == "." + c
+                end
+                if not propio
+                    h.filtro_no[r] = 1
+                    if not h.invalida.has(r)
+                        var claves_e: {String: Int} = {}
+                        h.invalida[r] = claves_e
+                    end
+                    var claves_e2: {String: Int} = h.invalida[r]
+                    claves_e2[clave] = 1
                 end
             end
         end
@@ -3201,7 +3292,7 @@ end
 # entero) si las nombra un style. Las que declara una regla de antes que no es de la raíz (sels): sus elementos, con
 # todo lo suyo
 func _estilo_vars_bajar(doc: Nodo, hojas: Hojas, nuevas: [String], sels: [Selector]) -> Bool
-    if not _estilo_vars_raiz(doc, hojas, nuevas)
+    if not _estilo_vars_raiz(doc, hojas, nuevas, true)
         return false
     end
     # los que cumplen una regla de antes que declara alguna: con todo lo suyo
@@ -3210,6 +3301,11 @@ func _estilo_vars_bajar(doc: Nodo, hojas: Hojas, nuevas: [String], sels: [Select
             if h.tipo == DOM_ELEMENTO and not _vars_declaran(h, hojas, sels)
                 return false
             end
+        end
+    end
+    for a in _anfitriones_que_declaran(hojas, nuevas)
+        if _en_documento(a, doc) and not _estilo_anfitrion_solo(a)
+            return false
         end
     end
     return true
@@ -3229,7 +3325,8 @@ func _vars_declaran(n: Nodo, hojas: Hojas, sels: [Selector]) -> Bool
     return true
 end
 
-func _estilo_vars_raiz(doc: Nodo, hojas: Hojas, nuevas: [String]) -> Bool
+# (sin_styles: no vale si las nombra algún style de la página)
+func _estilo_vars_raiz(doc: Nodo, hojas: Hojas, nuevas: [String], sin_styles: Bool) -> Bool
     var html: Nodo = nil
     for h in doc.hijos
         if h.tipo == DOM_ELEMENTO and h.nombre == "html"
@@ -3271,11 +3368,11 @@ func _estilo_vars_raiz(doc: Nodo, hojas: Hojas, nuevas: [String]) -> Bool
             end
         end
     end
-    if mas.length == 0
-        return _vars_sin_style(html, nuevas)
-    end
-    if not _vars_sin_style(html, nuevas)
+    if sin_styles and not _vars_sin_style(html, nuevas)
         return false
+    end
+    if mas.length == 0
+        return true
     end
     if vars_vacias(viejas)
         # (sin ninguna hasta ahora: un diccionario nuevo, con su número)
@@ -3294,11 +3391,25 @@ func _estilo_vars_raiz(doc: Nodo, hojas: Hojas, nuevas: [String]) -> Bool
     return true
 end
 
-func _regla_declara(regla: Regla, nombres: [String]) -> Bool
-    if regla.declaraciones == nil
-        if str_find(regla.texto, "--") < 0
+# ¿Es solo de <html>? Las de los temas, que declaran las --x por cientos, casi siempre
+func _regla_de_raiz(regla: Regla) -> Bool
+    for sel in regla.selectores
+        si = sel.partes[sel.partes.length - 1].simple
+        if si.etiqueta != "html" and not _pseudo_root(si)
             return false
         end
+    end
+    return true
+end
+
+func _regla_declara(regla: Regla, nombres: [String]) -> Bool
+    if regla.con_vars < 0
+        regla.con_vars = _regla_con_vars(regla)
+    end
+    if regla.con_vars == 0
+        return false
+    end
+    if regla.declaraciones == nil
         for k in nombres
             i = str_find(regla.texto, k)
             while i >= 0
@@ -3325,6 +3436,31 @@ func _regla_declara(regla: Regla, nombres: [String]) -> Bool
         end
     end
     return false
+end
+
+# 1 si declara alguna --x (las que solo las usan son casi todas, y buscar en su texto cada nombre era lo más caro)
+func _regla_con_vars(regla: Regla) -> Int
+    if regla.declaraciones == nil
+        i = str_find(regla.texto, "--")
+        while i >= 0
+            # (lo de antes: nada, "{", ";" o blancos; en un var() es un paréntesis)
+            j = i - 1
+            while j >= 0 and str_code(regla.texto, j) <= 32
+                j = j - 1
+            end
+            if j < 0 or str_code(regla.texto, j) == 59 or str_code(regla.texto, j) == 123 or str_code(regla.texto, j) == 47 or str_code(regla.texto, j) == 125
+                return 1
+            end
+            i = str_find_from(regla.texto, "--", i + 2)
+        end
+        return 0
+    end
+    for d in regla.declaraciones
+        if str_starts(d.propiedad, "--")
+            return 1
+        end
+    end
+    return 0
 end
 
 # ¿Ningún style de n ni de los suyos nombra una de esas --x?
@@ -3364,7 +3500,232 @@ func _vars_bajar_en(n: Nodo, mas: {String: String})
                     end
                 end
             end
+            if h.sombra != nil
+                h.sombra.vars = h.vars
+                h.sombra.vid = h.vid
+                _vars_bajar_en(h.sombra, mas)
+            end
             _vars_bajar_en(h, mas)
+        end
+    end
+end
+
+# Los style que cambian o entran con toques y nombran una --x que nadie nombraba (Reddit, DuckDuckGo): no se guardaba (_declarar_entrada).
+# Ahora sí, y su valor baja desde donde se declara; el estilo de los demás no cambia, que nadie la usa. false: el estilo entero
+func _estilo_vars_estrena(doc: Nodo, hojas: Hojas, toques: [Toque]) -> Bool
+    var son: {String: Int} = {}
+    for t in toques
+        if t.nodo != nil and t.tipo == TOQUE_ATRIBUTO and t.nombre == "style"
+            _vars_nombradas(t.despues, son)
+        elif t.nodo != nil and (t.tipo == TOQUE_ENTRA or t.tipo == TOQUE_CONTENIDO)
+            _vars_inline(t.nodo, son)
+        end
+    end
+    if dom_hay_sombras
+        # (y las hojas de los componentes que llegan o cambian: con las de los demás ya se contaba)
+        for t in toques
+            if t.nodo != nil and _en_documento(t.nodo, doc)
+                a = dom_anfitrion(t.nodo)
+                if a != nil and a.sombra != nil
+                    _vars_de_sombra(a.sombra, hojas, son)
+                end
+                if t.tipo == TOQUE_ENTRA or t.tipo == TOQUE_CONTENIDO
+                    _vars_de_sombras(t.nodo, hojas, son)
+                end
+            end
+        end
+    end
+    var nuevas: [String] = []
+    for k in son.keys()
+        if not hojas.vars_usadas.has(k)
+            nuevas.push(k)
+        end
+    end
+    if nuevas.length == 0
+        return true
+    end
+    if nuevas.length > 160 or not _ganadoras_cache
+        return _estrena_no("son " + nuevas.length)
+    end
+    # las reglas que declaran alguna, menos las de la raíz
+    var sels: [Selector] = []
+    for hoja in hojas.lista
+        for regla in hoja.reglas
+            if not _regla_de_raiz(regla) and _regla_declara(regla, nuevas)
+                for sel in regla.selectores
+                    si = sel.partes[sel.partes.length - 1].simple
+                    if si.etiqueta != "html" and not _pseudo_root(si)
+                        if sel.partes.length == 1 and si.etiqueta == "" and si.id == "" and si.clases.length == 0 and si.atributos.length == 0
+                            return _estrena_no("la declara una regla para todos")
+                        end
+                        sels.push(sel)
+                    end
+                end
+            end
+        end
+    end
+    if sels.length > 48
+        return _estrena_no("las declaran " + sels.length + " selectores")
+    end
+    anfitriones = _anfitriones_que_declaran(hojas, nuevas)
+    for k in nuevas
+        hojas.vars_usadas[k] = 1
+    end
+    # lo guardado de las reglas que las declaran no las lleva: se queda solo lo de los que no cumplen ninguna
+    # (con hojas que cambian a la vez, lo de antes está en gan_viejas: _estilo_hojas_bajar)
+    con_cambio = hojas.cambio != nil and hojas.gan_viejas != nil
+    viejas_g = hojas.gan_hechas
+    if con_cambio
+        viejas_g = hojas.gan_viejas
+    end
+    var gh: {String: {String: Candidata}} = {}
+    if con_cambio
+        hojas.gan_viejas = gh
+        if hojas.gan_hechas == viejas_g
+            hojas.gan_hechas = gh
+        end
+    else
+        hojas.gan_hechas = gh
+    end
+    _ganadoras_hechas = hojas.gan_hechas
+    if not _estilo_vars_raiz(doc, hojas, nuevas, false)
+        return _estrena_no("no se pudo bajar desde <html>")
+    end
+    var tocan: [Nodo] = []
+    for h in doc.hijos
+        if h.tipo == DOM_ELEMENTO and h.nombre == "html"
+            for x in h.hijos
+                if x.tipo == DOM_ELEMENTO
+                    _vars_estrena_en(x, sels, hojas.ind_num, viejas_g, gh, tocan)
+                end
+            end
+        end
+    end
+    # (él, y a los de dentro solo les baja el valor: rehacer todo lo suyo costaba en Reddit más que la página entera)
+    for n in tocan
+        if _estilo_solo(n, hojas) and not _vars_bajan(n, hojas) and not _estilo_subarbol(n, hojas)
+            return _estrena_no("un elemento que las declara")
+        end
+    end
+    # (y ni ellos ni los hijos que les puso la página se quedan con lo guardado: un :host o un ::slotted() las declara)
+    for a in anfitriones
+        _gan_olvidar(a, gh)
+        for h in a.hijos
+            _gan_olvidar(h, gh)
+        end
+    end
+    for a in anfitriones
+        if _en_documento(a, doc) and not _estilo_anfitrion_solo(a)
+            return _estrena_no("un componente que las declara")
+        end
+    end
+    if traza_activa
+        traza("" + nuevas.length + " --x que estrena un style (" + nuevas[0] + "): " + sels.length + " selectores y " + anfitriones.length + " componentes las declaran")
+    end
+    return true
+end
+
+# Los componentes con una regla suya (:host, ::slotted()...) que declara alguna de esas --x: lo que declaran sus reglas se
+# guardó sin ellas
+func _anfitriones_que_declaran(hojas: Hojas, nuevas: [String]) -> [Nodo]
+    var anfitriones: [Nodo] = []
+    if hojas.sombras != nil
+        var mirada: Hojas = nil
+        declara = false
+        i = 0
+        while i < hojas.sombras.length
+            sh = hojas.sombras[i]
+            if sh != mirada
+                mirada = sh
+                declara = false
+                for hoja in sh.lista
+                    for regla in hoja.reglas
+                        declara = declara or _regla_declara(regla, nuevas)
+                    end
+                end
+            end
+            if declara and hojas.sombras_raiz[i].padre != nil
+                anfitriones.push(hojas.sombras_raiz[i].padre)
+                var ghs: {String: {String: Candidata}} = {}
+                sh.gan_hechas = ghs
+            end
+            i = i + 1
+        end
+    end
+    return anfitriones
+end
+
+# Las --x que usan las hojas de los componentes de n, a son (solo las que no se cuentan ya)
+func _vars_de_sombras(n: Nodo, hojas: Hojas, son: {String: Int})
+    if n.sombra != nil
+        _vars_de_sombra(n.sombra, hojas, son)
+        for h in n.sombra.hijos
+            _vars_de_sombras(h, hojas, son)
+        end
+    end
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO
+            _vars_de_sombras(h, hojas, son)
+        end
+    end
+end
+
+func _vars_de_sombra(r: Nodo, hojas: Hojas, son: {String: Int})
+    sh = _sombra_hojas(r, hojas)
+    if sh == nil or sh.vars_usadas == nil or sh.vars_en == hojas.vars_usadas
+        return
+    end
+    sh.vars_en = hojas.vars_usadas
+    for k in sh.vars_usadas.keys()
+        if not hojas.vars_usadas.has(k)
+            son[k] = 1
+        end
+    end
+end
+
+func _gan_olvidar(n: Nodo, gh: {String: {String: Candidata}})
+    if n.gan_clave != nil and gh.has(n.gan_clave)
+        gh.remove(n.gan_clave)
+    end
+end
+
+func _estrena_no(por: String) -> Bool
+    if traza_activa
+        traza("--x que estrena un style: " + por)
+    end
+    return false
+end
+
+func _en_documento(n: Nodo, doc: Nodo) -> Bool
+    p = n
+    while p.padre != nil
+        p = p.padre
+    end
+    return p == doc
+end
+
+# (tocan: los que las declaran, de fuera adentro; de los demás, lo guardado sigue valiendo)
+func _vars_estrena_en(n: Nodo, sels: [Selector], ind: Int, viejas_g: {String: {String: Candidata}}, gh: {String: {String: Candidata}}, tocan: [Nodo])
+    toca = false
+    if n.estilo != nil
+        for sel in sels
+            if estilo_cumple(n, sel)
+                toca = true
+                break
+            end
+        end
+    end
+    if toca
+        tocan.push(n)
+    elif n.gan_clave != nil and n.gan_ind == ind and not gh.has(n.gan_clave)
+        g = viejas_g.get(n.gan_clave, nil)
+        if g != nil
+            gh[n.gan_clave] = g
+        end
+    end
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO
+            _vars_estrena_en(h, sels, ind, viejas_g, gh, tocan)
         end
     end
 end
@@ -4164,6 +4525,12 @@ func _indice_vacio(h: Hojas)
     h.via_de = vd
     var ih: {String: Int} = {}
     h.invalida_hijos = ih
+    var fs: {String: [Selector]} = {}
+    h.filtro_sels = fs
+    var fno: {String: Int} = {}
+    h.filtro_no = fno
+    var fil: {String: Filtro} = {}
+    h.filtros = fil
     var vc: {String: {String: Int}} = {}
     h.via_claves = vc
     var invh: {String: Int} = {}
@@ -4504,6 +4871,9 @@ func _indice_crecer(h: Hojas) -> Bool
     h.invalida = v.invalida
     h.via_de = v.via_de
     h.invalida_hijos = v.invalida_hijos
+    h.filtro_sels = v.filtro_sels
+    h.filtro_no = v.filtro_no
+    h.filtros = v.filtros
     h.via_claves = v.via_claves
     h.invalida_hermanos = v.invalida_hermanos
     h.invalida_vecinos = v.invalida_vecinos
@@ -4638,25 +5008,46 @@ end
 # border-box }") casa con todos y no le cambia nada a casi ninguno: antes era el estilo entero y detrás la maqueta
 # entera, 1,9 s en el Amiga en un repositorio de GitHub
 
+func _seguir_no(por: String) -> Bool
+    if traza_activa
+        traza("estilo entero por las hojas que cambian: " + por)
+    end
+    return false
+end
+
 # h, las hojas de ahora, siguen a las de antes, v: el índice de v con lo que cambió, y en h.cambio, las hojas que
 # entraron, salieron o se movieron. false: no se puede, y hace falta el estilo entero
 func estilo_hojas_seguir(h: Hojas, v: Hojas) -> Bool
     if v == nil or v.indice == nil or v.gan_hechas == nil or v.has_anclas == nil or v.lista.length > 300 or h.lista.length > 300
-        return false
+        return _seguir_no("no hay con qué, o son muchas")
     end
     var cambio: [HojaCSS] = []
     movidas = _hojas_cambiadas(h.lista, v.lista, cambio)
+    var partes: {String: Int} = nil
     for hoja in cambio
         if hoja.registradas != nil and hoja.registradas.length > 0
             # (una --x con @property: cambia lo que vale sin que ninguna regla la nombre)
-            return false
+            return _seguir_no("trae @property")
         end
         if dom_hay_sombras
-            # (::part() y ::slotted() casan con lo de dentro de las sombras, que esa pasada no recorre)
+            # (::part() casa con lo de dentro de las sombras, que esa pasada no recorre: _partes_bajar. Un ::slotted() en una
+            # hoja del documento no casa con nada)
             for regla in hoja.reglas
                 for sel in regla.selectores
-                    if sel.partes[sel.partes.length - 1].simple.raro != ""
-                        return false
+                    raro = sel.partes[sel.partes.length - 1].simple.raro
+                    if str_starts(raro, "part(")
+                        if movidas > 0
+                            return _seguir_no("un ::part() en una que se mueve")
+                        end
+                        if partes == nil
+                            var pn: {String: Int} = {}
+                            partes = pn
+                        end
+                        # (con varios, el elemento los lleva todos: basta con uno)
+                        for x in _palabras(raro[5:raro.length - 1])
+                            partes[css_desescapar(x)] = 1
+                            break
+                        end
                     end
                 end
             end
@@ -4664,7 +5055,7 @@ func estilo_hojas_seguir(h: Hojas, v: Hojas) -> Bool
     end
     estilo_indexar(h)
     if not h.seguido
-        return false
+        return _seguir_no("el índice no se pudo seguir")
     end
     estilo_vars_seguir(h, v)
     estilo_seguir_indice(h, v)
@@ -4677,6 +5068,7 @@ func estilo_hojas_seguir(h: Hojas, v: Hojas) -> Bool
     _ganadoras_reordenar(v.gan_hechas, h.lista, v.lista)
     h.gan_viejas = v.gan_hechas
     h.cambio = cambio
+    h.cambio_partes = partes
     var otras: [HojaCSS] = []
     var mueve: [HojaCSS] = nil
     for hoja in cambio
@@ -5239,6 +5631,9 @@ func _estilo_hojas_bajar(doc: Nodo, hojas: Hojas) -> Bool
     end
     var ya: [HojaCSS] = nil
     hojas.cambio = ya
+    partes = hojas.cambio_partes
+    var sin_partes: {String: Int} = nil
+    hojas.cambio_partes = sin_partes
     if cambio.length > 0
         t0 = time_ms()
         propios0 = _estilo_propios_n
@@ -5253,6 +5648,9 @@ func _estilo_hojas_bajar(doc: Nodo, hojas: Hojas) -> Bool
         _anclas_limpiar(hojas)
         # (los :has() de las hojas nuevas, para saber en adelante si cambian)
         _has_anotar(doc, hojas, false)
+        if partes != nil and not _partes_bajar(doc, partes)
+            return false
+        end
         if traza_activa
             traza("estilo de lo que casa con " + cambio.length + " hojas que entran, salen o se mueven: " + (_estilo_propios_n - propios0) + " con sus reglas y " + (_estilo_heredados_n - heredan0) + " con las de otro igual, en " + (time_ms() - t0) + " ms")
         end
@@ -5260,6 +5658,47 @@ func _estilo_hojas_bajar(doc: Nodo, hojas: Hojas) -> Bool
     var sin_gan: {String: {String: Candidata}} = nil
     hojas.gan_viejas = sin_gan
     return true
+end
+
+# Los componentes de n que tienen dentro una pieza con alguno de esos nombres (part, o exportparts de uno de dentro), con todo
+# lo suyo: una hoja nueva los nombra en un ::part(). false: el estilo entero
+func _partes_bajar(n: Nodo, nombres: {String: Int}) -> Bool
+    for h in n.hijos
+        if h.tipo != DOM_ELEMENTO
+            continue
+        end
+        if h.sombra != nil and _con_parte(h.sombra, nombres) and not _estilo_anfitrion_solo(h)
+            return false
+        end
+        if not _partes_bajar(h, nombres)
+            return false
+        end
+    end
+    return true
+end
+
+func _con_parte(n: Nodo, nombres: {String: Int}) -> Bool
+    for h in n.hijos
+        if h.tipo != DOM_ELEMENTO
+            continue
+        end
+        for x in _palabras(dom_atributo(h, "part"))
+            if nombres.has(x)
+                return true
+            end
+        end
+        if h.sombra != nil and dom_tiene_atributo(h, "exportparts")
+            for x in css_partir(dom_atributo(h, "exportparts"), 44)
+                if nombres.has(str_trim(x[str_find(x, ":") + 1:]))
+                    return true
+                end
+            end
+        end
+        if _con_parte(h, nombres)
+            return true
+        end
+    end
+    return false
 end
 
 func _nv_html(html: Nodo, hojas: Hojas)
@@ -7247,36 +7686,12 @@ func _vars_inline(n: Nodo, usadas: {String: Int})
     if n.tipo == DOM_ELEMENTO and dom_tiene_atributo(n, "style")
         _vars_nombradas(dom_atributo(n, "style"), usadas)
     end
+    if n.sombra != nil
+        _vars_inline(n.sombra, usadas)
+    end
     for h in n.hijos
         _vars_inline(h, usadas)
     end
-end
-
-# true si el texto nombra una --x que no está en usadas
-func _vars_nuevas(v: String, usadas: {String: Int}) -> Bool
-    if str_find(v, "var(") < 0
-        return false
-    end
-    var vistas: {String: Int} = {}
-    _vars_nombradas(v, vistas)
-    for k in vistas.keys()
-        if not usadas.has(k)
-            return true
-        end
-    end
-    return false
-end
-
-func _vars_inline_nuevas(n: Nodo, usadas: {String: Int}) -> Bool
-    if n.tipo == DOM_ELEMENTO and dom_tiene_atributo(n, "style") and _vars_nuevas(dom_atributo(n, "style"), usadas)
-        return true
-    end
-    for h in n.hijos
-        if _vars_inline_nuevas(h, usadas)
-            return true
-        end
-    end
-    return false
 end
 
 # Calcula el estilo de todo el árbol
@@ -7290,10 +7705,21 @@ func estilo_aplicar(doc: Nodo, hojas: Hojas)
     # y la hoja da --pane-width-large a un antepasado)
     eran = hojas.vars_usadas.length
     _vars_inline(doc, hojas.vars_usadas)
+    _sh_pase_nueva()
+    if dom_hay_sombras
+        _sombras_preparar(doc, hojas)
+    end
     if hojas.vars_usadas.length != eran
         # (lo que declaran las reglas se guardó sin ellas)
         var gh: {String: {String: Candidata}} = {}
         hojas.gan_hechas = gh
+        if hojas.sombras != nil
+            for sh in hojas.sombras
+                var ghs: {String: {String: Candidata}} = {}
+                sh.gan_hechas = ghs
+                sh.vars_vistas = hojas.vars_usadas.length
+            end
+        end
     end
     var sin_nuevas: [String] = nil
     hojas.vars_nuevas = sin_nuevas
@@ -7304,9 +7730,6 @@ func estilo_aplicar(doc: Nodo, hojas: Hojas)
     var sin_sel: [Selector] = nil
     hojas.vars_nuevas_sel = sin_sel
     hojas.vars_nuevas_todo = false
-    if dom_hay_sombras
-        _sombras_preparar(doc, hojas)
-    end
     _antepasados_limpiar()
     _vars_usadas = hojas.vars_usadas
     _registradas = hojas.registradas
@@ -7338,6 +7761,7 @@ func estilo_aplicar(doc: Nodo, hojas: Hojas)
     _vistas_hojas = antes_vh
     _vistas_doc = antes_vd
     _vistas_toques = antes_vt
+    _sh_pase = 0
 end
 
 # === Shadow DOM (tarea 81a) ===
@@ -7373,6 +7797,7 @@ func _sombras_buscar(n: Nodo, hojas: Hojas)
     if n.sombra != nil
         sh = _sombra_hojas(n.sombra, hojas)
         if sh != nil and sh.vars_usadas != nil and hojas.vars_usadas != nil
+            sh.vars_en = hojas.vars_usadas
             for k in sh.vars_usadas.keys()
                 hojas.vars_usadas[k] = 1
             end
@@ -7458,6 +7883,15 @@ func _sombra_gemela(r: Nodo, hojas: Hojas, firma: String) -> Hojas
     return sh
 end
 
+# (la pasada de estilo en marcha, para _sombra_hojas; 0, fuera de ellas. En hh_pase de la raíz, que solo usan los elementos)
+var _sh_pase: Int = 0
+var _sh_pase_ult: Int = 0
+
+func _sh_pase_nueva()
+    _sh_pase_ult = _sh_pase_ult + 1
+    _sh_pase = _sh_pase_ult
+end
+
 # Las hojas de la raíz de sombra r (en las del documento hojas), hechas si hace falta
 func _sombra_hojas(r: Nodo, hojas: Hojas) -> Hojas
     var nada: Hojas = nil
@@ -7466,8 +7900,13 @@ func _sombra_hojas(r: Nodo, hojas: Hojas) -> Hojas
     end
     # (la primera sombra de la página puede nacer con su estilo ya hecho: attachShadow desde el JavaScript)
     _sombras_listas(hojas)
-    firma = _estilo_firma(r)
     i = r.sombra_i - 1
+    # (ya mirada en esta pasada, y mientras dura no cambia nada: sumar los textos de sus <style> cada vez costaba lo suyo)
+    if _sh_pase != 0 and r.hh_pase == _sh_pase and i >= 0 and i < hojas.sombras.length and hojas.sombras_raiz[i] == r
+        return hojas.sombras[i]
+    end
+    r.hh_pase = _sh_pase
+    firma = _estilo_firma(r)
     if i >= 0 and i < hojas.sombras.length and hojas.sombras_raiz[i] == r
         if hojas.sombras_firma[i] == firma and hojas.sombras[i].indice != nil and hojas.sombras[i].indice_ancho == css_vista_ancho()
             return hojas.sombras[i]
@@ -7570,6 +8009,66 @@ func _estilo_anfitrion_partes(a: Nodo) -> Bool
     return true
 end
 
+# El anfitrión a, de los de la página, con algo distinto en él o en su sombra: él, su sombra entera y los hijos que le puso la
+# página (un ::slotted()), que siguen con las reglas de siempre para lo suyo; más adentro, solo si heredan otra cosa de su
+# <slot>. En Reddit la página entera va dentro de uno, y con cada cambio en él se rehacía todo
+func _estilo_anfitrion_solo(a: Nodo) -> Bool
+    if a.sombra == nil or a.estilo == nil or a.padre == nil or a.nombre == "html" or _hojas_doc == nil or dom_anfitrion(a) != nil
+        return _estilo_anfitrion_partes(a)
+    end
+    if a.sombra.ph_pase == _partes_pase
+        return true
+    end
+    p = a
+    while p != nil
+        if p.ph_pase == _partes_pase
+            return true
+        end
+        p = p.padre
+    end
+    if a.padre.estilo == nil
+        return false
+    end
+    a.sombra.ph_pase = _partes_pase
+    _partes_hechas.push(a.sombra)
+    _partes_cuantas = _partes_cuantas + 1
+    hojas = _hojas_doc
+    antes_anf = _sombra_anfitrion
+    antes_gan = _ganadoras_hechas
+    var nadie: Nodo = nil
+    _sombra_anfitrion = nadie
+    _ganadoras_hechas = hojas.gan_hechas
+    # (sus hojas al día antes, que su :host y los ::slotted() salen de ellas)
+    _sombra_hojas(a.sombra, hojas)
+    _estilo_cadena(a.padre, 1)
+    q = _estilo_de_quien(a)
+    _estilo_propio(a, hojas, q.estilo, _estilo_vars_de(q))
+    _antepasados_cambiar(a, 1)
+    antes_hijos = _inv_hijos_de
+    _inv_hijos_de = a
+    var sin_claves: {String: Int} = {}
+    _estilo_hijos_hereda(a, hojas, sin_claves)
+    _inv_hijos_de = antes_hijos
+    _antepasados_cambiar(a, -1)
+    _estilo_cadena(a.padre, -1)
+    _sombra_anfitrion = antes_anf
+    _ganadoras_hechas = antes_gan
+    return true
+end
+
+# Los hijos del anfitrión n (ya hecho) si para ellos solo puede cambiar lo que heredan: su sombra, entera, y los de fuera, por
+# su <slot>
+func _estilo_hijos_hereda(n: Nodo, hojas: Hojas, claves: {String: Int})
+    _estilo_sombra_hereda(n)
+    var nada: {String: Int} = nil
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO
+            q = _estilo_de_quien(h)
+            _estilo_hereda_nodo(h, hojas, q.estilo, _estilo_vars_de(q), claves, nada)
+        end
+    end
+end
+
 # Lo que hereda cambió en el anfitrión n: su sombra otra vez (lo de dentro hereda de él)
 func _estilo_sombra_hereda(n: Nodo)
     if dom_hay_sombras and n.sombra != nil and _hojas_doc != nil
@@ -7608,7 +8107,9 @@ func estilo_aplicar_partes(doc: Nodo, hojas: Hojas, toques: [Toque]) -> Bool
     if hojas.vistas != nil
         _vistas_sumar(hojas.vistas)
     end
+    _sh_pase_nueva()
     bien = _estilo_aplicar_partes_ya(doc, hojas, toques)
+    _sh_pase = 0
     var fuera: {String: Int} = nil
     _has_pase = fuera
     _vistas_hojas = antes_vh
@@ -7645,6 +8146,9 @@ func _estilo_aplicar_partes_ya(doc: Nodo, hojas: Hojas, toques: [Toque]) -> Bool
     _html_claves = sin_pend
     var sin_pend_v: {String: {String: Int}} = {}
     _html_vias = sin_pend_v
+    var sin_pend_f: {String: [Selector]} = nil
+    _html_filtro = sin_pend_f
+    _filtro_quitar()
     if hojas.vars_nuevas != nil
         pendientes = hojas.vars_nuevas
         pend_sel = hojas.vars_nuevas_sel
@@ -7674,6 +8178,12 @@ func _estilo_aplicar_partes_ya(doc: Nodo, hojas: Hojas, toques: [Toque]) -> Bool
             orden.push(t)
         end
     end
+    if not _estilo_vars_estrena(doc, hojas, toques)
+        if traza_activa
+            traza("estilo entero: una --x nueva en un style")
+        end
+        return false
+    end
     if hojas.hermanos == 2
         _hermanos_marcar(toques)
     end
@@ -7698,27 +8208,17 @@ func _estilo_aplicar_partes_ya(doc: Nodo, hojas: Hojas, toques: [Toque]) -> Bool
                 end
             end
             if anf != nil
-                if not _estilo_anfitrion_partes(anf)
+                if not _estilo_anfitrion_solo(anf)
                     if traza_activa
                         traza("estilo entero: un cambio en una sombra que no se sabe rehacer por partes")
                     end
                     return false
                 end
-                continue
+                if dom_anfitrion(n) != nil
+                    continue
+                end
+                # (el anfitrión o un hijo suyo, que son de la página: lo que digan de él sus reglas, como de cualquiera)
             end
-        end
-        # un style (o lo que entra) que nombra una --x que las hojas no: sus antepasados no la guardaron, entero
-        nueva = false
-        if t.tipo == TOQUE_ATRIBUTO and t.nombre == "style"
-            nueva = _vars_nuevas(t.despues, hojas.vars_usadas)
-        elif t.tipo == TOQUE_ENTRA or t.tipo == TOQUE_CONTENIDO
-            nueva = _vars_inline_nuevas(n, hojas.vars_usadas)
-        end
-        if nueva
-            if traza_activa
-                traza("estilo entero: una --x nueva en un style")
-            end
-            return false
         end
         t0_toque = time_ms()
         if traza_activa and orden[0] == t and t0_toque - t0_partes > 20
@@ -7731,7 +8231,7 @@ func _estilo_aplicar_partes_ya(doc: Nodo, hojas: Hojas, toques: [Toque]) -> Bool
         t1_toque = time_ms()
         if bien_toque and not _estilo_has(t, hojas)
             bien_toque = false
-            _entero_por = "un :has()"
+            _entero_por = "un :has()" + _has_por
         end
         if not bien_toque
             if traza_activa
@@ -7761,6 +8261,25 @@ func _estilo_aplicar_partes_ya(doc: Nodo, hojas: Hojas, toques: [Toque]) -> Bool
             traza("  " + (time_ms() - t0_html) + " ms: los de las clases de <html> (" + (_estilo_propios_n - propios0) + " con sus reglas)")
         end
     end
+    if _html_filtro != nil and _html_filtro.length > 0
+        t0_html = time_ms()
+        propios0 = _estilo_propios_n
+        var claves_f: {String: Int} = {}
+        for ck in _html_filtro.keys()
+            claves_f[ck] = 1
+        end
+        for h in doc.hijos
+            if h.tipo == DOM_ELEMENTO and h.nombre == "html"
+                _filtro = _html_filtro
+                _filtro_yo = h
+                _estilo_invalidar(h, hojas, claves_f)
+                _filtro_quitar()
+            end
+        end
+        if traza_activa and time_ms() - t0_html > 20
+            traza("  " + (time_ms() - t0_html) + " ms: los que cumplen las reglas de lo que cambió en <html> (" + (_estilo_propios_n - propios0) + ")")
+        end
+    end
     if not _estilo_hojas_bajar(doc, hojas)
         return false
     end
@@ -7780,8 +8299,177 @@ var _inv_vias: {String: {String: Int}} = nil
 # cuentan como si tuvieran una clave
 var _inv_hijos_de: Nodo = nil
 
+# === A quién le toca un cambio ===
+# Al cambiar una clase (un id, un atributo, el ratón encima...) de un elemento, los de dentro que tienen una clave de las reglas
+# que la nombran (Hojas.invalida) son candidatos, y muchos no la cumplen ni antes ni después: ".client-nojs a.x + a" deja solo
+# la clave "a", y en Wikipedia eran 4.600 elementos. Se mira el resto de cada selector, con la parte de la clase cambiada por
+# "este elemento": si no lo cumple con ninguno, sus reglas siguen siendo las mismas. Lo demás que nombra el selector, si también
+# cambió, tiene su propio cambio apuntado
+
+struct FiltroSel
+    clave: String         # la de su última parte
+    sel: Selector         # desde la parte que lo nombra, que es "este elemento"
+    simple: SelSimple     # la de verdad
+end
+
+struct Filtro
+    van: Int              # cuántos de Hojas.filtro_sels ya están
+    lista: [FiltroSel]
+end
+
+var _filtro: {String: [Selector]} = nil      # los del cambio que se está mirando, por su clave (nil: vale con las claves)
+var _filtro_yo: Nodo = nil
+var _html_filtro: {String: [Selector]} = nil # los de <html>, para el final
+
+func _filtro_de(hojas: Hojas, r: String) -> Filtro
+    var f: Filtro = hojas.filtros.get(r, nil)
+    if f == nil
+        var l: [FiltroSel] = []
+        f = Filtro(0, l)
+        hojas.filtros[r] = f
+    end
+    if not hojas.filtro_sels.has(r)
+        return f
+    end
+    sels = hojas.filtro_sels[r]
+    while f.van < sels.length
+        sel = sels[f.van]
+        f.van = f.van + 1
+        ultima = sel.partes.length - 1
+        clave = _clave(sel.partes[ultima].simple)
+        if clave == "*"
+            clave = ""
+        end
+        for k in (0..ultima - 1)
+            si = sel.partes[k].simple
+            suyo = false
+            for x in _estilo_rasgos(si)
+                if x == r
+                    suyo = true
+                    break
+                end
+            end
+            if not suyo
+                continue
+            end
+            var sin_cl: [String] = []
+            var sin_at: [SelAtributo] = []
+            yo = SelSimple(si.etiqueta, "", sin_cl, sin_at, ["-dw-yo"], "")
+            yo.pprep = [PseudoPrep("-dw-yo", PSEUDO_YO)]
+            partes = [SelParte(yo, 0)]
+            for j in (k + 1..ultima)
+                partes.push(sel.partes[j])
+            end
+            f.lista.push(FiltroSel(clave, Selector(partes, 0), si))
+        end
+    end
+    return f
+end
+
+# Los selectores que nombran lo que cambió en n (rasgos), en _filtro. false: no se puede saber con alguno
+func _filtro_poner(t: Toque, n: Nodo, rasgos: [String], hojas: Hojas) -> Bool
+    for r in rasgos
+        if hojas.filtro_no.has(r)
+            return false
+        end
+    end
+    var fi: {String: [Selector]} = {}
+    antes = ""
+    if t.nombre == "class"
+        antes = " " + str_replace(str_replace(t.antes + " " + t.despues, "\n", " "), "\t", " ") + " "
+    end
+    for r in rasgos
+        f = _filtro_de(hojas, r)
+        for fs in f.lista
+            if fs.simple.etiqueta != "" and fs.simple.etiqueta != "*" and fs.simple.etiqueta != n.nombre
+                continue
+            end
+            # (las otras clases de esa parte: si no las tenía ni las tiene, no la cumple)
+            vale = true
+            for c in fs.simple.clases
+                if not _tiene_clase(n, c) and (antes == "" or str_find(antes, " " + c + " ") < 0)
+                    vale = false
+                    break
+                end
+            end
+            if vale
+                if not fi.has(fs.clave)
+                    var l: [Selector] = []
+                    fi[fs.clave] = l
+                end
+                fi[fs.clave].push(fs.sel)
+            end
+        end
+    end
+    _filtro = fi
+    _filtro_yo = n
+    return true
+end
+
+func _filtro_quitar()
+    var nada: {String: [Selector]} = nil
+    _filtro = nada
+    var nadie: Nodo = nil
+    _filtro_yo = nadie
+end
+
+func _filtro_en(n: Nodo, clave: String) -> Bool
+    if _filtro.has(clave)
+        for sel in _filtro[clave]
+            if estilo_cumple(n, sel)
+                return true
+            end
+        end
+    end
+    return false
+end
+
+func _filtro_casa(n: Nodo) -> Bool
+    antes = _con_pseudo_elemento
+    _con_pseudo_elemento = true
+    si = _filtro_en(n, "") or _filtro_en(n, n.nombre)
+    if not si
+        id = dom_id(n)
+        si = id != "" and _filtro_en(n, "#" + id)
+        if not si
+            for c in dom_clases(n)
+                if _filtro_en(n, "." + c)
+                    si = true
+                    break
+                end
+            end
+        end
+    end
+    _con_pseudo_elemento = antes
+    return si
+end
+
+# ¿Hay que buscar otra vez las reglas de n, uno de dentro del que cambió?
+func _le_toca(n: Nodo, claves: {String: Int}) -> Bool
+    if _filtro != nil
+        return _filtro_casa(n)
+    end
+    return _estilo_tiene_clave(n, claves)
+end
+
 # Las claves (y las vías de _inv_vias) de un cambio de <html>, a las del final
 func _html_apuntar(claves: {String: Int})
+    if _filtro != nil
+        if _html_filtro == nil
+            var hf: {String: [Selector]} = {}
+            _html_filtro = hf
+        end
+        for ck in _filtro.keys()
+            if not _html_filtro.has(ck)
+                var l: [Selector] = []
+                _html_filtro[ck] = l
+            end
+            for sel in _filtro[ck]
+                _html_filtro[ck].push(sel)
+            end
+        end
+        return
+    end
     for ck in claves.keys()
         _html_claves[ck] = 1
     end
@@ -7839,6 +8527,7 @@ func _claves_con(r: {String: Int}, claves: {String: Int}, mas: {String: Int}) ->
 end
 # (para la traza: por qué el último cambio no se pudo hacer por partes)
 var _entero_por: String = ""
+var _has_por: String = ""
 var _partes_pase: Int = 0
 var _partes_cuantas: Int = 0
 var _partes_heredados: Int = 0
@@ -8011,6 +8700,28 @@ func _estilo_toque(t: Toque, hojas: Hojas) -> Bool
         end
         solo = _estilo_solo(n, hojas)
         var claves: {String: Int} = {}
+        if _filtro_poner(t, n, rasgos, hojas)
+            for ck in _filtro.keys()
+                claves[ck] = 1
+            end
+            bien_toque = true
+            if solo
+                if traza_activa and n.nombre == "html"
+                    _entero_por = "su estilo cambia:" + estilo_dif_texto(_solo_viejo, n.estilo)
+                end
+                bien_toque = _estilo_subarbol_hereda(n, hojas, claves)
+            elif claves.length > 0
+                if n.nombre == "html" and n.padre != nil and n.padre.tipo == DOM_DOCUMENTO
+                    _html_apuntar(claves)
+                else
+                    _estilo_cadena(n.padre, 1)
+                    _estilo_invalidar(n, hojas, claves)
+                    _estilo_cadena(n.padre, -1)
+                end
+            end
+            _filtro_quitar()
+            return bien_toque
+        end
         for r in rasgos
             if hojas.invalida.has(r)
                 var de_r: {String: Int} = hojas.invalida[r]
@@ -8377,6 +9088,9 @@ func _estilo_has(t: Toque, hojas: Hojas) -> Bool
                 traza("  :has() en [" + a.clave + "] que nombra" + nombra + ": " + (_estilo_propios_n - partes0) + " con sus reglas en " + (time_ms() - t0) + " ms")
             end
             if not bien
+                if traza_activa
+                    _has_por = " en [" + a.clave + "] " + a.texto + " que nombra " + str_join(a.rasgos.keys(), " ") + " / " + str_join(a.sujeto.keys(), " ")
+                end
                 return false
             end
         end
@@ -8486,6 +9200,31 @@ func _has_rehacer(n: Nodo, base: Nodo, salio: Bool, a: HasAncla, hojas: Hojas) -
     return true
 end
 
+func _has_resto(a: HasAncla) -> Selector
+    if a.resto == nil
+        var partes: [SelParte] = []
+        for k in (0..a.de_parte)
+            parte = a.de.partes[k]
+            s = parte.simple
+            var pseudo: [String] = []
+            for ps in s.pseudo
+                if str_find(ps, "has(") < 0
+                    pseudo.push(ps)
+                end
+            end
+            if pseudo.length == s.pseudo.length
+                partes.push(parte)
+            else
+                sin = SelSimple(s.etiqueta, s.id, s.clases, s.atributos, pseudo, "")
+                sin.espacio = s.espacio
+                partes.push(SelParte(sin, parte.combinador))
+            end
+        end
+        a.resto = Selector(partes, 0)
+    end
+    return a.resto
+end
+
 func _has_uno(e: Nodo, a: HasAncla, hojas: Hojas) -> Bool
     if a.clave != ""
         c = str_code(a.clave, 0)
@@ -8500,6 +9239,11 @@ func _has_uno(e: Nodo, a: HasAncla, hojas: Hojas) -> Bool
         elif e.nombre != a.clave
             return true
         end
+    end
+    # (el que no cumple lo demás del selector no lo lleva: en rtve.es, "[class*=elem]:not(:has([aria-label]))" rehacía la página
+    # entera, <html> incluido, cada vez que el JavaScript ponía un aria-label)
+    if a.de != nil and not estilo_cumple(e, _has_resto(a))
+        return true
     end
     if a.unico != ""
         if e.nombre != a.unico
@@ -8563,6 +9307,11 @@ func _estilo_subarbol_hereda(n: Nodo, hojas: Hojas, claves: {String: Int}) -> Bo
     # 80c). Con algo heredado distinto, no: sus clases nombran casi toda la página y por partes, solapadas, costaba
     # 7 s frente a 2 del estilo entero (probado el 2026-11-17)
     if n != nil and n.tipo == DOM_ELEMENTO and n.nombre == "html" and n.padre != nil and n.padre.tipo == DOM_DOCUMENTO
+        if _vars_bajan(n, hojas)
+            # (solo cambian --x: lo que las nombra ya está)
+            _html_apuntar(claves)
+            return true
+        end
         if not vars_iguales(_solo_viejas, n.vars)
             if traza_activa
                 _entero_por = _entero_por + "; sus --x cambian:" + estilo_dif_texto(vars_planas(_solo_viejas), vars_planas(n.vars))
@@ -8598,12 +9347,12 @@ func _estilo_subarbol_hereda(n: Nodo, hojas: Hojas, claves: {String: Int}) -> Bo
         d = _estilo_dif_heredado(_solo_viejo, n.estilo)
     end
     _estilo_cadena(n.padre, 1)
-    if d != nil and d.length == 0
+    if (d != nil and d.length == 0) or (d == nil and _vars_bajan(n, hojas))
         _estilo_invalidar(n, hojas, claves)
     else
         _antepasados_cambiar(n, 1)
         if n.sombra != nil
-            _estilo_hijos(n, hojas)
+            _estilo_hijos_hereda(n, hojas, claves)
         else
             for h in n.hijos
                 _estilo_hereda_nodo(h, hojas, n.estilo, _estilo_vars_de(n), claves, d)
@@ -8618,12 +9367,295 @@ end
 var _solo_viejo: {String: String} = nil
 var _solo_viejas: Vars = nil
 
+# === Una --x que cambia en un elemento ===
+# element.style.setProperty("--alto", ...) en <html> es de lo más corriente (el alto de la ventana, un tema), y era el estilo de
+# la página entera: 1 s en el Amiga en Reddit. Lo de dentro sigue con el estilo que tiene, y se rehace solo lo que nombra alguna
+# de las que cambian o declara las suyas; a los demás les basta con apuntar a las nuevas
+
+var _vj_cambian: {String: Int} = nil
+var _vj_pase: Int = 0
+var _vj_rehechos: Int = 0
+
+# Lo de dentro de n (ya hecho, _estilo_solo), si de lo que hereda solo cambian --x. false: no se sabe, y no toca nada
+func _vars_bajan(n: Nodo, hojas: Hojas) -> Bool
+    if not _ganadoras_cache or _nv_hojas != nil or _solo_viejo == nil or n.vars == nil
+        return false
+    end
+    dh = _estilo_dif_heredado(_solo_viejo, n.estilo)
+    if dh == nil or dh.length > 0
+        return false
+    end
+    _vj_cambian = _vars_distintas(_solo_viejas, n.vars)
+    _vj_pase = _vj_pase + 1
+    _vj_rehechos = 0
+    if n.nombre == "html"
+        _partes_cuantas = _partes_cuantas + 1
+    end
+    estilo_num = estilo_num + 1
+    # (n también es un antecesor: sin él, "html.b *" no casaba con los que buscan sus reglas otra vez)
+    _antepasados_cambiar(n, 1)
+    _vars_bajan_dentro(n, hojas)
+    _antepasados_cambiar(n, -1)
+    if traza_activa
+        nombres = ""
+        for k in _vj_cambian.keys()
+            if nombres.length < 80
+                nombres = nombres + " " + k
+            end
+        end
+        traza("--x que cambian en " + n.nombre + ":" + nombres + " (" + _vj_cambian.length + "), " + _vj_rehechos + " elementos las usan")
+    end
+    return true
+end
+
+# Las que no valen lo mismo en a y en b
+func _vars_distintas(a: Vars, b: Vars) -> {String: Int}
+    var r: {String: Int} = {}
+    if a == nil
+        a = vars_nuevas()
+    end
+    if a.base != b.base
+        for k in vars_claves(a)
+            if vars_valor(b, k) != vars_valor(a, k)
+                r[k] = 1
+            end
+        end
+        for k in vars_claves(b)
+            if not vars_hay(a, k)
+                r[k] = 1
+            end
+        end
+        return r
+    end
+    # (la misma base, que puede ser de miles: solo lo que va encima)
+    for k in a.suyas.keys()
+        if vars_valor(b, k) != a.suyas[k]
+            r[k] = 1
+        end
+    end
+    for k in b.suyas.keys()
+        if vars_valor(a, k) != b.suyas[k]
+            r[k] = 1
+        end
+    end
+    return r
+end
+
+func _vars_bajan_dentro(n: Nodo, hojas: Hojas)
+    if n.sombra == nil or not dom_hay_sombras or _hojas_doc == nil
+        for h in n.hijos
+            _vars_baja(h, hojas, n)
+        end
+        return
+    end
+    sh = _sombra_hojas(n.sombra, _hojas_doc)
+    if sh != nil
+        n.sombra.estilo = n.estilo
+        n.sombra.vars = n.vars
+        antes = _sombra_anfitrion
+        antes_gan = _ganadoras_hechas
+        _sombra_anfitrion = n
+        _ganadoras_hechas = sh.gan_hechas
+        for h in n.sombra.hijos
+            _vars_baja(h, sh, n)
+        end
+        _sombra_anfitrion = antes
+        _ganadoras_hechas = antes_gan
+    end
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO
+            _vars_baja(h, hojas, _estilo_de_quien(h))
+        end
+    end
+end
+
+# n y lo suyo, con las --x de q, de quien hereda, que son otras
+func _vars_baja(n: Nodo, hojas: Hojas, q: Nodo)
+    if n.tipo != DOM_ELEMENTO
+        return
+    end
+    ceder()
+    vq = _estilo_vars_de(q)
+    if n.estilo == nil
+        # (acaba de entrar: entero, y cuando le toque ya está hecho)
+        n.ph_pase = _partes_pase
+        _partes_hechas.push(n)
+        _estilo_nodo(n, hojas, q.estilo, vq)
+        return
+    end
+    if _vj_usa(n, hojas)
+        _vj_rehechos = _vj_rehechos + 1
+        viejo = n.estilo
+        viejas = n.vars
+        if _estilo_heredar(n, hojas, q.estilo, vq)
+            _partes_heredados = _partes_heredados + 1
+        else
+            _partes_cuantas = _partes_cuantas + 1
+            _estilo_propio(n, hojas, q.estilo, vq)
+        end
+        dn = _estilo_dif_heredado(viejo, n.estilo)
+        otras = dn == nil or dn.length > 0
+        if not otras
+            if n.vars == viejas
+                return
+            end
+            suyas = _vars_distintas(viejas, _estilo_vars_de(n))
+            if suyas.length == 0 and n.vid != 0
+                # (tapa todas las que cambian: a los suyos les llega lo mismo)
+                n.vars = viejas
+                n.vid = viejas.num
+                return
+            end
+            for k in suyas.keys()
+                otras = otras or not _vj_cambian.has(k)
+            end
+        end
+        if otras
+            # (hereda algo más: lo suyo, con lo que declaran sus reglas)
+            var sin_claves: {String: Int} = {}
+            var nada: {String: Int} = nil
+            _antepasados_cambiar(n, 1)
+            if n.sombra != nil
+                _estilo_hijos_hereda(n, hojas, sin_claves)
+            else
+                for h in n.hijos
+                    _estilo_hereda_nodo(h, hojas, n.estilo, _estilo_vars_de(n), sin_claves, nada)
+                end
+            end
+            _antepasados_cambiar(n, -1)
+            return
+        end
+    elif _registradas == nil
+        if n.vars == vq
+            return
+        end
+        n.vars = vq
+        n.vid = q.vid
+    else
+        # (con @property hay --x que no se heredan)
+        var sin_gan: {String: Candidata} = {}
+        var sin_clave: String = nil
+        _calc_vid = q.vid
+        if vars_vacias(vq)
+            _calc_vid = -1
+        end
+        nuevas = _calcular_vars(_prep_ganadoras(sin_gan), sin_clave, sin_gan, q.estilo, vq)
+        if nuevas == n.vars
+            return
+        end
+        n.vars = nuevas
+        if vars_vacias(nuevas)
+            n.vid = 0
+        elif nuevas == vq
+            n.vid = q.vid
+        else
+            if nuevas.num == 0
+                _vid_sig = _vid_sig + 1
+                nuevas.num = _vid_sig
+            end
+            n.vid = nuevas.num
+        end
+    end
+    if n.hijos.length > 0 or n.sombra != nil
+        _antepasados_cambiar(n, 1)
+        _vars_bajan_dentro(n, hojas)
+        _antepasados_cambiar(n, -1)
+    end
+end
+
+# ¿Sus reglas (o su style) nombran una de las que cambian, o declaran alguna --x? Con lo que declaran, guardado
+func _vj_usa(n: Nodo, hojas: Hojas) -> Bool
+    if n.gan_clave == nil or n.gan_ind != hojas.ind_num
+        return true
+    end
+    if hojas.vj_pase != _vj_pase
+        hojas.vj_pase = _vj_pase
+        var por: {String: Int} = {}
+        hojas.vj = por
+        hojas.vj_pseudo = _vj_en_pseudos(hojas)
+    end
+    u = hojas.vj.get(n.gan_clave, -1)
+    if u < 0
+        g = hojas.gan_hechas.get(n.gan_clave, nil)
+        if g == nil and hojas.gan_viejas != nil
+            # (con hojas que cambian a la vez: lo que declaraban las suyas; las nuevas, luego, _estilo_hojas_bajar)
+            g = hojas.gan_viejas.get(n.gan_clave, nil)
+        end
+        if g == nil
+            return true
+        end
+        u = 0
+        for p in g.keys()
+            if str_starts(p, "--") or _vj_nombra(g[p].valor)
+                u = 1
+                break
+            end
+        end
+        hojas.vj[n.gan_clave] = u
+    end
+    if u == 1
+        return true
+    end
+    if dom_hay_sombras and _pseudo_posibles(n, hojas) == PE_TODO
+        # (los de una hoja de fuera: no se sabe cuál)
+        return true
+    end
+    for k in hojas.vj_pseudo
+        c = str_code(k, 0)
+        if k == "" or k == n.nombre or (c == 35 and dom_id(n) == k[1:]) or (c == 46 and _estilo_en(dom_clases(n), k[1:]))
+            return true
+        end
+    end
+    return false
+end
+
+func _vj_nombra(v: String) -> Bool
+    if str_find(v, "var(") < 0
+        return false
+    end
+    var usadas: {String: Int} = {}
+    _vars_nombradas(v, usadas)
+    for k in usadas.keys()
+        if _vj_cambian.has(k)
+            return true
+        end
+    end
+    return false
+end
+
+func _vj_en_pseudos(hojas: Hojas) -> [String]
+    var r: [String] = []
+    if hojas.indice_pe == nil
+        return r
+    end
+    for k in hojas.indice_pe.keys()
+        for e in hojas.indice_pe[k]
+            nombra = false
+            if e.regla.declaraciones == nil
+                nombra = _vj_nombra(e.regla.texto)
+            else
+                for d in e.regla.declaraciones
+                    nombra = nombra or _vj_nombra(d.valor)
+                end
+            end
+            if nombra
+                de = k[str_find(k, " ") + 1:]
+                if not _estilo_en(r, de)
+                    r.push(de)
+                end
+                break
+            end
+        end
+    end
+    return r
+end
+
 func _estilo_hereda_nodo(n: Nodo, hojas: Hojas, padre: {String: String}, padre_vars: Vars, claves: {String: Int}, d: {String: Int})
     if n.tipo != DOM_ELEMENTO
         return
     end
     ceder()
-    if claves.has("")
+    if _filtro == nil and claves.has("")
         # (dentro de una clave de paso con una regla sin clave al final: él con todo lo suyo)
         _partes_cuantas = _partes_cuantas + 1
         _estilo_nodo(n, hojas, padre, padre_vars)
@@ -8632,7 +9664,7 @@ func _estilo_hereda_nodo(n: Nodo, hojas: Hojas, padre: {String: String}, padre_v
     abajo = _claves_bajo(n, claves)
     viejo = n.estilo
     viejas = n.vars
-    if _estilo_tiene_clave(n, claves) or (_inv_hijos_de != nil and n.padre == _inv_hijos_de)
+    if _le_toca(n, claves) or (_inv_hijos_de != nil and n.padre == _inv_hijos_de)
         # (con sus reglas otra vez; lo de dentro sigue igual que con los demás: los que tengan una clave, con las
         # suyas, y el resto con lo que hereda)
         _partes_cuantas = _partes_cuantas + 1
@@ -8661,7 +9693,7 @@ func _estilo_hereda_nodo(n: Nodo, hojas: Hojas, padre: {String: String}, padre_v
     end
     _antepasados_cambiar(n, 1)
     if n.sombra != nil
-        _estilo_hijos(n, hojas)
+        _estilo_hijos_hereda(n, hojas, abajo)
     else
         for h in n.hijos
             _estilo_hereda_nodo(h, hojas, n.estilo, n.vars, abajo, dn)
@@ -8756,6 +9788,7 @@ func _estilo_baja_sencillo(n: Nodo, hojas: Hojas, d: {String: Int}, padre: {Stri
             e.remove(k)
         end
     end
+    estilo_num = estilo_num + 1
     n.estilo = e
     n.her = _her_de(e)      # (lo heredable cambió: su número también)
     if estilo_con_contadores and _ct_otro(viejo, e)
@@ -8890,7 +9923,7 @@ func _estilo_invalidar(n: Nodo, hojas: Hojas, claves: {String: Int})
             if h.ph_pase == _partes_pase
                 continue
             end
-            if claves.has("")
+            if _filtro == nil and claves.has("")
                 # (dentro de una clave de paso con una regla sin clave al final: con todo lo suyo)
                 _partes_cuantas = _partes_cuantas + 1
                 q = _estilo_de_quien(h)
@@ -8899,7 +9932,7 @@ func _estilo_invalidar(n: Nodo, hojas: Hojas, claves: {String: Int})
                 continue
             end
             abajo = _claves_bajo(h, claves)
-            if _estilo_tiene_clave(h, claves) or (_inv_hijos_de != nil and n == _inv_hijos_de)
+            if _le_toca(h, claves) or (_inv_hijos_de != nil and n == _inv_hijos_de)
                 # él solo: los de dentro que cambian de reglas también tienen una clave, y los demás solo cambian si
                 # cambia lo que heredan (antes, él con todo lo suyo: con una clase de <html> que nombra los <a> o los
                 # <li>, casi toda la página; tarea 80c)
@@ -8924,7 +9957,7 @@ func _estilo_invalidar(n: Nodo, hojas: Hojas, claves: {String: Int})
                 else
                     _antepasados_cambiar(h, 1)
                     if h.sombra != nil
-                        _estilo_hijos(h, hojas)
+                        _estilo_hijos_hereda(h, hojas, abajo)
                     else
                         for c in h.hijos
                             _estilo_hereda_nodo(c, hojas, h.estilo, _estilo_vars_de(h), abajo, dh)
@@ -9760,6 +10793,9 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
         e = viejo
     elif viejo != nil and viejo.has("-dw-bc")
         e = _estilo_juntas(viejo, e)
+    end
+    if e != viejo or vars != n.vars
+        estilo_num = estilo_num + 1
     end
     n.estilo = e
     n.vars = vars

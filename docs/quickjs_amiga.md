@@ -153,6 +153,19 @@ En `third_party/quickjs/quickjs.c` (segundo commit del repo, para ver el diff):
 21. `JS_AbandonRuntime` (2026-12-27): para quien tiene toda la memoria del motor en su pool. Desde la primera llamada no se suelta
     ningún valor; la segunda llama a los finalizadores de las clases de fuera y ya se puede borrar el pool. Con `_JS_GUARDAS` o
     `JS_PERFIL` se suelta como siempre.
+22. Parejas del intérprete y atajos de listas (2026-12-27). Cada instrucción del bytecode acaba en un salto a una dirección
+    calculada, y el JIT del Amiga (UAE, Emu68) no puede seguir a través de él. Las parejas y tríos que más se repiten se hacen de
+    una vez, mirando la instrucción siguiente; el bytecode es el mismo (`PON_BOOL`, `SALTA8`):
+    - una comparación y el `if` que la usa; `x == "texto"` sin poner el literal en la pila; `a && b` y `a || b` sin copiar el
+      valor; los `case` de un `switch`; `x | 0` y `x >>> 0` con un entero;
+    - los saltos hacia delante ya no cuentan para preguntar si hay que parar (`JS_INTERRUPT_COUNTER_INIT`, de 10000 a 4000);
+    - leer y añadir en una lista normal (`map`, `filter`, `Array.from`, `forEach`) no pasa por `JS_DefineProperty`;
+    - los objetos crecen de 2 en 4, 8 y 16 propiedades, con menos copias. Lo guarda `test_js_parejas`.
+23. Sin instrucciones de campos de bits (`-mnobitfield` en `tools/emu68_cf.sh`; 2026-12-27). El JIT de UAE no traduce `bfextu`,
+    `bfins` y las demás: las interpreta de una en una. Eran los sitios donde más tiempo pasaba QuickJS.
+24. La memoria llena (2026-12-27). `JS_ThrowOutOfMemory` tiene 16 KB de más para hacer su error (salía `null`), y una orden corta
+    de `js_evaluar`, 64 KB (`JS_GetMemoryLimit`): sin ellos, con el tope pasado, no cabía ni la orden que vaciaba la memoria.
+    Lo guarda `test_js`.
 
 ## Problemas encontrados
 

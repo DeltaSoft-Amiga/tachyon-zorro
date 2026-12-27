@@ -339,8 +339,14 @@ static ULONG _js_cedido = 0;
 static void (*_js_red_tic)(void) = 0;
 static int _js_red = 0;
 static ULONG _js_red_t = 0;
+#if defined(JS_PERFIL) && !defined(__amigaos__)
+static void _jp_mirar(JSRuntime *rt);
+#endif
 static int _js_interrumpir(JSRuntime *rt, void *o) {
     ULONG t;
+#if defined(JS_PERFIL) && !defined(__amigaos__)
+    _jp_mirar(rt);
+#endif
     if (_js_ceder) {
         t = _js_ms();
         if (t - _js_cedido >= 100UL) {
@@ -943,6 +949,54 @@ static void _js_rechazo(JSContext *ctx, JSValueConst promesa, JSValueConst motiv
 }
 #ifdef JS_PERFIL
 /* the profile's samples: a VBlank interrupt server (50 a second) while a runtime lives */
+#ifndef __amigaos__
+/* (on a PC, a timer of the main thread's CPU time, 1000 a second. TACHYON_JS_PERFIL=from,to in seconds since the start: only
+   those are counted, and at the end of them the heaviest functions are written) */
+#include <signal.h>
+#include <time.h>
+#include <unistd.h>
+#include <sys/syscall.h>
+static JSRuntime *volatile _jp_rt = NULL;
+static ULONG _jp_t0 = 0, _jp_de = 0, _jp_a = 0;
+static int _jp_ya = 0;
+static void _jp_senal(int s) {
+    ULONG t = _js_ms() - _jp_t0;
+    (void)s;
+    if (_jp_rt && t >= _jp_de && t < _jp_a) JS_PerfilMuestra(_jp_rt);
+}
+static void _jp_empezar(JSRuntime *rt) {
+    struct sigevent ev;
+    struct itimerspec it;
+    timer_t tm;
+    const char *e = getenv("TACHYON_JS_PERFIL");
+    double a = 0, b = 1e6;
+    if (!_jp_t0) {
+        _jp_t0 = _js_ms();
+        if (e) sscanf(e, "%lf,%lf", &a, &b);
+        _jp_de = (ULONG)(a * 1000); _jp_a = (ULONG)(b * 1000);
+        signal(SIGPROF, _jp_senal);
+        memset(&ev, 0, sizeof ev);
+        ev.sigev_notify = SIGEV_THREAD_ID;
+        ev.sigev_signo = SIGPROF;
+        ev._sigev_un._tid = (int)syscall(SYS_gettid);
+        if (!timer_create(CLOCK_THREAD_CPUTIME_ID, &ev, &tm)) {
+            it.it_interval.tv_sec = it.it_value.tv_sec = 0;
+            it.it_interval.tv_nsec = it.it_value.tv_nsec = 1000000;
+            timer_settime(tm, 0, &it, NULL);
+        }
+    }
+    _jp_rt = rt;
+}
+static void _jp_parar(JSRuntime *rt) { if (_jp_rt == rt) _jp_rt = NULL; }
+static void _jp_mirar(JSRuntime *rt) {
+    _JsMotor *m;
+    if (_jp_ya || rt != _jp_rt || _js_ms() - _jp_t0 < _jp_a) return;
+    _jp_ya = 1;
+    for (m = _js_vivos; m && m->rt != rt; m = m->otro) ;
+    if (m && m->ctx) JS_PerfilVolcar(m->ctx, 60);
+    fflush(stdout);
+}
+#else
 #include <hardware/intbits.h>
 static struct Interrupt _jp_int;
 static JSRuntime *volatile _jp_rt = NULL;
@@ -965,6 +1019,7 @@ static void _jp_parar(JSRuntime *rt) {
     RemIntServer(INTB_VERTB, &_jp_int);
     _jp_rt = NULL;
 }
+#endif
 #endif
 void js_perfil_volcar(LONG js, LONG cuantas)
 {
@@ -1578,7 +1633,17 @@ STRPTR js_evaluar(LONG js, STRPTR codigo, STRPTR nombre)
     if (!fuente) { m->error = strdup("sin memoria"); return (STRPTR)""; }
     _js_entra();
     _js_empieza();
-    v = _js_compilar_correr(m->ctx, fuente, strlen(fuente), nombre ? (const char *)nombre : "<js>");
+    {
+        /* con la memoria del JavaScript llena, una orden corta (un evento, vaciar algo) tiene 64 KB mas: sin ellos no cabia
+           ni ella, y la pagina no podia ni soltar lo suyo */
+        size_t tope, lleva, n = strlen(fuente);
+        int justo;
+        JS_GetMemoryLimit(m->rt, &tope, &lleva);
+        justo = n < 2048 && tope < (size_t)-1 - 65536 && lleva + 65536 > tope;
+        if (justo) JS_SetMemoryLimit(m->rt, tope + 65536);
+        v = _js_compilar_correr(m->ctx, fuente, n, nombre ? (const char *)nombre : "<js>");
+        if (justo) JS_SetMemoryLimit(m->rt, tope);
+    }
     if (copia) free(fuente);
     _js_trabajos(m->rt);
     _js_sale();
@@ -3119,7 +3184,8 @@ typedef struct {
     JSValue filtro;
     LONG version;        /* -1: sin lista */
     LONG version_uno;    /* la versión en que se ha buscado solo el primero (_col_leer) */
-    int arbol;           /* 1: solo depende de los hijos que entran o salen (dom_version_arbol; tarea 76a) */
+    int arbol;           /* 1: solo depende de los hijos que entran o salen (dom_version_arbol; tarea 76a);
+                            2: y de las clases (dom_version_clases) */
     _Dash_Nodo **nodos;
     JSValue *objs;       /* el objeto de JS de cada uno, al pedirlo (JS_UNDEFINED hasta entonces) */
     uint32_t n, cap;
@@ -3175,7 +3241,7 @@ static JSValue _col_obj(JSContext *ctx, _JsCol *c, uint32_t i) {
 
 /* la versión de lo que mira la colección: los hijos (children, getElementsByTagName) o cualquier cambio */
 static LONG _col_version(_JsCol *c) {
-    return c->arbol ? dom_version_arbol_actual() : dom_version_actual();
+    return c->arbol == 2 ? dom_version_clases() : c->arbol ? dom_version_arbol_actual() : dom_version_actual();
 }
 
 /* la lista al día; -1 si falla (excepción puesta) */
@@ -3766,13 +3832,16 @@ static JSValue _forma_js(JSContext *ctx, JSValueConst this_val, int argc, JSValu
 
 static JSValue _jsdom_getElementsByClassName(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     char *s, *sel;
+    JSValue v;
     _JSDOM_ESTE;
     s = _jsdom_arg(ctx, argc, argv, 0);
     if (!s) return JS_EXCEPTION;
     sel = _jsdom_clases_selector(s);
     _jsdom_soltar(s);
     if (!sel) return JS_ThrowOutOfMemory(ctx);
-    return _col_nueva(ctx, n, 1, sel, JS_UNDEFINED);
+    v = _col_nueva(ctx, n, 1, sel, JS_UNDEFINED);
+    if (!JS_IsException(v)) ((_JsCol *)JS_GetOpaque(v, _col_clase))->arbol = 2;
+    return v;
 }
 
 
@@ -5602,6 +5671,7 @@ typedef struct {
     LONG nh, ch;
     char **an, **av;         /* attributes: names (lower case) and values */
     LONG na, ca;
+    LONG lt, ct;             /* de un texto: lo que mide y lo que cabe en su sitio (_h5_juntar) */
 } _H5Nodo;
 
 typedef struct {
@@ -5752,20 +5822,30 @@ static hubbub_error _h5_texto(void *ctx, const hubbub_string *d, void **r) {
 
 static hubbub_error _h5_ref(void *ctx, void *n) { return HUBBUB_OK; }
 
-/* a text right after another text joins it (the parser expects that: result = the node that stays) */
+/* a text right after another text joins it (the parser expects that: result = the node that stays). Hubbub cuts the text
+   at every entity: the place grows to the double, so a long listing full of &lt; is not copied whole at each one */
 static BOOL _h5_juntar(_H5 *h, LONG anterior, LONG hijo) {
     _H5Nodo *a, *b;
-    char *t;
+    LONG lb;
     if (anterior <= 0) return FALSE;
     a = _H5N(h, anterior);
     b = _H5N(h, hijo);
     if (a->tipo != 3 || b->tipo != 3 || b->padre) return FALSE;
-    t = (char *)malloc(strlen(a->texto ? a->texto : "") + strlen(b->texto ? b->texto : "") + 1);
-    if (!t) { h->mal = TRUE; return FALSE; }
-    strcpy(t, a->texto ? a->texto : "");
-    strcat(t, b->texto ? b->texto : "");
-    free(a->texto);
-    a->texto = t;
+    if (!b->texto) return TRUE;
+    lb = strlen(b->texto);
+    if (!a->ct) a->lt = a->texto ? strlen(a->texto) : 0;
+    if (a->lt + lb + 1 > a->ct) {
+        LONG ct = (a->lt + lb + 1) * 2;
+        char *t = (char *)realloc(a->texto, ct);
+        if (!t) { h->mal = TRUE; return FALSE; }
+        a->texto = t;
+        a->ct = ct;
+    }
+    memcpy(a->texto + a->lt, b->texto, lb + 1);
+    a->lt += lb;
+    /* (el que se junta no se usa mas) */
+    free(b->texto);
+    b->texto = NULL;
     return TRUE;
 }
 
@@ -5963,10 +6043,19 @@ STRPTR _h5_nombre(LONG h, LONG id)
     char *t = _H5N((_H5 *)h, id)->nombre;
     return (STRPTR)(t ? t : "");
 }
+/* (is the last text given pure ASCII? Said here, so nobody has to look at its letters again) */
+static BOOL _h5_es_ascii;
+static STRPTR _h5_dar(const char *t) {
+    const unsigned char *p = (const unsigned char *)(t ? t : "");
+    unsigned char o = 0;
+    while (*p) o |= *p++;
+    _h5_es_ascii = o < 128;
+    return _dash_str_dup((STRPTR)(t ? t : ""), TRUE);
+}
+LONG _h5_ascii(void) { return _h5_es_ascii; }
 STRPTR _h5_texto_de(LONG h, LONG id)
 {
-    char *t = _H5N((_H5 *)h, id)->texto;
-    return _dash_str_dup((STRPTR)(t ? t : ""), TRUE);
+    return _h5_dar(_H5N((_H5 *)h, id)->texto);
 }
 LONG _h5_nhijos(LONG h, LONG id)
 {
@@ -5986,8 +6075,7 @@ STRPTR _h5_atr_nombre(LONG h, LONG id, LONG i)
 }
 STRPTR _h5_atr_valor(LONG h, LONG id, LONG i)
 {
-    char *t = _H5N((_H5 *)h, id)->av[i];
-    return _dash_str_dup((STRPTR)(t ? t : ""), TRUE);
+    return _h5_dar(_H5N((_H5 *)h, id)->av[i]);
 }
 STRPTR _h5_doctype_de(LONG h)
 {
