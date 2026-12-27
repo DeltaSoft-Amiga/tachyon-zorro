@@ -114,6 +114,12 @@ struct Giro
     vuelta: [Double] = nil
     clave0: String = ""
     oculto: Bool = false    # (de canto o detrás del que mira: ni él ni sus dibujos se ven)
+    # opacity: de quién es el grupo, cuál de los filtros es la suya, la clave sin ella y con ella
+    opaca: Nodo = nil
+    opaca_i: Int = 0
+    clave_sin: String = ""
+    clave_con: String = ""
+    trozo: Bool = false     # (de un borde o de una sombra de dentro: _borde_curvo, _sombra_dentro_borrosa)
 end
 
 # Lo que ordenaba a un dibujo dentro de un contexto de apilado antes de que _apilar lo dejara todo con la clave de fuera
@@ -268,6 +274,7 @@ struct Pagina
     pegajosos: [Pegajoso] = nil   # los position: sticky
     altas: [Nodo] = nil       # los de la capa alta (diálogos modales, popover) cuando se maquetó
     apilados: [Nodo] = nil    # los contextos de apilado que ya llevan lo suyo en su orden (_apilar): no a trozos
+    opacas: [Nodo] = nil      # los de opacity entre 0 y 1 que se pintan en un grupo (_dar_opacidad)
 end
 
 # Un trozo de una línea: una palabra (o una imagen, o un salto de línea forzado)
@@ -1400,6 +1407,12 @@ var _hay_opacidad: Bool = false
 # más de fuera que la tiene (los enlaces del menú de dash.freemem.space, al 70 %). Con una imagen o un degradado detrás,
 # se queda como estaba
 func maqueta_opacar(p: Pagina, d: Dibujo)
+    var todos: Nodo = nil
+    _opacar_hasta(p, d, todos)
+end
+
+# (solo con la de los elementos de dentro de hasta: la suya la lleva su grupo)
+func _opacar_hasta(p: Pagina, d: Dibujo, hasta: Nodo)
     if d.nodo == nil or not (d.tipo == D_TEXTO or d.tipo == D_ICONO or (d.tipo == D_LINEA and d.estilo == 7))
         return
     end
@@ -1415,7 +1428,7 @@ func maqueta_opacar(p: Pagina, d: Dibujo)
     mil = 1000
     var fuera: Nodo = nil
     n = d.nodo
-    while n != nil
+    while n != nil and n != hasta
         if n.tipo == DOM_ELEMENTO
             _k(n)
             if n.k_opaca < 1000
@@ -4434,7 +4447,7 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
         end
     end
     # opacity entre 0 y 1: el fondo, mezclado (lo de dentro se pinta entero: el pintor no mezcla texto)
-    if fondo >= 0 and e.has("opacity") and e["opacity"] != "1"
+    if fondo >= 0 and e.has("opacity") and e["opacity"] != "1" and not maqueta_grupos
         alfa_fondo = alfa_fondo * _opacidad(e["opacity"]) / 1000
     end
     # con mask-image (un icono hecho de un fondo del color del texto recortado por un SVG: los de Wikipedia) el fondo
@@ -5046,7 +5059,10 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     # y enmarcaba sus iconos; tarea 42g)
     sin_borde = (redonda or radios != 0) and _borde_invisible(e)
     i_borde = m.pagina.dibujos.length
+    _borde_entero = maqueta_grupos
     if sin_borde
+        _cat_fondo = true
+    elif maqueta_grupos and _midiendo == 0 and (redonda or radios != 0 or (_borde_en_pico(e, bt, br, bb, bl) and _con_opaca(n))) and _borde_curvo(m, n, x + ml, caja_y, interior + bl + br + pl + pr, alto_caja, [bt, br, bb, bl], redonda, radios)
         _cat_fondo = true
     elif redonda and bt > 0 and bt == br and bt == bb and bt == bl
         borde = _dibujo(D_ELIPSE, x + ml, caja_y, interior + bl + br + pl + pr, alto_caja, _color_borde(e, "top"))
@@ -5078,6 +5094,7 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     if ley_w > 0 and bt > 0
         _borde_abierto(m, i_borde, ley_x, ley_x + ley_w, y + mt + _mayor_de(ley_h, bt))
     end
+    _borde_entero = false
     con_recorte = _recorta(e)
     con_clip = _con_clip(e)
     de_ventana = con_recorte and _overflow_de_ventana(n)
@@ -5094,6 +5111,7 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
         _borde_debajo(m, n, _mayor_de(ini_contenido, inicio), i_borde, x + ml, caja_y, interior + bl + br + pl + pr, alto_caja, bt, br, bb, bl)
     end
     _cat_fondo = false
+    d_celda = _val(e, "display", "")
     con_filtro = _midiendo == 0 and (_con_algo(e, "filter") or _con_algo(e, "-webkit-filter"))
     if _midiendo == 0 and not con_filtro and (e.has("clip-path") or e.has("mask-image"))
         _dar_forma(m, n, inicio, x + ml, caja_y, interior + bl + br + pl + pr, alto_caja)
@@ -5117,6 +5135,9 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     # (un filtro, con lo de dentro ya recortado: lo borroso y la sombra salen de la caja)
     if con_filtro
         _dar_forma(m, n, inicio, x + ml, caja_y, interior + bl + br + pl + pr, alto_caja)
+    end
+    if d_celda != "table-cell"
+        _dar_opacidad(m, n, inicio)
     end
     # su caja para el JavaScript (no al medir: _ancho_flotante maqueta en 0,0 para saber el ancho)
     if _midiendo == 0
@@ -8087,6 +8108,743 @@ func _filtrar_grupo(m: Maquetador, antes: Int, f: [Int])
     end
 end
 
+# Un borde de esquinas redondas que no es un aro liso de un color (CSS Backgrounds 3, 4.4 y 5.3): cada lado con el suyo y
+# su grueso, o a rayas o a puntos. Cada trozo, un polígono relleno (un D_GIRADO con sus puntos). false: que se pinte como los demás
+func _borde_curvo(m: Maquetador, n: Nodo, x: Int, y: Int, w: Int, h: Int, g: [Int], redonda: Bool, radios0: Int) -> Bool
+    e = n.estilo
+    lados = ["top", "right", "bottom", "left"]
+    var ds: [Dibujo] = []
+    trazos = ""
+    iguales = true
+    primero = -1
+    lisos = true
+    for k in (0..3)
+        d = _dibujo(D_RECT, 0, 0, 1, 1, 0)
+        s = _val(e, "border-" + lados[k] + "-style", "none")
+        if g[k] <= 0 or not _borde_color(e, lados[k], d)
+            d.velado = true
+        elif s == "inset" or s == "outset"
+            d.color = _borde_tono(d.color, (k == 0 or k == 3) == (s == "outset"))
+        elif s == "dashed" or s == "dotted"
+            trazos = s
+        elif s != "solid"
+            return false
+        end
+        ds.push(d)
+        if g[k] > 0 and d.espaciado > 0 or d.velado
+            lisos = false
+        end
+        if k > 0 and (g[k] != g[0] or d.color != ds[0].color or d.espaciado != ds[0].espaciado or d.velado != ds[0].velado or s != _val(e, "border-top-style", "none"))
+            iguales = false
+        end
+        if not d.velado and primero < 0
+            primero = k
+        end
+    end
+    if primero < 0 or (iguales and trazos == "") or (trazos != "" and not iguales)
+        return false
+    end
+    radios = radios0
+    if redonda
+        radios = _radios_elipse(w, h)
+    end
+    if iguales
+        return _borde_trazos(m, n, x, y, w, h, g[0], radios, ds[0], trazos == "dotted")
+    end
+    # un aro entero del color que más se repite y los otros encima: así no se ven las juntas
+    base = -1
+    if lisos and w * h < 250000
+        mejor = 1
+        for k in (0..3)
+            c = 0
+            for j in (0..3)
+                if ds[j].color == ds[k].color
+                    c = c + 1
+                end
+            end
+            if c > mejor
+                mejor = c
+                base = k
+            end
+        end
+    end
+    if base >= 0
+        var aro: [Double] = []
+        for q in (0..3)
+            _arco(aro, x, y, w, h, radios, g, q, false)
+        end
+        aro.push(aro[0])
+        aro.push(aro[1])
+        var dentro: [Double] = []
+        for q in (0..3)
+            _arco(dentro, x, y, w, h, radios, g, q, true)
+        end
+        aro.push(dentro[0])
+        aro.push(dentro[1])
+        _del_reves(aro, dentro)
+        _trozo(m, n, aro, ds[base])
+    end
+    for k in (0..3)
+        if ds[k].velado or (base >= 0 and ds[k].color == ds[base].color)
+            continue
+        end
+        var p: [Double] = []
+        _arco(p, x, y, w, h, radios, g, k, false)
+        _arco(p, x, y, w, h, radios, g, (k + 1) % 4, false)
+        var q: [Double] = []
+        _arco(q, x, y, w, h, radios, g, k, true)
+        _arco(q, x, y, w, h, radios, g, (k + 1) % 4, true)
+        _del_reves(p, q)
+        # (con el de al lado del mismo color liso, la esquina entera cada uno: sin junta)
+        if not _mismo_lado(ds[k], ds[(k + 3) % 4])
+            p = _media_esquina(p, x, y, w, h, g, k, k)
+        end
+        if not _mismo_lado(ds[k], ds[(k + 1) % 4])
+            p = _media_esquina(p, x, y, w, h, g, (k + 1) % 4, k)
+        end
+        _trozo(m, n, p, ds[k])
+    end
+    return true
+end
+
+func _mismo_lado(a: Dibujo, b: Dibujo) -> Bool
+    return not a.velado and not b.velado and a.color == b.color and a.espaciado <= 0 and b.espaciado <= 0
+end
+
+func _del_reves(p: [Double], q: [Double])
+    i = q.length - 2
+    while i >= 0
+        p.push(q[i])
+        p.push(q[i + 1])
+        i = i - 2
+    end
+end
+
+# El cuarto de elipse de la esquina k (0, la de arriba a la izquierda), en el sentido del reloj; dentro: el del borde de dentro
+func _arco(p: [Double], x: Int, y: Int, w: Int, h: Int, radios: Int, g: [Int], k: Int, dentro: Bool)
+    rx = maqueta_radio_de(radios, k)
+    ry = maqueta_radio_alto(radios, k)
+    gx = g[3]
+    if k == 1 or k == 2
+        gx = g[1]
+    end
+    gy = g[0]
+    if k >= 2
+        gy = g[2]
+    end
+    var cx: Double = Double(x + rx)
+    var cy: Double = Double(y + ry)
+    if k == 1 or k == 2
+        cx = Double(x + w - rx)
+    end
+    if k >= 2
+        cy = Double(y + h - ry)
+    end
+    if dentro
+        # (si el borde es más ancho que el radio, un pico)
+        if rx <= gx or ry <= gy
+            cx = Double(x + gx)
+            cy = Double(y + gy)
+            if k == 1 or k == 2
+                cx = Double(x + w - gx)
+            end
+            if k >= 2
+                cy = Double(y + h - gy)
+            end
+            rx = 0
+            ry = 0
+        else
+            rx = rx - gx
+            ry = ry - gy
+        end
+    end
+    if rx <= 0 or ry <= 0
+        p.push(cx)
+        p.push(cy)
+        return
+    end
+    pasos = 4 + _mayor_de(rx, ry) / 4
+    if pasos > 24
+        pasos = 24
+    end
+    for i in (0..pasos)
+        a = (Double(k + 2) + Double(i) / Double(pasos)) * 1.5707963267949
+        p.push(cx + cos(a) * Double(rx))
+        p.push(cy + sin(a) * Double(ry))
+    end
+end
+
+# El polígono p, solo la parte de su esquina k que es del lado (lado o lado + 1): la raya va de la punta de fuera a la de dentro
+func _media_esquina(p: [Double], x: Int, y: Int, w: Int, h: Int, g: [Int], k: Int, lado: Int) -> [Double]
+    ax = x
+    ay = y
+    dx = g[3]
+    dy = g[0]
+    if k == 1 or k == 2
+        ax = x + w
+        dx = 0 - g[1]
+    end
+    if k >= 2
+        ay = y + h
+        dy = 0 - g[2]
+    end
+    # (el signo de lo que se queda: el de un punto del lado, lejos de la esquina)
+    var nx: Double = Double(0 - dy)
+    var ny: Double = Double(dx)
+    ox = 0
+    oy = 0
+    if lado == 0
+        ox = 1
+        if k == 1
+            ox = -1
+        end
+    elif lado == 1
+        oy = 1
+        if k == 2
+            oy = -1
+        end
+    elif lado == 2
+        ox = 1
+        if k == 2
+            ox = -1
+        end
+    else
+        oy = 1
+        if k == 3
+            oy = -1
+        end
+    end
+    s = nx * Double(ox) + ny * Double(oy)
+    if s < 0.0
+        nx = 0.0 - nx
+        ny = 0.0 - ny
+    elif s == 0.0
+        # (el lado de al lado no tiene grueso: toda la esquina es de este)
+        return p
+    end
+    var r: [Double] = []
+    c = p.length / 2
+    for i in (0..c - 1)
+        j = (i + 1) % c
+        d1 = (p[i * 2] - Double(ax)) * nx + (p[i * 2 + 1] - Double(ay)) * ny
+        d2 = (p[j * 2] - Double(ax)) * nx + (p[j * 2 + 1] - Double(ay)) * ny
+        if d1 >= 0.0
+            r.push(p[i * 2])
+            r.push(p[i * 2 + 1])
+        end
+        if (d1 > 0.0 and d2 < 0.0) or (d1 < 0.0 and d2 > 0.0)
+            t = d1 / (d1 - d2)
+            r.push(p[i * 2] + (p[j * 2] - p[i * 2]) * t)
+            r.push(p[i * 2 + 1] + (p[j * 2 + 1] - p[i * 2 + 1]) * t)
+        end
+    end
+    return r
+end
+
+# ¿Es un trozo de borde de _borde_curvo?
+func _trozo_de_borde(d: Dibujo) -> Bool
+    return d.tipo == D_GIRADO and d.giro.trozo
+end
+
+func _trozo(m: Maquetador, n: Nodo, p: [Double], c: Dibujo)
+    r = _poligono(n, p, c)
+    if r != nil
+        r.giro.trozo = true
+        m.pagina.dibujos.push(r)
+    end
+end
+
+# Un polígono relleno del color de c; nil si no se puede
+func _poligono(n: Nodo, p: [Double], c: Dibujo) -> Dibujo
+    var nada: Dibujo = nil
+    if p.length < 6
+        return nada
+    end
+    var suyos: [Int] = []
+    x1 = 10000000
+    y1 = 10000000
+    x2 = -10000000
+    y2 = -10000000
+    i = 0
+    while i < p.length
+        vx = Int(floor(p[i] * 16.0 + 0.5))
+        vy = Int(floor(p[i + 1] * 16.0 + 0.5))
+        suyos.push(vx)
+        suyos.push(vy)
+        x1 = _el_menor(x1, _suelo16(vx))
+        y1 = _el_menor(y1, _suelo16(vy))
+        x2 = _el_mayor(x2, _suelo16(vx + 15))
+        y2 = _el_mayor(y2, _suelo16(vy + 15))
+        i = i + 2
+    end
+    w = x2 - x1
+    h = y2 - y1
+    if w <= 0 or h <= 0 or w > 4000 or h > 4000 or w * h > 2000000
+        return nada
+    end
+    var lista: [Dibujo] = []
+    g = Giro(lista, w, h, 0, 0, 0, 0, 0, w, h)
+    d = _dibujo(D_RECT, 0, 0, w, h, c.color)
+    d.espaciado = c.espaciado
+    d.nodo = n
+    lista.push(d)
+    clave = "f" + w + " " + h + _componer_clave(d)
+    for i in (0..suyos.length / 2 - 1)
+        suyos[i * 2] = suyos[i * 2] - x1 * 16
+        suyos[i * 2 + 1] = suyos[i * 2 + 1] - y1 * 16
+        clave = clave + " " + suyos[i * 2] + "," + suyos[i * 2 + 1]
+    end
+    g.dibujos = lista
+    g.puntos = suyos
+    g.clave = clave
+    r = _dibujo(D_GIRADO, x1, y1, w, h, 0)
+    r.nodo = n
+    r.giro = g
+    return r
+end
+
+# El contorno de una caja con las esquinas redondas
+func _caja_curva(x: Int, y: Int, w: Int, h: Int, radios: Int) -> [Double]
+    var p: [Double] = []
+    for k in (0..3)
+        _arco(p, x, y, w, h, radios, [0, 0, 0, 0], k, false)
+    end
+    return p
+end
+
+# Una sombra de dentro difuminada: el marco que deja el hueco, borroso y recortado a la caja. nil si es demasiado grande
+func _sombra_dentro_borrosa(n: Nodo, x: Int, y: Int, w: Int, h: Int, radios: Int, s: Dibujo, v: [Int]) -> Dibujo
+    var nada: Dibujo = nil
+    m = v[2] * 3 / 2 + 2
+    gw = w + m * 2
+    gh = h + m * 2
+    if gw > 3000 or gh > 3000 or gw * gh > 700000
+        return nada
+    end
+    fuera = _caja_curva(0, 0, gw, gh, 0)
+    fuera.push(fuera[0])
+    fuera.push(fuera[1])
+    # (el hueco: la caja movida y encogida)
+    hw = w - v[3] * 2
+    hh = h - v[3] * 2
+    if hw > 0 and hh > 0
+        hueco = _caja_curva(m + v[0] + v[3], m + v[1] + v[3], hw, hh, _radios_entra(radios, v[3], v[3], v[3], v[3]))
+        hueco.push(hueco[0])
+        hueco.push(hueco[1])
+        _del_reves(fuera, hueco)
+    end
+    marco = _poligono(n, fuera, s)
+    if marco == nil or marco.x != 0 or marco.y != 0
+        return nada
+    end
+    marco.giro.par = 1
+    marco.giro.clave = marco.giro.clave + "p"
+    var lista: [Dibujo] = [marco]
+    g = Giro(lista, gw, gh, 0, 0, 0, 0, 0, gw, gh)
+    var suyos: [Int] = []
+    for q in _caja_curva(m, m, w, h, radios)
+        suyos.push(Int(floor(q * 16.0 + 0.5)))
+    end
+    g.puntos = suyos
+    g.clave = "i" + gw + " " + gh + " " + radios + _componer_clave(marco)
+    for k in (0..3)
+        g.clave = g.clave + " " + maqueta_radio_de(radios, k) + "," + maqueta_radio_alto(radios, k)
+    end
+    _filtros_mas(g, [F_BORROSO, v[2] * 50, 0, 0, 0, 0])
+    r = _dibujo(D_GIRADO, x - m, y - m, gw, gh, 0)
+    r.nodo = n
+    r.giro = g
+    g.trozo = true
+    return r
+end
+
+# Un borde a rayas o a puntos de grueso g, por el medio de él: las rayas, del doble de largas que anchas, y los puntos, redondos
+func _borde_trazos(m: Maquetador, n: Nodo, x: Int, y: Int, w: Int, h: Int, g: Int, radios: Int, c: Dibujo, puntos: Bool) -> Bool
+    # el camino: el del medio del borde, desde el final de la esquina de arriba a la izquierda
+    var medio: Double = Double(g) / 2.0
+    # (cada punto de fuera, medio grueso hacia dentro)
+    var cam: [Double] = []
+    rx0 = maqueta_radio_de(radios, 0)
+    cam.push(Double(x + rx0))
+    cam.push(Double(y) + medio)
+    for k in [1, 2, 3, 0]
+        rx = maqueta_radio_de(radios, k)
+        ry = maqueta_radio_alto(radios, k)
+        var sx: Double = Double(x + rx)
+        var sy: Double = Double(y + ry)
+        if k == 1 or k == 2
+            sx = Double(x + w - rx)
+        end
+        if k >= 2
+            sy = Double(y + h - ry)
+        end
+        var ex: Double = Double(rx) - medio
+        var ey: Double = Double(ry) - medio
+        if ex <= 0.0 or ey <= 0.0
+            ex = 0.0
+            ey = 0.0
+            sx = Double(x) + medio
+            sy = Double(y) + medio
+            if k == 1 or k == 2
+                sx = Double(x + w) - medio
+            end
+            if k >= 2
+                sy = Double(y + h) - medio
+            end
+        end
+        pasos = 4 + _mayor_de(rx, ry) / 3
+        if pasos > 40
+            pasos = 40
+        end
+        for i in (0..pasos)
+            a = (Double(k + 2) + Double(i) / Double(pasos)) * 1.5707963267949
+            cam.push(sx + cos(a) * ex)
+            cam.push(sy + sin(a) * ey)
+        end
+    end
+    var largos: [Double] = [0.0]
+    i = 2
+    while i < cam.length
+        vx = cam[i] - cam[i - 2]
+        vy = cam[i + 1] - cam[i - 1]
+        largos.push(largos[largos.length - 1] + sqrt(vx * vx + vy * vy))
+        i = i + 2
+    end
+    total = largos[largos.length - 1]
+    if total < 1.0 or total / Double(g) > 3000.0
+        return false
+    end
+    var raya: Double = Double(g) * 2.0
+    var hueco: Double = Double(g)
+    if g < 3
+        raya = Double(g) * 3.0
+        hueco = Double(g) * 2.0
+    end
+    redondos = puntos and g > 3
+    if puntos
+        raya = Double(g)
+        hueco = Double(g)
+    end
+    # (el hueco que hace que quepan enteras en la vuelta)
+    menos = Int(floor(total / (raya + hueco)))
+    if menos < 1
+        return false
+    end
+    h1 = (total - Double(menos) * raya) / Double(menos)
+    h2 = (total - Double(menos + 1) * raya) / Double(menos + 1)
+    d1 = h1 - hueco
+    if d1 < 0.0
+        d1 = 0.0 - d1
+    end
+    d2 = h2 - hueco
+    if d2 < 0.0
+        d2 = 0.0 - d2
+    end
+    cuantas = menos
+    hueco = h1
+    if h2 > 0.0 and d2 <= d1
+        cuantas = menos + 1
+        hueco = h2
+    end
+    var p: [Double] = []
+    var inicios: [Double] = []
+    for v in (0..cuantas - 1)
+        ini = Double(v) * (raya + hueco)
+        var una: [Double] = []
+        if redondos
+            c0 = _en_camino(cam, largos, ini)
+            lados = 8
+            if g > 6
+                lados = 16
+            end
+            for q in (0..lados - 1)
+                a = Double(q) * 6.2831853071796 / Double(lados)
+                una.push(c0[0] + cos(a) * medio)
+                una.push(c0[1] + sin(a) * medio)
+            end
+        else
+            var vuelta: [Double] = []
+            tramos = 1 + Int(raya / 3.0)
+            if tramos > 8
+                tramos = 8
+            end
+            for q in (0..tramos)
+                c1 = _en_camino(cam, largos, ini + raya * Double(q) / Double(tramos))
+                una.push(c1[0] - c1[3] * medio)
+                una.push(c1[1] + c1[2] * medio)
+                vuelta.push(c1[0] + c1[3] * medio)
+                vuelta.push(c1[1] - c1[2] * medio)
+            end
+            _del_reves(una, vuelta)
+        end
+        # (varias en un polígono: de una a otra y vuelta por el mismo sitio)
+        if p.length + una.length + inicios.length + 16 > 1900
+            _del_reves(p, inicios)
+            _trozo(m, n, p, c)
+            var p0: [Double] = []
+            var i0: [Double] = []
+            p = p0
+            inicios = i0
+        end
+        for z in una
+            p.push(z)
+        end
+        p.push(una[0])
+        p.push(una[1])
+        inicios.push(una[0])
+        inicios.push(una[1])
+    end
+    _del_reves(p, inicios)
+    _trozo(m, n, p, c)
+    return true
+end
+
+# El punto del camino a esa distancia del principio, y hacia dónde va ahí
+func _en_camino(cam: [Double], largos: [Double], donde: Double) -> [Double]
+    s = donde
+    total = largos[largos.length - 1]
+    if s >= total
+        s = s - total
+    end
+    i = 1
+    while i < largos.length - 1 and (largos[i] < s or largos[i] - largos[i - 1] < 0.0001)
+        i = i + 1
+    end
+    while i > 1 and largos[i] - largos[i - 1] < 0.0001
+        i = i - 1
+    end
+    l = largos[i] - largos[i - 1]
+    if l < 0.0001
+        l = 1.0
+    end
+    vx = (cam[i * 2] - cam[i * 2 - 2]) / l
+    vy = (cam[i * 2 + 1] - cam[i * 2 - 1]) / l
+    t = s - largos[i - 1]
+    return [cam[i * 2 - 2] + vx * t, cam[i * 2 - 1] + vy * t, vx, vy]
+end
+
+# opacity entre 0 y 1 (CSS Color 4, 3.2): lo de n, desde antes, se compone junto y se mezcla de una vez con lo de detrás. Lo
+# que no se puede componer (un campo, un vídeo, lo que pega, demasiado grande), cada fondo y cada borde por su cuenta. En el
+# Amiga (maqueta_grupos a false), solo el fondo, los bordes y las letras
+var maqueta_grupos: Bool = false
+var _borde_entero: Bool = false
+
+func _dar_opacidad(m: Maquetador, n: Nodo, antes: Int)
+    if not maqueta_grupos or _midiendo != 0 or n == nil or n.tipo != DOM_ELEMENTO or n.nombre == "html"
+        return
+    end
+    _k(n)
+    mil = n.k_opaca
+    if n.nombre == "svg"
+        # (la suya va ya en su imagen)
+        mil = 1000
+    end
+    # (la de los elementos en línea que lo llevan: <a> con opacity alrededor de una imagen)
+    if n.k_disp == KD_INLINE
+        a = n.padre
+        while a != nil and a.tipo == DOM_ELEMENTO
+            _k(a)
+            if a.k_disp != KD_INLINE
+                break
+            end
+            mil = mil * a.k_opaca / 1000
+            a = a.padre
+        end
+    end
+    if mil <= 0 or mil >= 995
+        return
+    end
+    p = m.pagina
+    cajas = false
+    i = antes
+    while i < p.dibujos.length and not cajas
+        t = p.dibujos[i].tipo
+        cajas = not _en_grupo(p.dibujos[i]) and not p.dibujos[i].velado and t != D_TEXTO and t != D_LINEA
+        i = i + 1
+    end
+    if not cajas and (p.dibujos.length == antes or not _sobre_imagen(n))
+        # (letras solas: su color mezclado, maqueta_opacar)
+        return
+    end
+    hay = p.dibujos.length
+    if not _con_animacion(n)
+        i = antes
+        while i < hay
+            d = p.dibujos[i]
+            if d.tipo == D_TEXTO or d.tipo == D_LINEA
+                _opacar_hasta(p, d, n)
+            end
+            i = i + 1
+        end
+        _ordenar_grupo(p, n, antes)
+        _filtrar_grupo(m, antes, [F_OPACO, mil * 10, 0, 0, 0, 0])
+    end
+    if p.dibujos.length > hay
+        g = p.dibujos[hay].giro
+        g.opaca = n
+        g.opaca_i = g.filtros.length - 6
+        g.clave_con = g.clave
+        g.clave_sin = g.clave[:g.clave.length - ("~" + F_OPACO + "~" + mil * 10 + "~0~0~0~0").length]
+        if p.opacas == nil
+            var suyas: [Nodo] = []
+            p.opacas = suyas
+        end
+        p.opacas.push(n)
+        return
+    end
+    i = antes
+    while i < hay
+        d = p.dibujos[i]
+        i = i + 1
+        if _en_grupo(d)
+            continue
+        end
+        if d.tipo == D_GIRADO
+            _filtros_mas(d.giro, [F_OPACO, mil * 10, 0, 0, 0, 0])
+        elif (d.tipo == D_RECT and d.difuso == 0) or d.tipo == D_REDONDO or d.tipo == D_ELIPSE
+            alfa = d.espaciado
+            if alfa <= 0
+                alfa = 255
+            end
+            d.espaciado = _mayor_de(alfa * mil / 1000, 1)
+            if d.tipo == D_ELIPSE
+                d.tipo = D_REDONDO
+                d.radio = _radios_elipse(d.ancho, d.alto)
+            end
+        elif d.tipo == D_DEGRADADO and d.paradas == nil
+            d.estilo = d.estilo * mil / 1000
+            d.espaciado = d.espaciado * mil / 1000
+        end
+    end
+end
+
+# La opacity de un elemento en línea y la de los que lo llevan en su línea, en milésimas
+func _opaca_en_linea(n: Nodo) -> Int
+    mil = 1000
+    a = n
+    while a != nil and a.tipo == DOM_ELEMENTO
+        _k(a)
+        if a.k_disp != KD_INLINE
+            break
+        end
+        mil = mil * a.k_opaca / 1000
+        a = a.padre
+    end
+    return mil
+end
+
+# ¿Lleva n, o alguno de fuera, opacity entre 0 y 1?
+func _con_opaca(n: Nodo) -> Bool
+    a = n
+    while a != nil and a.tipo == DOM_ELEMENTO
+        _k(a)
+        if a.k_opaca < 1000
+            return true
+        end
+        a = a.padre
+    end
+    return false
+end
+
+# ¿Hay detrás de n un degradado o una imagen, o puede haberla (está posicionado)?
+func _sobre_imagen(n: Nodo) -> Bool
+    a = n
+    while a != nil and a.tipo == DOM_ELEMENTO
+        _k(a)
+        if a != n
+            if _val(a.estilo, "background-image", "none") != "none"
+                return true
+            end
+            if a.estilo.has("background-color") and css_alfa(a.estilo["background-color"]) == 255
+                return false
+            end
+        end
+        if a.k_pos == KP_ABSOLUTE or a.k_pos == KP_FIXED
+            return true
+        end
+        a = a.padre
+    end
+    return false
+end
+
+# Lo de un contexto de apilado, desde antes, en el orden en que se pinta: su fondo y su borde, y lo demás por su clave
+func _ordenar_grupo(p: Pagina, n: Nodo, antes: Int)
+    var l: [Dibujo] = []
+    var suyos: [Dibujo] = []
+    i = antes
+    while i < p.dibujos.length
+        d = p.dibujos[i]
+        if d.nodo == n and d.capa == 0 and d.pos == 0 and d.tipo != D_TEXTO and d.tipo != D_ICONO and d.tipo != D_LINEA and d.tipo != D_CONTROL
+            suyos.push(d)
+        else
+            l.push(d)
+        end
+        i = i + 1
+    end
+    l = _por_clave(l)
+    # (los de z-index negativo, tras su fondo)
+    i = antes
+    for d in suyos
+        p.dibujos[i] = d
+        i = i + 1
+    end
+    for d in l
+        p.dibujos[i] = d
+        i = i + 1
+    end
+end
+
+# Para lib/documento.dash: ¿se pinta n (con_el: o él mismo) dentro de un grupo con opacity? Lo que cambie en él pide maqueta
+func maqueta_en_opaca(p: Pagina, n: Nodo, con_el: Bool) -> Bool
+    if p.opacas == nil
+        return false
+    end
+    a = n
+    if not con_el
+        a = n.padre
+    end
+    while a != nil and a.tipo == DOM_ELEMENTO
+        for o in p.opacas
+            if o == a
+                return true
+            end
+        end
+        a = a.padre
+    end
+    return false
+end
+
+# ¿Puede cambiar la opacity de n sin maqueta? Si ya tiene su grupo, o si no hay nada que componer
+func maqueta_opaca_cabe(p: Pagina, n: Nodo, antes: String, ahora: String) -> Bool
+    if not maqueta_grupos or n.nombre == "svg"
+        return true
+    end
+    a = _opacidad(antes)
+    b = _opacidad(ahora)
+    if (a <= 0 or a >= 1000) and (b <= 0 or b >= 1000)
+        return true
+    end
+    otros = false
+    for d in p.dibujos
+        if d.tipo == D_GIRADO and d.giro.opaca == n
+            return d.giro.clave == d.giro.clave_con
+        end
+        if not otros and d.tipo != D_TEXTO and d.tipo != D_LINEA and d.nodo != nil and _dentro_de(d.nodo, n)
+            otros = true
+        end
+    end
+    return not otros
+end
+
+# La opacity nueva de un grupo
+func maqueta_opaca_poner(d: Dibujo)
+    g = d.giro
+    g.filtros[g.opaca_i + 1] = _opacidad(_val(g.opaca.estilo, "opacity", "1")) * 10
+    g.clave = g.clave_sin + "~" + F_OPACO + "~" + g.filtros[g.opaca_i + 1] + "~0~0~0~0"
+    g.clave_con = g.clave
+    g.listo = false
+end
+
 # Mete en g una copia de d, contada desde ox, oy; lo que la distingue, para la clave
 func _componer(g: Giro, d: Dibujo, ox: Int, oy: Int) -> String
     c = _copia_en(d, ox, oy)
@@ -8180,6 +8938,7 @@ func _dar_forma(m: Maquetador, n: Nodo, antes: Int, x: Int, y: Int, w: Int, h: I
             if _filtros_de_color(filtros)
                 _tintar(m, antes, filtros)
             else
+                _ordenar_grupo(m.pagina, n, antes)
                 _filtrar_grupo(m, antes, filtros)
             end
         end
@@ -9563,6 +10322,7 @@ func _transformar_media(m: Maquetador, n: Nodo, antes: Int)
             _dar_forma(m, n, antes, x1, y1, x2 - x1, y2 - y1)
         end
     end
+    _dar_opacidad(m, n, antes)
     t = _transformacion(e)
     _girar_caja(m, n, t, antes)
 end
@@ -9900,7 +10660,7 @@ func _medida_de(m: Maquetador, md: Medida, n: Nodo, alto: Int, antes: Int, x: In
         # (lo que cuenta para un ancho, como en _ancho_flotante_medir: de dentro, nunca es lo medido; también los fondos
         # de tablas y celdas, que ya están a su ancho de verdad: si no, su relleno y border-spacing de la derecha no
         # contaban y la tabla de Aminet de amigaworld.net se salía 27 px de su columna; tarea 71)
-        decoracion = d.tipo == D_RECT or d.tipo == D_LINEA or d.tipo == D_FONDO or d.tipo == D_DEGRADADO or d.tipo == D_REDONDO or d.tipo == D_ELIPSE
+        decoracion = _trozo_de_borde(d) or d.tipo == D_RECT or d.tipo == D_LINEA or d.tipo == D_FONDO or d.tipo == D_DEGRADADO or d.tipo == D_REDONDO or d.tipo == D_ELIPSE
         cuenta = not decoracion
         if decoracion and d.nodo != nil
             w = _val(d.nodo.estilo, "width", "auto")
@@ -10916,7 +11676,7 @@ func _ancho_flotante_medir(m: Maquetador, h: Nodo, ancho: Int) -> Int
         d = m.pagina.dibujos[i]
         # el contenido cuenta siempre; las cajas (fondos, bordes) solo las de un elemento con width fijado (las
         # demás se estiran a lo que haya)
-        decoracion = d.tipo == D_RECT or d.tipo == D_LINEA or d.tipo == D_FONDO or d.tipo == D_DEGRADADO or d.tipo == D_REDONDO or d.tipo == D_ELIPSE
+        decoracion = _trozo_de_borde(d) or d.tipo == D_RECT or d.tipo == D_LINEA or d.tipo == D_FONDO or d.tipo == D_DEGRADADO or d.tipo == D_REDONDO or d.tipo == D_ELIPSE
         cuenta = not decoracion
         # (un inline-block no se estira: su caja mide lo suyo y cuenta; el separador de las migas de github.com, un
         # ::after vacío con borde y margen, se iba a la línea de abajo)
@@ -13174,6 +13934,40 @@ end
 
 # _absoluto respecto a su caja o, si su padre es un grid y dice su sitio, a esa zona
 func _abs_en_zona(m: Maquetador, h: Nodo, ox: Int, oy: Int, ow: Int, oh: Int, pl: Int, pt: Int)
+    antes = m.pagina.dibujos.length
+    _abs_en_zona_solo(m, h, ox, oy, ow, oh, pl, pt)
+    if _midiendo == 0 and m.pagina.dibujos.length > antes
+        _abs_contexto(m, h, antes)
+    end
+end
+
+# Lo de h, un absoluto, va en el contexto de apilado de los de en medio que lo son sin ser su caja (opacity, isolation,
+# mix-blend-mode...): con su orden, y con su opacity
+func _abs_contexto(m: Maquetador, h: Nodo, antes: Int)
+    if h.k_pos != KP_ABSOLUTE
+        return
+    end
+    c = h.padre
+    while c != nil and c.tipo == DOM_ELEMENTO and not _caja_de_absolutos(c)
+        if c.k_ctx and c.orden > 0
+            _dar_opacidad(m, c, antes)
+            i = antes
+            while i < m.pagina.dibujos.length
+                d = m.pagina.dibujos[i]
+                d.capa = 0
+                d.pos = c.orden
+                d.cat = 2
+                if c.k_opaca == 0
+                    d.velado = true
+                end
+                i = i + 1
+            end
+        end
+        c = c.padre
+    end
+end
+
+func _abs_en_zona_solo(m: Maquetador, h: Nodo, ox: Int, oy: Int, ow: Int, oh: Int, pl: Int, pt: Int)
     if _grid_zonas.length == 0
         _absoluto(m, h, ox, oy, ow, oh, pl, pt)
         return
@@ -16864,6 +17658,8 @@ func _caja_de_pieza(m: Maquetador, nodo: Nodo, mc: [Int], x: Int, y: Int, ancho:
     i_borde = m.pagina.dibujos.length
     if (redonda or rds != 0) and _borde_invisible(ne)
         b0 = 0
+    elif maqueta_grupos and _midiendo == 0 and (redonda or rds != 0) and _borde_curvo(m, nodo, x, y, ancho, alto, [mc[0], mc[1], mc[2], mc[3]], redonda, rds)
+        b0 = 0
     elif (redonda or rds != 0) and b0 > 0 and b0 == mc[1] and b0 == mc[2] and b0 == mc[3]
         bd = _dibujo(D_ELIPSE, x, y, ancho, alto, _color_borde(ne, "top"))
         if not redonda
@@ -17768,7 +18564,12 @@ func _fondos_linea(m: Maquetador, linea: [Pieza], xs: [Int], ds: [Int], inicio: 
         rds = 0
         entero = empieza[k] and acaba[k]
         if e.has("border-radius")
-            rds = _radios(e, rw, rh)
+            a_lo_ancho = rw
+            if not entero and str_find(e["border-radius"], "%") < 0
+                # (por el lado que sigue en otra línea no hay esquinas que quepan mal)
+                a_lo_ancho = rw * 2
+            end
+            rds = _radios(e, a_lo_ancho, rh)
             if rds != 0 and not entero
                 izq = (empieza[k] and not rtl) or (acaba[k] and rtl)
                 der = (acaba[k] and not rtl) or (empieza[k] and rtl)
@@ -17787,7 +18588,10 @@ func _fondos_linea(m: Maquetador, linea: [Pieza], xs: [Int], ds: [Int], inicio: 
         if e.has("background-color") and css_alfa(e["background-color"]) > 0
             fd = _dibujo(D_RECT, rx, ry, rw, rh, css_color_opaco(e["background-color"]))
             fd.nodo = n
-            alfa = css_alfa(e["background-color"])
+            alfa = css_alfa(e["background-color"]) * _opaca_en_linea(n) / 1000
+            if alfa <= 0
+                continue
+            end
             if alfa < 255
                 fd.espaciado = alfa
             end
@@ -17811,7 +18615,9 @@ func _fondos_linea(m: Maquetador, linea: [Pieza], xs: [Int], ds: [Int], inicio: 
             end
         end
         i_borde = m.pagina.dibujos.length
-        if rds != 0 and entero and bt > 0 and bt == bb and bt == bl and bt == br and not _borde_invisible(e)
+        if maqueta_grupos and _midiendo == 0 and rds != 0 and not _borde_invisible(e) and _borde_curvo(m, n, rx, ry, rw, rh, [bt, br, bb, bl], false, rds)
+            rds = 0
+        elif rds != 0 and entero and bt > 0 and bt == bb and bt == bl and bt == br and not _borde_invisible(e)
             bd = _dibujo(D_REDONDO, rx, ry, rw, rh, _color_borde(e, "top"))
             bd.radio = rds
             bd.estilo = bt
@@ -18417,12 +19223,37 @@ func _bordes(m: Maquetador, e: {String: String}, x: Int, y: Int, ancho: Int, alt
     if bb > 0
         _borde_lado(m, e, "bottom", x, y + alto - bb, ancho, bb)
     end
+    # (translúcidos: las esquinas, una vez)
+    if bt + bb > 0 and bl + br > 0 and _bordes_claros(e)
+        y = y + bt
+        alto = alto - bt - bb
+    end
     if bl > 0
         _borde_lado(m, e, "left", x, y, bl, alto)
     end
     if br > 0
         _borde_lado(m, e, "right", x + ancho - br, y, br, alto)
     end
+end
+
+# ¿Lisos los cuatro y del mismo color translúcido?
+func _bordes_claros(e: {String: String}) -> Bool
+    var uno: String = nil
+    for lado in ["top", "right", "bottom", "left"]
+        if _borde(e, lado) <= 0
+            continue
+        end
+        c = _val(e, "border-" + lado + "-color", "")
+        if _val(e, "border-" + lado + "-style", "solid") != "solid" or (uno != nil and c != uno)
+            return false
+        end
+        uno = c
+    end
+    if uno == nil or uno == ""
+        return false
+    end
+    a = css_alfa(uno)
+    return (a > 0 and a < 255) or (e.has("opacity") and e["opacity"] != "1" and not _borde_entero)
 end
 
 # ¿Se tocan dos lados lisos de distinto color, con alguno de 2 px o más? Entonces la esquina va en diagonal (CSS 2.1 8.5):
@@ -18542,7 +19373,7 @@ func _borde_color(e: {String: String}, lado: String, d: Dibujo) -> Bool
     d.color = _color_borde(e, lado)
     # (con la opacity del elemento, como su fondo)
     opaca = 1000
-    if e.has("opacity") and e["opacity"] != "1"
+    if e.has("opacity") and e["opacity"] != "1" and not _borde_entero
         opaca = _opacidad(e["opacity"])
     end
     if opaca < 1000
@@ -19267,7 +20098,7 @@ func _celda_sin_ref(m: Maquetador, cel: Celda)
         c = m.cajas[i]
         if c.nodo == cel.nodo and c.ref != nil
             d = c.ref
-            if d.nodo != cel.nodo or not (d.tipo == D_RECT or d.tipo == D_FONDO or d.tipo == D_DEGRADADO or d.tipo == D_REDONDO or d.tipo == D_ELIPSE or d.tipo == D_LINEA)
+            if d.nodo != cel.nodo or not (_trozo_de_borde(d) or d.tipo == D_RECT or d.tipo == D_FONDO or d.tipo == D_DEGRADADO or d.tipo == D_REDONDO or d.tipo == D_ELIPSE or d.tipo == D_LINEA)
                 c.x = c.x + d.x - c.rx
                 c.y = c.y + d.y - c.ry
                 c.ref = sin_ref
@@ -20051,7 +20882,15 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
         end
     end
     # a su sitio, con vertical-align
+    fila_ya = -1
+    fila_ini = m.pagina.dibujos.length
     for cel in celdas
+        if cel.fila != fila_ya
+            _opaca_fila(m, filas, fila_ya, fila_ini)
+            fila_ya = cel.fila
+            fila_ini = m.pagina.dibujos.length
+        end
+        i_celda = m.pagina.dibujos.length
         area = espv * (cel.filas - 1)
         for i in (cel.fila..cel.fila + cel.filas - 1)
             area = area + altos[i]
@@ -20113,13 +20952,15 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
                 previo = d.nodo
                 aparte = _absoluto_en_celda(previo, cel.nodo)
             end
-            decoracion = d.nodo == cel.nodo and (d.tipo == D_RECT or d.tipo == D_FONDO or d.tipo == D_DEGRADADO or d.tipo == D_REDONDO or d.tipo == D_ELIPSE or d.tipo == D_LINEA)
+            decoracion = d.nodo == cel.nodo and (_trozo_de_borde(d) or d.tipo == D_RECT or d.tipo == D_FONDO or d.tipo == D_DEGRADADO or d.tipo == D_REDONDO or d.tipo == D_ELIPSE or d.tipo == D_LINEA)
             if not decoracion and not aparte
                 _mover(d, 0, desplazar)
             end
             m.pagina.dibujos.push(d)
         end
+        _dar_opacidad(m, cel.nodo, i_celda)
     end
+    _opaca_fila(m, filas, fila_ya, fila_ini)
     if _abs_pend.length > 0 and _midiendo == 0 and m.cajas != nil
         _abs_de_filas(m, t)
     end
@@ -20128,6 +20969,12 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
     _tabla_encoge = col_tapada != nil
     _tabla_encoge_v = tapadas
     return r
+end
+
+func _opaca_fila(m: Maquetador, filas: [Nodo], k: Int, antes: Int)
+    if k >= 0 and k < filas.length and filas[k] != nil and maqueta_grupos and m.pagina.dibujos.length > antes and filas[k].tipo == DOM_ELEMENTO and filas[k].estilo != nil
+        _dar_opacidad(m, filas[k], antes)
+    end
 end
 
 # El orden con el que se pinta lo de una fila (o un grupo) con position: relative, suya o de su grupo; 0, sin posicionar
@@ -24993,6 +25840,13 @@ func _sombras_dentro(m: Maquetador, n: Nodo, x: Int, y: Int, w: Int, h: Int, rad
             m.pagina.dibujos.insert(i0, d)
             continue
         end
+        if (v[2] > 0 or radios != 0) and maqueta_grupos and _midiendo == 0
+            bor = _sombra_dentro_borrosa(n, x, y, w, h, radios, s, v)
+            if bor != nil
+                m.pagina.dibujos.insert(i0, bor)
+                continue
+            end
+        end
         for lado in (0..3)
             # lo que entra el hueco por ese lado: arriba, abajo, izquierda y derecha
             entra = v[3] + v[1]
@@ -25467,6 +26321,12 @@ func _limite_fuera_vale(b: Nodo) -> Bool
         pos = _val(e, "position", "static")
         if pos == "fixed" or pos == "sticky" or pos == "-webkit-sticky"
             return false
+        end
+        if maqueta_grupos
+            _k(a)
+            if a.k_opaca > 0 and a.k_opaca < 1000
+                return false
+            end
         end
         if _con_animacion(a) or _con_algo(e, "clip-path") or _con_algo(e, "mask-image") or _con_algo(e, "filter") or _con_algo(e, "-webkit-filter") or e.has("clip")
             return false
@@ -26179,6 +27039,15 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     p.dibujos = _limite_poner(p, b, p2.dibujos, ctx, tramo)
     if not _en_orden(p.dibujos)
         _por_capas(p)
+    end
+    if p2.opacas != nil
+        if p.opacas == nil
+            p.opacas = p2.opacas
+        else
+            for c in p2.opacas
+                p.opacas.push(c)
+            end
+        end
     end
     if p.apilados != nil or p2.apilados != nil
         var quedan: [Nodo] = []

@@ -11312,3 +11312,21 @@ Valen las comparaciones de antes entre sí, no los segundos.
 - `grid-auto-columns: 10px 20px` se repite por turno, y `span nombre` llega a la línea de ese nombre.
 - WPT, dibujos: css-grid/subgrid 44 de 101 (antes, 11 de las 56 últimas; en las 45 primeras el programa se cerraba, en item-percentage-height-001), css-grid/abspos 32 a 74 de 131. Test: `test_maqueta_subgrid`; 208 casos sueltos comparados con Chrome.
 - Falta: `getComputedStyle` de un subgrid ("subgrid [a] []"), baseline entre subgrids y escritura vertical.
+
+### 2026-12-27 — opacity en grupo, bordes redondos por lados y a trazos, y sombras de dentro
+
+- `maqueta_grupos` (Linux y Windows; en el Amiga y en los tests, apagado): lo de un elemento con `opacity` se compone junto y
+  se mezcla de una vez (`_dar_opacidad`, un D_GIRADO con F_OPACO): fotos, degradados, cajas que se tapan, celdas, filas y letras
+  sobre un degradado. Lo que no se puede componer (campos, vídeo, lo que pega) se mezcla pieza a pieza.
+- Un cambio de `opacity` desde JavaScript solo cambia el filtro del grupo (`maqueta_opaca_poner`); lo de dentro de un grupo sí
+  pide maqueta (`maqueta_en_opaca`).
+- Dentro de un grupo se pinta en el orden de su contexto de apilado (`_ordenar_grupo`), también con `filter`.
+- Un absoluto cuya caja está por fuera de un elemento con `opacity` o `isolation` va en el contexto de ese elemento
+  (`_abs_contexto`).
+- Bordes con esquinas redondas y lados distintos, a puntos o a rayas: polígonos (`_borde_curvo`, `_borde_trazos`).
+- Sombras `inset` difuminadas o con esquinas redondas: un marco borroso recortado a la caja (`_sombra_dentro_borrosa`).
+- Bordes translúcidos del mismo color: las esquinas ya no se pintan dos veces (también en el Amiga).
+- Comparado con Chrome por casillas (37 de opacity, 28 de bordes, 20 de sombras). WPT: css-color +2, filter-effects +1,
+  mask-image +1, sin perder ninguna en fondos, transform, posición, tablas, rejilla, imágenes ni seudoelementos.
+- Falta: `mix-blend-mode`, `<use transform>`, degradado radial de SVG en una elipse, la opacity propia de un `<svg>` (se aplica
+  a cada figura) y el fondo con borde de un elemento en línea con opacity.
