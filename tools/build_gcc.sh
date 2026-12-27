@@ -13,6 +13,9 @@
 #
 # tools/dash_textos.patch (Dash without it works too, slower): the literals of the program once each, with their length
 # and hash, and never copied. DASH_LEND: functions that only read the text they are given, whoever owns it.
+#
+# tools/dash_ventana.patch: the window's zoom gadget fills the screen under its bar. MUI takes that size only when the
+# window is created, and without it goes to the smallest one there is.
 set -e
 R=$(cd "$(dirname "$0")/.." && pwd)
 DASH=${DASH:-$HOME/Projects/dash}
