@@ -11130,3 +11130,10 @@ Sobre medir en el Amiga: `--profile` infla las funciones pequeñas que se llaman
 - Un flex en fila con todos sus elementos plegados conserva su alto (`_flex_cruz_plegados`).
 - css-flexbox (dibujos): de 738 a 750 de 886; CSS2/tables, 300 de 306. Test: `test_maqueta_flex_tablas`.
 - Falta: tabla con `table-layout: fixed` y ancho en % dentro de un elemento flex, relleno en % en `inline-flex` anidados, y la segunda vuelta de líneas de `visibility: collapse` con `flex-wrap`.
+
+### 2026-12-27 — El dibujo de Acid3: la barra roja y el cuadrito
+
+- `background-position` en % perdía los decimales al pintar imágenes: el fondo de `<body>` de Acid3 (99.8392283%) quedaba seis puntos a la izquierda y asomaba. Vale también para las tiras de iconos con "12.5%". `fondo_sitio` en lib/pintor.dash; test `test_pintor_fondo_lugar`.
+- Un `<object>` o un `<embed>` cuya imagen no llega ya no lleva el marco gris de imagen sin cargar.
+- Queda el texto rojo de `#linktest`, que necesita `:visited`. Y un `<object>` que falla debería enseñar lo de dentro según el tipo que dice el servidor: hoy se decide por la extensión.
+- `ac.sh` compara con la captura anterior, no con la referencia: estos tres defectos llevaban ahí desde la primera.
