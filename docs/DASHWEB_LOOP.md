@@ -11089,3 +11089,21 @@ botón de limpiar no limpiaba y un `<select>` pasaba a la opción siguiente en c
   alrededor del clic: de paso, las descargas siguen también ahí. Texto 642 (635-641, reservados para el menú Scripts).
 - Probado en el Amiga emulado con MUI 3.8 y MUI 5, con una página que gasta 20 s en el clic y 20 s en un temporizador. Test: `test_ceder_aviso`.
   Sin probar: el puntero (el sistema de pruebas no trae los de Workbench) y la casilla de Google misma, que la pulsa una persona.
+
+### 2026-12-27 — Reparto de una carga entera, y lo que queda por acelerar
+
+CPU de una carga en Linux, en ms, con lo de estilos ya hecho (perfilador, espejo local):
+
+| Página | JavaScript | Estilo | Maqueta | Pintar | DOM pedido por JS | Leer CSS |
+|---|---|---|---|---|---|---|
+| Portada de GitHub | 1485 | 1442 | 1411 | 342 | 1028 | 406 |
+| Repositorio de GitHub | 1413 | 759 | 1378 | 1459 | 677 | 234 |
+| Wikipedia | 366 | 228 | 572 | 950 | 130 | 37 |
+| Menéame | 1361 | 314 | 1262 | 427 | 355 | 46 |
+
+- **Leer hojas**, escrito y probado (batería de Linux sin fallos nuevos, mismas huellas), sin subir: usa `str_find_any` y hace falta Dash main 24561f65. Portada de GitHub: 1993 → 1039 millones de instrucciones en Linux; en el Amiga emulado, 131 → 67 miles de millones (de 12,0 a 7,1 s).
+- **Maqueta**: ya pesa como el JavaScript. En Menéame, el 72 % la provoca un script que pide estilos con `getComputedStyle`. Solo pasa con medidas exactas (Linux y Windows): `documento_estilo_por_js` rehace la maqueta aunque pidan `display` o `color`. El Amiga calcula solo ese elemento.
+- **Página quieta** (hilo principal, ms de CPU por segundo): repositorio de GitHub 172, tachyon.freemem.space 132, Wikipedia 75, portada de GitHub 22, Menéame 18.
+- Barras grises de la tabla de ficheros del repositorio (animadas): a veces salen corridas a la derecha, fuera de la tabla. Ya pasaba en bef2e87.
+- El "Looks like something went wrong" de la portada y el "Unable to load page" del repositorio son del espejo local: en Chrome el repositorio también falla.
+- Al perfilar con libprofiler: activarlo solo en Tachyon, no en `stdbuf` (su reloj lo mata al arrancar). Lo que carga a `poll` del hilo de red no es verdad: ese hilo gasta 2 ms por segundo.
