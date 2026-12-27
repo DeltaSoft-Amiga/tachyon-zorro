@@ -85,6 +85,10 @@ struct Imagenes
     # las pedidas nada más leer el HTML (imagenes_pronto), que aún no saben a qué tamaño se ven
     prontas: {String: Pedida} = nil
     iconos_fuera: Bool = false  # en el Amiga: la página usa iconos de Font Awesome que Tachyon no sabe dibujar
+    # las letras: las de los @font-face de sus hojas, las que piden sus textos (fuente_web_nota) y las que no llegaron
+    caras: [CaraFuente] = nil
+    usadas: {String: Int} = nil
+    fuentes_malas: {String: Int} = nil
     lisas: {String: Int} = nil  # src -> el color de una baldosa de un solo color (-1, no lo es); "alfa " + src, su alfa
 end
 
@@ -884,10 +888,18 @@ func imagenes_avanzar(im: Imagenes, doc: Nodo) -> Int
                         continue
                     end
                     im.por_src[p.src] = 0
+                    im.cola.remove(i)
                     if p.fuente == ""
                         _imagen_avisar(im, p.src, 0)
+                    elif im.usadas != nil and im.caras != nil
+                        # (la siguiente que valga: otra de su familia, o la de la familia que va detrás)
+                        if im.fuentes_malas == nil
+                            var malas: {String: Int} = {}
+                            im.fuentes_malas = malas
+                        end
+                        im.fuentes_malas[p.src] = 1
+                        _imagenes_pedir_usadas(im)
                     end
-                    im.cola.remove(i)
                     continue
                 end
                 if es_fuente
@@ -1110,16 +1122,109 @@ func imagenes_vista(im: Imagenes, src: String, ancho: Int, alto: Int)
     end
 end
 
-# Las fuentes de los @font-face (las que se saben leer: TTF, OTF y WOFF), a la cola como las imágenes; hasta 8
+# Las fuentes de los @font-face (las que se saben leer: TTF, OTF y WOFF): se apuntan, y a la cola solo las que use algún
+# texto de lo maquetado (imagenes_notar_fuentes). Antes se bajaban las ocho primeras, y en el Amiga cada una son 30-130 KB
+# por la red y cada tanda, medir todo el texto otra vez
 func imagenes_pedir_fuentes(im: Imagenes, caras: [CaraFuente])
-    n = 0
-    iconos = 0
-    for c in caras
-        src = css_fuente_src(c.src)
-        if src == "" or im.por_src.has(src)
+    im.caras = caras
+    if im.usadas != nil
+        _imagenes_pedir_usadas(im)
+    end
+end
+
+# Tras maquetar: las letras que pidieron los textos (fuentes_web_notas), a la cola si no lo estaban
+func imagenes_notar_fuentes(im: Imagenes)
+    if fuentes_web_notas.length == 0
+        return
+    end
+    if im.usadas == nil
+        var u: {String: Int} = {}
+        im.usadas = u
+    end
+    nuevas = false
+    for k in fuentes_web_notas.keys()
+        if not im.usadas.has(k)
+            im.usadas[k] = 1
+            nuevas = true
+        end
+    end
+    fuentes_web_notas.clear()
+    if nuevas and im.caras != nil
+        _imagenes_pedir_usadas(im)
+    end
+end
+
+# La cara que toca a esa familia, peso y estilo (CSS Fonts 4, 5.2: primero el estilo; el peso, el suyo o el más cercano,
+# hacia abajo si es fino y hacia arriba si es negrita), de las que se saben leer y no han fallado; nil si ninguna
+func _imagenes_cara(im: Imagenes, familia: String, peso: Int, estilo: String) -> CaraFuente
+    var mejor: CaraFuente = nil
+    puntos = 1000000
+    for c in im.caras
+        if str_lower(c.familia) != familia
             continue
         end
-        if str_find(str_lower(c.familia), "awesome") >= 0 and os_name() == "AmigaOS" and not (im.iconos_fuera and _fuente_es_woff2(src))
+        mayor = c.peso
+        if c.peso_max > mayor
+            mayor = c.peso_max
+        end
+        p = 0
+        if peso < c.peso
+            p = c.peso - peso
+            if peso < 400 or (peso <= 500 and c.peso > 500)
+                p = p + 1000
+            end
+        elif peso > mayor
+            p = peso - mayor
+            if peso >= 400 and peso <= 500
+                p = p + 500
+            elif peso > 500
+                p = p + 1000
+            end
+        end
+        if c.estilo != estilo
+            p = p + 10000
+        end
+        # (a igualdad, la última que se dijo)
+        if p <= puntos
+            src = css_fuente_src(c.src)
+            if src != "" and (im.fuentes_malas == nil or not im.fuentes_malas.has(src))
+                if str_find(familia, "awesome") >= 0 and os_name() == "AmigaOS" and not (im.iconos_fuera and _fuente_es_woff2(src))
+                    continue
+                end
+                mejor = c
+                puntos = p
+            end
+        end
+    end
+    return mejor
+end
+
+func _imagenes_pedir_usadas(im: Imagenes)
+    var pedir: [CaraFuente] = []
+    for k in im.usadas.keys()
+        trozos = css_partir(k, 124)
+        if trozos.length != 3
+            continue
+        end
+        for parte in css_partir(trozos[0], 44)
+            familia = str_lower(str_trim(str_replace(str_replace(parte, "\"", ""), "'", "")))
+            cara = _imagenes_cara(im, familia, Int(trozos[1]), trozos[2])
+            if cara != nil
+                pedir.push(cara)
+                break
+            end
+        end
+    end
+    _imagenes_encolar_fuentes(im, pedir, im.caras)
+end
+
+# A la cola las de pedir que no lo estuvieran, hasta 8 (caras: todas las de la página)
+func _imagenes_encolar_fuentes(im: Imagenes, pedir: [CaraFuente], caras: [CaraFuente])
+    n = 0
+    iconos = 0
+    for c in pedir
+        src = css_fuente_src(c.src)
+        if src == "" or im.por_src.has(src)
             continue
         end
         # (las de iconos van aparte, hasta 4: en Xataka las 8 de letras dejaban fuera la de los favicons)

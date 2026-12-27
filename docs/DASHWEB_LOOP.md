@@ -11236,3 +11236,37 @@ en QuickJS (docs/quickjs_amiga.md, 15 y 16):
 - `order` y `z-index` con decimales no valen: la declaración no cuenta.
 - Acid3: fuera el texto rojo de arriba (`#linktest`). Test: `test_documento_visitados`.
 - Falta: lo de `:visited` que no es el color de las letras (fondo, borde, subrayado propio) y los enlaces de dentro de un `<iframe>`.
+
+### 2026-12-27 — El Amiga con JIT de verdad, el índice de reglas que crece y una maqueta más barata
+
+**Los tiempos "del Amiga con JIT" de las tandas anteriores son de un 68040 sin JIT.** El FS-UAE de este equipo dice "JIT: Enabling" y no
+compila nada (`jit_compiler = 1` solo quita la MMU). El mismo bucle de enteros tarda 983 ms en FS-UAE y 97 en
+Amiberry con JIT. Desde ahora se mide en Amiberry (`tools/amiberry_jit.py`: 68040, 128 MB), que se parece más a un PiStorm.
+Valen las comparaciones de antes entre sí, no los segundos.
+
+- `tests/bench/carga.dash URL SEGUNDOS b`: la carga como la hace el navegador en el Amiga (pinta antes de los scripts, tres imágenes a la
+  vez, freno de descargas hasta pintar, imágenes perezosas).
+- Índice de las hojas (`lib/estilo.dash`): al llegar una hoja se añade lo suyo en vez de rehacerlo (`_indice_crecer`), y las reglas sencillas
+  con clase no se leen hasta que algún elemento lleva esa clase (`Hojas.pend`, `_pend_sacar`). Repositorio de GitHub en Linux, de 47 a 14 ms.
+- `calc()` recuerda lo que dio cada texto (`_calc_hechas`).
+- El ancho de lo que va en `flex` o se ajusta a lo suyo se mide sin maquetarlo cuando se puede (`_ancho_de_hijos`, `_tramo_medir`).
+- Una caja absoluta o fija de tamaño automático se maqueta sola, y varias cajas con imágenes o con cambios también
+  (`_documento_rehacer_cajas`, `DOCUMENTO_IMAGENES_SOLAS`, `DOCUMENTO_SOLAS_CUESTA`).
+- De los `@font-face` solo se bajan las letras que usa algún texto, y si una falla, la siguiente que valga (`imagenes_notar_fuentes`). La
+  portada de GitHub sale ya con las suyas; a cambio, una maqueta más cuando llegan.
+- Esquinas redondeadas con una tabla (200 por maqueta en el repositorio), y subrayado y tachado en una sola subida.
+
+| Amiberry, 68040 con JIT (servidor local) | Se ve antes | Se ve ahora | Acaba antes | Acaba ahora |
+|---|---:|---:|---:|---:|
+| Menéame | 1,5 s | 1,4 s | 9,4 s | 7,4 s |
+| Repositorio de GitHub | 3,4 s | 3,0 s | 16,2 s | 15,4 s |
+| Portada de GitHub | 5,1 s | 4,9 s | 21,7 s | 22,6 s (con sus letras) |
+
+- Comprobado: huella de estilo igual en 51 páginas y de maqueta en 50 (en la otra, la portada de GitHub, 11 dibujos menos en una tira que
+  se recorta); cada maqueta parcial contra la entera en cinco páginas, sin diferencias. Tests: `test_estilo_crece`, `test_estilo_pereza`,
+  `test_fuentes_usadas`, `test_maqueta_medir_ancho`, y más casos en `test_maqueta_sola_varias`. Linux, los 20 de siempre; Amiga, 253 bien;
+  Acid3 100/100.
+- Hay que rehacer el pegamento (`Hojas` y `Selector` tienen campos nuevos).
+- Defectos vistos y sin tocar: una columna que envuelve, con alto o tope, se mide más ancha de lo que sale; un `width: max-content` dentro de
+  `overflow: hidden` se encierra en el ancho de la ventana (`_bloque_en`, `_en_rodillo_x`).
+- Queda: al llegar letras se mide la página entera (2,2 s en la portada de GitHub); una hoja que mete el JavaScript recalcula todo el estilo.
