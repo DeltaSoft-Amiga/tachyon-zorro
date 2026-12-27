@@ -11389,3 +11389,47 @@ Valen las comparaciones de antes entre sí, no los segundos.
 - Dos baterías de Linux a la vez se pisan los puertos 408xx y dan fallos falsos de http, xhr y eventsource: cada una en su red
   (`unshare -rn`). `test_jsdom_animaciones_css` tiene ahora
   vueltas de 1 s: con 0,3 s y la máquina cargada, el emulador se saltaba el paso de una a otra.
+
+### 2026-12-27 — Volver atrás al momento, caché de la red, y un Amiga que no copia textos por cada elemento
+
+- **Estilo**: la firma de las hojas (para saber si el JavaScript las cambió) iba en un texto que se copiaba en cada elemento de la
+  página: 12 ms en Linux, 415 ms en Amiberry con 4000 elementos y 40 hojas; en una lista, 5. En Linux un `memcpy` no se ve; en el
+  Amiga hay que buscar los textos que crecen en una llamada que se repite. Las reglas y los nombres que miran los selectores esperan en
+  `Hojas.pend` a que salga un elemento con su clase. Los textos de las hojas de fuera (3 MB en github.com) no se copian en cada cambio.
+- **Motivos de maqueta** (`_documento_atributo_pide`, `_documento_invisible`): un atributo cuenta solo donde vale; lo de los controles
+  los pinta y nada más; lo absoluto que se va quita sus dibujos; un fondo, un borde o un subrayado se retocan en su dibujo. Menéame: 236
+  cambios que rehacían la maqueta entera van por cajas sueltas.
+- **Repositorio de GitHub en CoffinOS** (la segunda columna, con la máquina unas tres veces más cargada):
+
+| Paso | Antes | Ahora |
+|---|---|---|
+| Cambios que no mueven nada | 879 y 1380 ms | 17 y 42 ms |
+| Estilo de 8 elementos | 894 ms | 20 ms |
+| Estilo de 50 cambios | 1201 ms | 155 ms |
+| Leer una hoja nueva | 1554 ms | 170 ms |
+
+- **El ratón y las animaciones** (`lib/animacion.dash`, `src/dashweb.dash`): el ratón rehace lo que nombra `:hover` y repinta solo su
+  zona (Linux, por movimiento, media/peor: repositorio de GitHub de 75/732 ms a 9/24; Wikipedia de 40/206 a 15/38). Lo animado fuera de
+  la vista duerme, los fotogramas se espacian según lo que cuestan y escribir en un campo repinta el campo. La traza dice cada 5 s en
+  qué se va el tiempo ("gasto: ...") y qué animaciones se mueven.
+- **QuickJS**: libregexp busca primero por dónde puede empezar lo que casa, clases con tabla de bits, una caché de 32 para `new RegExp`
+  y los bucles de `test`, `exec`, `match`, `replace`, `search` y `split` en C mientras nadie toque `RegExp.prototype`; `s += x` crece en
+  su sitio. Amiberry, `tests/bench/textos.js`: expresiones y textos, de 9880 a 1400 ms; solo textos, de 38560 a 15400. test262, igual.
+- **Volver atrás** (`lib/viva.dash`): la última página se guarda viva (árbol, maqueta y JavaScript parado), con `pagehide` y
+  `pageshow`. Una sola, con 96 MB libres o más; por debajo de 48 se suelta. No la que escucha `unload`, tiene conexiones o vídeo, o llegó
+  con `no-store`. Portada de github.com en CoffinOS (una pasada, máquina cargada): de 17,3 s a 0,2 hasta verla.
+- **Caché HTTP** (`lib/http_cache.dash`): en memoria y en `PROGDIR:Tachyon.cache` (40 MB; `cache_mb` y `cache_cajon`), RFC 9111 y partida
+  por sitio. Recargar pregunta por la página; con Mayúsculas, todo del servidor. La ventana privada no la usa y "Borrar datos" la vacía.
+  `file_print` va con búfer y `file_write` no: mezclados en un fichero, la cabecera quedaba detrás del cuerpo. WPT `request-cache`, de
+  76 a 100 de 102; `fetch/http-cache`, 109 de 143.
+- **Letras y hojas de la página siguiente**: las letras que el sitio ya usó se ponen antes de la primera maqueta, y las hojas ya leídas
+  de la página que se deja valen para la otra.
+- **Webs que fallaban** (cuarenta guardadas y comparadas con Chrome): bing.com se cerraba (`::after` conservado, `_pseudo_seguir`);
+  archive.org salía en blanco y reddit.com sin lista (`<?lit$...$>` en un `<template>`); amazon.es no contestaba en 30 s
+  (`elementsFromPoint`); rtve.es iba en columnas de 34 px (`span calc()`); menús grises o abiertos en wordpress.org y MDN; el "Aceptar" de
+  20minutos.es (`script.innerHTML`); las tildes de las fuentes WOFF2 variables de más de 128 KB; `blob:` en `<img>`, CSS y módulos.
+- amigatronics.com: un `setInterval` que tarda más que su plazo descansa tanto como tardó (tope, 500 ms). Las fotos no salían y la rueda
+  no contestaba (lo contó Miguel, C= Amiga Factory).
+- `location = ...` en un temporizador navega al momento (esperaba hasta 3 s). `onclick="..."` y `javascript:` funcionan sin `<script>`.
+- Falta: Range y 206, `No-Vary-Search`, recuperar el desplazamiento al volver a una página que se pide otra vez, y las maquetas enteras que
+  aún piden el repositorio y la portada de GitHub.
