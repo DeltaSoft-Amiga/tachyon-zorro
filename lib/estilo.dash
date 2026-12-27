@@ -50,7 +50,7 @@ struct Entrada
     propio: Selector = nil
     nombres: [String] = nil          # los de part()
     pe: String = ""                  # el ::before o ::after de detrás
-    solo_usos: Bool = false      # en Hojas.pend, solo por lo que nombra (".x:hover": su regla ya está en el índice)
+    solo_usos: Bool = false      # en Hojas.pend, solo por lo que nombra (".x::before": su regla ya está en el índice)
 end
 
 # Las entradas de una clave del índice, juntas por algo que piden a los antecesores: si falta, se salta el grupo entero
@@ -434,6 +434,7 @@ struct Hojas
     # (al hacerlas, los textos que se usan como hoja: luego traidas se queda solo con ellos; con todo lo traído, el
     # script de 10,8 MB de YouTube seguía en memoria mientras la página estaba abierta; tarea 38c6)
     traidas_usadas: {String: String} = nil
+    traidas_nombres: {String: Int} = nil
     # las hojas ya leídas, por su dirección (o el texto de un <style> grande): las de las hojas de antes se usan otra
     # vez cuando el JavaScript cambia un <style> o <link> (estilo_hojas_otra_vez)
     leidas: {String: HojaCSS} = nil
@@ -661,15 +662,32 @@ func _estilo_hojas(doc: Nodo, base: String, traidas: {String: String}, antes: Ho
         h.sombras_raiz = antes.sombras_raiz
         h.sombras_firma = antes.sombras_firma
     end
-    var usadas: {String: String} = {}
-    h.traidas_usadas = usadas
+    # (los textos de una primera vez se apuntan aparte, que traidas trae también los scripts; después la lista ya es
+    # suya y se quitan los que sobran: copiarlos todos en cada <style> del JavaScript eran 3 MB en github.com)
+    # (las de una sombra salen de la lista del documento, que no se toca)
+    if antes == nil or antes.traidas == nil or antes.traidas != traidas
+        var usadas: {String: String} = {}
+        h.traidas_usadas = usadas
+    end
+    var nombres: {String: Int} = {}
+    h.traidas_nombres = nombres
     h.base = base
     _estilo_traer(traidas, doc, url_parse(base))
     _estilo_recoger(h, doc, url_parse(base))
     h.previas = nil
-    h.traidas = h.traidas_usadas
-    var nada: {String: String} = nil
-    h.traidas_usadas = nada
+    if h.traidas_usadas != nil
+        h.traidas = h.traidas_usadas
+        var nada: {String: String} = nil
+        h.traidas_usadas = nada
+    else
+        for k in h.traidas.keys()
+            if not h.traidas_nombres.has(k)
+                h.traidas.remove(k)
+            end
+        end
+    end
+    var sin_nombres: {String: Int} = nil
+    h.traidas_nombres = sin_nombres
     return h
 end
 
@@ -866,6 +884,11 @@ var _estilo_importe: Importe = nil
 
 # La hoja del texto t (de clave k: un <style> grande o una dirección), leída ahora o la de antes
 func _estilo_leer(h: Hojas, clave: String, t: String) -> HojaCSS
+    return _estilo_leer_de(h, clave, t, "")
+end
+
+# (traida: su texto está en h.traidas con esa dirección, y solo se saca de ahí si hay que leerlo)
+func _estilo_leer_de(h: Hojas, clave: String, t: String, traida: String) -> HojaCSS
     k = clave
     imp = _estilo_importe
     if imp != nil and k != "" and (imp.capa != "" or imp.medios != nil or imp.ambitos != nil)
@@ -892,6 +915,9 @@ func _estilo_leer(h: Hojas, clave: String, t: String) -> HojaCSS
     end
     hoja = _estilo_previa(h, k)
     if hoja == nil
+        if traida != ""
+            t = h.traidas[traida]
+        end
         hoja = _estilo_de_vecina(h, k, t)
     end
     if hoja == nil
@@ -1298,8 +1324,10 @@ func _estilo_cargar(h: Hojas, direccion: String, nivel: Int)
     if h.traidas != nil and h.traidas.has(direccion)
         if h.traidas_usadas != nil
             h.traidas_usadas[direccion] = h.traidas[direccion]
+        elif h.traidas_nombres != nil
+            h.traidas_nombres[direccion] = 1
         end
-        _estilo_agregar(h, _estilo_leer(h, "l" + direccion, h.traidas[direccion]), u, nivel)
+        _estilo_agregar(h, _estilo_leer_de(h, "l" + direccion, "", direccion), u, nivel)
         return
     end
     if u.esquema == "http" or u.esquema == "https"
@@ -1318,6 +1346,9 @@ func _estilo_cargar(h: Hojas, direccion: String, nivel: Int)
     end
     if h.traidas_usadas != nil
         h.traidas_usadas[direccion] = texto
+    elif h.traidas_nombres != nil
+        h.traidas_nombres[direccion] = 1
+        h.traidas[direccion] = texto
     end
     _estilo_agregar(h, _estilo_leer(h, "l" + direccion, texto), u, nivel)
 end
@@ -2539,7 +2570,7 @@ end
 func _pend_sacar(h: Hojas, c: String)
     clave = "." + c
     for e in h.pend[c]
-        if not e.solo_usos
+        if not e.solo_usos and (e.sel.sencillo or estilo_puede_cumplirse(e.sel))
             _entrada_antes(e, e.sel)
             _entrada_directa(e, e.sel.partes[e.sel.partes.length - 1].simple, clave)
             _indice_meter(h.indice, clave, e)
@@ -3803,11 +3834,19 @@ func _indexar_hoja(h: Hojas, k: Int)
                 end
             elif not sel.sencillo
                 _estilo_anclas(h, sel, hoja_k.num_base)
+                # (".x:hover", ".a:not(.b) > .x": con sus :has() ya apuntados, lo mismo)
+                ult_c = sel.partes[sel.partes.length - 1].simple
+                if regla.ambitos == nil and ult_c.id == "" and ult_c.clases.length > 0 and ult_c.raro == "" and ult_c.pseudo_elemento == ""
+                    ec = Entrada(sel, regla, autor)
+                    ec.num = numero
+                    _pend_meter(h, ult_c.clases[0], ec)
+                    continue
+                end
             end
             if h.usos_pend != nil
                 ult_u = sel.partes[sel.partes.length - 1].simple
                 if ult_u.clases.length > 0 and regla.ambitos == nil and ult_u.raro == ""
-                    # (".x:hover": lo que nombra tampoco hace falta hasta que salga un .x)
+                    # (".x::before": lo que nombra tampoco hace falta hasta que salga un .x)
                     eu = Entrada(sel, regla, autor)
                     eu.num = numero
                     eu.solo_usos = true
