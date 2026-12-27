@@ -12097,3 +12097,12 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
   ritmo o la duración de una acabada; `commitStyles` no toca lo que ya está igual.
 - WPT: interfaces/Animation 104 → 133 de 153, KeyframeEffect 351 → 373 de 384, AnimationEffect 94 → 109 de 109,
   Animatable 173 → 181 de 194, DocumentOrShadowRoot 11 de 11, timing-model/animations 169 → 176 de 181.
+- `animate()` sobre `::before` y `::after` también se pinta (`Nodo.web_a`, `Nodo.web_d`).
+
+### 2026-12-27 — Geometry Interfaces
+
+- DOMMatrix y DOMMatrixReadOnly completas, de 4x4: giros en 3D, inversa, `fromMatrix`, `setMatrixValue`, y de un texto de CSS
+  solo lo que no depende de la página. `Matriz(...)` es la de dentro, con sus seis números. WebKitCSSMatrix, la misma.
+- DOMRect, DOMPoint y DOMQuad con sus propiedades en el prototipo; los de solo lectura no se dejan cambiar.
+- `structuredClone` copia los de geometría, y `MessagePort.postMessage` manda una copia de los datos, no el mismo objeto.
+- WPT css/geometry, medido por primera vez: 520 → 1188 de 1203.
