@@ -11517,11 +11517,17 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
   repositorio, de 534 a 151; portada, de 270 a 60; Menéame, de 713 a 235; amigatronics.com, de 252 a 200.
 - **Contadores de CSS** (`estilo_cuentas_num`, `lib/estilo.dash`): con uno en la página, colocar una sola caja contaba la página entera. Ahora solo si
   cambió algo que los toque. Menéame, Linux: colocar los trozos sueltos, de 434 a 309 ms.
+- **Una caja que cambia de alto con una lista o un borde detrás** (`_correr_puede`, `lib/maqueta.dash`): las marcas de las listas y los bordes de los
+  elementos en línea no decían de quién eran, y entonces se rehacía la página entera en vez de correr lo de después. Pasaba en cualquier página con
+  una lista más abajo. Menéame lo hacía 17 veces al cargar: en Linux, de 3,85 a 3,54 s de CPU y la carga de 2,25 a 1,87 s.
+  Al colocarse sola una caja con `overflow: hidden` y borde, el borde se recortaba con el de su texto y desaparecía.
+- `grid-row: auto / 1` en una rejilla cerraba el navegador (seis páginas de WPT). La pista de delante que pide CSS no se crea: va en la primera.
 - **Textos** (`JS_ToLatin1`, `JS_NewStringLatin1`, `js_array_join`): iban de Latin-1 a UTF-8 y vuelta, letra a letra. Casi todos caben en un byte por
   letra y ahora se copian tal cual; `join` pide la memoria una vez. bbc.com reescribe su `<style>` entero unas 700 veces, 27 MB de texto: de 684 a
   265 ms en Linux.
 - **Al medir en Linux con Xvfb**: SDL presenta la ventana con OpenGL emulado unas veces sí y otras no, y eso dobla las instrucciones de una carga.
   Hacen falta las dos: `SDL_RENDER_DRIVER=software` y `SDL_FRAMEBUFFER_ACCELERATION=0`. Y `TACHYON_SIN_CACHE_JS=1` si dos ejecutables comparten carpeta.
 - Reparto del tiempo de una carga en Linux, en ms: ahora manda ejecutar JavaScript (Menéame, 1413 y 902 de maqueta; BBC, 3117 y 532).
-- Tests: `test_jsdom_busca_recordada`, `test_contadores_veces`, `test_js_textos_directos`. Batería de Linux: 427 de 447, los 20 de siempre. Amiga con
-  JIT: 133 de 133 de lo tocado. Acid3, sin un punto distinto.
+- Tests: `test_jsdom_busca_recordada`, `test_maqueta_sola_corre`, `test_rejilla_primera_linea`,
+  `test_contadores_veces`, `test_js_textos_directos`. Batería de Linux: 427 de 447, los 20 de siempre. Amiga con
+  JIT, lo tocado: 133 de 133 de JavaScript y contadores, 115 de 115 de maqueta. Acid3, sin un punto distinto.
