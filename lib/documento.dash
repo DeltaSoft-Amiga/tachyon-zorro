@@ -117,6 +117,8 @@ struct Documento
     pintar_ya: Bool = false        # los scripts esperan a que se pinten las imágenes que han llegado (documento_scripts)
     letras_tope: Int = 0           # hasta cuándo espera la maqueta a que lleguen todas las letras (documento_imagenes)
     scripts_tope: Int = 0          # hasta cuándo esperan los scripts a las imágenes que se ven (documento_scripts)
+    vistos: {String: Int} = nil    # los href de sus enlaces ya mirados: 1 si se ha visitado (documento_visitados)
+    vistos_n: Int = 0              # (con cuántas direcciones visitadas se miraron)
     aparte: [Nodo] = nil           # cajas fuera de la vista maquetadas solas, sin dibujos en la página (maqueta_aparte)
     scripts_luego: Bool = false    # ya se puede pintar, pero sus scripts están por ejecutar (documento_scripts)
     crudo: String = ""       # (el fichero del disco en UTF-8, hasta que se hace su árbol)
@@ -1267,6 +1269,97 @@ end
 func _documento_vistas(d: Documento)
     var todo: [Nodo] = [d.doc]
     _documento_vistas_de(d, todo, true)
+    documento_visitados(d)
+end
+
+# === Los enlaces visitados ===
+# Solo cambia el color de lo que ya está pintado (el de :visited, vlink o el morado de siempre): el estilo de los
+# elementos sigue siendo el de sin visitar, que es lo que ve el JavaScript.
+
+# Las direcciones visitadas, con su # si lo llevan (src/dashweb.dash las trae del historial; en una ventana privada, ninguna)
+var _visitadas: {String: Bool} = {}
+var _visitadas_n: Int = 0
+var documento_apuntar_visitas: Bool = false
+
+func documento_visitada(direccion: String)
+    if documento_apuntar_visitas and (str_starts(direccion, "http:") or str_starts(direccion, "https:")) and not _visitadas.has(direccion)
+        _visitadas[direccion] = true
+        _visitadas_n = _visitadas_n + 1
+    end
+end
+
+func documento_visitadas_olvidar()
+    var nada: {String: Bool} = {}
+    _visitadas = nada
+    _visitadas_n = _visitadas_n + 1
+end
+
+func documento_visitados(d: Documento)
+    if not documento_apuntar_visitas or d.pagina == nil or d.hojas == nil or d.doc == nil
+        return
+    end
+    # (lo que abre un <iframe> también está visitado)
+    for m in dom_marcos
+        documento_visitada(m.base)
+    end
+    if d.vistos == nil or d.vistos_n != _visitadas_n
+        var nuevos: {String: Int} = {}
+        d.vistos = nuevos
+        d.vistos_n = _visitadas_n
+    end
+    if _visitadas_n == 0
+        return
+    end
+    # (lo de un mismo elemento va seguido: su enlace y su color se buscan una vez)
+    var de: Nodo = nil
+    var a: Nodo = nil
+    var antes: Nodo = nil
+    nuevo = -1
+    for dib in d.pagina.dibujos
+        if dib.nodo == nil or not (dib.tipo == D_TEXTO or (dib.tipo == D_LINEA and dib.estilo == 7))
+            continue
+        end
+        if dib.nodo != de
+            # (por el elemento y no por dib.enlace, que en un enlace de bloque va vacío)
+            de = dib.nodo
+            a = de
+            while a != nil and not (a.tipo == DOM_ELEMENTO and a.nombre == "a" and dom_tiene_atributo(a, "href"))
+                a = a.padre
+            end
+        end
+        if a == nil or a.estilo == nil
+            continue
+        end
+        if a != antes
+            antes = a
+            nuevo = -1
+            href = dom_atributo(a, "href")
+            k = d.vistos.get(href, nil)
+            if k == nil
+                k = 0
+                if _visitadas.has(documento_enlace(d, a))
+                    k = 1
+                end
+                d.vistos[href] = k
+            end
+            if k == 1
+                nuevo = css_color_opaco(estilo_color_visitado(a, d.hojas))
+            end
+        end
+        if nuevo < 0
+            continue
+        end
+        col = maqueta_color_con_filtros(dib.nodo, maqueta_color_letras(a.estilo))
+        color = dib.color
+        if dib.color0 >= 0
+            color = dib.color0
+        end
+        if color == col and col != nuevo
+            dib.color = maqueta_color_con_filtros(dib.nodo, nuevo)
+            dib.color0 = -1
+            maqueta_opacar(d.pagina, dib)
+        end
+    end
 end
 
 # Lo mismo tras maquetar solo esas cajas: los <svg> de fuera siguen igual (con_svg: puede haber cambiado alguno)
@@ -1612,6 +1705,9 @@ func documento_al_dia(d: Documento) -> Bool
     luego = d.pintar_luego
     d.pintar_luego = false
     hecho = _documento_al_dia(d)
+    if hecho or luego
+        documento_visitados(d)
+    end
     if documento_marcos(d)
         luego = true
     end

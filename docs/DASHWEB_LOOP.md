@@ -11227,3 +11227,12 @@ en QuickJS (docs/quickjs_amiga.md, 15 y 16):
   AddressSanitizer: ningún error de memoria. Las cuatro páginas acaban con los mismos dibujos. Test nuevo, `test_js_perezosas`.
 - Batería de Linux, los 20 de siempre; en el Amiga con JIT, `js_`, `jsdom_` y `acid` bien; Acid3 100/100.
 - Hay que rehacer la libqjs y el pegamento.
+
+### 2026-12-27 — Los enlaces visitados
+
+- `:visited`, `vlink` y el morado de siempre (`#551a8b`) se ven ya. Solo cambia el color de las letras y del subrayado de lo pintado (`documento_visitados`, lib/documento.dash); el estilo del elemento sigue siendo el de sin visitar. `getComputedStyle`, `matches(':visited')` y `querySelector` contestan como si no lo estuviera, para que una página no lea el historial.
+- El color sale de `estilo_color_visitado`, que repite la cascada de ese enlace con `:visited` puesto. Fuera de ahí `:visited` no se cumple nunca.
+- Las direcciones, del historial al arrancar y de lo que se abre después (también en un `<iframe>`). En una ventana privada, ninguna. Al borrar el historial o una dirección, se vuelven a leer. En los tests y el corredor están apagadas (`documento_apuntar_visitas`).
+- `order` y `z-index` con decimales no valen: la declaración no cuenta.
+- Acid3: fuera el texto rojo de arriba (`#linktest`). Test: `test_documento_visitados`.
+- Falta: lo de `:visited` que no es el color de las letras (fondo, borde, subrayado propio) y los enlaces de dentro de un `<iframe>`.
