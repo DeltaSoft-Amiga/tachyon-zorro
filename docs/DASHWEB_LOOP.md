@@ -11749,3 +11749,23 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - Un elemento vacío que entra con JavaScript después de medir sale con su `width` y sus topes, no con el ancho del padre.
 - WPT, dibujos: css-values 71 → 77 de 148, CSS2/linebox 167 → 172 de 188, css-position 65 → 66 de 92. `calc-ch-ex-lang` pasa a
   fallar por 1 px con la letra fija del corredor. Falta `attr()` con tipos, que es el grupo más grande que queda en css-values.
+
+### 2026-12-27 — Flotantes, blancos del final y lo que no vale en CSS 2
+
+- Una tabla va al lado de un flotante si su ancho mínimo cabe en el hueco (se encogía mal la cuenta y bajaba debajo). Lo que no
+  cabe a la altura en que está prueba más abajo, donde acaba cada flotante. Con `height` en px se mira toda su altura.
+- `@supports` y `CSS.supports` admiten `NOT`, `AND` y `OR` en mayúsculas.
+- Una línea se aparta de los flotantes que tocan toda su altura, no solo su borde de arriba (`_hueco_de`, `_baja_hasta_caber`).
+  Una pieza más alta que lo que lleva la línea vuelve a mirar el hueco, y si ya no cabe va en la siguiente.
+- El blanco del final de una línea cuelga también al medir una celda con bloques dentro, que salía un blanco más ancha. Lo que
+  se sale de un bloque con `width` no ensancha la celda. Con `pre` ocupa siempre y con `pre-wrap`, en lo más ancho.
+- `word-spacing` se pinta. Un borde admite unidades de letra (`border-top: 1ex`), y el tamaño y el sitio de un fondo también.
+- Se descartan un nombre de color que no existe (la lista está ahora en `lib/css.dash`, `css_color_nombre`), un grosor de borde
+  que no vale y un `text-decoration` con palabras desconocidas.
+- Los campos no heredan `text-align`, `word-spacing`, `text-indent` ni `text-shadow`. Un `<textarea>` pinta su `text-align`, con
+  el cursor y el ratón en su sitio, y sus blancos del final cuelgan.
+- WPT, dibujos: CSS2/floats 58 → 75 de 94, css1 108 → 112 de 156, white-space 170 → 190 de 355, css-tables 80 → 81 de 116,
+  floats-clear 147 → 155 de 186.
+- Falta: el blanco de dentro de un elemento en línea con su fondo, `break-spaces`, y los márgenes de un contexto aparte junto a
+  un flotante (new-fc-*).
+- Prueba: `test_css2_medidas`.

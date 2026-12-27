@@ -1543,7 +1543,9 @@ func _borde(e: {String: String}, lado: String) -> Int
     end
     # la letra solo hace falta con em
     r = 0
-    if str_find(a, "em") < 0
+    if _con_unidad_de_letra(a) and _maquetador != nil
+        r = _px(e, kw, 0)
+    elif str_find(a, "em") < 0
         r = estilo_px(a, 16, 0)
     else
         r = estilo_px(a, estilo_px(e["font-size"], 0, 0), 0)
@@ -7371,13 +7373,34 @@ func _telon(m: Maquetador, html: Nodo, ancho: Int)
 end
 
 # Lo que le toca a la capa i de una propiedad con lista (las listas cortas se repiten)
+# Las medidas de v (separadas por blancos) en unidades de la letra de e, en px: quien pinta no las sabe
+func maqueta_sin_unidad_de_letra(e: {String: String}, v: String) -> String
+    if _maquetador == nil or not (str_find(v, "ch") >= 0 or str_find(v, "ex") >= 0 or str_find(v, "lh") >= 0 or str_find(v, "cap") >= 0)
+        return v
+    end
+    r = ""
+    for t in css_partir(v, 32)
+        if t != "" and _con_unidad_de_letra(t) and str_find(t, "%") < 0
+            em = _tamano_letra(e)
+            cuentas_letra(_unidades_de_letra(e, em, true))
+            t = "" + estilo_px(t, em, 0) + "px"
+            cuentas_letra_fuera()
+        end
+        if r != ""
+            r = r + " "
+        end
+        r = r + t
+    end
+    return r
+end
+
 func _capa_de_lista(e: {String: String}, k: String, i: Int) -> [String]
     var r: [String] = []
     l = css_partir(str_lower(_val(e, k, "")), 44)
     if l.length > 0
         for t in css_partir(str_trim(l[i % l.length]), 32)
             if t != ""
-                r.push(t)
+                r.push(maqueta_sin_unidad_de_letra(e, t))
             end
         end
     end
@@ -13687,6 +13710,20 @@ func _celda_medir(m: Maquetador, h: Nodo)
     _piezas_medir(piezas)
 end
 
+# ¿Ocupan los blancos del final de una línea de n? 0 no (cuelgan), 1 al medir lo más ancho (pre-wrap), 2 siempre (pre)
+func _guarda_blancos(n: Nodo) -> Int
+    if n == nil or n.estilo == nil
+        return 0
+    end
+    ws = n.estilo.get("white-space", "normal")
+    if ws == "pre" or ws == "break-spaces"
+        return 2
+    elif ws == "pre-wrap"
+        return 1
+    end
+    return 0
+end
+
 # De unas piezas, lo más estrecho y lo más ancho de sus líneas (_celda_min y _celda_max)
 func _piezas_medir(piezas: [Pieza])
     _celda_min = 0
@@ -13707,8 +13744,16 @@ func _piezas_medir(piezas: [Pieza])
             hueco = 0
         end
         fin = p.ancho
+        fin_max = fin
         if str_ends(p.texto, " ")
-            fin = fin - _cuelga_en(p)
+            # (los blancos del final cuelgan; con white-space: pre o break-spaces ocupan, y con pre-wrap, en lo más ancho)
+            guarda = _guarda_blancos(p.nodo)
+            if guarda < 2
+                fin = fin - _cuelga_en(p)
+            end
+            if guarda == 0
+                fin_max = fin
+            end
         end
         if vacia or not (p.pegada or _sin_corte_entre(previa, p))
             trozo = 0
@@ -13716,8 +13761,8 @@ func _piezas_medir(piezas: [Pieza])
             trozo = trozo + hueco
         end
         previa = p
-        if linea + hueco + fin > _celda_max
-            _celda_max = linea + hueco + fin
+        if linea + hueco + fin_max > _celda_max
+            _celda_max = linea + hueco + fin_max
         end
         if trozo + fin > _celda_min
             _celda_min = trozo + fin
@@ -14261,7 +14306,12 @@ func _ancho_flotante_medir(m: Maquetador, h: Nodo, ancho: Int) -> Int
         raro = _alto_raro_dentro(h, 0)
         _alto_definido = _alto_de_dentro(h)
         _alto_raro = raro
-        if ancho <= 1 or ancho >= FLEX_GRANDE
+        if (ancho <= 1 or ancho >= FLEX_GRANDE) and _val(e, "display", "") == "table-cell"
+            # (una celda con bloques: lo que pida cada uno. Maquetándola, lo que se salía de un <div> con su width la ensanchaba)
+            if not e.has("text-indent") and not e.has("column-count") and not e.has("column-width") and _val(e, "overflow", "visible") == "visible"
+                corto = _ancho_de_hijos(m, h, ancho, _hijos(h))
+            end
+        elif ancho <= 1 or ancho >= FLEX_GRANDE
             corto = _ancho_por_dentro(m, h, ancho)
         else
             # (a un ancho de verdad: lo más ancho si cabe; si no, todo el sitio, sin bajar de lo más estrecho; CSS 2.1
@@ -14526,6 +14576,20 @@ end
 # Lo que cuenta de un dibujo para medir un ancho: entero, salvo el fondo o borde de un elemento sin width y con
 # min-width, que se estira a lo que haya (al medir, 4000): solo hasta su min-width
 func _ancho_que_cuenta(d: Dibujo, decoracion: Bool) -> Int
+    if d.tipo == D_TEXTO and d.fuente != 0 and str_ends(d.texto, " ") and _guarda_blancos(d.nodo) == 0
+        # (el blanco del final de la línea cuelga: una celda con un párrafo dentro salía un blanco más ancha)
+        k = d.texto.length
+        while k > 0 and str_code(d.texto, k - 1) == 32
+            k = k - 1
+        end
+        font_use(d.fuente)
+        font_style(d.estilo)
+        w = d.ancho - (font_text_width(" ") + d.espaciado) * (d.texto.length - k)
+        if w < 0
+            return 0
+        end
+        return w
+    end
     if not decoracion or d.nodo == nil or _val(d.nodo.estilo, "width", "auto") != "auto"
         return d.ancho
     end
@@ -15663,6 +15727,18 @@ func _contenido_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int) -> Int
             if (en_fila or heredados != nil) and not por_debajo and not limpia and (not en_fila or _todos_reales(flotantes))
                 junto = _flotantes_juntos(en_fila, flotantes, heredados)
                 franja = _franja_libre(m, h, junto, x, cy, ancho)
+                if franja == nil
+                    # (más abajo, al acabar uno de ellos, puede caber al lado de los que quedan)
+                    baja = _acaba_flotante(junto, x, cy, ancho, _alto_caja_puesto(h.estilo))
+                    while franja == nil and baja >= 0
+                        franja = _franja_libre(m, h, junto, x, baja, ancho)
+                        if franja != nil
+                            tope = baja
+                        else
+                            baja = _acaba_flotante(junto, x, baja, ancho, _alto_caja_puesto(h.estilo))
+                        end
+                    end
+                end
                 if franja != nil
                     lado_x = franja[0]
                     lado_ancho = franja[1] - franja[0]
@@ -16036,7 +16112,7 @@ func _todos_reales(flotantes: [Flotante]) -> Bool
 end
 
 # El hueco [izquierda, derecha] que dejan los flotantes a la altura y para h, un contexto aparte de bloque (no un
-# reemplazado; una tabla, si su ancho no es un %), si cabe en él con su ancho, sus márgenes, bordes y rellenos; nil si no (va debajo)
+# reemplazado), si cabe en él con su ancho, sus márgenes, bordes y rellenos; nil si no (va debajo)
 func _franja_libre(m: Maquetador, h: Nodo, flotantes: [Flotante], x: Int, y: Int, ancho: Int) -> [Int]
     var nada: [Int] = nil
     e = h.estilo
@@ -16046,8 +16122,9 @@ func _franja_libre(m: Maquetador, h: Nodo, flotantes: [Flotante], x: Int, y: Int
     end
     izq = x
     der = x + ancho
+    alto = _alto_caja_puesto(e)
     for f in flotantes
-        if f.y <= y and f.y + f.alto > y
+        if f.y < y + alto and f.y + f.alto > y
             if f.izquierda and f.x + f.ancho > izq
                 izq = f.x + f.ancho
             end
@@ -16078,14 +16155,40 @@ func _franja_libre(m: Maquetador, h: Nodo, flotantes: [Flotante], x: Int, y: Int
     end
     if d == "table"
         if str_ends(w, "%")
-            return nada
+            # (un % es del contenedor entero: width=60% al lado de una foto cabe si queda ese sitio)
+            pide = _mayor_de(_px(e, "width", ancho) + _px(e, "margin-left", ancho) + _px(e, "margin-right", ancho), _ancho_flotante(m, h, 1))
+        else
+            # (se encoge hasta el hueco, si su mínimo cabe: la tabla al lado de una foto con align=left)
+            pide = _ancho_flotante(m, h, der - izq)
         end
-        pide = _ancho_flotante(m, h, ancho)
     end
     if pide > der - izq
         return nada
     end
     return [izq, der]
+end
+
+# El alto de una caja con height en px, con su borde y su relleno; 1 si no lo dice (solo cuenta su borde de arriba)
+func _alto_caja_puesto(e: {String: String}) -> Int
+    if not e.has("height") or not _medida_puesta(e["height"])
+        return 1
+    end
+    r = _px(e, "height", 0)
+    if _val(e, "box-sizing", "content-box") != "border-box"
+        r = r + _borde(e, "top") + _borde(e, "bottom") + _px(e, "padding-top", 0) + _px(e, "padding-bottom", 0)
+    end
+    return _mayor_de(r, 1)
+end
+
+# Dónde acaba el primer flotante que está al lado de una caja de ese alto puesta en y; -1 si no hay ninguno
+func _acaba_flotante(flotantes: [Flotante], x: Int, y: Int, ancho: Int, alto: Int) -> Int
+    r = -1
+    for f in flotantes
+        if f.y < y + alto and f.y + f.alto > y and f.x < x + ancho and f.x + f.ancho > x and (r < 0 or f.y + f.alto < r)
+            r = f.y + f.alto
+        end
+    end
+    return r
 end
 
 # Un bloque que pasa por debajo de los flotantes (sus líneas los rodean): uno normal, sin clear, que no es un
@@ -19565,6 +19668,19 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
     alto = font_height()
     base = font_baseline()
     espacio_ancho = font_text_width(" ")
+    # (word-spacing: de más en cada blanco, y las palabras no se juntan en un texto; un blanco no mide menos de 0)
+    bl = 0
+    if e.has("word-spacing") and e["word-spacing"] != "normal"
+        bl = _px(e, "word-spacing", espacio_ancho)
+        font_use(f)
+        font_style(estilo)
+        if bl != 0
+            _hay_word_spacing = true
+        end
+        if bl < 0 - espacio_ancho - ls
+            bl = 0 - espacio_ancho - ls
+        end
+    end
     lh = _lh_de(m, e, tam, f)
     ws = e["white-space"]
     if ws == "pre-wrap" or ws == "pre-line" or ws == "break-spaces"
@@ -19823,8 +19939,8 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
             end
         end
         m.blanco = 0
-        if ls != 0 and espacio > 0 and hubo_blanco
-            espacio = espacio + ls
+        if (ls != 0 or bl != 0) and espacio > 0 and hubo_blanco
+            espacio = espacio + ls + bl
         end
         pz = Pieza(palabras[k], anchos[k], alto, base, f, estilo, color, tachado, enlace, espacio, false, false)
         if fuentes != nil and fuentes[k] != 0
@@ -19865,13 +19981,13 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
     if hubo_blanco and piezas.length > 0
         # el blanco final se nota en la siguiente palabra (de otro elemento)
         ultima = piezas[piezas.length - 1]
-        if ultima.imagen or ultima.video or ultima.control or ultima.caja != nil or ultima.chica > 0 or _solo_hueco(ultima) or (ultima.nodo != elemento and not ultima.salto and not str_ends(ultima.texto, " "))
+        if ultima.imagen or ultima.video or ultima.control or ultima.caja != nil or ultima.chica > 0 or bl != 0 or _solo_hueco(ultima) or (ultima.nodo != elemento and not ultima.salto and not str_ends(ultima.texto, " "))
             # (tras una imagen, un control o un inline-block, el blanco va delante de lo siguiente: pegado a la caja
             # la ensanchaba y, al final de la línea, la última del menú de freemem.space bajaba a otra; tras el hueco
             # del borde de un elemento en línea, igual: pegado a él no se quitaba al principio de la línea, WPT
             # block-in-inline-insert-001, la referencia; tras unas versalitas, el de su letra entera; y el de detrás de un elemento
             # en línea no es suyo: ni su fondo ni su caja lo cubren)
-            m.blanco = espacio_ancho + ls
+            m.blanco = espacio_ancho + ls + bl
             if m.blanco < 1
                 m.blanco = 1
             end
@@ -19946,12 +20062,17 @@ var _hbajo: Int = -1
 
 # El sitio de una línea que empieza en y entre x y x + ancho, apartándose de los flotantes de _flot_linea
 func _hueco(y: Int, x: Int, ancho: Int)
+    _hueco_de(y, x, ancho, 1)
+end
+
+# El de una línea de ese alto: también se aparta de los que empiezan más abajo de su borde de arriba
+func _hueco_de(y: Int, x: Int, ancho: Int, alto: Int)
     izq = x
     der = x + ancho
     _hbajo = -1
     if _flot_linea != nil
         for f in _flot_linea
-            if f.y <= y and f.y + f.alto > y
+            if f.y < y + alto and f.y + f.alto > y
                 if f.izquierda and f.x + f.ancho > izq
                     izq = f.x + f.ancho
                 end
@@ -19969,6 +20090,25 @@ func _hueco(y: Int, x: Int, ancho: Int)
     end
     _hx = izq - x
     _hw = der - izq
+end
+
+# La altura, desde cy, a la que cabe p al principio de una línea, al lado de los flotantes o debajo; deja su sitio en _hx, _hw
+# y _hbajo
+func _baja_hasta_caber(p: Pieza, cy: Int, x: Int, ancho: Int, sangria: Int) -> Int
+    alto = _alto_en_linea(p)
+    _hueco_de(cy, x, ancho, alto)
+    while p.ancho > _hw - sangria and _hw < ancho and _hbajo > cy and (not str_ends(p.texto, " ") or p.ancho - _cuelga(p) > _hw - sangria)
+        cy = _hbajo
+        _hueco_de(cy, x, ancho, alto)
+    end
+    return cy
+end
+
+func _alto_en_linea(p: Pieza) -> Int
+    if p.lh > 0 and p.texto != ""
+        return p.lh
+    end
+    return _mayor_de(p.alto, 1)
 end
 
 # Lo que se le puede quitar al ancho sin que salgan más líneas (CSS Text 4 6.4.1); 0 con una sola o con más de seis,
@@ -20109,7 +20249,7 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
     _hueco(cy, x, ancho)
     lx = _hx
     lw = _hw
-    bajo = _hbajo
+    alto_linea = 1
     # (sin nada aún, o solo huecos de margen, borde o relleno de elementos en línea: el blanco de delante del primer
     # texto no cuenta, como al principio de la línea; WPT block-in-inline-nested-002)
     vacia = true
@@ -20147,7 +20287,7 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
             _hueco(cy, x, ancho)
             lx = _hx
             lw = _hw
-            bajo = _hbajo
+            alto_linea = 1
             continue
         end
         hueco = p.espacio
@@ -20156,15 +20296,31 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
         end
         if linea.length == 0
             # lo que no cabe al lado de los flotantes baja hasta donde acaban
-            while p.ancho > lw - sangria and lw < ancho and bajo > cy and (not str_ends(p.texto, "  ") or p.ancho - _cuelga(p) > lw - sangria)
-                cy = bajo
-                _hueco(cy, x, ancho)
+            if _flot_linea != nil
+                cy = _baja_hasta_caber(p, cy, x, ancho, sangria)
                 lx = _hx
                 lw = _hw
-                bajo = _hbajo
+                alto_linea = _alto_en_linea(p)
             end
         end
-        if linea.length > 0 and (de_una or (ocupado + hueco + p.ancho > lw - sangria - menos and ocupado + hueco + p.ancho - _cuelga(p) > lw - sangria - menos))
+        estorba = false
+        if _flot_linea != nil and linea.length > 0 and _alto_en_linea(p) > alto_linea
+            # (más alta que lo que lleva la línea: puede llegar a un flotante que empieza más abajo. Si cabe apartándose, la
+            # línea se aparta; si no, va en la siguiente)
+            _hueco_de(cy, x, ancho, _alto_en_linea(p))
+            if _hw < lw
+                if ocupado + hueco + p.ancho > _hw - sangria
+                    estorba = true
+                else
+                    lx = _hx
+                    lw = _hw
+                end
+            end
+            if not estorba
+                alto_linea = _alto_en_linea(p)
+            end
+        end
+        if linea.length > 0 and (de_una or estorba or (ocupado + hueco + p.ancho > lw - sangria - menos and ocupado + hueco + p.ancho - _cuelga(p) > lw - sangria - menos))
             # (el blanco del final de una palabra cuelga fuera de la línea: no cuenta para ver si cabe)
             # se corta antes de la última pieza no pegada: las pegadas pasan juntas a la siguiente
             k = linea.length
@@ -20210,10 +20366,15 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
                 linea.clear()
                 vacia = true
                 ocupado = 0
-                _hueco(cy, x, ancho)
+                if _flot_linea != nil and resto.length == 0
+                    cy = _baja_hasta_caber(p, cy, x, ancho, 0)
+                    alto_linea = _alto_en_linea(p)
+                else
+                    _hueco(cy, x, ancho)
+                    alto_linea = 1
+                end
                 lx = _hx
                 lw = _hw
-                bajo = _hbajo
                 for r in resto
                     if vacia
                         r.espacio = 0
@@ -20977,7 +21138,7 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
                 _relativo(m, p.nodo, i_img, ancho, _alto_definido, -1)
             end
             actual = nil
-        elif actual != nil and actual.fuente == p.fuente and not (p.pegada and p.espacio == 0 and letras_es_variante(p.fuente)) and actual.estilo == p.estilo and actual.color == p.color and actual.enlace == p.enlace and actual.nodo == p.nodo and actual.espaciado == p.espaciado and not (p.chica > 0 and p.espacio > 0)
+        elif actual != nil and actual.fuente == p.fuente and not (p.pegada and p.espacio == 0 and letras_es_variante(p.fuente)) and actual.estilo == p.estilo and actual.color == p.color and actual.enlace == p.enlace and actual.nodo == p.nodo and actual.espaciado == p.espaciado and not (p.chica > 0 and p.espacio > 0) and not (_hay_word_spacing and p.espacio > 0 and _con_word_spacing(p.nodo))
             actual.texto = actual.texto + _espacios(p.espacio, actual) + p.texto
             actual.ancho = cx + p.ancho - actual.x
             if sombra != nil
@@ -21731,6 +21892,17 @@ func _sombra_texto(e: {String: String}, color_texto: Int) -> Dibujo
 end
 
 # El hueco entre dos palabras dentro de un mismo texto: un espacio (si no lo trae ya)
+# (si alguna página ha dicho word-spacing: solo entonces se mira en cada palabra)
+var _hay_word_spacing: Bool = false
+
+func _con_word_spacing(n: Nodo) -> Bool
+    if n == nil or n.estilo == nil
+        return false
+    end
+    v = n.estilo.get("word-spacing", "normal")
+    return v != "normal" and v != "0" and v != "0px"
+end
+
 func _espacios(hueco: Int, d: Dibujo) -> String
     if hueco > 0 and not str_ends(d.texto, " ")
         return " "

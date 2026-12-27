@@ -633,6 +633,11 @@ func css_valor_valido(propiedad: String, valor: String) -> Bool
     if propiedad == "background" or propiedad == "background-image"
         return _css_degradados_validos(valor)
     end
+    if str_ends(propiedad, "-width") and (str_starts(propiedad, "border") or propiedad == "outline-width")
+        return _css_grosores_valen(str_lower(str_trim(valor)))
+    elif propiedad == "text-decoration"
+        return _css_decoracion_vale(str_lower(str_trim(valor)))
+    end
     if str_starts(propiedad, "column")
         return _css_columna_vale(propiedad, str_lower(str_trim(valor)))
     end
@@ -668,6 +673,48 @@ func css_valor_valido(propiedad: String, valor: String) -> Bool
         return true
     end
     return vs.has(v)
+end
+
+func _css_de_todas(v: String) -> Bool
+    return v == "" or v == "inherit" or v == "initial" or v == "unset" or v == "revert" or v == "revert-layer" or str_find(v, "var(") >= 0
+end
+
+# border-width y los de cada lado: thin, medium, thick o una longitud ("50zu", "px" o "funny" no valen: se queda la de antes)
+func _css_grosores_valen(v: String) -> Bool
+    if _css_de_todas(v)
+        return true
+    end
+    for t in css_partir(v, 32)
+        if t == "" or t == "thin" or t == "medium" or t == "thick" or str_ends(t, ")") or _css_es_numero(t)
+            continue
+        end
+        i = 0
+        while i < t.length and str_find("0123456789.+-", t[i:i + 1]) >= 0
+            i = i + 1
+        end
+        if i == 0 or str_find(" px pt pc in cm mm q em rem ex rex ch rch cap rcap ic ric lh rlh vw vh vi vb vmin vmax svw svh lvw lvh dvw dvh svmin svmax lvmin lvmax dvmin dvmax svi svb lvi lvb dvi dvb cqw cqh cqi cqb cqmin cqmax ", " " + t[i:] + " ") < 0
+            return str_code(t, i) == 101 and _css_es_numero(t)
+        end
+    end
+    return true
+end
+
+# text-decoration: con una palabra que no es ni una raya, ni su forma, ni su grosor ni un color no vale entera
+func _css_decoracion_vale(v: String) -> Bool
+    if _css_de_todas(v)
+        return true
+    end
+    for t in css_partir(v, 32)
+        if t == "" or str_find(" none underline overline line-through blink spelling-error grammar-error solid double dotted dashed wavy auto from-font ", " " + t + " ") >= 0
+            continue
+        end
+        c = str_code(t, 0)
+        if (c >= 48 and c <= 57) or c == 46 or c == 45 or c == 43 or _css_color_valido(t) or str_ends(t, ")")
+            continue
+        end
+        return false
+    end
+    return true
 end
 
 # display con varias palabras (CSS Display 3, 2): una de fuera, una de dentro y list-item, cada una una vez como mucho
@@ -854,7 +901,7 @@ func _css_sin_negativos(p: String) -> Bool
 end
 
 # Un color que se puede leer (Acid3: "color: hsla(0, 0, 0, 1)" sin % y "color: -acid3-bogus" no valen y se queda el
-# de antes). Lo que no se sabe mirar aquí (un nombre, otras funciones) vale; lib/colores.dash lo lee después
+# de antes). Lo que no se sabe mirar aquí (otras funciones) vale; lib/colores.dash lo lee después
 func _css_color_valido(v: String) -> Bool
     if v == "" or str_find(v, "var(") >= 0 or v == "inherit" or v == "initial" or v == "unset" or v == "revert"
         return v != ""
@@ -911,6 +958,10 @@ func _css_color_valido(v: String) -> Bool
             end
             return pc == 0 or pc == 3
         end
+    end
+    if p < 0 and str_find(v, "(") < 0
+        # (un nombre: de los que hay)
+        return v == "transparent" or v == "currentcolor" or v == "revert-layer" or css_color_nombre(v) >= 0
     end
     return true
 end
@@ -2006,7 +2057,7 @@ end
 # @supports: (propiedad: valor), not, and, or, paréntesis y selector(); una propiedad vale si dashweb la pinta
 func _css_soporta(condicion: String) -> Bool
     c = str_trim(condicion)
-    if str_starts(c, "not ") or str_starts(c, "not(")
+    if c.length > 3 and str_lower(c[:3]) == "not" and (str_code(c, 3) == 32 or str_code(c, 3) == 40)
         return not _css_soporta(c[3:])
     end
     resultado = false
@@ -2016,8 +2067,8 @@ func _css_soporta(condicion: String) -> Bool
         u = str_trim(t)
         if u == ""
             continue
-        elif u == "and" or u == "or"
-            op = u
+        elif u.length < 4 and (str_lower(u) == "and" or str_lower(u) == "or")
+            op = str_lower(u)
             continue
         end
         v = _css_soporta_uno(u)
@@ -2091,7 +2142,7 @@ func _css_soporta_uno(t: String) -> Bool
         return false
     end
     dentro = str_trim(t[1:t.length - 1])
-    if str_starts(dentro, "(") or str_starts(dentro, "not ") or str_starts(dentro, "not(") or str_starts(dentro, "selector(")
+    if str_starts(dentro, "(") or str_starts(str_lower(dentro[:4]), "not ") or str_starts(str_lower(dentro[:4]), "not(") or str_starts(dentro, "selector(")
         return _css_soporta(dentro)
     end
     p = str_find(dentro, ":")
@@ -3683,4 +3734,49 @@ func css_selector_texto(sel: Selector) -> String
         end
     end
     return r
+end
+
+# Los nombres de color de CSS y sus 0xRRGGBB (los usan _css_color_valido y lib/color5.dash); -1 si no es ninguno
+var _css_colores: {String: Int} = nil   # nombre -> 0xRRGGBB (se llena la primera vez)
+
+func css_color_nombre(v: String) -> Int
+    if _css_colores == nil
+        var d: {String: Int} = {}
+        t = ""
+    t = t + "aliceblue f0f8ff antiquewhite faebd7 aqua 00ffff aquamarine 7fffd4 azure f0ffff beige f5f5dc bisque ffe4c4 black 000000 "
+    t = t + "blanchedalmond ffebcd blue 0000ff blueviolet 8a2be2 brown a52a2a burlywood deb887 cadetblue 5f9ea0 chartreuse 7fff00 chocolate d2691e "
+    t = t + "coral ff7f50 cornflowerblue 6495ed cornsilk fff8dc crimson dc143c cyan 00ffff darkblue 00008b darkcyan 008b8b darkgoldenrod b8860b "
+    t = t + "darkgray a9a9a9 darkgreen 006400 darkgrey a9a9a9 darkkhaki bdb76b darkmagenta 8b008b darkolivegreen 556b2f darkorange ff8c00 darkorchid 9932cc "
+    t = t + "darkred 8b0000 darksalmon e9967a darkseagreen 8fbc8f darkslateblue 483d8b darkslategray 2f4f4f darkslategrey 2f4f4f darkturquoise 00ced1 darkviolet 9400d3 "
+    t = t + "deeppink ff1493 deepskyblue 00bfff dimgray 696969 dimgrey 696969 dodgerblue 1e90ff firebrick b22222 floralwhite fffaf0 forestgreen 228b22 "
+    t = t + "fuchsia ff00ff gainsboro dcdcdc ghostwhite f8f8ff gold ffd700 goldenrod daa520 gray 808080 green 008000 greenyellow adff2f "
+    t = t + "grey 808080 honeydew f0fff0 hotpink ff69b4 indianred cd5c5c indigo 4b0082 ivory fffff0 khaki f0e68c lavender e6e6fa "
+    t = t + "lavenderblush fff0f5 lawngreen 7cfc00 lemonchiffon fffacd lightblue add8e6 lightcoral f08080 lightcyan e0ffff lightgoldenrodyellow fafad2 lightgray d3d3d3 "
+    t = t + "lightgreen 90ee90 lightgrey d3d3d3 lightpink ffb6c1 lightsalmon ffa07a lightseagreen 20b2aa lightskyblue 87cefa lightslategray 778899 lightslategrey 778899 "
+    t = t + "lightsteelblue b0c4de lightyellow ffffe0 lime 00ff00 limegreen 32cd32 linen faf0e6 magenta ff00ff maroon 800000 mediumaquamarine 66cdaa "
+    t = t + "mediumblue 0000cd mediumorchid ba55d3 mediumpurple 9370db mediumseagreen 3cb371 mediumslateblue 7b68ee mediumspringgreen 00fa9a mediumturquoise 48d1cc mediumvioletred c71585 "
+    t = t + "midnightblue 191970 mintcream f5fffa mistyrose ffe4e1 moccasin ffe4b5 navajowhite ffdead navy 000080 oldlace fdf5e6 olive 808000 "
+    t = t + "olivedrab 6b8e23 orange ffa500 orangered ff4500 orchid da70d6 palegoldenrod eee8aa palegreen 98fb98 paleturquoise afeeee palevioletred db7093 "
+    t = t + "papayawhip ffefd5 peachpuff ffdab9 peru cd853f pink ffc0cb plum dda0dd powderblue b0e0e6 purple 800080 rebeccapurple 663399 "
+    t = t + "red ff0000 rosybrown bc8f8f royalblue 4169e1 saddlebrown 8b4513 salmon fa8072 sandybrown f4a460 seagreen 2e8b57 seashell fff5ee "
+    t = t + "sienna a0522d silver c0c0c0 skyblue 87ceeb slateblue 6a5acd slategray 708090 slategrey 708090 snow fffafa springgreen 00ff7f "
+    t = t + "steelblue 4682b4 tan d2b48c teal 008080 thistle d8bfd8 tomato ff6347 turquoise 40e0d0 violet ee82ee wheat f5deb3 "
+    t = t + "white ffffff whitesmoke f5f5f5 yellow ffff00 yellowgreen 9acd32 canvas ffffff canvastext 000000 linktext 0000ee visitedtext 551a8b "
+    t = t + "activetext ff0000 buttonface efefef buttontext 000000 buttonborder 767676 field ffffff fieldtext 000000 graytext 808080 highlight 3399ff "
+    t = t + "highlighttext ffffff mark ffff00 marktext 000000 accentcolor 0075ff accentcolortext ffffff selecteditem 3399ff selecteditemtext ffffff "
+    # (los de antes: CSS Color 4, apéndice A)
+    t = t + "activeborder 767676 inactiveborder 767676 threeddarkshadow 767676 threedhighlight 767676 threedlightshadow 767676 threedshadow 767676 windowframe 767676 activecaption ffffff appworkspace ffffff background ffffff inactivecaption ffffff "
+    t = t + "infobackground ffffff menu ffffff scrollbar ffffff window ffffff buttonhighlight efefef buttonshadow efefef threedface efefef captiontext 000000 infotext 000000 menutext 000000 windowtext 000000 inactivecaptiontext 808080 "
+        partes = css_partir(t, 32)
+        i = 0
+        while i + 1 < partes.length
+            d[partes[i]] = str_to_int(partes[i + 1], 16)
+            i = i + 2
+        end
+        _css_colores = d
+    end
+    if _css_colores.has(v)
+        return _css_colores[v]
+    end
+    return -1
 end
