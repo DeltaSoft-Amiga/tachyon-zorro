@@ -135,13 +135,16 @@ VENDOR = r"""
         }).then(espera);
     };
     // Las teclas, por el camino de las de verdad (campo:tecla, campo:escrito, campo:entrar); mover el cursor por el texto
-    // y Tab los lleva el programa, no el JavaScript: aquí fallan
-    var CRUDAS = {'\uE00C': 69, '\uE006': 68, '\uE007': 68, '\n': 68, '\uE003': 65, '\uE00D': 64, ' ': 64};
+    // lo lleva el programa, no el JavaScript: aquí no hace nada más que avisar
+    var MODS = {'\uE008': 1, '\uE009': 2, '\uE00A': 4, '\uE03D': 8, '\uE050': 1, '\uE051': 2, '\uE052': 4, '\uE053': 8}, mods = 0;
+    var CRUDAS = {'\uE004': 66, '\uE012': 79, '\uE013': 76, '\uE014': 78, '\uE015': 77, '\uE010': 113, '\uE011': 112, '\uE017': 70, '\uE00E': 72, '\uE00F': 73, '\uE00C': 69, '\uE006': 68, '\uE007': 68, '\n': 68, '\uE003': 65, '\uE00D': 64, ' ': 64};
     function tecla(k) {
-        var a = document.activeElement || document.body, c = CRUDAS[k] || 0, l = c && c != 64 ? '' : k == '\uE00D' ? ' ' : k;
+        var a = document.activeElement || document.body, c = CRUDAS[k] || 0;
+        while (a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+        var l = c && c != 64 ? '' : k == '\uE00D' ? ' ' : k;
         if (/[\uE000-\uF8FF]/.test(k) && !c) throw new Error('send_keys: tecla ' + k.charCodeAt(0).toString(16) + ' no implementada');
-        var sigue = __dashweb_despachar(a, 'campo:tecla:' + (c || 32) + ':0:' + l), escribe = a.localName == 'textarea' || (a.localName == 'input' && !/^(checkbox|radio|button|submit|reset|image|file|range|color)$/.test(a.type));
-        if (sigue !== false) {
+        var sigue = __dashweb_despachar(a, 'campo:tecla:' + (c || 32) + ':' + mods + ':' + l), escribe = a.localName == 'textarea' || (a.localName == 'input' && !/^(checkbox|radio|button|submit|reset|image|file|range|color)$/.test(a.type));
+        if (sigue !== false && !(c >= 70 && c != 68) && c != 66 && !(mods & 14)) {
             if (c == 68 && a.localName == 'input' && escribe) __dashweb_despachar(a, 'campo:entrar');
             else if ((c == 68 || c == 64) && /^(button|summary|a)$/.test(a.localName) || (c == 64 && a.localName == 'input' && !escribe)) a.click();
             else if (escribe && !a.readOnly && c != 69) {
@@ -149,12 +152,14 @@ VENDOR = r"""
                 __dashweb_despachar(a, 'campo:escrito:' + (c == 65 ? 'deleteContentBackward:' : 'insertText:' + l));
             }
         }
-        __dashweb_despachar(document.activeElement || document.body, 'campo:suelta:' + (c || 32) + ':0:' + l);
+        __dashweb_despachar(document.activeElement || document.body, 'campo:suelta:' + (c || 32) + ':' + mods + ':' + l);
     }
     T.send_keys = function (el, teclas) {
         return espera().then(function () {
             if (el !== document.activeElement && el.focus) el.focus();
-            Array.from(teclas).forEach(tecla);
+            // (un modificador vale hasta el final de la cadena)
+            Array.from(teclas).forEach(function (k) { if (MODS[k]) mods |= MODS[k]; else tecla(k); });
+            mods = 0;
         }).then(espera);
     };
     T.action_sequence = function (fuentes) {
@@ -162,7 +167,11 @@ VENDOR = r"""
         fuentes.forEach(function (f) { n = Math.max(n, f.actions.length); });
         function una(f, a) {
             if (a.type == 'pause') return a.duration ? new Promise(function (r) { setTimeout(r, a.duration); }) : undefined;
-            if (f.type == 'key') { if (a.type == 'keyDown') tecla(a.value); return; }
+            if (f.type == 'key') {
+                if (MODS[a.value]) mods = a.type == 'keyDown' ? mods | MODS[a.value] : mods & ~MODS[a.value];
+                else if (a.type == 'keyDown') tecla(a.value);
+                return;
+            }
             if (f.type != 'pointer') throw new Error('action_sequence: ' + f.type + ' no implementado');
             if (a.type == 'pointerMove') {
                 var x = a.x, y = a.y, o = a.origin;

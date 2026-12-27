@@ -11648,6 +11648,24 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
   tres letras: `formulario_a_pintado` y `formulario_de_pintado` pasan de una a otra.
 - Sucesos: `dblclick` y `detail` (los clics seguidos), `beforeinput` (la página puede no dejar escribir), y `keyup` detrás de todas
   las teclas (faltaba con Return, las flechas y las que no escriben).
-- Falta: `contextmenu` (el botón derecho lo abre el sistema sin avisar), deshacer, y el cursor en los campos de un `<iframe>`, que se
-  pone al final.
+- Falta: `contextmenu` (el botón derecho lo abre el sistema sin avisar) y deshacer.
 - WPT: textfieldselection 501 → 502 de 525. Prueba: `test_formularios_cursor`.
+
+### 2026-12-27 — El foco y el teclado entre marcos, sombras y listas
+
+- **Nada de dentro de un `<iframe>` podía tener el foco** para la página: sus teclas iban al documento de fuera. Ahora hay un solo
+  foco (`activo()`, lib/jsdom_preludio.js) que puede estar en cualquier marco, y cada documento dice en `activeElement` lo que ve de
+  él. En la ventana, `control_en` busca el dibujo de un campo también en los marcos: ahí **las listas `<select>` no se abrían** y el
+  cursor no iba donde se pulsaba.
+- **Tab** (`tabulables`) recorre por ámbitos: cada sombra, slot y marco, en su sitio y con sus `tabindex`. Antes solo los elementos
+  sueltos de la página: en un formulario hecho con componentes no entraba. Sigue desde donde se pulsó, o desde donde estaba lo que
+  se quitó (`rastro`).
+- `delegatesFocus` (`paraFoco`), `:focus` en el anfitrión de una sombra, el foco que se pierde al desactivar un control, y de un
+  `<details>` solo su primer `<summary>`. Un clic en lo repartido a un slot da el foco a lo que lo envuelve en lo que se pinta.
+- `focus()` deja el elemento a la vista (salvo `preventScroll`, y mientras la página se carga).
+- Las flechas, Inicio, Fin y las letras eligen en un `<select>` con el foco; las flechas, en un grupo de opciones.
+- `getModifierState()` en los sucesos del ratón y del teclado.
+- tools/wpt_js.py: Tab, flechas y modificadores en `send_keys` y `action_sequence`.
+- WPT: shadow-dom/focus 32 → 97 de 109, html/interaction/focus 54 → 58 de 62, uievents 61 → 71 de 174, popovers (20-40) 39 → 45 de 80.
+- Falta: abrir la lista con Return o espacio, y marcar texto repartido a un slot.
+- Prueba: `test_jsdom_foco_ambitos`.
