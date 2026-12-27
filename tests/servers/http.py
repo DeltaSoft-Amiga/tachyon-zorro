@@ -286,6 +286,12 @@ class Handler(socketserver.StreamRequestHandler):
                    ("Set-Cookie", "segura=3; Path=/; Secure")]
             self.wfile.write(reply("200 OK", cab, b"ok"))
             return
+        if path == "/galletas/corta":   # half an hour by the server's clock, 25 years behind: kept (and one already
+            self.wfile.write(reply("200 OK", [("Content-Length", "2"),      # expired by that same clock: not)
+                                              ("Date", "Tue, 02 Jan 2001 10:00:00 GMT"),
+                                              ("Set-Cookie", "corta=1; Path=/corta; Expires=Tue, 02 Jan 2001 10:30:00 GMT"),
+                                              ("Set-Cookie", "vieja=1; Path=/corta; Expires=Tue, 02 Jan 2001 09:59:00 GMT")], b"ok"))
+            return
         if path == "/galletas/borrar":  # Max-Age=0 removes one
             self.wfile.write(reply("200 OK", [("Content-Length", "2"), ("Set-Cookie", "sesion=; Max-Age=0; Path=/")], b"ok"))
             return
