@@ -4547,6 +4547,14 @@ static JSValue _jsdom_historia(JSContext *ctx, JSValueConst this_val, int argc, 
     return JS_UNDEFINED;
 }
 
+/* __dashweb_objetivo(fragmento): the element of the address's #fragment is :target (dom_objetivo) */
+static JSValue _jsdom_objetivo(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    char *t = _jsdom_arg(ctx, argc, argv, 0);
+    if (t) { dom_objetivo(_jsdom_de(ctx)->doc, (STRPTR)t); _jsdom_tocado(ctx, NULL); }
+    _jsdom_soltar(t);
+    return JS_UNDEFINED;
+}
+
 /* __dashweb_version(): dom_version de lib/dom.dash (sube con cada cambio de un árbol): lo que el preludio guarda
    mientras no cambie el DOM (document.baseURI; tarea 41d) */
 static JSValue _jsdom_version(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -5236,6 +5244,7 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_almacen", JS_NewCFunction(m->ctx, _jsdom_almacen, "__dashweb_almacen", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_almacen_poner", JS_NewCFunction(m->ctx, _jsdom_almacen_poner, "__dashweb_almacen_poner", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_navegar", JS_NewCFunction(m->ctx, _jsdom_navegar, "__dashweb_navegar", 2));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_objetivo", JS_NewCFunction(m->ctx, _jsdom_objetivo, "__dashweb_objetivo", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_historia", JS_NewCFunction(m->ctx, _jsdom_historia, "__dashweb_historia", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_es_nodo", JS_NewCFunction(m->ctx, _jsdom_es_nodo, "__dashweb_es_nodo", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_base64", JS_NewCFunction(m->ctx, _jsdom_base64, "__dashweb_base64", 1));

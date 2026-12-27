@@ -11616,3 +11616,18 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - WPT: svg/types 64 → 99 de 99, svg/struct 5 → 37 de 39, svg/geometry 33 → 49 de 77, svg/pservers 1 → 8 de 8, svg/styling 91 → 94
   de 133, elementsFromPoint-svg 6 de 6. Los dibujos, iguales.
 - Pruebas: `test_jsdom_svg_nombres` y `test_svg_switch`; en `test_js_crypto`, tras `consolidate()` la lista tiene uno.
+
+### 2026-12-27 — Los enlaces a un ancla (`#algo`) y `:target`
+
+- Un clic en `<a href="#x">` solo movía la página: `location.hash` no cambiaba, no había `hashchange` ni entrada en el historial, y
+  la barra de direcciones se quedaba igual. Una web que cambia de sección con `#/seccion` no hacía caso a sus propios enlaces. Y
+  `href="#"` cargaba la página otra vez.
+- Ahora `ir_al_ancla` (`src/dashweb.dash`) pasa por `__dashweb_ancla` del preludio, el mismo camino que `location.hash = ...`: la
+  dirección, una entrada sin `state`, la página en su sitio y después `popstate` y `hashchange`, como en los navegadores. Sin
+  JavaScript, lo mismo en Dash (`entrada_misma_pagina`, `entrada_ver`): atrás y adelante no cargan nada y vuelven a donde se estaba.
+- **`:target`** (`dom_objetivo`, `Nodo.objetivo`): antes no se cumplía nunca. También en `:has()`, y al abrir una dirección con ancla.
+- `dom_del_fragmento`: por id, por `<a name>` y deshaciendo los `%XX`; "top" y "" son arriba del todo.
+- Se siguen los enlaces `<a>` de dentro de un `<svg>`, también con `xlink:href`.
+- `history.go(n)` cuenta desde donde se esté al hacerlo; `scrollIntoView` va por la caja de borde.
+- WPT: scroll-to-fragid 9 → 17 de 32, the-history-interface (0-20) 44 → 47 de 56, selectors/invalidation (60-140) 131 → 132 de 144.
+- Prueba: `test_jsdom_ancla`.

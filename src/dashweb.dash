@@ -3317,6 +3317,13 @@ func mostrar(w: Ventana, d: Documento, direccion: String)
         # vez; cada página nueva se maquetaba dos veces desde el 2026-10-22: tarea 61)
         estilo_vh = mui_height(w.v.pagina)
         w.actual.vh = estilo_vh
+        if w.actual.doc != nil and documento_fragmento(direccion) != ""
+            dom_objetivo(w.actual.doc, documento_fragmento(direccion))
+            if w.actual.doc.toques != nil and w.actual.doc.toques.length > 0
+                w.actual.raton_toques = true
+                documento_al_dia(w.actual)
+            end
+        end
         documento_maquetar(w.actual, ancho)
         y = documento_y_de(w.actual, documento_fragmento(direccion))
         if y > 0
@@ -4263,19 +4270,88 @@ func navegar(w: Ventana, destino: String)
     if accion_certificado(w, destino)
         return
     end
-    if w.actual != nil and documento_sin_fragmento(destino) == documento_sin_fragmento(w.actual.direccion) and documento_fragmento(destino) != ""
-        y = documento_y_de(w.actual, documento_fragmento(destino))
-        if y >= 0
-            w.desde = y
-            ajustar_barra(w)
-            mui_canvas_redraw(w.v.pagina)
-        end
+    if w.actual != nil and w.actual.doc != nil and str_find(destino, "#") >= 0 and documento_sin_fragmento(destino) == documento_sin_fragmento(w.actual.direccion)
+        ir_al_ancla(w, destino)
         return
     end
     destino = destino_permitido(w, destino)
     url_poner(w, direccion_de_control(tachyon_sin_accion(destino)))
     abrir(w, destino)
     apuntar(w, tachyon_sin_accion(destino))
+end
+
+# A otra parte de la página que se ve (<a href="#x">): la dirección, una entrada en el historial, hashchange y el sitio. Antes
+# solo se movía: una web que cambia de sección con #/seccion no hacía caso a sus propios enlaces. Con "#" a secas, arriba
+func ir_al_ancla(w: Ventana, destino: String)
+    d = w.actual
+    if destino != d.direccion
+        if d.js != 0
+            js_evaluar(d.js, "__dashweb_ancla(\"" + str_replace(str_replace(destino, "\\", "\\\\"), "\"", "\\\"") + "\", false)", "dashweb")
+            historia_del_js(w)
+            temporizadores(w)
+            return
+        end
+        entrada_misma_pagina(w, destino)
+        dom_objetivo(d.doc, documento_fragmento(destino))
+        d.raton_toques = true
+    end
+    ir_a_su_sitio(w, documento_fragmento(destino), -1)
+end
+
+# La página, donde está el elemento de ese fragmento (sin fragmento, arriba); altura, en vez de eso, si no es -1
+func ir_a_su_sitio(w: Ventana, fragmento: String, altura: Int)
+    documento_al_dia(w.actual)
+    y = altura
+    if y < 0 and fragmento != ""
+        y = documento_y_de(w.actual, fragmento)
+    elif y < 0
+        y = 0
+    end
+    if y >= 0
+        w.desde = y
+    end
+    ajustar_barra(w)
+    mui_canvas_redraw(w.v.pagina)
+end
+
+# Otra entrada en el historial para la página que ya se ve
+func entrada_misma_pagina(w: Ventana, direccion: String)
+    d = w.actual
+    if d.paso0 < 0
+        d.paso0 = w.visto
+    end
+    altura_guardar(w)
+    d.direccion = direccion
+    url_poner(w, direccion_de_control(direccion))
+    apuntar(w, direccion)
+    d.pason = w.visto
+    w.paso = w.visto
+end
+
+func altura_guardar(w: Ventana)
+    if w.actual.alturas == nil
+        var ninguna: {String: Int} = {}
+        w.actual.alturas = ninguna
+    end
+    w.actual.alturas["" + w.visto] = w.desde
+end
+
+# A otra entrada de la misma página: su dirección y, si solo cambia el fragmento, por donde se veía
+func entrada_ver(w: Ventana, v: Int)
+    d = w.actual
+    antes = d.direccion
+    altura_guardar(w)
+    w.visto = v
+    w.paso = v
+    d.direccion = w.pasos[v]
+    url_poner(w, direccion_de_control(d.direccion))
+    botones(w)
+    # (con JavaScript, lo hace el preludio)
+    if d.js == 0 and d.direccion != antes and documento_sin_fragmento(d.direccion) == documento_sin_fragmento(antes)
+        dom_objetivo(d.doc, documento_fragmento(d.direccion))
+        d.raton_toques = true
+        ir_a_su_sitio(w, documento_fragmento(d.direccion), d.alturas.get("" + v, -1))
+    end
 end
 
 # history.pushState, replaceState y go de la página (tarea 64d; lib/jsdom.dash jsdom_historia): la dirección nueva
@@ -4301,14 +4377,7 @@ func historia_del_js(w: Ventana)
                 navegar(w, arg)
                 return
             end
-            if d.paso0 < 0
-                d.paso0 = w.visto
-            end
-            d.direccion = arg
-            url_poner(w, direccion_de_control(arg))
-            apuntar(w, arg)
-            d.pason = w.visto
-            w.paso = w.visto
+            entrada_misma_pagina(w, arg)
             # (otra página sin recargar: "entera en" cuenta desde aquí; contaba desde la primera carga, y una
             # búsqueda de YouTube de 1,6 s salía como de 55 s)
             w.empezada = time_ms()
@@ -4321,11 +4390,7 @@ func historia_del_js(w: Ventana)
         elif op == "go"
             v = w.visto + Int(arg)
             if v >= 0 and v < w.pasos.length
-                w.visto = v
-                w.paso = v
-                d.direccion = w.pasos[v]
-                url_poner(w, direccion_de_control(d.direccion))
-                botones(w)
+                entrada_ver(w, v)
             end
         elif op == "fuera"
             paso_historial(w, Int(arg), false)
@@ -4911,7 +4976,7 @@ end
 # ¿La entrada i del historial de la ventana es de la página que se ve (de su history.pushState)?
 func del_mismo_documento(w: Ventana, i: Int) -> Bool
     d = w.actual
-    return d != nil and d.js != 0 and d.paso0 >= 0 and i >= d.paso0 and i <= d.pason
+    return d != nil and d.paso0 >= 0 and i >= d.paso0 and i <= d.pason
 end
 
 # Atrás (-1) o adelante (+1) en el historial de la ventana; entre entradas de la misma página (con_js), por su
@@ -4921,7 +4986,10 @@ func paso_historial(w: Ventana, n: Int, con_js: Bool)
     if v < 0 or v >= w.pasos.length
         return
     end
-    if con_js and del_mismo_documento(w, v) and del_mismo_documento(w, w.visto)
+    if con_js and del_mismo_documento(w, v) and del_mismo_documento(w, w.visto) and w.actual.js == 0
+        entrada_ver(w, v)
+        return
+    elif con_js and del_mismo_documento(w, v) and del_mismo_documento(w, w.visto)
         js_evaluar(w.actual.js, "history.go(" + n + ")", "dashweb")
         temporizadores(w)
         return
@@ -4991,7 +5059,7 @@ func ir_a(w: Ventana, destino: String, sustituir: Bool)
         navegar(w, destino)
         return
     end
-    if w.actual != nil and documento_sin_fragmento(destino) == documento_sin_fragmento(w.actual.direccion) and documento_fragmento(destino) != ""
+    if w.actual != nil and str_find(destino, "#") >= 0 and documento_sin_fragmento(destino) == documento_sin_fragmento(w.actual.direccion)
         navegar(w, destino)
         return
     end
