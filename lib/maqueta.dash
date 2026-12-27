@@ -328,6 +328,7 @@ struct Pieza
     va: Int = 0              # vertical-align de una imagen o un inline-block: 0 en la línea base, 1 top, 2 bottom; 3, la
                              # lleva un elemento en línea con top o bottom (va_de)
     va_de: Nodo = nil
+    lectura: Int = 0         # lo que asoma por arriba la lectura de un <ruby> (_ruby_baja)
     lado: Int = 0            # el hueco de margen, borde y relleno de un elemento en línea: 1 el de delante, 2 el de detrás;
                              # en un salto, su clear: 1 left, 2 right, 3 both
     desde: Nodo = nil        # en uno de varios juntos (_aplanar): lo primero (o lo último) de dentro de ellos; nodo, el de fuera
@@ -18169,8 +18170,22 @@ func _piezas(m: Maquetador, n: Nodo, e_padre: {String: String}, piezas: [Pieza],
         # (por si no deja nada en la línea: la caja de lo absoluto que lleve)
         _est_apuntar(m, n, piezas)
     end
-    for h in _hijos(n)
-        _piezas(m, h, e, piezas, destino)
+    if n.nombre == "ruby" and _ruby_con_lectura(n)
+        tope = _ruby_tope
+        _ruby_tope = n
+        for h in _ruby_columnas(n)
+            antes_r = piezas.length
+            _piezas(m, h, e, piezas, destino)
+            if h.estilo != nil and h.estilo.has("-dw-ruby") and piezas.length > antes_r
+                piezas[piezas.length - 1].lectura = Int(h.estilo["-dw-ruby"])
+                _hay_ruby = true
+            end
+        end
+        _ruby_tope = tope
+    else
+        for h in _hijos(n)
+            _piezas(m, h, e, piezas, destino)
+        end
     end
     if e.has("vertical-align") and e["vertical-align"] != "baseline"
         alza = _alzado(m, n)
@@ -18219,6 +18234,258 @@ func _piezas(m: Maquetador, n: Nodo, e_padre: {String: String}, piezas: [Pieza],
         end
         piezas.push(hd)
     end
+end
+
+func _ruby_con_lectura(n: Nodo) -> Bool
+    for h in _hijos(n)
+        if h.tipo == DOM_ELEMENTO and (h.nombre == "rt" or h.nombre == "rtc") and not _oculto(h)
+            return true
+        end
+    end
+    return false
+end
+
+# Lo que baja una línea para que quepan las lecturas de sus <ruby>: lo que asoman por encima de ella, menos el hueco que hay
+# (_ruby_sitio: en la primera, el relleno del bloque, y sin él ni borde salen fuera; en las demás, el aire de la de antes).
+# Deja apuntado el hueco que queda debajo de esta. Como en Chrome
+var _hay_ruby: Bool = false
+# (el <ruby> cuyos trozos se maquetan: su fondo y su borde los pone la línea de fuera, no las de dentro de cada trozo)
+var _ruby_tope: Nodo = nil
+var _ruby_sitio: Int = 0
+func _ruby_baja(linea: [Pieza], base: Int, alto: Int) -> Int
+    asoma = 0
+    hueco = 100000
+    for p in linea
+        if p.va != 0 or p.salto
+            continue
+        end
+        if p.lectura > 0 and p.lectura - (base - p.base - p.sube) > asoma
+            asoma = p.lectura - (base - p.base - p.sube)
+        end
+        if p.alto > 0 and alto - base + p.sube - (p.alto - p.base) < hueco
+            hueco = alto - base + p.sube - (p.alto - p.base)
+        end
+    end
+    baja = asoma - _ruby_sitio
+    _ruby_sitio = 0
+    if hueco > 0 and hueco < 100000
+        _ruby_sitio = hueco
+    end
+    if baja > 0
+        return baja
+    end
+    return 0
+end
+
+# Los trozos de un <ruby> (CSS Ruby 1): cada base con su lectura encima, las dos centradas, en una caja en línea anónima
+# que no se parte. Su línea base es la de la base. Varias bases seguidas (<rb>) van cada una con la suya de las <rt> que
+# siguen; cada <rtc> es otra fila de lecturas, más arriba, y sin <rt> dentro es una sola para todas. Lo que queda sin
+# lectura va tal cual
+func _ruby_columnas(n: Nodo) -> [Nodo]
+    var r: [Nodo] = []
+    var bases: [Nodo] = []        # y a qué base va cada nodo, y en qué fila cada lectura
+    var cual: [Int] = []
+    var lecturas: [Nodo] = []
+    var fila: [Int] = []
+    var sueltos: [Nodo] = []
+    for h in _hijos(n)
+        if h.nombre == "rbc"
+            for b in _hijos(h)
+                sueltos.push(b)
+            end
+        else
+            sueltos.push(h)
+        end
+    end
+    filas = 0
+    seguida = false               # (lo último fue una <rt> suelta: la siguiente va en su fila)
+    texto = false                 # (lo último fue contenido sin <rb>: lo que siga, con él)
+    var blanco: Nodo = nil
+    var nada: Nodo = nil
+    for h in sueltos
+        # (los paréntesis de <rp> y los comentarios no separan)
+        if h.tipo != DOM_TEXTO and (h.tipo != DOM_ELEMENTO or _oculto(h))
+            continue
+        end
+        if h.tipo == DOM_TEXTO and str_trim(h.texto) == "" and (filas > 0 or not texto)
+            # (el blanco entre lecturas no cuenta; el de entre bases, si detrás viene otra)
+            if blanco == nil
+                blanco = h
+            end
+            continue
+        end
+        if h.tipo == DOM_ELEMENTO and (h.nombre == "rt" or h.nombre == "rtc")
+            blanco = nada
+            if _oculto(h)
+                continue
+            end
+            if h.nombre == "rt"
+                if not seguida
+                    filas = filas + 1
+                end
+                seguida = true
+                lecturas.push(h)
+                fila.push(filas)
+            else
+                filas = filas + 1
+                seguida = false
+                con_rt = false
+                for q in _hijos(h)
+                    if q.tipo == DOM_ELEMENTO and q.nombre == "rt" and not _oculto(q)
+                        con_rt = true
+                        lecturas.push(q)
+                        fila.push(filas)
+                    end
+                end
+                if not con_rt
+                    lecturas.push(h)
+                    fila.push(0 - filas)
+                end
+            end
+            continue
+        end
+        if filas > 0
+            _ruby_juntar(n, bases, cual, lecturas, fila, filas, r)
+            filas = 0
+            texto = false
+        end
+        es_rb = h.tipo == DOM_ELEMENTO and h.nombre == "rb"
+        ult = 0
+        if cual.length > 0
+            ult = cual[cual.length - 1]
+        end
+        if ult < 0
+            ult = 0 - ult
+        end
+        if blanco != nil
+            if bases.length > 0
+                bases.push(blanco)
+                cual.push(0 - ult)
+            elif r.length > 0
+                r.push(blanco)
+            end
+            blanco = nada
+        end
+        bases.push(h)
+        if texto and not es_rb
+            cual.push(ult)
+        else
+            cual.push(ult + 1)
+        end
+        texto = not es_rb
+        seguida = false
+    end
+    _ruby_juntar(n, bases, cual, lecturas, fila, filas, r)
+    if blanco != nil
+        r.push(blanco)
+    end
+    return r
+end
+
+# Unas bases con sus lecturas, a r (y las listas, vacías). cual: a qué base va cada nodo, desde 1; negativo, un blanco tras
+# ella. fila: la de cada lectura, desde 1; negativa, una sola para todas las bases
+func _ruby_juntar(n: Nodo, bases: [Nodo], cual: [Int], lecturas: [Nodo], fila: [Int], filas: Int, r: [Nodo])
+    if filas == 0
+        for b in bases
+            r.push(b)
+        end
+        bases.clear()
+        cual.clear()
+        return
+    end
+    cuantas = 1
+    for k in cual
+        if k > cuantas
+            cuantas = k
+        end
+    end
+    todas = false
+    for f in fila
+        if f < 0
+            todas = true
+        end
+    end
+    # (las lecturas de cada fila, por orden)
+    var toca: [Int] = []
+    van = 0
+    antes = 0
+    for f in fila
+        if f != antes
+            van = 0
+            antes = f
+        end
+        van = van + 1
+        toca.push(van)
+        if van > cuantas
+            cuantas = van
+        end
+    end
+    if todas
+        cuantas = 1
+    end
+    c = 1
+    while c <= cuantas
+        col = _anonima(n)
+        col.estilo["display"] = "inline-block"
+        col.estilo["white-space"] = "nowrap"
+        col.estilo["text-align"] = "center"
+        col.estilo["text-indent"] = "0"
+        # (las lecturas no cuentan para el alto de la línea: asoman por arriba, y _ruby_baja les hace sitio)
+        entero = 0
+        f = filas
+        while f > 0
+            var arriba: Nodo = nil
+            i = 0
+            while i < lecturas.length
+                if (fila[i] == f or fila[i] == 0 - f) and (todas or toca[i] == c)
+                    if arriba == nil
+                        arriba = _anonima(col)
+                        alto = estilo_px(_val(lecturas[i].estilo, "font-size", "8px"), 0, 0)
+                        arriba.estilo["font-size"] = alto + "px"
+                        arriba.estilo["line-height"] = "1"
+                        arriba.estilo["height"] = alto + "px"
+                        entero = entero + alto
+                        col.hijos.push(arriba)
+                    end
+                    arriba.hijos.push(lecturas[i])
+                end
+                i = i + 1
+            end
+            f = f - 1
+        end
+        col.estilo["margin-top"] = (0 - entero) + "px"
+        col.estilo["-dw-ruby"] = "" + entero
+        abajo = _anonima(col)
+        abajo.estilo["line-height"] = "normal"
+        var detras: Nodo = nil
+        i = 0
+        while i < bases.length
+            if todas or cual[i] == c
+                abajo.hijos.push(bases[i])
+            elif cual[i] == 0 - c
+                detras = bases[i]
+            end
+            i = i + 1
+        end
+        col.hijos.push(abajo)
+        _anon_sujetar(col)
+        # (el blanco de delante de su texto separa de lo anterior)
+        if abajo.hijos.length > 0 and abajo.hijos[0].tipo == DOM_TEXTO and abajo.hijos[0].texto != "" and str_find(" \n\t", abajo.hijos[0].texto[:1]) >= 0
+            sep = dom_nodo(DOM_TEXTO, "", " ")
+            sep.padre = n
+            _anon_sujetar(sep)
+            r.push(sep)
+        end
+        r.push(col)
+        if detras != nil
+            r.push(detras)
+        end
+        c = c + 1
+    end
+    bases.clear()
+    cual.clear()
+    lecturas.clear()
+    fila.clear()
 end
 
 # Lo que sube el vertical-align de un elemento en línea a su texto sobre la línea base de su padre (CSS 2.1 10.8.1), en px:
@@ -21113,6 +21380,15 @@ end
 
 func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {String: String}) -> Int
     cy = y
+    if _hay_ruby
+        _ruby_sitio = 100000
+        if _borde(e, "top") > 0 or e.has("padding-top")
+            _ruby_sitio = _px(e, "padding-top", ancho)
+            if _ruby_sitio == 0 and _borde(e, "top") == 0
+                _ruby_sitio = 100000
+            end
+        end
+    end
     var linea: [Pieza] = []
     ocupado = 0
     piezas = todas
@@ -22033,10 +22309,17 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
         # (en modo quirks no hay strut si la línea no lleva texto: el <td bgcolor="#000000"> con una imagen de 2 px que hace
         # de raya en Aminet; https://quirks.spec.whatwg.org/, "line height calculation quirk")
         if sin_texto and estilo_casi_raro
+            con_ruby = false
             for p in linea
-                if p.imagen or p.caja != nil or p.control or p.video or p.icono
+                if p.lectura > 0
+                    con_ruby = true
+                elif p.imagen or p.caja != nil or p.control or p.video or p.icono
                     con_strut = true
                 end
+            end
+            # (la base de un <ruby> es texto)
+            if con_ruby
+                con_strut = false
             end
             if con_strut
                 sin_texto = false
@@ -22141,6 +22424,11 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
     end
     mis_nodos = _va_nodos
     mis_alzas = _va_alzas
+    baja_ruby = 0
+    if _hay_ruby
+        baja_ruby = _ruby_baja(linea, base, alto)
+        y = y + baja_ruby
+    end
     desplaza = 0
     alinea = estilo_alineacion(e["text-align"])
     # (la última línea, o la de antes de un salto forzado: text-align-last; WPT block-in-inline-align-last-001)
@@ -22485,7 +22773,7 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
         _col_lineas.push(y)
         _col_lineas.push(y + alto)
     end
-    return alto
+    return alto + baja_ruby
 end
 
 # Lo de una línea que es de un elemento en línea posicionado (o con opacity, transform...), o una imagen que lo es: con su orden
@@ -22771,7 +23059,7 @@ func _fondos_linea(m: Maquetador, linea: [Pieza], xs: [Int], ds: [Int], inicio: 
         end
         while n != nil and n.tipo == DOM_ELEMENTO
             _k(n)
-            if n.k_disp != KD_INLINE or _hijo_de_caja(n) or _fuera_del_flujo(n) or _flota(n) != ""
+            if n.k_disp != KD_INLINE or n == _ruby_tope or _hijo_de_caja(n) or _fuera_del_flujo(n) or _flota(n) != ""
                 break
             end
             if _linea_interesa(n)

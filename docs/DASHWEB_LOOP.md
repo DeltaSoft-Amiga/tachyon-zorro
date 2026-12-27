@@ -12124,3 +12124,14 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
   prueba, y las `data:` también; antes se descartaban.
 - `__dashweb_letra_pide` con el peso en negativo solo mira si la letra está: no la baja.
 - WPT css/css-font-loading 44 → 118 de 216. Lo que falta: lo de los workers.
+
+### 2026-12-27 — `<ruby>`: la lectura, encima de su base
+
+- `_ruby_columnas` (lib/maqueta.dash): cada base con su `<rt>` encima, centradas, en una caja en línea que no se parte. Varias
+  `<rb>` seguidas van cada una con su `<rt>`; un `<rtc>` es otra fila más arriba, o una sola lectura para todas.
+- La lectura no cuenta para el alto de la línea (`_ruby_baja`): en la primera sale por encima, y en las demás baja solo lo
+  que no cabe en el aire de la línea de antes. Medido contra Chrome.
+- Hubbub no conocía `<rb>`, `<rp>`, `<rt>` ni `<rtc>`: se cierran solos como manda HTML. Y el cierre genérico
+  (`process_0generic_in_body`) ya no se lleva el `<p>` de fuera al cerrar uno de los que se cierran solos.
+- WPT css/css-ruby: dibujos, 31 de 131, igual (casi todo lo que falta lleva letras japonesas o `ruby-overhang: spaces`);
+  JavaScript, 14 → 20 de 51.
