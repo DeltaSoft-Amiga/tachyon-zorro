@@ -826,12 +826,7 @@ func imagenes_avanzar(im: Imagenes, doc: Nodo) -> Int
             continue
         elif p.llegada and p.fuente != ""
             # una fuente: se apunta y hay que volver a maquetar (las letras cambian de ancho)
-            fuente_web_registrar(p.fuente, p.fichero)
-            if im.registradas == nil
-                var reg: {String: String} = {}
-                im.registradas = reg
-            end
-            im.registradas[p.fuente] = p.fichero
+            _imagenes_letra_puesta(im, p)
             im.cambiados = im.cambiados + 1
             im.letras = true
             llegadas = llegadas + 1
@@ -934,6 +929,15 @@ func imagenes_avanzar(im: Imagenes, doc: Nodo) -> Int
     end
     imagenes_ceder(decodificando)
     return llegadas
+end
+
+func _imagenes_letra_puesta(im: Imagenes, p: Pedida)
+    fuente_web_registrar(p.fuente, p.fichero)
+    if im.registradas == nil
+        var reg: {String: String} = {}
+        im.registradas = reg
+    end
+    im.registradas[p.fuente] = p.fichero
 end
 
 # Con imágenes decodificándose, lo que tarda suelta la CPU de vez en cuando (lib/ceder.dash) hasta medio segundo
@@ -1168,6 +1172,59 @@ func imagenes_pedir_fuentes(im: Imagenes, caras: [CaraFuente])
     end
 end
 
+# Las letras que usó la última página de cada sitio ("familias|peso|estilo", como Imagenes.usadas)
+var _letras_de_sitio: {String: {String: Int}} = {}
+
+# Antes de la primera maqueta: las letras que usó la página anterior del mismo sitio, si están guardadas y frescas en la
+# caché, puestas ya. Pedidas al maquetar llegaban después, y con ellas la página se maquetaba entera otra vez
+func imagenes_letras_sabidas(im: Imagenes)
+    if im.caras == nil or not _letras_de_sitio.has(im.sitio)
+        return
+    end
+    var pedir: [CaraFuente] = []
+    suyas = _letras_de_sitio[im.sitio]
+    for k in suyas.keys()
+        cara = _imagenes_cara_de(im, k)
+        if cara != nil and http_fichero_guardado(im.sitio, css_fuente_src(cara.src))
+            pedir.push(cara)
+        end
+    end
+    if pedir.length == 0
+        return
+    end
+    _imagenes_encolar_fuentes(im, pedir, im.caras)
+    puestas = 0
+    i = 0
+    while i < im.cola.length
+        p = im.cola[i]
+        if p.fuente == "" or p.carga != nil or p.llegada or not http_fichero_guardado(im.sitio, p.direccion)
+            i = i + 1
+            continue
+        end
+        http_para_cache(im.sitio, im.uso_cache, "")
+        p.carga = http_empezar_a_fichero(p.direccion, p.fichero, 15000)
+        if not http_avanzar(p.carga)
+            # (no salió de la caché: como las demás, cuando llegue)
+            i = i + 1
+            continue
+        end
+        r = p.carga.respuesta
+        var sin: Carga = nil
+        p.carga = sin
+        if r.error != "" or r.estado < 200 or r.estado >= 300
+            i = i + 1
+            continue
+        end
+        p.llegada = true
+        _imagenes_letra_puesta(im, p)
+        im.cola.remove(i)
+        puestas = puestas + 1
+    end
+    if traza_activa
+        traza(puestas + " letras de la caché antes de maquetar")
+    end
+end
+
 # Tras maquetar: las letras que pidieron los textos (fuentes_web_notas), a la cola si no lo estaban
 func imagenes_notar_fuentes(im: Imagenes)
     if fuentes_web_notas.length == 0
@@ -1185,6 +1242,12 @@ func imagenes_notar_fuentes(im: Imagenes)
         end
     end
     fuentes_web_notas.clear()
+    if nuevas and im.sitio != "" and cache_encendida()
+        if _letras_de_sitio.length > 30
+            _letras_de_sitio.clear()
+        end
+        _letras_de_sitio[im.sitio] = im.usadas
+    end
     if nuevas and im.caras != nil
         _imagenes_pedir_usadas(im)
     end
@@ -1238,20 +1301,29 @@ end
 func _imagenes_pedir_usadas(im: Imagenes)
     var pedir: [CaraFuente] = []
     for k in im.usadas.keys()
-        trozos = css_partir(k, 124)
-        if trozos.length != 3
-            continue
-        end
-        for parte in css_partir(trozos[0], 44)
-            familia = str_lower(str_trim(str_replace(str_replace(parte, "\"", ""), "'", "")))
-            cara = _imagenes_cara(im, familia, Int(trozos[1]), trozos[2])
-            if cara != nil
-                pedir.push(cara)
-                break
-            end
+        cara = _imagenes_cara_de(im, k)
+        if cara != nil
+            pedir.push(cara)
         end
     end
     _imagenes_encolar_fuentes(im, pedir, im.caras)
+end
+
+# La de "familias|peso|estilo": la primera familia que tenga una que valga; nil si ninguna
+func _imagenes_cara_de(im: Imagenes, k: String) -> CaraFuente
+    var ninguna: CaraFuente = nil
+    trozos = css_partir(k, 124)
+    if trozos.length != 3
+        return ninguna
+    end
+    for parte in css_partir(trozos[0], 44)
+        familia = str_lower(str_trim(str_replace(str_replace(parte, "\"", ""), "'", "")))
+        cara = _imagenes_cara(im, familia, Int(trozos[1]), trozos[2])
+        if cara != nil
+            return cara
+        end
+    end
+    return ninguna
 end
 
 # A la cola las de pedir que no lo estuvieran, hasta 8 (caras: todas las de la página)

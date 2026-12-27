@@ -132,6 +132,11 @@ class Handler(socketserver.StreamRequestHandler):
             cuerpo = f"{nombre} v{c[0]}".encode()
             if "bin" in q:
                 cuerpo += bytes(range(256)) * 4
+            if "fich" in q:        # (&fich=NAME: that file of tests/pages)
+                import os
+                raiz = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pages")
+                with open(os.path.join(raiz, os.path.basename(q["fich"][0])), "rb") as f:
+                    cuerpo = f.read()
             self.wfile.write(reply(q.get("estado", ["200"])[0] + " X", cab + [("Content-Length", str(len(cuerpo)))], cuerpo))
             return
         if path.startswith("/cache_cuenta/"):
