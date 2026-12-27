@@ -11587,6 +11587,21 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
   mismo; `test_documento_propio`. En el Amiga no pasaba.
 - **El idioma para las webs, en Linux y Windows**: "español" llega en UTF-8, `actualizar_ascii` no lo conocía y `Accept-Language` decía en-US desde la
   0.14.1. También con el francés y el portugués.
+- **Siete fallos que contó DeltaSoft-Amiga** (issue 54; los encontró en su rama tachyon-zorro, y varios arreglos y pruebas son código suyo, MIT):
+  - Un nodo guardado de antes (lo pulsado, el foco, una lista abierta) subía por su `padre`, que es `weak`: con la página ya soltada leía memoria
+    liberada. Pulsar un enlace y luego una tecla de cursor podía parar el Amiga entero. `dom_dentro` (`lib/dom.dash`) busca desde la página hacia
+    abajo; `nodo_en_documento` pasa por ella. Lo mismo, mirando los demás sitios: las cajas desplazadas guardan su página (`Bajado.raiz`), y un
+    `<iframe>` que un script quita retiene lo que se quitó con él (`Marco.suelto`, `dom_marcos_sujetar`).
+  - Un `<link rel=stylesheet>` sin `href` bajaba la propia página (GitHub lleva 14 temas con `data-href`).
+  - Un paréntesis que cierra separa lo que sigue aunque no haya espacio: `css_despega`, `lib/css.dash` (las columnas de cnn.com).
+  - `<source>` y `<track>` no estaban entre los elementos de Hubbub: el `<img>` de un `<picture>` caía dentro de su `<source>`.
+  - El reparto del flex se salía de 32 bits con muchos elementos anchos: `_flex_parte`, `lib/maqueta.dash`.
+  - Un script largo seguía soltando la CPU con las imágenes ya decodificadas: `imagen_alguna_en_marcha`, `lib/imagen_dec.dash`.
+  - El `sidx` de un MP4 solo se leía hasta 1 KB: los vídeos de YouTube de más de unos 7 minutos con el sonido aparte salían mudos (`mr_mov.c`).
+  - Cambian `third_party/hubbub` y `third_party/mintvid`. `tools/paquete.sh` rehace ahora libqjs, libimg y libvideo si su código es más nuevo que
+    ellas; antes, solo si faltaban, y el paquete salía con las viejas sin decirlo. De la issue queda sin coger: YouTube sin itag 18 en el Amiga, y lo grande de su rama (UTF-8 por dentro, páginas ligeras).
+  - Tests: `test_dom_dentro`, `test_marco_quitado`, `test_estilo_link_sin_href`, `test_css_despega`, `test_picture`, `test_maqueta_flex_muchos`,
+    `test_video_par`.
 
 ### 2026-12-27 — Los módulos de JavaScript van como un `fetch` de la página
 

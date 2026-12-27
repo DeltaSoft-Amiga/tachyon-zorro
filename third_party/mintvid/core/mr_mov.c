@@ -762,12 +762,16 @@ mr_status mr_mov_open_source(mr_mov *m, mr_source *source, size_t len)
                 m->nfile++;
             }
         } else if (type == T('s','i','d','x') && m->nfile) {
-            uint8_t sx[1024];
+            /* (dashweb) 12 bytes for every few seconds of video. It was read only up to 1 KB: in a video of more than
+             * some 7 minutes the end of the picture's file was unknown, the sound's file behind it was never reached
+             * and the video played silent (found by DeltaSoft-Amiga) */
             uint64_t n = atom_size - hdr;
-            if (n <= sizeof sx && file_read_at(m, pos + hdr, sx, (size_t)n)) {
+            uint8_t *sx = n <= 1024UL * 1024 ? (uint8_t *)malloc((size_t)n + 1) : NULL;
+            if (sx && file_read_at(m, pos + hdr, sx, (size_t)n)) {
                 parse_sidx(m, sx, (uint32_t)n, pos + (size_t)atom_size);
                 m->file[m->nfile - 1].next = m->file[m->nfile - 1].end;
             }
+            free(sx);
         } else if (type == T('m','o','o','v') && (!m->metadata || (m->fragmented && !m->metadata2))) {
             uint64_t payload64 = atom_size - hdr;
             uint32_t payload;
