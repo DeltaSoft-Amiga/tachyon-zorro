@@ -283,6 +283,7 @@ struct Pagina
     ancho: Int
     alto: Int
     fondo: Int
+    corta: Bool = false       # solo llega hasta un poco más abajo de la ventana (maqueta_corte)
     limites: [Limite] = nil   # las cajas que se pueden maquetar solas (tarea 48h)
     num: Int = 0              # (para Nodo.lim_pag)
     # Las cajas anónimas de las tablas (filas y celdas que no están en el DOM): su padre es débil y nada más las
@@ -2455,6 +2456,50 @@ func maqueta_con_cajas(p: Pagina, doc: Nodo, hojas: Hojas, ancho: Int) -> Pagina
     return r
 end
 
+# La primera vez que se ve una página larga, solo se maqueta hasta esa altura (0: entera); maqueta_cortada, si algo se quedó
+# sin poner (Pagina.corta). Vale para pintar la ventana mientras se hace la entera (documento_maquetar_primero de
+# lib/documento.dash), no para medir nada ni para seguir desde ella
+var maqueta_corte: Int = 0
+var maqueta_cortada: Bool = false
+
+# ¿Coloca sus hijos según lo que mide el más alto? (una fila o una rejilla con alguno centrado o abajo: a medias, los demás
+# saldrían en otro sitio)
+func _corte_centra(n: Nodo) -> Bool
+    if _corte_mueve(_val(n.estilo, "align-items", "normal"))
+        return true
+    end
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO and h.estilo != nil and _corte_mueve(_val(h.estilo, "align-self", "auto"))
+            return true
+        end
+    end
+    return false
+end
+
+# El corte para lo de dentro de las celdas de una fila: con otra al lado que se centra (o va abajo) según el alto de la fila,
+# ninguno, enteras
+func _corte_de_fila(celdas: [Celda], fila: Int, corte: Int) -> Int
+    cuantas = 0
+    centra = false
+    for cel in celdas
+        if cel.fila <= fila and cel.fila + cel.filas > fila
+            cuantas = cuantas + 1
+            v = _val(cel.nodo.estilo, "vertical-align", "baseline")
+            centra = centra or v == "middle" or v == "bottom"
+            if centra and cuantas > 1
+                return 0
+            end
+        elif cel.fila > fila
+            break
+        end
+    end
+    return corte
+end
+
+func _corte_mueve(v: String) -> Bool
+    return v != "normal" and v != "auto" and v != "stretch" and v != "start" and v != "flex-start" and v != "self-start"
+end
+
 func maquetar(doc: Nodo, ancho: Int) -> Pagina
     _fuentes_de(doc)
     estilo_vw = ancho              # (vw: el ancho de donde se ve la página)
@@ -2595,7 +2640,52 @@ func maquetar(doc: Nodo, ancho: Int) -> Pagina
     _letras_de = nil
     _sencillos = nil
     _guardados_listos(p)
+    if maqueta_cortada
+        # (de lo guardado con ella no vale nada para la siguiente: hay cajas a medias)
+        p.corta = true
+        doc.maq_epoca = 0
+        maqueta_cortada = false
+    end
     return p
+end
+
+# ¿Se ve lo mismo en las dos entre esas dos alturas?
+func maqueta_igual_entre(a: Pagina, b: Pagina, y0: Int, y1: Int) -> Bool
+    if a == nil or b == nil or a.fondo != b.fondo or a.ancho != b.ancho
+        return false
+    end
+    i = 0
+    j = 0
+    while true
+        while i < a.dibujos.length and not _dibujo_entre(a.dibujos[i], y0, y1)
+            i = i + 1
+        end
+        while j < b.dibujos.length and not _dibujo_entre(b.dibujos[j], y0, y1)
+            j = j + 1
+        end
+        if i >= a.dibujos.length or j >= b.dibujos.length
+            return i >= a.dibujos.length and j >= b.dibujos.length
+        end
+        d = a.dibujos[i]
+        o = b.dibujos[j]
+        if d.tipo != o.tipo or d.x != o.x or d.y != o.y or d.ancho != o.ancho or d.color != o.color or d.fuente != o.fuente or d.nodo != o.nodo or d.velado != o.velado or d.texto != o.texto
+            return false
+        end
+        # (el fondo de lo que sigue por debajo es más alto en la entera, y se ve igual; el de una imagen, no)
+        if d.alto != o.alto and ((d.tipo != D_RECT and d.tipo != D_LINEA) or d.y + d.alto < y1 or o.y + o.alto < y1)
+            return false
+        end
+        if d.recorte != o.recorte or (d.recorte and (d.rx0 != o.rx0 or d.ry0 != o.ry0 or d.rx1 != o.rx1 or (d.ry1 != o.ry1 and (d.ry1 < y1 or o.ry1 < y1))))
+            return false
+        end
+        i = i + 1
+        j = j + 1
+    end
+    return true
+end
+
+func _dibujo_entre(d: Dibujo, y0: Int, y1: Int) -> Bool
+    return d.fijo or d.pega != nil or (d.y < y1 and d.y + d.alto > y0)
 end
 
 # Los contornos (outline): por fuera del borde, encima de lo demás y sin ocupar sitio
@@ -7276,11 +7366,16 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
                 alto_max = alto_min
             end
         end
+        corte_antes = maqueta_corte
+        if maqueta_corte > 0 and _corte_centra(n)
+            maqueta_corte = 0
+        end
         if e["display"] == "grid" or e["display"] == "inline-grid"
             alto = _grid(m, n, cx, cy, interior, alto_fijo, alto_min, alto_max)
         else
             alto = _flex(m, n, cx, cy, interior, alto_fijo, alto_min, alto_max)
         end
+        maqueta_corte = corte_antes
         _cat_atomica = cat_antes
     elif n.nombre == "iframe" and not es_media
         # (su contenido no se pinta: el alto, el del atributo o 150 px, como en los navegadores; height="50%", del alto
@@ -7365,7 +7460,11 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
                     alto_max_col = _mayor_de(alto_max_col - bt - bb - pt - pb, 0)
                 end
             end
+            # (se reparten el alto entre todas: enteras; maqueta_corte)
+            corte_antes = maqueta_corte
+            maqueta_corte = 0
             alto = _columnas_css(m, n, cx, cy + ley_mas, interior, _alto_definido, alto_max_col)
+            maqueta_corte = corte_antes
         else
             # (la marca de dentro, si lo primero es un bloque: sola en una línea, y él debajo)
             marca_sola = 0
@@ -16866,6 +16965,10 @@ func _contenido_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int) -> Int
     hueco_lado = 0
     tras_bloque = false
     for h in lista
+        if maqueta_corte > 0 and cy > maqueta_corte and _midiendo == 0 and piezas.length == 0
+            maqueta_cortada = true
+            break
+        end
         ih = ih + 1
         enl = enlace_base
         ep = n.estilo
@@ -16918,6 +17021,11 @@ func _contenido_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int) -> Int
         _enlace_bloque = enl
         lado = _flota(h)
         if lado != ""
+            if maqueta_corte > 0 and en_fila and fila_y > maqueta_corte and _midiendo == 0 and piezas.length == 0
+                # (ninguno queda más arriba que el de antes: este tampoco se ve)
+                maqueta_cortada = true
+                continue
+            end
             # un flotante en medio de una línea no la corta: va a su altura si cabe en lo que le queda, y si no, debajo de
             # ella (CSS 2.1 9.5); lo que siga continúa en la línea
             linea_y = -1
@@ -19363,7 +19471,13 @@ func _pieza_caja(m: Maquetador, n: Nodo, piezas: [Pieza], enlace: String)
     if girar
         _sin_girar = n
     end
+    corte_antes = maqueta_corte
+    if _val(n.estilo, "vertical-align", "baseline") != "top"
+        # (su sitio en la línea sale de su última línea o de su alto: entera)
+        maqueta_corte = 0
+    end
     h = _bloque_de(m, n, 0, 0, w, m.ancho_linea)
+    maqueta_corte = corte_antes
     _sin_girar = girar0
     _en_pieza = _en_pieza - 1
     caj1 = 0
@@ -25274,6 +25388,7 @@ struct Celda
     rapida: Bool = false     # se colocó por _celda_rapida: estirarla no cambia lo de dentro
     varias: Bool = false     # llevaba colspan de más de una columna (aunque se hayan juntado)
     tapada: Bool = false     # todas sus filas o sus columnas están con visibility: collapse
+    saltada: Bool = false    # queda más abajo de lo que se maqueta ahora (maqueta_corte): vacía
 end
 
 # Una celda maquetada al ancho de su columna (w, con borde y relleno) aunque su width diga otra cosa: con width=20% se
@@ -26337,7 +26452,32 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
         return r
     end
     # cada celda a su ancho: su alto
+    # (en la primera maqueta corta, maqueta_corte: las de las filas que ya no se ven, vacías)
+    corta = maqueta_corte > 0 and _midiendo == 0
+    corte_antes = maqueta_corte
+    fila_y = 0
+    fila_alto = 0
+    fila_va = 0
+    if corta
+        maqueta_corte = _corte_de_fila(celdas, 0, corte_antes)
+    end
     for cel in celdas
+        if corta
+            if cel.fila != fila_va
+                if cel.fila > fila_va
+                    fila_y = fila_y + fila_alto
+                end
+                fila_alto = 0
+                fila_va = cel.fila
+                maqueta_corte = _corte_de_fila(celdas, cel.fila, corte_antes)
+            end
+            if cy + fila_y > corte_antes
+                maqueta_cortada = true
+                cel.saltada = true
+                cel.dibujos = []
+                continue
+            end
+        end
         w = esp * (cel.cols - 1)
         for j in (cel.col..cel.col + cel.cols - 1)
             w = w + anchos[j]
@@ -26363,7 +26503,11 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
         if _val(cel.nodo.estilo, "vertical-align", "baseline") == "baseline"
             cel.base = _celda_base(cel, base_suya)
         end
+        if cel.filas == 1 and cel.alto > fila_alto
+            fila_alto = cel.alto
+        end
     end
+    maqueta_corte = corte_antes
     var altos: [Int] = []
     for r in (0..filas.length - 1)
         a = 0
@@ -26680,7 +26824,7 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
         ce = cel.nodo.estilo
         desplazar = 0
         resuelve = _alto_definido >= 0 or _alto_puesto(ce)
-        if (area > cel.alto or (resuelve and _flex_pide_alto(cel.nodo))) and not cel.tapada
+        if (area > cel.alto or (resuelve and _flex_pide_alto(cel.nodo))) and not cel.tapada and not cel.saltada
             mv = _px(ce, "margin-top", ancho) + _px(ce, "margin-bottom", ancho)
             bpv = _borde(ce, "top") + _borde(ce, "bottom") + _px(ce, "padding-top", ancho) + _px(ce, "padding-bottom", ancho)
             if not _celda_estirar(m, cel, ancho, area)
@@ -28146,6 +28290,7 @@ end
 
 struct FlexHijo
     nodo: Nodo
+    cortado: Bool = false    # con lo de dentro a medias (maqueta_corte): no se estira, que se repartiría lo que falta
     base: Int = 0
     hip: Int = 0
     minimo: Int = 0          # -2: el mínimo automático, aún sin medir
@@ -28452,7 +28597,11 @@ func _flex_maquetar(m: Maquetador, it: FlexHijo, ancho_ext: Int, contenedor: Int
     _abs_temporal = _abs_temporal + 1
     raiz = _abs_raiz
     _abs_raiz = it.nodo
+    cortada = maqueta_cortada
+    maqueta_cortada = false
     alto = _bloque_de(m, it.nodo, 0, 0, ancho_ext, contenedor)
+    it.cortado = maqueta_cortada
+    maqueta_cortada = maqueta_cortada or cortada
     _abs_raiz = raiz
     _abs_temporal = _abs_temporal - 1
     _forzado = forzado
@@ -29452,7 +29601,14 @@ func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
         end
     end
     var plegados: [FlexHijo] = nil
+    # (la primera maqueta corta, maqueta_corte: de una columna, los que se ven; de una fila que se parte, sus líneas)
+    corta = maqueta_corte > 0 and _midiendo == 0 and alto_fijo < 0 and alto_max < 0 and alto_min <= maqueta_corte and not cruz_rev and not inverso
+    u = 0
     for h in _flex_hijos(n)
+        if corta and not fila and not envolver and y + u > maqueta_corte
+            maqueta_cortada = true
+            break
+        end
         it = FlexHijo(h)
         if _flex_plegado(h)
             if plegados == nil
@@ -29470,6 +29626,7 @@ func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
             it.hip = _flex_limitar(it, it.base)
         end
         items.push(it)
+        u = u + it.hip + it.bp + it.mi + it.mf
     end
     if items.length == 0
         if plegados == nil or not fila
@@ -29529,7 +29686,20 @@ func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
         end
     end
     # maquetados a su tamaño principal: su tamaño cruzado
+    corta = corta and fila and envolver and plegados == nil
+    u = 0
+    c = 0
+    linea = 0
     for it in items
+        if corta and it.linea != linea
+            u = u + c
+            c = 0
+            linea = it.linea
+            if y + u > maqueta_corte
+                maqueta_cortada = true
+                break
+            end
+        end
         if _es_media(it.nodo)
             it.cruz = _flex_maquetar_imagen(m, it, fila, ancho, _flex_cruz_imagen(it, fila, ancho, alto_fijo))
             it.ancho_usado = it.cruz
@@ -29551,6 +29721,15 @@ func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
             end
             _flex_sin_definir = indefinido
             it.cruz = it.ancho_usado
+        end
+        c = _mayor_de(c, it.cruz)
+    end
+    if corta and y + u > maqueta_corte
+        while lineas.length > linea
+            l = lineas.pop()
+            while items.length > l.ini
+                items.pop()
+            end
         end
     end
     # tamaño cruzado de cada línea
@@ -29658,7 +29837,7 @@ func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
     for it in items
         l = lineas[it.linea]
         ne = it.nodo.estilo
-        if _flex_alineacion(it.nodo, e) != "stretch" or it.auto_ci or it.auto_cf
+        if _flex_alineacion(it.nodo, e) != "stretch" or it.auto_ci or it.auto_cf or (it.cortado and it.cruz > maqueta_corte)
             continue
         end
         if _es_media(it.nodo)
@@ -29988,6 +30167,7 @@ struct GridHijo
     baja: Int = 0        # y lo que baja (o sube, con last baseline) para que coincida con las de su fila
     ultima: Bool = false
     fila_mide: Int = -1  # el alto de su área, si todas sus filas tienen medida fija: de él van sus altos en %
+    saltado: Bool = false # queda más abajo de lo que se maqueta ahora (maqueta_corte), vacío o a medias: no se estira
 end
 
 # Una medida de pista: "100px", "1fr", "auto", "min-content", "max-content", "20%"; total: el 100 % (-1: no se
@@ -31722,7 +31902,32 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
     # cada elemento maquetado al ancho de su área (o al suyo si no se estira): su alto
     ji = _val(e, "justify-items", "normal")
     var items_f: [GridHijo] = []
+    # (la primera maqueta corta, maqueta_corte: los de las filas que no se ven, vacíos. Mientras vayan fila a fila)
+    corta = maqueta_corte > 0 and _midiendo == 0 and alto_fijo < 0 and sub == nil
+    fila_y = y
+    fila_alto = 0
+    fila_va = 0
+    fila_fin = -1       # desde esta fila, ya no
     for it in items
+        if corta
+            if it.f0 > fila_va
+                fila_y = fila_y + fila_alto
+                fila_alto = 0
+                fila_va = it.f0
+                if fila_fin < 0 and fila_y > maqueta_corte
+                    fila_fin = it.f0
+                end
+            elif it.f0 < fila_va and fila_fin < 0
+                corta = false
+            end
+            if fila_fin >= 0 and it.f0 >= fila_fin
+                maqueta_cortada = true
+                it.saltado = true
+                it.dibujos = []
+                items_f.push(it)
+                continue
+            end
+        end
         _grid_firme(it, cols, ji, _val(e, "align-items", "normal"))
         area = cols[it.c1 - 1].pos + cols[it.c1 - 1].base - cols[it.c0].pos
         js = _val(it.nodo.estilo, "justify-self", "auto")
@@ -31769,6 +31974,7 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
             it.alto = _flex_maquetar(m, fh, w, area, -1, -1)
             _alto_definido = ad
         end
+        it.saltado = fh.cortado and it.alto > maqueta_corte
         _grid_sub = sub_antes
         it.dibujos = fh.dibujos
         it.caj0 = fh.caj0
@@ -31795,6 +32001,12 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
             end
         else
             items_f.push(it)
+        end
+        if it.f1 - it.f0 == 1 and it.alto > fila_alto and (it.fila_mide >= 0 or filas[it.f0].tmin == PISTA_AUTO)
+            fila_alto = it.alto
+            if it.fila_mide >= 0
+                fila_alto = it.fila_mide
+            end
         end
     end
     # filas
@@ -31855,6 +32067,9 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
     # cada uno en su área: stretch con el alto del área, o start/center/end
     ai = _val(e, "align-items", "normal")
     for it in items
+        if it.saltado and it.dibujos.length == 0
+            continue
+        end
         area_x = cols[it.c0].pos
         area_w = cols[it.c1 - 1].pos + cols[it.c1 - 1].base - area_x
         area_y = filas[it.f0].pos
@@ -31889,6 +32104,9 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
             it.caj0 = fh.caj0
             it.caj1 = fh.caj1
             _alto_definido = ad
+        end
+        if it.saltado
+            al = "start"
         end
         if al == "stretch" and _es_media(it.nodo) and _grid_media_libre(ne)
             # (una imagen estirada: el ancho, el de su área si también lo pide; si no, por su proporción)

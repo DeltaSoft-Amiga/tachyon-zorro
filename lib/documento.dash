@@ -330,6 +330,7 @@ func _documento_pagina_de(doc: Nodo) -> Pagina
     end
     for d in _documentos_js
         if d.doc == doc
+            _documento_entera(d)
             return d.pagina
         end
     end
@@ -750,6 +751,7 @@ end
     exacto = _documento_exacto_ya()
     for d in _documentos_js
         if d.doc == doc
+            _documento_entera(d)
             if exacto
                 hecho = _documento_al_dia_exacto(d)
                 _documento_vista_alto(d)
@@ -1586,6 +1588,12 @@ func documento_maquetar(d: Documento, ancho: Int)
     d.aparte = nil
     d.pagina = maquetar(d.doc, ancho)
     d.ancho = ancho
+    if d.pagina.corta
+        _documento_vistas(d)
+        d.ms = d.ms + time_ms() - t0
+        traza("maquetado lo que se ve en " + (time_ms() - t0) + " ms (" + maqueta_bloques + " bloques, hasta " + maqueta_corte + ")")
+        return
+    end
     _documento_cajas(d)
     if d.medida_vieja
         # (el JavaScript midió sin maqueta: resize, que mida otra vez; documento_maquetar_por_js)
@@ -1600,6 +1608,50 @@ func documento_maquetar(d: Documento, ancho: Int)
     d.ms_maquetas = d.ms_maquetas + time_ms() - t0
     d.ms = d.ms + time_ms() - t0
     traza("maquetada en " + (time_ms() - t0) + " ms (" + maqueta_bloques + " bloques, " + maqueta_medidas + " medidas y " + maqueta_guardadas + " guardadas)")
+end
+
+# La primera maqueta de una página que va a costar: solo hasta un poco más abajo de lo que se ve, para pintarlo ya. La
+# entera, documento_acabar_maqueta, en cuanto hay un momento; o la que piden los scripts, si ya estaban (así se hace una y no
+# dos). Con la corta no se mide nada: _documento_entera. (Wikipedia: 2,4 s de maqueta antes de ver algo, en el Amiga)
+var documento_corta_ms: Int = 100       # lo que tuvo que tardar el estilo para que compense
+func documento_maquetar_primero(d: Documento, ancho: Int, alto: Int)
+    if d.pagina == nil and d.t_estilo >= documento_corta_ms and d.js == 0
+        maqueta_corte = alto + alto / 4
+    end
+    documento_maquetar(d, ancho)
+    maqueta_corte = 0
+end
+
+func documento_corta(d: Documento) -> Bool
+    return d != nil and d.pagina != nil and d.pagina.corta
+end
+
+# La entera, si la que hay es corta. true si cambia lo que se ve (de desde a desde + alto)
+func documento_acabar_maqueta(d: Documento, desde: Int, alto: Int) -> Bool
+    if not documento_corta(d)
+        return false
+    end
+    antes = d.pagina
+    documento_maquetar(d, d.ancho)
+    return not maqueta_igual_entre(antes, d.pagina, desde, desde + alto)
+end
+
+# Alguien va a medir: con lo que haya cambiado el JavaScript, si hay algo
+func _documento_entera(d: Documento)
+    if not documento_corta(d)
+        return
+    end
+    if d.js != 0 and jsdom_cambios(d.js) != d.cambios
+        antes = documento_aplazar
+        documento_aplazar = false
+        _documento_al_dia(d)
+        documento_aplazar = antes
+    end
+    if d.pagina.corta
+        documento_maquetar(d, d.ancho)
+    end
+    d.pintar_luego = true
+    _documento_vista_alto(d)
 end
 
 # A qué tamaño se ve cada imagen (las que aún no han llegado se decodificarán a ese tamaño)
@@ -2802,6 +2854,9 @@ end
 
 # Maqueta solo las cajas con todo lo que cambió dentro; false si no se puede (y entonces hay que maquetar la página)
 func _documento_maquetar_solas(d: Documento, toques: [Toque], cambios: [EstiloCambio], t0: Int) -> Bool
+    if d.pagina.corta
+        return false
+    end
     mueven = _documento_mueven(d, toques, cambios)
     cajas = _documento_limites(d, mueven)
     if cajas == nil
@@ -4399,7 +4454,7 @@ end
 # Menéame rehacían la página, 6,6 s
 const DOCUMENTO_IMAGENES_SOLAS = 40
 func _documento_imagenes_solas(d: Documento) -> Bool
-    if d.pagina == nil or d.im.tocados == nil or d.im.tocados.length == 0 or d.im.tocados.length > 200
+    if d.pagina == nil or d.pagina.corta or d.im.tocados == nil or d.im.tocados.length == 0 or d.im.tocados.length > 200
         return false
     end
     var toques: [Toque] = []
@@ -4946,6 +5001,9 @@ end
 # ¿Todos los cambios son de una caja así? Entonces la maqueta aparte y da true
 func _documento_solo_aparte(d: Documento, toques: [Toque], cambios: [EstiloCambio]) -> Bool
     var b: Nodo = nil
+    if d.pagina == nil or d.pagina.corta
+        return false
+    end
     for t in toques
         if t.tipo == TOQUE_VECINO or not _dentro_de_nodo(t.nodo, d.doc) or _documento_sin_caja(t.nodo)
             continue
