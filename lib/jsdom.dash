@@ -68,6 +68,11 @@ end
     end
     if bs.length == 1
         _jsdom_buscar_uno(raiz, bs[0], bs[0].et, todos, r)
+    elif bs.length >= BUSCA_IND_MIN
+        if leido.ind == nil
+            leido.ind = _jsdom_buscas_ind(leido.busca)
+        end
+        _jsdom_buscar_ind(raiz, leido.ind, todos, r)
     else
         _jsdom_buscar(raiz, bs, todos, r)
     end
@@ -86,12 +91,92 @@ func _jsdom_anfitrion_de(n: Nodo, leido: SelLeido) -> Nodo
 end
 
 # Un selector de querySelector con lo que tiene que tener el elemento (su último compuesto), para descartar deprisa: el
-# número de su etiqueta (0, cualquiera), una clase y su id ("" si no pide)
+# número de su etiqueta (0, cualquiera), una clase, su id y un atributo ("" si no pide)
 struct BuscaSel
     sel: Selector
     et: Int
     clase: String
     id: String
+    atr: String
+end
+
+# Los de una lista larga, por lo que piden (una clase o un atributo), y los demás. GitHub busca 34 veces una lista de 150
+# selectores: mirarlos todos en cada elemento era más de la mitad de lo que costaban sus querySelector
+struct BuscaInd
+    clases: {String: [BuscaSel]}
+    atrs: {String: [BuscaSel]}
+    resto: [BuscaSel]
+end
+const BUSCA_IND_MIN = 6
+
+func _jsdom_buscas_ind(bs: [BuscaSel]) -> BuscaInd
+    var por_clase: {String: [BuscaSel]} = {}
+    var por_atr: {String: [BuscaSel]} = {}
+    var r: [BuscaSel] = []
+    ind = BuscaInd(por_clase, por_atr, r)
+    for bus in bs
+        if bus.clase != ""
+            if not por_clase.has(bus.clase)
+                var l: [BuscaSel] = []
+                por_clase[bus.clase] = l
+            end
+            por_clase[bus.clase].push(bus)
+        elif bus.atr != ""
+            if not por_atr.has(bus.atr)
+                var l: [BuscaSel] = []
+                por_atr[bus.atr] = l
+            end
+            por_atr[bus.atr].push(bus)
+        else
+            r.push(bus)
+        end
+    end
+    return ind
+end
+
+func _jsdom_cumple_ind(h: Nodo, ind: BuscaInd) -> Bool
+    for c in dom_clases(h)
+        if ind.clases.has(c)
+            for bus in ind.clases[c]
+                if (bus.et == 0 or bus.et == h.et) and estilo_cumple(h, bus.sel)
+                    return true
+                end
+            end
+        end
+    end
+    for a in h.atributos
+        if ind.atrs.has(a.nombre)
+            for bus in ind.atrs[a.nombre]
+                if (bus.et == 0 or bus.et == h.et) and estilo_cumple(h, bus.sel)
+                    return true
+                end
+            end
+        end
+    end
+    for bus in ind.resto
+        if (bus.et == 0 or bus.et == h.et) and estilo_cumple(h, bus.sel)
+            return true
+        end
+    end
+    return false
+end
+
+func _jsdom_buscar_ind(n: Nodo, ind: BuscaInd, todos: Bool, r: [Nodo]) -> Bool
+    for h in n.hijos
+        if h.tipo != DOM_ELEMENTO
+            continue
+        end
+        if _jsdom_cumple_ind(h, ind)
+            r.push(h)
+            if not todos
+                return true
+            end
+        end
+        if h.hijos.length > 0 and h.nombre != "template" and _jsdom_buscar_ind(h, ind, todos, r)
+            return true
+        end
+    end
+    return false
 end
 
 func _jsdom_buscas(sels: [Selector]) -> [BuscaSel]
@@ -103,7 +188,12 @@ func _jsdom_buscas(sels: [Selector]) -> [BuscaSel]
         if x.clases.length > 0
             clase = x.clases[0]
         end
-        r.push(BuscaSel(s, x.et, clase, x.id))
+        # (href y lang también valen con su prefijo, xlink:href y xml:lang: esos no se descartan por el nombre)
+        atr = ""
+        if x.atributos.length > 0 and x.raro == "" and x.atributos[0].nombre != "href" and x.atributos[0].nombre != "lang"
+            atr = x.atributos[0].nombre
+        end
+        r.push(BuscaSel(s, x.et, clase, x.id, atr))
     end
     return r
 end
@@ -116,7 +206,7 @@ func _jsdom_buscar(n: Nodo, bs: [BuscaSel], todos: Bool, r: [Nodo]) -> Bool
             continue
         end
         for bus in bs
-            if (bus.et == 0 or bus.et == h.et) and (bus.clase == "" or estilo_tiene_clase(h, bus.clase)) and estilo_cumple(h, bus.sel)
+            if (bus.et == 0 or bus.et == h.et) and (bus.clase == "" or estilo_tiene_clase(h, bus.clase)) and (bus.atr == "" or dom_tiene_atributo(h, bus.atr)) and estilo_cumple(h, bus.sel)
                 r.push(h)
                 if not todos
                     return true
@@ -138,7 +228,7 @@ func _jsdom_buscar_uno(n: Nodo, b: BuscaSel, et: Int, todos: Bool, r: [Nodo]) ->
         if h.tipo != DOM_ELEMENTO
             continue
         end
-        if (et == 0 or et == h.et) and (b.clase == "" or estilo_tiene_clase(h, b.clase)) and estilo_cumple(h, b.sel)
+        if (et == 0 or et == h.et) and (b.clase == "" or estilo_tiene_clase(h, b.clase)) and (b.atr == "" or dom_tiene_atributo(h, b.atr)) and estilo_cumple(h, b.sel)
             r.push(h)
             if not todos
                 return true
@@ -549,17 +639,34 @@ end
     return r
 end
 
+# (por su número, que se mira en cada window.algo que no existe tras cambiar el árbol: el documento entero cada vez)
+var _nom_form: Int = 0
+var _nom_img: Int = 0
+var _nom_embed: Int = 0
+var _nom_object: Int = 0
+var _nom_iframe: Int = 0
+
 func _jsdom_nombrados(n: Nodo, nombre: String, r: [Nodo])
+    if _nom_form == 0
+        _nom_form = dom_et("form")
+        _nom_img = dom_et("img")
+        _nom_embed = dom_et("embed")
+        _nom_object = dom_et("object")
+        _nom_iframe = dom_et("iframe")
+    end
     for h in n.hijos
         if h.tipo == DOM_ELEMENTO
-            t = h.nombre
-            if t == "form" or t == "img" or t == "embed" or t == "object" or t == "iframe"
+            e = h.et
+            if e == _nom_form or e == _nom_img or e == _nom_embed or e == _nom_object or e == _nom_iframe
+                t = h.nombre
                 v = dom_atributo(h, "name")
                 if (v != "" and (nombre == "" or v == nombre)) or (t == "object" and dom_atributo(h, "id") != "" and (nombre == "" or dom_atributo(h, "id") == nombre))
                     r.push(h)
                 end
             end
-            _jsdom_nombrados(h, nombre, r)
+            if h.hijos.length > 0
+                _jsdom_nombrados(h, nombre, r)
+            end
         end
     end
 end
@@ -1028,6 +1135,7 @@ struct SelLeido
     sels: [Selector]      # los que pueden casar con un elemento: ni los que no se entienden ni los de pseudo-elemento
     host: Bool            # alguno lleva :host (o :host(), :host-context()): hay que saber el anfitrión
     busca: [BuscaSel] = nil   # lo que mira querySelector antes de comprobarlo entero (la primera vez que se usa)
+    ind: BuscaInd = nil       # y, si son muchos, por lo que pide cada uno
 end
 
 # Los ya leídos, por su texto: las webs preguntan lo mismo muchísimas veces (la página de un repositorio de GitHub, cinco
@@ -1037,14 +1145,25 @@ const SEL_LEIDOS_MAX = 256
 const SEL_LEIDO_LARGO = 1000
 var _jsdom_leidos: {String: SelLeido} = nil
 var _jsdom_leidos_n: Int = 0
+# De los más largos, solo el último: GitHub repite uno de 150 selectores
+var _jsdom_largo: SelLeido = nil
+var _jsdom_largo_texto: String = ""
 
 func _jsdom_leer(texto: String) -> SelLeido
     if _jsdom_leidos != nil and _jsdom_leidos.has(texto)
         return _jsdom_leidos[texto]
     end
+    if _jsdom_largo != nil and texto.length > SEL_LEIDO_LARGO and texto == _jsdom_largo_texto
+        return _jsdom_largo
+    end
     r = _jsdom_leer_ya(texto)
     # (los de "svg|a" dependen de los espacios de nombres de la hoja que se esté leyendo: esos no se guardan)
-    if texto.length > SEL_LEIDO_LARGO or str_find(texto, "|") >= 0
+    if str_find(texto, "|") >= 0
+        return r
+    end
+    if texto.length > SEL_LEIDO_LARGO
+        _jsdom_largo = r
+        _jsdom_largo_texto = texto
         return r
     end
     if _jsdom_leidos == nil or _jsdom_leidos_n >= SEL_LEIDOS_MAX
@@ -1062,6 +1181,9 @@ func jsdom_selectores_soltar()
     var nada: {String: SelLeido} = nil
     _jsdom_leidos = nada
     _jsdom_leidos_n = 0
+    var nadie: SelLeido = nil
+    _jsdom_largo = nadie
+    _jsdom_largo_texto = ""
 end
 
 # Cuántos hay guardados (para las pruebas)

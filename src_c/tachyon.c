@@ -2941,6 +2941,7 @@ typedef struct {
     char *sel;
     JSValue filtro;
     LONG version;        /* -1: sin lista */
+    LONG version_uno;    /* la versión en que se ha buscado solo el primero (_col_leer) */
     int arbol;           /* 1: solo depende de los hijos que entran o salen (dom_version_arbol; tarea 76a) */
     _Dash_Nodo **nodos;
     JSValue *objs;       /* el objeto de JS de cada uno, al pedirlo (JS_UNDEFINED hasta entonces) */
@@ -3201,6 +3202,16 @@ static JSValue _col_leer(JSContext *ctx, JSValueConst obj, JSAtom prop, JSValueC
     }
     if (c && (prop & 0x80000000u)) {
         i = prop & 0x7fffffffu;
+        /* getElementsByTagName('script')[0], lo que hacen todos los scripts que meten otro: solo se busca el primero, y no
+           la lista entera otra vez por cada script metido (la segunda vez sin cambios, sí) */
+        if (i == 0 && c->tipo == 1 && c->sel && c->sel[0]) {
+            LONG v = _col_version(c);
+            if (c->version != v && c->version_uno != v) {
+                DashArray *l = jsdom_selector(c->raiz, (STRPTR)c->sel, FALSE);
+                c->version_uno = v;
+                return l && DashArray_length(l) ? _jsdom_objeto(ctx, (_Dash_Nodo *)DashArray_get(l, 0)) : JS_UNDEFINED;
+            }
+        }
         if (_col_al_dia(ctx, c) < 0) return JS_EXCEPTION;
         if (i < c->n) return _col_obj(ctx, c, i);
         return JS_UNDEFINED;   /* (un índice que no hay: ni el prototipo lo tiene) */
@@ -3348,7 +3359,7 @@ static JSValue _col_nueva(JSContext *ctx, _Dash_Nodo *raiz, int tipo, char *sel,
     c->tipo = tipo;
     c->sel = sel;
     c->filtro = JS_DupValue(ctx, filtro);
-    c->version = -1;
+    c->version = c->version_uno = -1;
     /* los hijos, o un nombre de etiqueta (o "*"): solo cambian si entra o sale alguno */
     c->arbol = tipo == 0 || tipo == 3;
     if (tipo == 1 && sel && sel[0]) {
