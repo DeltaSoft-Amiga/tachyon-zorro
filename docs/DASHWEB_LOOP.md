@@ -12336,3 +12336,19 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
   sigue denegado.
 - Cortar sin nada marcado no hace nada (vaciaba el campo). Copiar sin nada marcado sigue cogiendo el campo entero.
 - WPT: clipboard-apis/events 0 -> 1 de 1. Test nuevo: `test_jsdom_portapapeles`.
+
+### 2026-12-27 — La caja de lo que va en línea (getBoundingClientRect)
+
+- Un elemento en línea mide lo que su letra (más relleno y borde), lleve lo que lleve dentro: `<a>` con una imagen, un
+  `inline-block`, un botón, un campo, un `<svg>` o letra de otro tamaño. Con solo un `inline-block` medía 0.
+  `_cajas_en_linea`, `_en_linea_mide` y `_caja_sumar` (lib/maqueta.dash): cada pieza suma su ancho a los elementos en línea
+  en que va, y el alto lo pone cada uno desde la línea base (`CajaNodo.pie`, `Dibujo.pie` con `sube == 1` en las imágenes).
+- Un bloque dentro de un elemento en línea: la caja de este llega de lado a lado del bloque que los lleva (`_cajas_partidas`).
+- La línea crece con la letra de los elementos en línea aunque solo lleven una imagen (`_puntales`; en modo quirks, no).
+- `<br>`: sin ancho, al final de su línea, con el alto de su letra (`_caja_de_salto`), y offset* a 0.
+- Uno vacío (`<a name>`, `<span></span>`): `cajaVacia` en lib/jsdom_preludio.js, con la medida de su letra
+  (`maqueta_letra_mide`, `__dashweb_letras(el, 1)`).
+- WPT css/cssom-view 80-119: 356 -> 374 de 562. Los dibujos de linebox, css-inline, fonts, positioning, multicol y ruby, igual.
+- Falta: el alto de línea que pide un elemento vacío de letra más grande, offsetHeight de los vacíos (0; Chrome, el de su
+  letra), getClientRects con un trozo por línea cuando hay un bloque dentro, y el `<br>` en RTL y en vertical.
+- Test: test_jsdom_cajas_linea.

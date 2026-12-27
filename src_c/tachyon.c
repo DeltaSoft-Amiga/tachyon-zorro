@@ -3825,7 +3825,7 @@ static int (*jsdom_al_pedir_caja)(_Dash_Nodo *doc, _Dash_Nodo *n) = 0;
 static LONG (*_doc_desborde)(_Dash_Nodo *, _Dash_Nodo *, LONG);
 static int (*_doc_rodar)(_Dash_Nodo *, _Dash_Nodo *, LONG, LONG);
 static LONG (*_doc_rodado)(_Dash_Nodo *, LONG);
-static STRPTR (*_doc_letras)(_Dash_Nodo *, _Dash_Nodo *);
+static STRPTR (*_doc_letras)(_Dash_Nodo *, _Dash_Nodo *, LONG);
 static _Dash_Nodo *(*_doc_en_punto)(_Dash_Nodo *, LONG, LONG, LONG);
 static _Dash_Nodo *(*_doc_forma_en)(_Dash_Nodo *, _Dash_Nodo *, LONG, LONG, LONG, LONG);
 static int (*jsdom_al_pedir_estilo)(_Dash_Nodo *doc, _Dash_Nodo *n) = 0;
@@ -3846,7 +3846,7 @@ static JSValue _jsdom_tamano(JSContext *ctx, JSValueConst this_val, int magic) {
     _Dash_Nodo *doc;
     _JSDOM_ESTE;
     doc = _jsdom_caja_al_dia(ctx, n);
-    if (n->tipo != DOM_ELEMENTO) return JS_NewInt32(ctx, 0);
+    if (n->tipo != DOM_ELEMENTO || (n->nombre && !strcmp((const char *)n->nombre, "br"))) return JS_NewInt32(ctx, 0);
     if (jsdom_caja_valida(n, doc)) return JS_NewInt32(ctx, jsdom_caja_libre(n, magic ? 3 : 2));
     if (doc->caja_pase || !jsdom_visible(n)) return JS_NewInt32(ctx, 0);
     return JS_NewInt32(ctx, magic ? 16 : 100);
@@ -3941,7 +3941,7 @@ static JSValue _jsdom_rodar(JSContext *ctx, JSValueConst this_val, int argc, JSV
 static JSValue _jsdom_letras(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL;
     _Dash_Nodo *doc = _jsdom_caja_al_dia(ctx, n);
-    STRPTR t = n && doc && _doc_letras ? _doc_letras(doc, n) : NULL;
+    STRPTR t = n && doc && _doc_letras ? _doc_letras(doc, n, argc > 1) : NULL;
     return JS_NewString(ctx, t ? (const char *)t : "");
 }
 
@@ -6029,5 +6029,5 @@ void _documento_enganchar(void)
     _doc_forma_en = _documento_forma_en_c;
     _doc_rodar = _documento_rodar_c;
     _doc_rodado = _documento_rodado_c;
-    _doc_letras = (STRPTR (*)(_Dash_Nodo *, _Dash_Nodo *))documento_letras;
+    _doc_letras = (STRPTR (*)(_Dash_Nodo *, _Dash_Nodo *, LONG))documento_letras;
 }

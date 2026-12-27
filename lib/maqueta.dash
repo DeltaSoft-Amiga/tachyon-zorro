@@ -761,6 +761,8 @@ struct CajaNodo
     tapada: Bool = false    # la recorta un overflow de dentro: no cuenta para lo que se desplaza uno de fuera
     tx: Int = 0         # sin dibujo que la lleve: lo que la han movido los transform
     ty: Int = 0
+    en_linea: Bool = false  # (un inline-block o un control en una línea; pie: de su borde de abajo a la línea base)
+    pie: Int = 0
 end
 
 # La caja del último bloque maquetado (de borde a borde), para su transform: por lo que dibuja no se sabe si no tiene
@@ -3871,6 +3873,20 @@ func maqueta_letras(p: Pagina, n: Nodo) -> String
     return r
 end
 
+# "sube alto" de la letra de n: de su línea base a lo alto de su caja, y lo que mide (sin relleno ni borde)
+func maqueta_letra_mide(n: Nodo) -> String
+    if n == nil or n.tipo != DOM_ELEMENTO or n.estilo == nil
+        return ""
+    end
+    var nada: [Dibujo] = []
+    m = Maquetador(Pagina(nada, 0, 0, 0), _fuentes_abiertas, _topaz)
+    var nadie: Nodo = nil
+    _en_nodo = nadie
+    _en_linea_mide(m, n)
+    _en_nodo = nadie
+    return "" + (_en_sube - _en_arriba - _en_alza) + " " + (_en_alto - _en_arriba - _en_abajo)
+end
+
 # Hasta dónde llega lo de dentro de n por la derecha (lado 0) o por abajo (1), sin contar lo que se ha desplazado
 func maqueta_desborde(pagina: Pagina, doc: Nodo, n: Nodo, lado: Int) -> Int
     e = n.estilo
@@ -4356,6 +4372,118 @@ func maqueta_cerca_soltar()
     _cerca_fm = fm
 end
 
+# El elemento en línea en que va n, o nil si va directamente en su bloque
+func _padre_en_linea(n: Nodo) -> Nodo
+    if n == nil
+        return nil
+    end
+    p = dom_padre_pintado(n)
+    if p == nil or p.tipo != DOM_ELEMENTO or p.estilo == nil
+        return nil
+    end
+    _k(p)
+    if p.k_disp != KD_INLINE or _hijo_de_caja(p)
+        return nil
+    end
+    return p
+end
+
+# El alto de la caja de un elemento en línea, el de su letra con su relleno y su borde (CSS 2.1, 10.6.1), lleve dentro lo que
+# lleve: _en_sube, de la línea base a su borde de arriba; _en_alto, entero. Se guarda el último
+var _en_nodo: Nodo = nil
+var _en_sube: Int = 0
+var _en_alto: Int = 0
+var _en_alza: Int = 0       # (lo que lo suben los vertical-align)
+var _en_arriba: Int = 0     # (de ellos, lo del relleno y el borde)
+var _en_abajo: Int = 0
+
+func _en_linea_mide(m: Maquetador, n: Nodo)
+    if n == _en_nodo
+        return
+    end
+    _en_nodo = n
+    e = n.estilo
+    _en_arriba = _borde(e, "top") + _px(e, "padding-top", m.ancho_linea)
+    _en_abajo = _borde(e, "bottom") + _px(e, "padding-bottom", m.ancho_linea)
+    tam = estilo_px(_val(e, "font-size", "16px"), 0, 0)
+    f = _fuente_ancha(m, _val(e, "font-family", ""), tam, _cara_de(e))
+    font_use(f)
+    alto = font_height() - _resto_en(m, e, tam, f)
+    sube = _restos_s
+    font_use(f)
+    _en_alza = _alzado_total(m, n)
+    font_use(f)
+    _en_sube = _en_arriba + font_baseline() + sube + _en_alza
+    _en_alto = _en_arriba + _en_abajo + alto
+end
+
+# A la caja de n se le suma [x0, x1) x [y0, y1); con d.mov, también sin lo que la han movido los transform
+func _caja_sumar(n: Nodo, pase: Int, d: Dibujo, fija: Bool, x0: Int, y0: Int, x1: Int, y1: Int)
+    if n.caja_pase != pase
+        n.caja_pase = pase
+        n.caja_fija = fija
+        n.caja_mov = nil
+        if d != nil and d.mov != nil
+            n.caja_mov = _sin_mover(d, x0, y0, x1, y1)
+        end
+        n.caja_x = x0
+        n.caja_y = y0
+        n.caja_w = x1 - x0
+        n.caja_h = y1 - y0
+        return
+    end
+    if (d != nil and d.mov != nil) or n.caja_mov != nil
+        if n.caja_mov == nil
+            n.caja_mov = [n.caja_x, n.caja_y, n.caja_w, n.caja_h]
+        end
+        if d != nil
+            _caja_unir(n.caja_mov, _sin_mover(d, x0, y0, x1, y1))
+        else
+            _caja_unir(n.caja_mov, [x0, y0, x1 - x0, y1 - y0])
+        end
+    end
+    xf = _mayor_de(n.caja_x + n.caja_w, x1)
+    yf = _mayor_de(n.caja_y + n.caja_h, y1)
+    n.caja_x = _menor_de(n.caja_x, x0)
+    n.caja_y = _menor_de(n.caja_y, y0)
+    n.caja_w = xf - n.caja_x
+    n.caja_h = yf - n.caja_y
+end
+
+# Lo que ocupa algo de una línea, de x0 a x1 y con la línea base en yb, en las cajas de los elementos en línea en que va
+func _cajas_en_linea(m: Maquetador, n: Nodo, pase: Int, d: Dibujo, fija: Bool, x0: Int, x1: Int, yb: Int)
+    p = dom_padre_pintado(n)
+    while p != nil and p.tipo == DOM_ELEMENTO and p.caja_bloque != pase and p.estilo != nil
+        _k(p)
+        if p.k_disp == KD_INLINE and not _hijo_de_caja(p)
+            _en_linea_mide(m, p)
+            _caja_sumar(p, pase, d, fija, x0, yb - _en_sube, x1, yb - _en_sube + _en_alto)
+        elif d != nil
+            _caja_sumar(p, pase, d, fija, x0, d.y, x1, d.y + d.alto)
+        end
+        p = dom_padre_pintado(p)
+    end
+end
+
+# Un bloque dentro de elementos en línea los parte: sus cajas llegan de lado a lado del bloque en que van
+func _cajas_partidas(n: Nodo, pase: Int)
+    b = _padre_en_linea(n)
+    while b != nil and b.tipo == DOM_ELEMENTO and b.caja_bloque != pase
+        b = dom_padre_pintado(b)
+    end
+    if b == nil or b.tipo != DOM_ELEMENTO or b.estilo == nil
+        return
+    end
+    x0 = b.caja_x + _borde(b.estilo, "left") + _px(b.estilo, "padding-left", 0)
+    x1 = b.caja_x + b.caja_w - _borde(b.estilo, "right") - _px(b.estilo, "padding-right", 0)
+    var sin: Dibujo = nil
+    p = _padre_en_linea(n)
+    while p != nil and p.caja_bloque != pase
+        _caja_sumar(p, pase, sin, n.caja_fija, x0, n.caja_y, _mayor_de(x1, x0), n.caja_y + n.caja_h)
+        p = _padre_en_linea(p)
+    end
+end
+
 func _cajas_finales(m: Maquetador, doc: Nodo)
     maqueta_cajas_num = maqueta_cajas_num + 1
     pase = _maqueta_pase
@@ -4384,6 +4512,25 @@ func _cajas_finales(m: Maquetador, doc: Nodo)
             n.caja_fija = c.ref.fijo
         else
             n.caja_fija = _en_fijo(n)
+        end
+    end
+    # (los vertical-align de la última línea puesta no son de nadie: _alzado_total)
+    var nodos_v: [Nodo] = []
+    var alzas_v: [Int] = []
+    _va_nodos = nodos_v
+    _va_alzas = alzas_v
+    var nadie: Nodo = nil
+    _en_nodo = nadie
+    for c in m.cajas
+        n = c.nodo
+        if c.en_linea and n.caja_h == c.h and n.caja_w == c.w
+            e = n.estilo
+            _cajas_en_linea(m, n, pase, c.ref, n.caja_fija, n.caja_x - _px(e, "margin-left", 0), n.caja_x + n.caja_w + _px(e, "margin-right", 0), n.caja_y + n.caja_h + c.pie)
+        elif not c.en_linea and n.tipo == DOM_ELEMENTO and n.estilo != nil and _padre_en_linea(n) != nil
+            _k(n)
+            if n.k_disp != KD_INLINE and not _fuera_del_flujo(n) and _flota(n) == "" and not str_starts(_val(n.estilo, "display", ""), "inline")
+                _cajas_partidas(n, pase)
+            end
         end
     end
     for d in m.pagina.dibujos
@@ -4415,55 +4562,44 @@ func _cajas_finales(m: Maquetador, doc: Nodo)
             elif d.radio == 2
                 dx1 = dx1 - _px(n.estilo, "margin-right", 0)
             else
-                n = dom_padre_pintado(n)
-                dx1 = dx0
+                # (el margen de una imagen o un campo: de la caja de su padre)
+                _cajas_en_linea(m, n, pase, d, d.fijo, d.x, d.x + d.ancho, d.y + d.alto)
+                continue
             end
             if dx1 < dx0
                 dx1 = dx0
             end
         end
-        while n != nil and n.tipo == DOM_ELEMENTO and n.caja_bloque != pase
-            if n.caja_pase != pase
-                n.caja_pase = pase
-                n.caja_fija = d.fijo
-                n.caja_mov = nil
-                if d.mov != nil
-                    n.caja_mov = _sin_mover(d, dx0, dy0, dx1, dy1)
-                end
-                n.caja_x = dx0
-                n.caja_y = dy0
-                n.caja_w = dx1 - dx0
-                n.caja_h = dy1 - dy0
+        if n == nil or n.tipo != DOM_ELEMENTO or n.caja_bloque == pase
+            continue
+        end
+        p = dom_padre_pintado(n)
+        con_fuera = p != nil and p.tipo == DOM_ELEMENTO and p.caja_bloque != pase
+        _k(n)
+        if d.tipo == D_TEXTO and n.k_disp == KD_INLINE and not _es_control(n)
+            # (su relleno y su borde de arriba y de abajo, y los de fuera, cada uno con el alto de su letra)
+            _en_linea_mide(m, n)
+            yb = d.y + _en_alza
+            if d.texto != ""
+                font_use(d.fuente)
+                yb = d.y + font_baseline() + d.pie + _en_alza
+                dy0 = dy0 - _en_arriba
+                dy1 = dy1 + _en_abajo
             else
-                if d.mov != nil or n.caja_mov != nil
-                    if n.caja_mov == nil
-                        n.caja_mov = [n.caja_x, n.caja_y, n.caja_w, n.caja_h]
-                    end
-                    _caja_unir(n.caja_mov, _sin_mover(d, dx0, dy0, dx1, dy1))
-                end
-                x1 = n.caja_x + n.caja_w
-                y1 = n.caja_y + n.caja_h
-                if dx0 < n.caja_x
-                    n.caja_x = dx0
-                end
-                if dy0 < n.caja_y
-                    n.caja_y = dy0
-                end
-                if dx1 > x1
-                    x1 = dx1
-                end
-                if dy1 > y1
-                    y1 = dy1
-                end
-                n.caja_w = x1 - n.caja_x
-                n.caja_h = y1 - n.caja_y
+                dy0 = yb - _en_sube
+                dy1 = dy0 + _en_alto
             end
-            # (para los de fuera, el hueco entero)
-            dx0 = d.x
-            dx1 = d.x + d.ancho
-            dy0 = d.y
-            dy1 = d.y + d.alto
-            n = dom_padre_pintado(n)
+            _caja_sumar(n, pase, d, d.fijo, dx0, dy0, dx1, dy1)
+            if con_fuera
+                _cajas_en_linea(m, n, pase, d, d.fijo, d.x, d.x + d.ancho, yb)
+            end
+            continue
+        end
+        _caja_sumar(n, pase, d, d.fijo, dx0, dy0, dx1, dy1)
+        if con_fuera and d.sube == 1 and d.tipo != D_TEXTO
+            _cajas_en_linea(m, n, pase, d, d.fijo, dx0, dx1, d.y + d.alto + d.pie)
+        elif con_fuera and not _es_media(n) and n.k_disp != KD_INLINE
+            _cajas_en_linea(m, n, pase, d, d.fijo, d.x, d.x + d.ancho, d.y + d.alto)
         end
     end
 end
@@ -5498,6 +5634,8 @@ func _caja_clon(c: CajaNodo, ref: Dibujo, dx: Int, dy: Int) -> CajaNodo
     r.tapada = c.tapada
     r.tx = c.tx
     r.ty = c.ty
+    r.en_linea = c.en_linea
+    r.pie = c.pie
     return r
 end
 
@@ -15866,7 +16004,14 @@ func _col_tramo(m: Maquetador, n: Nodo, lista: [Nodo], x: Int, y: Int, w: Int, c
                 lineas.push(a)
                 lineas.push(a + c.h)
             end
-            if entera or i == c0 or not _dentro_de(m.cajas[i - 1].nodo, cn)
+            # (las de los <br> y los campos de una línea no cuentan: el bloque que las lleva es de los que no llevan otros)
+            k = i - 1
+            while k >= c0 and m.cajas[k].en_linea and (m.cajas[k].nodo.nombre == "br" or _es_control(m.cajas[k].nodo))
+                k = k - 1
+            end
+            if cn.nombre == "br"
+                k = k
+            elif entera or k < c0 or not _dentro_de(m.cajas[k].nodo, cn)
                 hay.push(a)
                 hay.push(a + c.h)
             end
@@ -18241,6 +18386,7 @@ func _piezas(m: Maquetador, n: Nodo, e_padre: {String: String}, piezas: [Pieza],
             alto = lh
         end
         sal = Pieza("", 0, alto, 0, 0, 0, 0, false, enlace, 0, true, false)
+        sal.desde = n
         if e.has("clear")
             # (<br clear=all>: lo que sigue, debajo de los flotantes; _lineas)
             if e["clear"] == "left"
@@ -21705,8 +21851,12 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
             _linea_ultima = true
             quedan = quedan - 1
             _linea_corta = quedan == 0 and p != piezas[piezas.length - 1]
+            cy0 = cy
             cy = cy + _poner_linea(m, linea, x + lx + sangria, cy, lw - sangria, e, p.alto)
             _linea_corta = false
+            if p.desde != nil and _midiendo == 0 and m.cajas != nil and not _lineas_ensayo
+                _caja_de_salto(m, p.desde, linea, x + lx + sangria, cy0, lw - sangria, e, p.alto)
+            end
             if quedan == 0
                 _alto_tope = cy - y
             end
@@ -22484,6 +22634,94 @@ func _linea_rtl(linea: [Pieza], huecos: [Int]) -> [Pieza]
     return r
 end
 
+# Lo que piden de la línea los elementos en línea en que va cada pieza (cada uno, lo de su letra y su line-height, aunque dentro
+# solo lleve una imagen o letra más pequeña; CSS 2.1, 10.8): por encima de la línea base, por debajo, y si alguno da un line-height
+var _puntal_a: Int = 0
+var _puntal_d: Int = 0
+var _puntal_lh: Bool = false
+
+func _puntales(m: Maquetador, linea: [Pieza], e: {String: String})
+    _puntal_a = 0
+    _puntal_d = 0
+    _puntal_lh = false
+    if estilo_casi_raro
+        # (en modo quirks solo cuenta el texto)
+        return
+    end
+    var visto: Nodo = nil
+    for p in linea
+        if p.salto or p.va == 3 or p.nodo == nil or p.nodo.estilo == e or p.nodo == visto or p.lado > 0
+            continue
+        end
+        visto = p.nodo
+        q = _padre_en_linea(p.nodo)
+        while q != nil and q.estilo != e
+            eq = q.estilo
+            # (si es de la misma letra que el bloque, ya la cuenta el suyo)
+            if _val(eq, "font-size", "") != _val(e, "font-size", "") or _val(eq, "line-height", "normal") != _val(e, "line-height", "normal") or _val(eq, "font-family", "") != _val(e, "font-family", "") or _val(eq, "vertical-align", "baseline") != "baseline"
+                tam = estilo_px(_val(eq, "font-size", "16px"), 0, 0)
+                if tam > 0 and tam <= 64
+                    f = _fuente_ancha(m, _val(eq, "font-family", ""), tam, _cara_de(eq))
+                    lh = _lh_de(m, eq, tam, f)
+                    font_use(f)
+                    alto = font_height() - _resto_en(m, eq, tam, f)
+                    font_use(f)
+                    a = font_baseline() + _restos_s
+                    d = alto - a
+                    if lh >= 0
+                        a = a + _mitad_suelo(lh - alto)
+                        d = lh - a
+                        _puntal_lh = true
+                    end
+                    alza = _alzado_total(m, q)
+                    _puntal_a = _mayor_de(_puntal_a, a + alza)
+                    _puntal_d = _mayor_de(_puntal_d, d - alza)
+                end
+            end
+            q = _padre_en_linea(q)
+        end
+    end
+end
+
+# Dónde acaba la última línea puesta, y su línea base
+var _fin_x: Int = 0
+var _fin_base: Int = 0
+
+# La caja de un <br>, para el JavaScript: sin ancho, al final de su línea y con el alto de su letra
+func _caja_de_salto(m: Maquetador, n: Nodo, linea: [Pieza], x: Int, y: Int, ancho: Int, e: {String: String}, alto_linea: Int)
+    var ref: Dibujo = nil
+    if n.estilo == nil
+        return
+    end
+    var nadie: Nodo = nil
+    _en_nodo = nadie
+    _en_linea_mide(m, n)
+    if linea.length > 0 and m.pagina.dibujos.length > 0
+        ref = m.pagina.dibujos[m.pagina.dibujos.length - 1]
+    else
+        _fin_x = x
+        alinea = estilo_alineacion(e["text-align"])
+        if alinea == "center"
+            _fin_x = x + ancho / 2
+        elif alinea == "right" or (alinea == "end" and _val(e, "direction", "ltr") != "rtl")
+            _fin_x = x + ancho
+        end
+        _fin_base = y + _mitad_suelo(alto_linea - _en_alto) + _en_sube
+    end
+    rx = 0
+    ry = 0
+    if ref != nil
+        rx = ref.x
+        ry = ref.y
+    end
+    c = CajaNodo(n, ref, rx, ry, _fin_x, _fin_base - _en_sube, 0, _en_alto)
+    c.en_linea = true
+    c.pie = _en_sube - _en_alto
+    # (no alarga lo que se desplaza)
+    c.tapada = true
+    m.cajas.push(_con_mov(c))
+end
+
 var _linea_puesta: Bool = false
 func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: {String: String}, alto_vacia: Int) -> Int
     if linea.length == 0
@@ -22536,6 +22774,7 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
             con_lh = true
         end
     end
+    _puntales(m, linea, e)
     # uno: lo que baja el texto en la línea (sin line-height, la pieza más alta y 1 px arriba y abajo)
     uno = 1
     if con_lh
@@ -22602,6 +22841,10 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
         if base == -1000000
             base = 0
             abajo = 0
+        end
+        if _puntal_a != 0 or _puntal_d != 0
+            base = _mayor_de(base, _puntal_a)
+            abajo = _mayor_de(abajo, _puntal_d)
         end
         alto = _mayor_de(base + abajo, 0)
     else
@@ -22686,6 +22929,14 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
                     abajo_s = lh_b - sa
                     base_texto = sa
                 end
+                con_strut = true
+            end
+        end
+        if _puntal_a != 0 or _puntal_d != 0
+            base = _mayor_de(base, _puntal_a)
+            base_texto = _mayor_de(base_texto, _puntal_a)
+            abajo_s = _mayor_de(abajo_s, _puntal_d)
+            if _puntal_lh and sin_texto
                 con_strut = true
             end
         end
@@ -22894,10 +23145,33 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
                 _bloque_de(m, p.caja, cx, y + base - pbase + uno, p.ancho, ancho)
                 _cat_atomica = cat_antes
             end
+            if _midiendo == 0 and m.cajas != nil and _padre_en_linea(p.caja) != nil
+                i = m.cajas.length - 1
+                while i >= 0 and i >= m.cajas.length - 200
+                    cj = m.cajas[i]
+                    if cj.nodo == p.caja
+                        k = cj.y + cj.h
+                        if cj.ref != nil
+                            k = k + cj.ref.y - cj.ry
+                        end
+                        cj.en_linea = true
+                        cj.pie = y + base + uno - k
+                        break
+                    end
+                    i = i - 1
+                end
+            end
             actual = nil
         elif p.control
             i_ctl = m.pagina.dibujos.length
             _control_dibujar(m, p.nodo, p.fuente, p.enlace, cx, y + base - pbase + uno + p.mar_a, p.ancho, p.alto - p.mar_a - p.mar_b, ancho)
+            if _midiendo == 0 and m.cajas != nil and not _lineas_ensayo and m.pagina.dibujos.length > i_ctl and _padre_en_linea(p.nodo) != nil
+                ref = m.pagina.dibujos[i_ctl]
+                cj = CajaNodo(p.nodo, ref, ref.x, ref.y, cx, y + base - pbase + uno + p.mar_a, p.ancho, p.alto - p.mar_a - p.mar_b)
+                cj.en_linea = true
+                cj.pie = pbase + p.mar_b - p.alto
+                m.cajas.push(_con_mov(cj))
+            end
             # (un campo o un botón con position: relative, a su sitio, como las imágenes)
             if _midiendo == 0 and p.nodo.k_pos == KP_RELATIVE
                 _relativo(m, p.nodo, i_ctl, ancho, _alto_definido, -1)
@@ -22928,6 +23202,8 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
             vd.texto = p.texto
             vd.enlace = p.enlace
             vd.nodo = p.nodo
+            vd.sube = 1
+            vd.pie = y + base + uno - iy - ih
             m.pagina.dibujos.push(vd)
             if p.nodo != _media_bloque
                 _transformar_media(m, p.nodo, i_img)
@@ -22968,6 +23244,9 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
             if p.nodo != nil and p.nodo.tipo == DOM_ELEMENTO
                 img.radio = _radios_imagen(p.nodo.estilo, iw, ih)
             end
+            # (en una línea, y lo que hay de su borde de abajo a la línea base: la caja de los elementos que la llevan)
+            img.sube = 1
+            img.pie = y + base + uno - iy - ih
             m.pagina.dibujos.push(img)
             _svg_textos(m, img)
             if p.nodo != _media_bloque
@@ -23110,6 +23389,8 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
     if _est_nodos.length > 0 and _midiendo == 0 and not _lineas_ensayo
         _est_linea(linea, x, x + desplaza, y, alto)
     end
+    _fin_x = cx - _cuelga(linea[linea.length - 1])
+    _fin_base = y + base + uno
     if _col_lineas != nil and alto > 0 and not _lineas_ensayo and _midiendo == _col_mide
         _col_lineas.push(y)
         _col_lineas.push(y + alto)
