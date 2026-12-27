@@ -1008,6 +1008,12 @@ int JS_ExecutePendingJob(JSRuntime *rt, JSContext **pctx);
 #define JS_WRITE_OBJ_REFERENCE (1 << 3) /* allow object references to
                                            encode arbitrary object
                                            graph */
+#define JS_WRITE_OBJ_NO_TEXT   (1 << 4) /* Tachyon: without the text of the script, for JS_ReadObjectText() */
+/* Tachyon: what JS_Eval(COMPILE_ONLY) gives, written after running it, with the lazy functions already compiled: obj and
+   the JS_CompiledFunction() taken before JS_EvalFunction() */
+JSValue JS_CompiledFunction(JSContext *ctx, JSValueConst obj);
+uint32_t JS_LazyCompiled(JSValueConst func);
+uint8_t *JS_WriteCompiled(JSContext *ctx, size_t *psize, JSValueConst obj, JSValueConst func, int flags);
 uint8_t *JS_WriteObject(JSContext *ctx, size_t *psize, JSValueConst obj,
                         int flags);
 uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
@@ -1017,6 +1023,8 @@ uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
 #define JS_READ_OBJ_ROM_DATA  (1 << 1) /* avoid duplicating 'buf' data */
 #define JS_READ_OBJ_SAB       (1 << 2) /* allow SharedArrayBuffer */
 #define JS_READ_OBJ_REFERENCE (1 << 3) /* allow object references */
+JSValue JS_ReadObjectText(JSContext *ctx, const uint8_t *buf, size_t buf_len,
+                          int flags, const char *text, size_t text_len);
 JSValue JS_ReadObject(JSContext *ctx, const uint8_t *buf, size_t buf_len,
                       int flags);
 /* instantiate and evaluate a bytecode function. Only used when

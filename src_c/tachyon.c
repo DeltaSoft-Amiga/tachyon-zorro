@@ -1123,18 +1123,34 @@ STRPTR js_evaluar_modulo(LONG js, STRPTR codigo, STRPTR nombre)
     return _dash_str_dup((STRPTR)"", TRUE);
 }
 /* Caché en disco de los scripts ya compilados (JIT_PLAN.md, J0a: compilar es lo que más pesa en el Amiga; el
-   reproductor de YouTube, 41 s de compilar en cada visita en el emulado como 68040). En PROGDIR:Tachyon.js/, 256 huecos
-   (el fichero de cada script, por su dirección y su suma: uno nuevo pisa al que caía en su hueco) y 32 MB como mucho
-   (TACHYON_CACHE_JS_MB, variable de entorno): al pasarse, fuera los más viejos. Con 48 huecos GitHub, con ~50 scripts
-   grandes, se pisaba la mitad en cada visita; sus 29 primeros ocupan 10 MB (el bytecode lleva el texto, para toString). Cabecera "TJS1", largo del texto, su suma, la compilación de Tachyon, largo de la dirección y del
-   bytecode; luego la dirección y el bytecode. Solo vale si coinciden la dirección entera (otra web no puede dejar un
-   script para la de otro sitio aunque su suma coincida), el largo y la suma. Solo scripts de 16 KB o más con
-   dirección http(s); TACHYON_SIN_CACHE_JS (variable de entorno) la apaga. */
-#define _JSC_HUECOS 256
+   reproductor de YouTube, 41 s de compilar en cada visita en el emulado como 68040). En PROGDIR:Tachyon.js/, un fichero
+   por script, con su dirección y su suma por nombre: 512 como mucho y 32 MB (TACHYON_CACHE_JS_MB, variable de entorno);
+   al pasarse, fuera los más viejos. Cabecera "TJS2", largo del texto, su suma, la compilación de Tachyon, largo de la
+   dirección y del bytecode; luego la dirección y el bytecode. Solo vale si coinciden la dirección entera (otra web no
+   puede dejar un script para la de otro sitio aunque su suma coincida), el largo y la suma. Solo scripts de
+   _JSC_MINIMO o más con dirección http(s); TACHYON_SIN_CACHE_JS (variable de entorno) la apaga.
+   El bytecode va sin el texto del script (se tiene ya al leerlo: JS_ReadObjectText) y se guarda después, con la página
+   quieta (js_cache_guardar, desde jsdom_temporizadores): así lleva también las funciones a las que se ha llamado, que
+   se compilan en su primera llamada (js_perezosa.h), y no se escribe en el disco mientras carga la página. */
+#define _JSC_FICHEROS 512
 #define _JSC_MINIMO 16384
 static ULONG _js_bc_compilacion(void);
 static int _jsc_estado = -1;   /* -1: sin mirar; 0: apagada o sin carpeta; 1: lista */
 static LONG _js_cache_js_leidos = 0;   /* scripts leídos de la caché (para las pruebas) */
+/* Lo que está por guardar: cada script o módulo compilado (o leído, por si luego se compilan muchas más de sus
+   funciones), con su función de antes de ejecutarlo */
+typedef struct _JscPendiente {
+    struct _JscPendiente *sig;
+    JSRuntime *rt;
+    JSContext *ctx;
+    JSValue obj, func;
+    ULONG n, suma;
+    int leido;
+    char url[1];
+} _JscPendiente;
+static _JscPendiente *_jsc_pend = NULL;
+static ULONG _jsc_ultimo = 0;          /* la hora de lo último compilado o leído */
+static int _jsc_escritos = 0;          /* desde el último repaso de la carpeta */
 LONG js_cache_leidos(void) { return _js_cache_js_leidos; }
 /* Ni leerla ni escribirla (la ventana privada, tarea 82i: sus ficheros dicen qué webs se vieron) */
 void js_cache_apagar(void) { _jsc_estado = 0; }
@@ -1167,10 +1183,10 @@ static void _jsc_fichero(char *f, const char *url, ULONG suma)
     ULONG h = suma;
     const char *p;
     for (p = url; *p; p++) h = h * 33 + (unsigned char)*p;
-    sprintf(f, "PROGDIR:Tachyon.js/%03lu.bc", (unsigned long)(h % _JSC_HUECOS));
+    sprintf(f, "PROGDIR:Tachyon.js/%08lx.bc", (unsigned long)h);
 }
 /* El script de esa dirección, ya compilado (una función para JS_EvalFunction), o JS_UNDEFINED */
-static JSValue _jsc_leer(JSContext *ctx, const char *url, size_t n, ULONG suma)
+static JSValue _jsc_leer(JSContext *ctx, const char *url, const char *fuente, size_t n, ULONG suma)
 {
     char f[64];
     BPTR fh;
@@ -1180,7 +1196,7 @@ static JSValue _jsc_leer(JSContext *ctx, const char *url, size_t n, ULONG suma)
     _jsc_fichero(f, url, suma);
     fh = Open((STRPTR)f, MODE_OLDFILE);
     if (!fh) return v;
-    if (Read(fh, cab, sizeof(cab)) == sizeof(cab) && cab[0] == 0x544a5331UL && cab[1] == (ULONG)n && cab[2] == suma
+    if (Read(fh, cab, sizeof(cab)) == sizeof(cab) && cab[0] == 0x544a5332UL && cab[1] == (ULONG)n && cab[2] == suma
         && cab[3] == _js_bc_compilacion() && cab[4] == (ULONG)lu && cab[5] > 0 && cab[5] < 64000000UL) {
         char *u = (char *)malloc(lu + 1);
         uint8_t *bc = NULL;
@@ -1189,7 +1205,7 @@ static JSValue _jsc_leer(JSContext *ctx, const char *url, size_t n, ULONG suma)
             if (strcmp(u, url) == 0) {
                 bc = (uint8_t *)malloc(cab[5]);
                 if (bc && Read(fh, bc, (LONG)cab[5]) == (LONG)cab[5]) {
-                    v = JS_ReadObject(ctx, bc, cab[5], JS_READ_OBJ_BYTECODE);
+                    v = JS_ReadObjectText(ctx, bc, cab[5], JS_READ_OBJ_BYTECODE, fuente, n);
                     if (JS_IsException(v)) {
                         JSValue x = JS_GetException(ctx);
                         JS_FreeValue(ctx, x);
@@ -1212,17 +1228,17 @@ static void _jsc_recortar(void)
     const char *v = getenv("TACHYON_CACHE_JS_MB");
     long mb = 32;
     ULONG tope, total = 0;
-    int k = 0, i;
+    int k = 0, i, quedan;
     BPTR l;
     if (v && *v >= '0' && *v <= '9')
         for (mb = 0; *v >= '0' && *v <= '9' && mb < 100000; v++) mb = mb * 10 + (*v - '0');
     if (mb < 1) mb = 1;
     tope = (ULONG)mb * 1048576UL;
-    e = (struct Fichero *)malloc(sizeof(*e) * (_JSC_HUECOS + 16));
+    e = (struct Fichero *)malloc(sizeof(*e) * (_JSC_FICHEROS * 2));
     fib = (struct FileInfoBlock *)AllocDosObject(DOS_FIB, NULL);
     l = Lock((STRPTR)"PROGDIR:Tachyon.js", ACCESS_READ);
     if (e && fib && l && Examine(l, fib)) {
-        while (k < _JSC_HUECOS + 16 && ExNext(l, fib)) {
+        while (k < _JSC_FICHEROS * 2 && ExNext(l, fib)) {
             size_t n = strlen((const char *)fib->fib_FileName);
             if (fib->fib_DirEntryType >= 0 || n < 4 || n > 15 || strcmp((const char *)fib->fib_FileName + n - 3, ".bc") != 0)
                 continue;
@@ -1235,7 +1251,8 @@ static void _jsc_recortar(void)
         }
     }
     if (l) UnLock(l);
-    while (e && total > tope) {
+    quedan = k;
+    while (e && (total > tope || quedan > _JSC_FICHEROS)) {
         int viejo = -1;
         char nom[48];
         for (i = 0; i < k; i++) {
@@ -1247,6 +1264,7 @@ static void _jsc_recortar(void)
         if (viejo < 0) break;
         e[viejo].fuera = 1;
         total -= e[viejo].tam;
+        quedan--;
         strcpy(nom, "PROGDIR:Tachyon.js/");
         strcat(nom, e[viejo].n);
         DeleteFile((STRPTR)nom);
@@ -1254,29 +1272,30 @@ static void _jsc_recortar(void)
     if (fib) FreeDosObject(DOS_FIB, fib);
     free(e);
 }
-/* Lo compilado (sin ejecutar aún) a su hueco, por un nombre aparte y luego al de verdad (dos Tachyon a la vez) */
-static void _jsc_guardar(JSContext *ctx, JSValue f, const char *url, size_t n, ULONG suma)
+/* Uno de los pendientes a su fichero, por un nombre aparte y luego al de verdad (dos Tachyon a la vez) */
+static void _jsc_guardar(_JscPendiente *p)
 {
+    JSContext *ctx = p->ctx;
     char nom[64], nuevo[72];
-    size_t largo = 0, lu = strlen(url);
+    size_t largo = 0, lu = strlen(p->url);
     uint8_t *b;
     BPTR fh;
     ULONG cab[6];
     LONG bien;
-    b = JS_WriteObject(ctx, &largo, f, JS_WRITE_OBJ_BYTECODE);
+    b = JS_WriteCompiled(ctx, &largo, p->obj, p->func, JS_WRITE_OBJ_NO_TEXT);
     if (!b) {
         JSValue x = JS_GetException(ctx);
         JS_FreeValue(ctx, x);
         return;
     }
-    _jsc_fichero(nom, url, suma);
+    _jsc_fichero(nom, p->url, p->suma);
     strcpy(nuevo, nom);
     strcat(nuevo, ".nuevo");
     fh = Open((STRPTR)nuevo, MODE_NEWFILE);
     if (fh) {
-        cab[0] = 0x544a5331UL; cab[1] = (ULONG)n; cab[2] = suma; cab[3] = _js_bc_compilacion(); cab[4] = (ULONG)lu;
+        cab[0] = 0x544a5332UL; cab[1] = p->n; cab[2] = p->suma; cab[3] = _js_bc_compilacion(); cab[4] = (ULONG)lu;
         cab[5] = (ULONG)largo;
-        bien = Write(fh, cab, sizeof(cab)) == sizeof(cab) && Write(fh, (APTR)url, (LONG)lu) == (LONG)lu
+        bien = Write(fh, cab, sizeof(cab)) == sizeof(cab) && Write(fh, (APTR)p->url, (LONG)lu) == (LONG)lu
             && Write(fh, b, (LONG)largo) == (LONG)largo;
         Close(fh);
         if (bien) {
@@ -1284,12 +1303,75 @@ static void _jsc_guardar(JSContext *ctx, JSValue f, const char *url, size_t n, U
             bien = Rename((STRPTR)nuevo, (STRPTR)nom);
         }
         if (!bien) DeleteFile((STRPTR)nuevo);
-        else _jsc_recortar();
+        else _jsc_escritos++;
     }
     js_free(ctx, b);
 }
+/* Apunta un script recién compilado (o leído) para guardarlo luego */
+static void _jsc_apuntar(JSContext *ctx, JSValueConst v, const char *url, size_t n, ULONG suma, int leido)
+{
+    size_t lu = strlen(url);
+    _JscPendiente *p = (_JscPendiente *)malloc(sizeof(*p) + lu), **q;
+    _jsc_ultimo = _js_ms();
+    if (!p) return;
+    p->func = JS_CompiledFunction(ctx, v);
+    if (JS_IsUndefined(p->func)) { free(p); return; }
+    p->sig = NULL;
+    p->rt = JS_GetRuntime(ctx);
+    p->ctx = JS_DupContext(ctx);
+    p->obj = JS_DupValue(ctx, v);
+    p->n = (ULONG)n;
+    p->suma = suma;
+    p->leido = leido;
+    strcpy(p->url, url);
+    for (q = &_jsc_pend; *q; q = &(*q)->sig) ;
+    *q = p;
+}
+/* El primero de los pendientes de rt, guardado y fuera de la lista: FALSE si no había. El que salió de la caché, solo si
+   desde entonces se ha compilado un buen trozo más de sus funciones; con memoria de sobra para el bytecode */
+static int _jsc_siguiente(JSRuntime *rt, int guardar)
+{
+    _JscPendiente *p, **q;
+    for (q = &_jsc_pend; *q && (*q)->rt != rt; q = &(*q)->sig) ;
+    p = *q;
+    if (!p) return FALSE;
+    *q = p->sig;
+    if (guardar && _jsc_lista() && (!p->leido || JS_LazyCompiled(p->func) > p->n / 32 + 2048)
+        && AvailMem(MEMF_ANY | MEMF_LARGEST) > 2 * p->n + 4UL * 1024 * 1024)
+        _jsc_guardar(p);
+    JS_FreeValue(p->ctx, p->func);
+    JS_FreeValue(p->ctx, p->obj);
+    JS_FreeContext(p->ctx);
+    free(p);
+    if (_jsc_escritos) {
+        for (p = _jsc_pend; p && p->rt != rt; p = p->sig) ;
+        if (!p) { _jsc_escritos = 0; _jsc_recortar(); }
+    }
+    return TRUE;
+}
+/* Con la página quieta (2 s sin compilar nada), uno de los que faltan por guardar en cada vuelta de los temporizadores.
+   ms, lo que falta para el siguiente temporizador; devuelve lo que hay que esperar */
+static LONG _jsc_reposo(JSRuntime *rt, LONG ms)
+{
+    _JscPendiente *p;
+    LONG falta;
+    for (p = _jsc_pend; p && p->rt != rt; p = p->sig) ;
+    if (!p) return ms;
+    falta = 2000 - (LONG)(_js_ms() - _jsc_ultimo);
+    if (falta <= 0) {
+        _jsc_siguiente(rt, TRUE);
+        falta = 40;
+    }
+    return ms < 0 || falta < ms ? falta : ms;
+}
+/* Al irse la página: los que faltan, mientras no pase de un segundo */
+static void _jsc_acabar(JSRuntime *rt)
+{
+    ULONG t0 = _js_ms();
+    while (_jsc_siguiente(rt, _js_ms() - t0 < 1000)) ;
+}
 /* Compilar (sin ejecutar) un script o un módulo (tipo: JS_EVAL_TYPE_GLOBAL o _MODULE) pasando por la caché: lo de la
-   caché si está; si no, lo compila y lo guarda (con memoria para el bytecode) */
+   caché si está; si no, lo compila y lo apunta para guardarlo */
 static JSValue _jsc_compilar(JSContext *ctx, const char *fuente, size_t n, const char *nombre, int tipo)
 {
     int cache = n >= _JSC_MINIMO && (strncmp(nombre, "http:", 5) == 0 || strncmp(nombre, "https:", 6) == 0) && _jsc_lista();
@@ -1298,8 +1380,9 @@ static JSValue _jsc_compilar(JSContext *ctx, const char *fuente, size_t n, const
     if (cache) {
         /* (un módulo y un script del mismo texto se compilan distinto: otra suma) */
         suma = _jsc_suma(fuente, n) ^ (tipo == JS_EVAL_TYPE_MODULE ? 0x4d4f4455UL : 0);
-        v = _jsc_leer(ctx, nombre, n, suma);
+        v = _jsc_leer(ctx, nombre, fuente, n, suma);
         if (!JS_IsUndefined(v)) {
+            _jsc_apuntar(ctx, v, nombre, n, suma, TRUE);
             if (tipo == JS_EVAL_TYPE_MODULE && JS_ResolveModule(ctx, v) < 0) {
                 JS_FreeValue(ctx, v);
                 return JS_EXCEPTION;
@@ -1309,8 +1392,7 @@ static JSValue _jsc_compilar(JSContext *ctx, const char *fuente, size_t n, const
         }
     }
     v = JS_Eval(ctx, fuente, n, nombre, tipo | JS_EVAL_FLAG_COMPILE_ONLY);
-    if (cache && !JS_IsException(v) && AvailMem(MEMF_ANY | MEMF_LARGEST) > 4 * n + 4UL * 1024 * 1024)
-        _jsc_guardar(ctx, v, nombre, n, suma);
+    if (cache && !JS_IsException(v)) _jsc_apuntar(ctx, v, nombre, n, suma, FALSE);
     return v;
 }
 
@@ -1559,6 +1641,7 @@ void js_liberar(LONG js)
     _JsMotor **q;
     if (!m) return;
     for (q = &_js_vivos; *q; q = &(*q)->otro) if (*q == m) { *q = m->otro; break; }
+    _jsc_acabar(m->rt);
     if (m->liberar_extra) m->liberar_extra(m);
 #ifdef JS_PERFIL
     _jp_parar(m->rt);
@@ -5245,7 +5328,7 @@ LONG jsdom_temporizadores(LONG js)
         JS_FreeValue(m->ctx, r);
         if (ms != -2) break;
     }
-    return ms == -2 ? 0 : ms;
+    return _jsc_reposo(m->rt, ms == -2 ? 0 : ms);
 }
 LONG jsdom_evento(LONG js, struct _Dash_Nodo * n, STRPTR tipo)
 {
