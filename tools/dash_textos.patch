@@ -1,0 +1,126 @@
+--- a/compiler/codegen.py	2026-12-27 02:15:05.480906547 +0200
++++ b/compiler/codegen.py	2026-12-27 02:15:05.482431645 +0200
+@@ -155,6 +155,81 @@
+     return "".join(out)
+ 
+ 
++_POOL_TOKEN = re.compile(r'"(?:[^"\\\n]|\\.)*"|\'(?:[^\'\\\n]|\\.)*\'|\w+|[(){},;]|[^\w"\'(){},;]+|.')
++_POOL_PLAIN = re.compile(r'"[ !#-\[\]-~]*"')
++_POOL_KEY = re.compile(r'_DASH_KEY\(("[ !#-\[\]-~]*"), 0x[0-9A-F]+UL\)')
++_POOL_SETS = {"_dash_str_set", "_dash_str_set_copy", "_dash_str_ret"}
++
++
++def pool_literals(c: str) -> str:
++    """The literals that a program assigns, returns, passes to its own functions or uses as keys, once each and as
++    texts of Dash (like _DASH_KEY: with their length and hash). A variable or a returned value points to them, with no
++    copy, and a function that gets the name of a key has its hash done. Tachyon lays out a page 10 % faster."""
++    at = c.find("#define _DASH_KEY(")
++    if at < 0:
++        return c
++    at = c.index("(STRPTR)_dash_k.t; })", at)
++    at = c.index("\n", at) + 1
++    # the program's own functions: with a line that announces them
++    own = set(re.findall(r"^static [^\n(]*?\b(\w+)\([^\n]*\bSTRPTR\b[^\n]*\) __attribute__\(\(unused\)\);$", c, re.M))
++    own = {n for n in own if not n.startswith("_dash_")} | _POOL_SETS
++    pool = {}
++
++    def one(lit):
++        n = pool.setdefault(lit, len(pool))
++        return f"((STRPTR)_dash_l{n}.t)"
++
++    # DASH_LEND="f,g": functions that promise not to change where their texts come from (a dictionary, a variable):
++    # they read them in place, with no temporary copy
++    for name in filter(None, os.environ.get("DASH_LEND", "").split(",")):
++        c = c.replace(name + "(_dash_str_tmpcopy(", name + "((")
++    out = []
++    for line in c[at:].split("\n"):
++        if '"' not in line or line.startswith("#") or line.endswith("\\"):
++            out.append(line)
++            continue
++        if "_DASH_KEY(" in line:
++            line = _POOL_KEY.sub(lambda m: one(m.group(1)), line)
++        toks = _POOL_TOKEN.findall(line)
++        stack = []                      # the name before each open parenthesis ("" for none, "{" for a brace)
++        for i, t in enumerate(toks):
++            if t == "(":
++                stack.append(toks[i - 1] if i and (toks[i - 1][0].isalpha() or toks[i - 1][0] == "_") else "")
++            elif t == "{":
++                stack.append("{")
++            elif t in (")", "}"):
++                if stack:
++                    stack.pop()
++            elif t[0] == '"' and _POOL_PLAIN.fullmatch(t) and i:
++                a = i - 1
++                while a > 0 and toks[a].isspace():
++                    a -= 1
++                b = i + 1
++                while b < len(toks) - 1 and toks[b].isspace():
++                    b += 1
++                if b >= len(toks) or toks[b] not in (",", ")", "}"):
++                    continue
++                cast = toks[a] == ")" and toks[a - 1] == "_DashP" and toks[a - 2] == "("
++                inner = (toks[a] == "(" and toks[b] == ")" and a >= 3 and toks[a - 1] == ")" and toks[a - 2] == "_DashP"
++                         and toks[a - 3] == "(")
++                arg = toks[a] in ("(", ",") and toks[b] in (",", ")") and stack and stack[-1] in own
++                if cast or inner or arg:
++                    toks[i] = one(t)
++        out.append("".join(toks))
++    if not pool:
++        return c
++    defs = []
++    for lit, n in pool.items():
++        h = 5381
++        for b in lit[1:-1].encode("ascii"):
++            h = (h * 33 + b) & 0xFFFFFFFF
++        defs.append(f"static const struct {{ _DashUP h0; _DashStrHdr h; char t[sizeof({lit})]; }} "
++                    f"__attribute__((aligned(4))) _dash_l{n} = {{ 0x{h:08X}UL, {{ (sizeof(_DashStrHdr) + sizeof({lit})) | "
++                    f"_DASH_STR_TAG | _DASH_STR_KEEP | _DASH_STR_HASHED, sizeof({lit}) - 1, "
++                    f"(_DashUP)&_dash_l{n}.h + _DASH_STR_KEY }}, {lit} }};")
++    return c[:at] + "\n".join(defs) + "\n" + "\n".join(out)
++
++
+ class CTemplates:
+     """Templates for generating C code."""
+ 
+@@ -1332,7 +1407,7 @@
+ /* A copy of owned text as a temporary of the caller; nil stays nil */
+ #define _dash_str_tmpcopy(p) _dash_str_tmpcopy_f(p)
+ static STRPTR _dash_str_tmpcopy_f(STRPTR p) {
+-    return p ? _dash_str_dup(p, TRUE) : NULL;
++    return !p || _DASH_STR_LIT(p) ? p : _dash_str_dup(p, TRUE);
+ }
+ 
+ static STRPTR _dash_str_dup(STRPTR s, BOOL temp) {
+@@ -2051,6 +2126,8 @@
+ 
+ #define _DASH_DICT_USED(d, i) ((d)->ikeys ? (d)->used[i] : (d)->keys[i] != NULL)
+ 
++typedef ULONG __attribute__((may_alias)) _DashLongA;
++
+ static ULONG _dash_dict_hash(STRPTR k) {
+     ULONG h = 5381;
+     while (*k) h = (h << 5) + h + (UBYTE)*k++;
+@@ -2126,9 +2203,13 @@
+     ULONG len, mask = d->cap - 1, i = _dash_dict_keyhash(key, &len) & mask;
+     STRPTR k;
+     while ((k = d->keys[i])) {
++        if (k == key) break;
+         if (_DASH_STR_HDR(k)->len == len) {
+             const UBYTE *a = (const UBYTE *)k, *b = (const UBYTE *)key;
+             ULONG n = len;
++#if defined(__mc68020__) || defined(__mc68030__) || defined(__mc68040__) || defined(__mc68060__)
++            while (n >= 4 && *(const _DashLongA *)a == *(const _DashLongA *)b) { a += 4; b += 4; n -= 4; }
++#endif
+             while (n && *a == *b) { a++; b++; n--; }
+             if (!n) break;
+         }
+@@ -33497,7 +33578,8 @@
+         self.visit(self.analysis.program)
+         if self.links:
+             self._link_api()
+-        return strip_unused_marks(self._assemble_program())
++        c = strip_unused_marks(self._assemble_program())
++        return c if self.target == "dashos" or os.environ.get("DASH_NO_POOL") else pool_literals(c)
+ 
+     # The builtins of a program that handles Ctrl-C itself: it gets no check in its loops (BREAK_RUNTIME)
+     BREAK_OWN = {"break_check", "single_instance", "mui_wait_event", "mui_wait_event_signals"}

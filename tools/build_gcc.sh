@@ -10,6 +10,9 @@
 # Dash 3.2.1 needs tools/dash_gcc.patch (git apply, in Dash's folder): a return inside "for a in l", with another "a"
 # outside, released the element twice (test_maqueta_correr stopped the Amiga), and gcc took out checks for overflow
 # (-fwrapv; test_http_malo).
+#
+# tools/dash_textos.patch (Dash without it works too, slower): the literals of the program once each, with their length
+# and hash, and never copied. DASH_LEND: functions that only read the text they are given, whoever owns it.
 set -e
 R=$(cd "$(dirname "$0")/.." && pwd)
 DASH=${DASH:-$HOME/Projects/dash}
@@ -22,6 +25,6 @@ grep -q _loop_apart "$DASH/compiler/codegen.py" || { echo "Dash without tools/da
 trap 'DASH_LINEA=dashc sh "$R/tools/build_pegamento.sh" > /dev/null' EXIT
 DASH_LINEA=gcc sh "$R/tools/build_pegamento.sh" > /dev/null
 $GCC -noixemul -O2 -m68020 -c "$R/src_c/gcc_falta.c" -o "$R/build/gcc_falta.o"
-(cd "$DASH" && DASH_CFLAGS="$R/build/gcc_falta.o -fbbb=abcfhilmnz0 $DASH_CFLAGS" PYTHONPATH="$DASH" \
+(cd "$DASH" && DASH_LEND=estilo_px,css_color,css_color_opaco,css_alfa,estilo_alto_linea DASH_CFLAGS="$R/build/gcc_falta.o -fbbb=abcfhilmnz0 $DASH_CFLAGS" PYTHONPATH="$DASH" \
     ./dash --gcc --fpu "$R/src/dashweb.dash" -o "$S")
 ls -l "$S"

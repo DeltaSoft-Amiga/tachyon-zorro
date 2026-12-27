@@ -1,0 +1,106 @@
+--- a/runtime/fontweb/dash_fontweb.c	2026-12-27 00:08:07.209190496 +0200
++++ b/runtime/fontweb/dash_fontweb.c	2026-12-27 00:08:07.210674539 +0200
+@@ -432,6 +432,7 @@
+ 
+ #define _FW_LO 32
+ #define _FW_HI 255
++static const unsigned long *_fw_tabla = 0;      /* dash_fontweb_table: the code of each of the 224 letters (0: none) */
+ static LONG _fw_icono = 0;     /* font_ttf_icon: el carácter que va en la "A" (un icono de la web), mientras se hace */
+ #define _FW_N (_FW_HI - _FW_LO + 2)      /* y uno más: el que sale con los que no tiene */
+ 
+@@ -483,6 +484,11 @@
+             igual[i] = -1;          /* (sin esto quedaba sin valor y se usaba de índice: caía con Font Awesome) */
+             continue;
+         }
++        if (_fw_tabla && i < _FW_N - 1) c = _fw_tabla[i];
++        if (_fw_tabla && !c) {          /* (a place with no letter) */
++            gl[i] = 0; ads[i] = 0; ws[i] = 0; xs[i] = 0; igual[i] = -1;
++            continue;
++        }
+         gl[i] = stbtt_FindGlyphIndex(&fi, _fw_icono ? _fw_icono : c);
+         stbtt_GetGlyphHMetrics(&fi, gl[i], &adv, &lsb);
+         ads[i] = (int)(adv * escx + 0.5f);
+@@ -561,7 +567,7 @@
+ }
+ 
+ /* The fonts made (to free what is left at the end) */
+-#define _FW_HECHAS 64
++#define _FW_HECHAS 1024
+ static struct TextFont *_fw_hechas[_FW_HECHAS];
+ 
+ /* The TrueType data of the file (read, and taken out of its WOFF or WOFF2, once): NULL if it is not a font */
+@@ -620,6 +626,65 @@
+     return f;
+ }
+ 
++/* A font with other letters: table has the Unicode code of each byte from 32 to 255 (0: none) */
++void *dash_fontweb_table(const char *file, long size, const unsigned long *table)
++{
++    void *f;
++    _fw_tabla = table;
++    f = dash_fontweb_open(file, size, 100);
++    _fw_tabla = 0;
++    return f;
++}
++
++/* Has the TrueType file this letter? Only its cmap is read (a Chinese font is 4 MB or more) and kept */
++#define _FW_CMAPS 32
++static struct { char nombre[108]; UBYTE *t; LONG n, sub; } _fw_cmaps[_FW_CMAPS];
++static LONG _fw_ncmaps = 0;
++
++long dash_fontweb_covers(const char *file, long code)
++{
++    static stbtt_fontinfo q;
++    LONG i, k, best = 0;
++    if (!file || strlen(file) >= sizeof(_fw_cmaps[0].nombre)) return 0;
++    for (i = 0; i < _fw_ncmaps && strcmp(_fw_cmaps[i].nombre, file); i++) ;
++    if (i == _fw_ncmaps) {
++        UBYTE h[12 + 16 * 40];
++        LONG n, tam;
++        BPTR fh;
++        if (i >= _FW_CMAPS) return 0;
++        _fw_ncmaps++;
++        strcpy(_fw_cmaps[i].nombre, file);
++        if (!(fh = Open((CONST_STRPTR)file, MODE_OLDFILE))) return 0;
++        Seek(fh, 0, OFFSET_END);
++        tam = Seek(fh, 0, OFFSET_BEGINNING);
++        n = Read(fh, h, sizeof(h));
++        for (k = 0; n >= 12 && k < _fw_u16(h + 4) && 28 + 16 * k <= n; k++) {
++            ULONG o = _fw_u32(h + 20 + 16 * k), l = _fw_u32(h + 24 + 16 * k);
++            if (memcmp(h + 12 + 16 * k, "cmap", 4) || l < 12 || l > 0x80000 || o > (ULONG)tam || l > (ULONG)tam - o) continue;
++            if ((_fw_cmaps[i].t = (UBYTE *)AllocVec(l, MEMF_ANY))) {
++                Seek(fh, o, OFFSET_BEGINNING);
++                if (Read(fh, _fw_cmaps[i].t, l) != (LONG)l) { FreeVec(_fw_cmaps[i].t); _fw_cmaps[i].t = NULL; }
++                _fw_cmaps[i].n = l;
++            }
++            break;
++        }
++        Close(fh);
++        if (_fw_cmaps[i].t)
++            for (k = 0; k < _fw_u16(_fw_cmaps[i].t + 2) && 12 + 8 * k <= _fw_cmaps[i].n; k++) {
++                UBYTE *t = _fw_cmaps[i].t + 4 + 8 * k;
++                LONG p = _fw_u16(t), e = _fw_u16(t + 2), b = p == 3 && e == 10 ? 3 : p == 3 && e == 1 ? 2 : p == 0 && e != 5 ? 1 : 0;
++                if (b > best && _fw_u32(t + 4) + 16 < (ULONG)_fw_cmaps[i].n) { best = b; _fw_cmaps[i].sub = _fw_u32(t + 4); }
++            }
++    }
++    if (!_fw_cmaps[i].t || !_fw_cmaps[i].sub) return 0;
++    stbtt_ini = _fw_cmaps[i].t;
++    stbtt_largo = (stbtt_uint32)_fw_cmaps[i].n;
++    stbtt_hondo = 0;
++    q.data = _fw_cmaps[i].t;
++    q.index_map = _fw_cmaps[i].sub;
++    return stbtt_FindGlyphIndex(&q, code) != 0;
++}
++
+ /* font_ttf_free (never CloseFont: the font is one AllocVec) */
+ void dash_fontweb_free(void *f)
+ {
+@@ -650,6 +715,8 @@
+             _FW_SOLTAR(_fw_hechas[i]);
+             _fw_hechas[i] = NULL;
+         }
++    for (i = 0; i < _fw_ncmaps; i++)
++        if (_fw_cmaps[i].t) { FreeVec(_fw_cmaps[i].t); _fw_cmaps[i].t = NULL; }
+     for (i = 0; i < _FW_GUARDADAS; i++)
+         if (_fw_guardadas[i].datos) {
+             FreeVec(_fw_guardadas[i].datos);

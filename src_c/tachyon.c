@@ -61,6 +61,7 @@ LONG temporal_marca(void) {
 }
 
 #include "fuente_var.c"
+#include "letras.c"
 
 /* ==== lib/js.dash ==== */
 #include <quickjs.h>
@@ -4740,6 +4741,7 @@ typedef struct {
     short tipo;              /* DOM_ELEMENTO 1, DOM_TEXTO 3, DOM_COMENTARIO 8, DOM_DOCUMENTO 9, doctype 10 */
     char *nombre;            /* element: its name in lower case */
     char *texto;             /* text and comment (UTF-8) */
+    LONG tl, tc;             /* of a text that grows (_h5_juntar): its length and its room; 0: not counted */
     LONG padre;
     LONG *hijos;
     LONG nh, ch;
@@ -4898,17 +4900,27 @@ static hubbub_error _h5_ref(void *ctx, void *n) { return HUBBUB_OK; }
 /* a text right after another text joins it (the parser expects that: result = the node that stays) */
 static BOOL _h5_juntar(_H5 *h, LONG anterior, LONG hijo) {
     _H5Nodo *a, *b;
-    char *t;
+    LONG lb;
     if (anterior <= 0) return FALSE;
     a = _H5N(h, anterior);
     b = _H5N(h, hijo);
     if (a->tipo != 3 || b->tipo != 3 || b->padre) return FALSE;
-    t = (char *)malloc(strlen(a->texto ? a->texto : "") + strlen(b->texto ? b->texto : "") + 1);
-    if (!t) { h->mal = TRUE; return FALSE; }
-    strcpy(t, a->texto ? a->texto : "");
-    strcat(t, b->texto ? b->texto : "");
-    free(a->texto);
-    a->texto = t;
+    /* (a big script comes in thousands of pieces: with a copy of it all for each one, a page of 1 MB took 2 s) */
+    lb = b->texto ? strlen(b->texto) : 0;
+    if (!a->tc) a->tl = a->texto ? strlen(a->texto) : 0;
+    if (!a->tc || a->tl + lb + 1 > a->tc) {
+        LONG tc = a->tl + lb + 1;
+        char *t;
+        tc += a->tc ? tc : 64;          /* the second time it grows, by as much as it has */
+        if (!(t = (char *)realloc(a->texto, tc)) && !(t = (char *)realloc(a->texto, tc = a->tl + lb + 1))) { h->mal = TRUE; return FALSE; }
+        a->texto = t;
+        a->tc = tc;
+    }
+    memcpy(a->texto + a->tl, b->texto ? b->texto : "", lb);
+    a->tl += lb;
+    a->texto[a->tl] = 0;
+    free(b->texto);
+    b->texto = NULL;
     return TRUE;
 }
 
