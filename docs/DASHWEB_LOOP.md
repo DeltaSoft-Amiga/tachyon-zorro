@@ -11283,3 +11283,11 @@ Valen las comparaciones de antes entre sí, no los segundos.
   igual. Se sigue con dashc.
 - Queda: cada letra a cada tamaño cuesta 28-60 ms (`font_from_ttf` dibuja los 224 caracteres aunque solo se mida; encargado a Dash), y guardar las
   letras hechas de una página a otra del mismo sitio.
+
+### 2026-12-27 — Lo absoluto de dentro de un flex, un grid, una celda o un inline-block
+
+- Cuelga ya de su caja posicionada de verdad. Los elementos de un flex o un grid, las celdas y los `inline-block` se maquetan aparte y luego se mueven, y lo absoluto lo ponía la raíz de esa maqueta aunque no estuviera posicionada: con `position: relative` en el propio flex, `top: 0` era el borde del elemento y no el del flex.
+- Ahora espera como en los demás bloques (`_abs_pend`), y su sitio estático va con una marca entre las cajas (`_abs_marca`, `_abs_apuntar`), que se mueve con ellas. Si el elemento se maqueta otra vez, vale la última. Lo pone `_abs_poner`.
+- Una fila o un grupo de filas con `position: relative` también es la caja de lo de dentro (`_abs_de_filas`).
+- Los dibujos de WPT (position, sizing, tables, flexbox, grid) no cambian: casi ninguna prueba lo mira. Test: `test_maqueta_absolutos_fuera`, con los casos comparados con Chrome.
+- Falta: un `<span>` relative partido por un bloque vacío (position-absolute-in-inline-003) y los partidos entre columnas.

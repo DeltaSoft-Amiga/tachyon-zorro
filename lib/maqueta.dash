@@ -1767,13 +1767,7 @@ func maquetar(doc: Nodo, ancho: Int) -> Pagina
     estilo_vw = ancho              # (vw: el ancho de donde se ve la página)
     _alto_definido = -1
     _abs_temporal = 0
-    while _abs_pend.length > 0
-        _abs_pend.pop()
-        _abs_px.pop()
-        _abs_py.pop()
-        _abs_pw.pop()
-        _abs_ph.pop()
-    end
+    _abs_hasta(0)
     _est_hasta(0)
     _rel_hasta(0)
     _maqueta_pases = _maqueta_pases + 1
@@ -4865,12 +4859,11 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     # de algo en línea (el <img> absoluto de un <picture> en las tarjetas de xataka.com salía debajo, en la línea)
     # Su caja es la del antepasado posicionado más cercano (CSS 2.1 10.1): si esta no lo es, se apuntan con su sitio
     # estático y los pone el primero de arriba que lo sea (la fila de favicons de xataka.com, absolute y top: 0 en un
-    # padre sin posicionar, salía bajo la cabecera; tarea 42g). Al medir y en las maquetas de un momento (flex, grid,
-    # celdas, inline-block: luego se mueven), como antes, respecto a esta caja.
-    # (en una maqueta de un momento, la caja es la del primer posicionado de dentro o, si no lo hay, la raíz de esa
-    # maqueta; antes era cualquier bloque, y la nota de cada apartado de html5test, absolute en un <div> sin posicionar
-    # dentro de un <th> relative, salía corrida el relleno del <th> y debajo; tarea 76)
-    es_caja = _midiendo > 0 or (_abs_temporal > 0 and n == _abs_raiz) or _caja_de_absolutos(n)
+    # padre sin posicionar, salía bajo la cabecera; tarea 42g). En las maquetas de un momento (los elementos de un flex o
+    # un grid, las celdas, los inline-block), que luego se mueven, su sitio estático va con una marca entre las cajas
+    # (_abs_apuntar): antes los ponía la raíz de esa maqueta aunque no estuviera posicionada, y con la caja relative en el
+    # propio flex, top: 0 era el borde del elemento.
+    es_caja = _midiendo > 0 or (_abs_temporal > 0 and n == _abs_raiz and m.cajas == nil) or _caja_de_absolutos(n)
     # (la caja: la de relleno de este; en <html> sin posicionar, el bloque contenedor inicial, que empieza en el origen
     # de la página y mide la ventana, CSS 2.1 10.1: el map::after absoluto de Acid3 salía corrido el margen de <html>)
     ox = x + ml + bl
@@ -4907,11 +4900,7 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
                 _abs_ch = ph
                 _absoluto(m, h, ox, oy, ow, oh, opl, opt)
             else
-                _abs_pw.push(pw)
-                _abs_ph.push(ph)
-                _abs_pend.push(h)
-                _abs_px.push(x + ml + bl + pl)
-                _abs_py.push(y + mt + bt + pt)
+                _abs_apuntar(m, h, x + ml + bl + pl, y + mt + bt + pt, pw, ph)
             end
         end
     end
@@ -4921,27 +4910,21 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
         k = pend_inicio
         siguen = pend_inicio
         while k < _abs_pend.length
-            if _fijo_espera(_abs_pend[k], n)
-                _abs_pend[siguen] = _abs_pend[k]
+            h = _abs_pend[k]
+            if h != nil and _fijo_espera(h, n)
+                _abs_pend[siguen] = h
                 _abs_px[siguen] = _abs_px[k]
                 _abs_py[siguen] = _abs_py[k]
                 _abs_pw[siguen] = _abs_pw[k]
                 _abs_ph[siguen] = _abs_ph[k]
+                _abs_marca[siguen] = _abs_marca[k]
                 siguen = siguen + 1
-            else
-                _abs_cw = _abs_pw[k]
-                _abs_ch = _abs_ph[k]
-                _absoluto(m, _abs_pend[k], ox, oy, ow, oh, _abs_px[k] - ox, _abs_py[k] - oy)
+            elif h != nil
+                _abs_poner(m, k, ox, oy, ow, oh)
             end
             k = k + 1
         end
-        while _abs_pend.length > siguen
-            _abs_pend.pop()
-            _abs_px.pop()
-            _abs_py.pop()
-            _abs_pw.pop()
-            _abs_ph.pop()
-        end
+        _abs_hasta(siguen)
     end
     if n.nombre == "html" and _midiendo == 0 and _abs_temporal == 0 and n.padre != nil and n.padre.altas != nil and n.padre.altas.length > 0
         _capa_alta(m, n)
@@ -11626,6 +11609,11 @@ func _col_tramo(m: Maquetador, n: Nodo, lista: [Nodo], x: Int, y: Int, w: Int, c
     i = a0
     while i < _abs_pend.length
         h = _abs_pend[i]
+        if h == nil or _abs_marca[i] != nil
+            # (con marca, va con las cajas)
+            i = i + 1
+            continue
+        end
         k = _col_en(cortes, _abs_py[i])
         _abs_px[i] = _abs_px[i] + k * paso
         _abs_py[i] = _abs_py[i] + y - cortes[k * 2]
@@ -13154,8 +13142,93 @@ end
 var _abs_pend: [Nodo] = []
 var _abs_px: [Int] = []
 var _abs_py: [Int] = []
+var _abs_marca: [CajaNodo] = []   # en una maqueta de un momento, su sitio como una caja más, que se mueve con ellas; o nil
 var _abs_temporal: Int = 0
 var _abs_raiz: Nodo = nil   # (la raíz de la maqueta de un momento en curso)
+
+# h espera a su caja: su sitio estático (px, py) y el hueco donde se alinea (pw, ph)
+func _abs_apuntar(m: Maquetador, h: Nodo, px: Int, py: Int, pw: Int, ph: Int)
+    var marca: CajaNodo = nil
+    if _abs_temporal > 0 and m.cajas != nil
+        # (de una maqueta anterior del mismo elemento, que no vale: la deja en nil, sin mover a las demás)
+        var nadie: Nodo = nil
+        i = _abs_pend.length - 1
+        while i >= 0
+            if _abs_pend[i] == h
+                _abs_pend[i] = nadie
+            end
+            i = i - 1
+        end
+        var sin: Dibujo = nil
+        marca = CajaNodo(dom_nodo(DOM_ELEMENTO, "#marca", ""), sin, 0, 0, px, py, 0, 0)
+        m.cajas.push(marca)
+    end
+    _abs_pend.push(h)
+    _abs_px.push(px)
+    _abs_py.push(py)
+    _abs_pw.push(pw)
+    _abs_ph.push(ph)
+    _abs_marca.push(marca)
+end
+
+# Pone el que espera en el puesto k respecto a su caja (ox, oy, ow, oh)
+func _abs_poner(m: Maquetador, k: Int, ox: Int, oy: Int, ow: Int, oh: Int)
+    h = _abs_pend[k]
+    sx = _abs_px[k]
+    sy = _abs_py[k]
+    marca = _abs_marca[k]
+    if marca != nil
+        # (lo que se ha movido desde que se apuntó)
+        if h.est_pase == _maqueta_epoca
+            h.est_x = h.est_x + marca.x - sx
+            h.est_y = h.est_y + marca.y - sy
+        end
+        sx = marca.x
+        sy = marca.y
+    end
+    _abs_cw = _abs_pw[k]
+    _abs_ch = _abs_ph[k]
+    _absoluto(m, h, ox, oy, ow, oh, sx - ox, sy - oy)
+end
+
+# Los que esperan a una fila o un grupo de filas de la tabla t con position: relative (que no se maquetan como un bloque)
+func _abs_de_filas(m: Maquetador, t: Nodo)
+    k = 0
+    while k < _abs_pend.length
+        h = _abs_pend[k]
+        if h != nil and not _fijo_espera(h, t)
+            c = h.padre
+            while c != nil and c != t and c.tipo == DOM_ELEMENTO and not _caja_de_absolutos(c)
+                c = c.padre
+            end
+            if c != nil and c != t and c.tipo == DOM_ELEMENTO and (c.padre == t or (c.padre != nil and c.padre.padre == t))
+                i = m.cajas.length - 1
+                while i >= 0 and m.cajas[i].nodo != c
+                    i = i - 1
+                end
+                if i >= 0
+                    f = m.cajas[i]
+                    _abs_poner(m, k, f.x, f.y, f.w, f.h)
+                    var nadie: Nodo = nil
+                    _abs_pend[k] = nadie
+                end
+            end
+        end
+        k = k + 1
+    end
+end
+
+# Quita de la espera lo que haya desde el puesto n
+func _abs_hasta(n: Int)
+    while _abs_pend.length > n
+        _abs_pend.pop()
+        _abs_px.pop()
+        _abs_py.pop()
+        _abs_pw.pop()
+        _abs_ph.pop()
+        _abs_marca.pop()
+    end
+end
 
 # ¿Es la caja de sus absolutos? Posicionada, con transform, o la raíz
 func _caja_de_absolutos(n: Nodo) -> Bool
@@ -13169,7 +13242,7 @@ end
 # ¿Espera h, un fixed, a que lo ponga otra caja de más arriba que n?
 func _fijo_espera(h: Nodo, n: Nodo) -> Bool
     _k(h)
-    if h.k_pos != KP_FIXED or (_abs_temporal > 0 and n == _abs_raiz) or n.nombre == "html"
+    if h.k_pos != KP_FIXED or n.nombre == "html"
         return false
     end
     c = _caja_de_fijos(h)
@@ -20007,6 +20080,9 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
             m.pagina.dibujos.push(d)
         end
     end
+    if _abs_pend.length > 0 and _midiendo == 0 and m.cajas != nil
+        _abs_de_filas(m, t)
+    end
     r = _titulos_abajo(m, t, x, py, ancho, cap_a) - y
     _tabla_ancho = px - x
     _tabla_encoge = col_tapada != nil
@@ -24636,13 +24712,7 @@ func maqueta_aparte(p: Pagina, doc: Nodo, b: Nodo) -> Bool
     _alto_poner(ad)
     _abs_temporal = tmp
     _flot_fuera = ff
-    while _abs_pend.length > pend
-        _abs_pend.pop()
-        _abs_px.pop()
-        _abs_py.pop()
-        _abs_pw.pop()
-        _abs_ph.pop()
-    end
+    _abs_hasta(pend)
     _cajas_finales(m2, doc)
     _anon_pagina = nil
     for d in p2.dibujos
@@ -25315,13 +25385,7 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     _cat_fondo = fondo
     _alto_poner(ad)
     _abs_temporal = tmp
-    while _abs_pend.length > pend
-        _abs_pend.pop()
-        _abs_px.pop()
-        _abs_py.pop()
-        _abs_pw.pop()
-        _abs_ph.pop()
-    end
+    _abs_hasta(pend)
     l2 = _limite_en(p2, b)
     if not alto_ok or l2 == nil
         return nada
