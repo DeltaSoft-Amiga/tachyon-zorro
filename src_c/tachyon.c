@@ -5312,8 +5312,13 @@ void _jsdom_responder(LONG js, LONG id, LONG estado, STRPTR razon, STRPTR cabece
         LONG leidos = _js_cache_js_leidos;
         int corre;
         b[0] = JS_NewInt32(m->ctx, id);
-        b[1] = JS_NewInt32(m->ctx, n);
+        b[1] = JS_NewInt32(m->ctx, ciega ? 0 : n);
         b[2] = _jsdom_cadena(m->ctx, cabeceras);
+        if (ciega) {
+            char t[320];
+            snprintf(t, sizeof t, "script de otro origen %.200s: %ld bytes", url ? (const char *)url : "", (long)n);
+            jsdom_traza((STRPTR)t);
+        }
         si = _jsdom_llamar(m->ctx, "__dashweb_script_antes", 3, b);
         JS_FreeValue(m->ctx, b[2]);
         corre = JS_ToBool(m->ctx, si);

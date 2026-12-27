@@ -28,7 +28,7 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         tipo, espera, cuerpo, mas = QUE.get(self.path, ("text/plain", 0, b"", {}))
         time.sleep(espera)
-        self.send_response(200 if self.path in QUE else 404)
+        self.send_response(200 if self.path in QUE else 418)
         self.send_header("Content-Type", tipo)
         self.send_header("Content-Length", str(len(cuerpo)))
         for k, v in mas.items():
