@@ -727,6 +727,8 @@ tarea, con el estilo de Dash.
       RSS; l. [ ] JavaScript, imágenes y rastreadores por web (toca el motor); m. [ ] capturar la página entera
       (necesita Dash: dibujar fuera de la pantalla y leer los píxeles); n. [ ] imprimir (la 63 f; printer.device en
       Dash); ñ. [ ] traducir; o. [ ] contraseñas cifradas (la 63 g; AES, derivar la clave y un azar seguro en Dash).
+      p. [x] (2026-12-27) menús Edición, Pestañas y Ayuda, cambiar de pestaña con el teclado, duplicar y cerrar las
+      demás, ver el código de la página y ayuda dentro del programa.
 - [ ] 81. **Avisos de Ferrán García en el grupo Dash Amiga (los pasó freememlang-46 el 2026-12-01).** Van con su
       nombre (regla de reconocimiento). (a) 2026-11-28: https://ko-fi.com/post/Sculptor-for-Amiga-W8B12BF4YC no carga
       entera: se ve el principio y el final, falta lo de en medio, y "se queda pillado descargando 7 imágenes que
@@ -11686,3 +11688,21 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
   `top.location`.
 - Test: `test_marco_formulario`. Linux: 453 de 473, los 20 fallos de siempre. Amiga (emulador, JIT): 493 de 497; las 4 que
   fallaron no conectaron con su servidor (puertos compartidos con otra batería) y pasan repetidas aparte.
+
+### 2026-12-27 — Tarea 82p: menús Edición, Pestañas y Ayuda, y lo que faltaba en ellos
+
+- **Los menús, repartidos otra vez** (`src/navegador.dashui`): Proyecto, Edición, Navegar, Pestañas, Marcadores, Herramientas y Ayuda. Pegar y Buscar
+  en la página pasan a Edición; las pestañas salen de Proyecto; Acerca de, Buscar actualizaciones, Enviar informe y el registro de red van a Ayuda.
+  Caben en 640 píxeles también en castellano.
+- **Edición** (`menu_copiar`): copiar y cortar, de la barra de la dirección, la de buscar o la página. Van sin tecla en el menú: en el escritorio, los
+  atajos de los menús se miran antes que el campo donde se escribe, y con Ctrl+C en el menú no se copiaba lo marcado en la barra. MUI no dice qué parte
+  de un campo está marcada: del menú se copia entero.
+- Pegar con el menú en un campo de la página no avisaba a su JavaScript (evento input): `campo_cambiado`, el mismo camino que al escribir.
+- **Pestañas**: siguiente y anterior (Amiga-. y Amiga-,; también Ctrl+Tab y Ctrl+Mayúsculas+Tab sobre la página), Amiga-1 a Amiga-8 (por la tecla, no por
+  la letra: en un teclado francés los números van con Mayúsculas), duplicar (con su historial) y cerrar las demás (Amiga-Z las reabre).
+  En el escritorio los botones no llevan negrita y no se sabía cuál era la de delante: lleva un punto.
+- **Navegar, Código de la página** (`lib/codigo.dash`, `tachyon:codigo`): el HTML tal como llegó, en una pestaña nueva, del que ya se guarda para
+  "Guardar página como..." (o del fichero, si es del disco). Como mucho 256 KB. No cuenta como página propia (`tachyon_destino_permitido`).
+- **Ayuda** (`lib/ayuda.dash`, `tachyon:ayuda`; tecla Help, y F1 en el escritorio): las teclas, con los mismos textos que los menús, y unos consejos.
+- Los números de evento nuevos van desde 200. Textos 650-682, en los nueve idiomas (los ocho que no son el castellano, sin revisar por quien los hable).
+- Test: `test_codigo`. Probado en Linux y en el Amiga emulado con MUI 3.8 y MUI 5.

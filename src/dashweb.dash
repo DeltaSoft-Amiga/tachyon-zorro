@@ -37,6 +37,8 @@ import "../lib/seleccion.dash"
 import "../lib/sesion.dash"
 import "../lib/control.dash"
 import "../lib/sugerencias.dash"
+import "../lib/codigo.dash"
+import "../lib/ayuda.dash"
 import "../lib/desplegable.dash"
 
 # desde el icono del Workbench, lo que escribe (console.log de las páginas, «entera en») no abre una consola
@@ -127,6 +129,15 @@ const MAX_PESTANAS = 8
 # y los del programa
 const ID_TIC = 11         # el temporizador: las cargas en curso y los setTimeout/setInterval de las páginas
 const ID_RANGO = 12       # la barra, después de maquetar en el dibujo (el ancho cambió)
+# (los siguientes, desde 200: por debajo de 160 quedan muy pocos libres)
+const ID_CORTAR = 200          # menú Edición: lo escrito en la barra de la dirección o en el campo de la página
+const ID_PESTANA_SIG = 201     # menú Pestañas (Amiga-.): la siguiente; también Ctrl+Tab sobre la página
+const ID_PESTANA_ANT = 202     # (Amiga-,) y la anterior: Ctrl+Mayúsculas+Tab. Amiga-1 a Amiga-8, la de ese número
+const ID_DUPLICAR = 203        # otra pestaña con la misma página y su historial
+const ID_CERRAR_OTRAS = 204
+const ID_CODIGO = 205          # menú Navegar: el HTML de la página tal como llegó (lib/codigo.dash)
+const ID_AYUDA = 206           # menú Ayuda, y la tecla Help (F1 en el escritorio): lib/ayuda.dash
+const ID_COPIAR_MENU = 207     # menú Edición: copiar; el del botón derecho (ID_COPIAR) es siempre de la página
 const ID_CERRADA = 100    # + número de ventana: su botón de cerrar
 const ID_RATON = 120      # + número de ventana: el ratón se movió sobre su página (o salió; D63, tarea 37f3)
 const ID_ARRASTRE = 150   # + número de ventana: el ratón se mueve sobre su página con el botón pulsado, o lo suelta
@@ -2093,6 +2104,18 @@ func abrir(w: Ventana, direccion: String)
             h = "<html><head><title>" + tr(170, "Reader view") + "</title></head><body><p>" + tr(171, "Open a page and choose Reader view in the Navigate menu.") + "</p></body></html>"
         end
         d = documento_de_tachyon("tachyon:lectura", h)
+    elif direccion == "tachyon:codigo"
+        # (al recargarla, la misma: la de otra pestaña puede ser de otra página)
+        h = dw_codigo_html
+        if w.actual != nil and w.actual.direccion == "tachyon:codigo"
+            h = w.actual.fuente
+        end
+        if h == ""
+            h = codigo_nada_html()
+        end
+        d = documento_de_tachyon("tachyon:codigo", h)
+    elif direccion == "tachyon:ayuda"
+        d = documento_de_tachyon("tachyon:ayuda", ayuda_html())
     elif str_starts(direccion, "tachyon:historial")
         # ?borrar (todo), ?quitar=dirección (todas sus visitas; va la última, con lo que lleve) y ?buscar=texto
         if str_starts(direccion, "tachyon:historial?borrar")
@@ -2952,8 +2975,95 @@ func pegar(w: Ventana)
     elif (activo == 0 or activo == w.v.pagina) and w.foco != nil
         # (la página no es un objeto activo de MUI: con ella, el de la ventana es 0)
         if formulario_pegar(w.foco, utf8_to_latin1(clip_read_text())) == FORM_CAMBIO
-            mui_canvas_redraw(w.v.pagina)
+            campo_cambiado(w, w.foco, "insertFromPaste:")
         end
+    end
+end
+
+# Lo escrito, pegado o cortado en un campo de la página: se ve, y lo sabe su JavaScript
+func campo_cambiado(w: Ventana, campo: Nodo, aviso: String)
+    # (solo el campo: antes, cada letra repintaba la ventana entera)
+    w.actual.desde = w.desde
+    w.actual.alto_vista = mui_height(w.v.pagina)
+    if documento_zona_de(w.actual, campo)
+        repintar_cambiado(w)
+    else
+        mui_canvas_redraw(w.v.pagina)
+    end
+    js_campo(w, campo, "campo:escrito:" + aviso)
+end
+
+# El campo de la página donde se escribe, al portapapeles y vacío (solo si el texto ha llegado): ¿se cortó?
+func campo_cortar(campo: Nodo) -> Bool
+    copia = formulario_copiable(campo)
+    if copia == "" or not clip_write_text(latin1_to_utf8(copia))
+        return false
+    end
+    formulario_poner_valor(campo, "")
+    return true
+end
+
+# Copiar y cortar del menú Edición: con el cursor en la barra de la dirección o en la de buscar, lo que tenga (MUI no dice
+# qué parte está marcada); si no, lo de la página. Van sin tecla en el menú: en el escritorio los atajos de los menús se
+# miran antes que el campo, y Ctrl+C dejaría de copiar lo marcado en la barra
+func menu_copiar(w: Ventana, cortar: Bool)
+    activo = mui_active_object(w.v.window)
+    if activo != 0 and (activo == w.v.url or activo == w.v.busca_texto)
+        t = mui_get_text(activo)
+        if not control_en_utf8()
+            t = latin1_to_utf8(t)
+        end
+        if t == "" or not clip_write_text(t)
+            dw_estado(w, tr(581, "Couldn't copy it"))
+            return
+        end
+        if cortar
+            mui_set_text(activo, "")
+            if activo == w.v.busca_texto
+                buscar_texto(w)
+            end
+        end
+        dw_estado(w, tr(580, "Copied"))
+    elif not cortar
+        copiar_marcado(w)
+    elif w.foco == nil or w.actual == nil
+        dw_estado(w, tr(662, "Only what you typed in a field can be cut"))
+    elif campo_cortar(w.foco)
+        campo_cambiado(w, w.foco, "deleteByCut:")
+        dw_estado(w, tr(580, "Copied"))
+    end
+end
+
+# El código de la página, tal como llegó, en una pestaña nueva (o aquí mismo si ya no caben más)
+func ver_codigo(w: Ventana)
+    d = w.actual
+    fuente = ""
+    if d != nil and d.doc != nil and not str_starts(d.direccion, "tachyon:")
+        fuente = d.fuente
+        ruta = url_fichero(d.direccion)
+        if fuente == "" and ruta != "NIL:" and file_exists(ruta)
+            # (de una página del disco no se guarda copia)
+            t = file_read_text(ruta)
+            if t != nil
+                fuente = t
+            end
+        end
+    end
+    if fuente == ""
+        dw_estado(w, tr(663, "There's no source to show for this page"))
+        return
+    end
+    juego = ""
+    for a in d.doc.atributos
+        if a.nombre == "juego"
+            juego = a.valor
+        end
+    end
+    dw_codigo_html = codigo_html(fuente, juego, d.direccion)
+    if _pestanas(w).length >= MAX_PESTANAS
+        navegar(w, "tachyon:codigo")
+    else
+        nueva_pestana(w, "tachyon:codigo")
     end
 end
 
@@ -3047,15 +3157,37 @@ end
 # La opción de menú de Amiga+tecla en la página (la letra de cada una en src/navegador.dashui: hay que tenerlas
 # iguales); 0 si no es un atajo. Si Intuition ya hizo el atajo, la tecla no llega a la página: nunca va dos veces
 func atajo_de_menu(w: Ventana) -> Int
-    if mui_canvas_key(w.v.pagina) < 0 or (mui_canvas_qualifiers(w.v.pagina) & 8) == 0
+    tecla = mui_canvas_key(w.v.pagina)
+    q = mui_canvas_qualifiers(w.v.pagina)
+    if tecla < 0
         return 0
+    end
+    # (las que no salen en ningún menú, como en los demás navegadores)
+    if tecla == 0x42 and (q & 2) != 0
+        if (q & 1) != 0
+            return ID_PESTANA_ANT
+        end
+        return ID_PESTANA_SIG
+    end
+    if tecla == 0x5F or (tecla == 0x50 and q == 0 and control_en_utf8())
+        return ID_AYUDA
+    end
+    if (q & 2) != 0 and control_en_utf8() and tecla >= 1 and tecla <= MAX_PESTANAS
+        return ID_PESTANA + tecla - 1
+    end
+    if (q & 8) == 0
+        return 0
+    end
+    # (los números, por su tecla: en un teclado francés salen con Mayúsculas)
+    if tecla >= 1 and tecla <= MAX_PESTANAS
+        return ID_PESTANA + tecla - 1
     end
     c = mui_canvas_char(w.v.pagina)
     if c == ""
         return 0
     end
-    letras = "nktwlosqrhybdj?eiu+-0fgzp"
-    eventos = [ID_NUEVA, ID_CERRAR, ID_NUEVA_PESTANA, ID_CERRAR_PESTANA, ID_IR_DIRECCION, ID_ABRIR_FICHERO, ID_GUARDAR_PAGINA, ID_SALIR, ID_RECARGAR, ID_INICIO, ID_VER_HISTORIAL, ID_MARCADORES, ID_ANADIR, ID_DESCARGAS, ID_ACERCA, ID_LECTURA, ID_ICONIFICAR, ID_INSPECCIONAR, ID_TEXTO_MAS, ID_TEXTO_MENOS, ID_TEXTO_NORMAL, ID_BUSCAR, ID_BUSCAR_SIG, ID_REABRIR, ID_AJUSTES]
+    letras = "nktwlosqrhybdj?eiu+-0fgzp,."
+    eventos = [ID_NUEVA, ID_CERRAR, ID_NUEVA_PESTANA, ID_CERRAR_PESTANA, ID_IR_DIRECCION, ID_ABRIR_FICHERO, ID_GUARDAR_PAGINA, ID_SALIR, ID_RECARGAR, ID_INICIO, ID_VER_HISTORIAL, ID_MARCADORES, ID_ANADIR, ID_DESCARGAS, ID_ACERCA, ID_LECTURA, ID_ICONIFICAR, ID_INSPECCIONAR, ID_TEXTO_MAS, ID_TEXTO_MENOS, ID_TEXTO_NORMAL, ID_BUSCAR, ID_BUSCAR_SIG, ID_REABRIR, ID_AJUSTES, ID_PESTANA_ANT, ID_PESTANA_SIG]
     i = str_find(letras, str_lower(c[:1]))
     if i < 0
         return 0
@@ -5475,6 +5607,10 @@ func pestanas_barra(w: Ventana)
             nombre = _pestana_nombre(w, i)
             if i == w.pestana
                 nombre = "\eb" + nombre
+                if control_en_utf8()
+                    # (los botones del escritorio no llevan negrita, y no se sabía cuál era la de delante: un punto, en UTF-8)
+                    nombre = str_char(226) + str_char(128) + str_char(162) + " " + nombre
+                end
             end
             mui_set_text(b, nombre)
         end
@@ -5566,24 +5702,85 @@ func descartar_pestanas_bajo(kb: Int)
                 end
                 p = w.pestanas[i]
                 if i != w.pestana and p.actual != nil
-                    if p.carga != nil
-                        http_cancelar(p.carga)
-                        var sin_carga: Carga = nil
-                        p.carga = sin_carga
-                    end
-                    p.titulo = p.actual.titulo
-                    documento_liberar(p.actual)
-                    var nada: Documento = nil
-                    p.actual = nada
-                    if p.preparando != nil
-                        documento_liberar(p.preparando)
-                        p.preparando = nada
-                    end
+                    pestana_soltar(p)
                     p.descartada = true
                 end
             end
         end
     end
+end
+
+# Una pestaña de detrás suelta su página (y lo que le estuviera llegando)
+func pestana_soltar(p: Pestana)
+    if p.carga != nil
+        http_cancelar(p.carga)
+        var sin_carga: Carga = nil
+        p.carga = sin_carga
+    end
+    var nada: Documento = nil
+    if p.actual != nil
+        p.titulo = p.actual.titulo
+        documento_liberar(p.actual)
+        p.actual = nada
+    end
+    if p.preparando != nil
+        documento_liberar(p.preparando)
+        p.preparando = nada
+    end
+end
+
+# Otra pestaña al lado con la misma página, por donde iba, y con su historial
+func duplicar_pestana(w: Ventana)
+    ps = _pestanas(w)
+    if ps.length >= MAX_PESTANAS
+        dw_estado(w, hueco(tr(161, "At most %1 tabs per window"), "" + MAX_PESTANAS))
+        return
+    end
+    g = sesion_pestana(w, w.pestana, 0)
+    if g == nil
+        nueva_pestana(w, "")
+        return
+    end
+    p = sesion_a_pestana(g)
+    var pasos: [String] = []
+    for x in w.pasos
+        pasos.push(x)
+    end
+    p.pasos = pasos
+    p.visto = w.visto
+    pasos[p.visto] = g.direccion
+    pestana_guardar(w)
+    descartar_pestanas()
+    ps.insert(w.pestana + 1, p)
+    pestana_traer(w, w.pestana + 1)
+end
+
+# Se queda solo la de delante; las demás se pueden reabrir una a una (Amiga-Z)
+func cerrar_otras(w: Ventana)
+    ps = _pestanas(w)
+    if ps.length <= 1
+        return
+    end
+    for i in (0..ps.length - 1)
+        if i != w.pestana
+            g = sesion_pestana(w, i, 0)
+            if g != nil
+                cerradas_apuntar(dw_cerradas, g)
+            end
+            pestana_soltar(ps[i])
+        end
+    end
+    esta = ps[w.pestana]
+    ps.clear()
+    ps.push(esta)
+    w.pestana = 0
+    pestanas_barra(w)
+end
+
+# La de al lado (cuantas: 1 o -1), dando la vuelta
+func pestana_de_al_lado(w: Ventana, cuantas: Int)
+    n = _pestanas(w).length
+    elegir_pestana(w, (w.pestana + cuantas + n) % n)
 end
 
 # Un botón de la barra: esa pestaña, delante
@@ -5617,12 +5814,12 @@ func sesion_pestana(w: Ventana, i: Int, ventana: Int) -> PestanaGuardada
     if pasos == nil or visto < 0 or visto >= pasos.length
         return nada
     end
-    if pasos[visto] == "tachyon:lectura" and visto > 0
+    if (pasos[visto] == "tachyon:lectura" or pasos[visto] == "tachyon:codigo") and visto > 0
         visto = visto - 1
         desde = 0
     end
     direccion = pasos[visto]
-    if direccion == "" or direccion == "tachyon:inspeccionar" or direccion == "tachyon:lectura"
+    if direccion == "" or direccion == "tachyon:inspeccionar" or direccion == "tachyon:lectura" or direccion == "tachyon:codigo"
         return nada
     end
     if d != nil and d.titulo != ""
@@ -5929,6 +6126,7 @@ var dw_rexx_evento: Int = 0     # el botón que pidió una orden (atrás, recarg
 # El modo lectura (tarea 63c, como en Amelinium): lib/lectura.dash saca el artículo de la página que se ve y se abre
 # como tachyon:lectura (atrás vuelve a la página); en ella, otra vez el menú vuelve atrás. Sin artículo, un aviso.
 var dw_lectura_html: String = ""
+var dw_codigo_html: String = ""       # la de "Ver el código" (ver_codigo)
 
 func leer_pagina(w: Ventana)
     if w.actual == nil or w.actual.doc == nil
@@ -6598,6 +6796,34 @@ Main
                 cerrar_pestana(w)
                 continue
             end
+            if ev == ID_PESTANA_SIG
+                pestana_de_al_lado(w, 1)
+                continue
+            end
+            if ev == ID_PESTANA_ANT
+                pestana_de_al_lado(w, -1)
+                continue
+            end
+            if ev == ID_DUPLICAR
+                duplicar_pestana(w)
+                continue
+            end
+            if ev == ID_CERRAR_OTRAS
+                cerrar_otras(w)
+                continue
+            end
+            if ev == ID_CODIGO
+                ver_codigo(w)
+                continue
+            end
+            if ev == ID_AYUDA
+                navegar(w, "tachyon:ayuda")
+                continue
+            end
+            if ev == ID_COPIAR_MENU or ev == ID_CORTAR
+                menu_copiar(w, ev == ID_CORTAR)
+                continue
+            end
             if ev == ID_IR
                 direccion = str_trim(mui_get_text(w.v.url))
                 direccion = direccion_escrita(direccion)
@@ -6795,10 +7021,7 @@ Main
                             clip_write_text(latin1_to_utf8(copia))
                         end
                     elif atajo
-                        # cortar: el campo se vacía solo si el texto ha llegado al portapapeles
-                        copia = formulario_copiable(w.foco)
-                        if copia != "" and clip_write_text(latin1_to_utf8(copia))
-                            formulario_poner_valor(w.foco, "")
+                        if campo_cortar(w.foco)
                             r = FORM_CAMBIO
                             aviso = "deleteByCut:"
                         end
@@ -6814,15 +7037,7 @@ Main
                         end
                     end
                     if r == FORM_CAMBIO
-                        # (solo el campo: antes, cada letra repintaba la ventana entera)
-                        w.actual.desde = w.desde
-                        w.actual.alto_vista = mui_height(w.v.pagina)
-                        if documento_zona_de(w.actual, campo)
-                            repintar_cambiado(w)
-                        else
-                            mui_canvas_redraw(w.v.pagina)
-                        end
-                        js_campo(w, campo, "campo:escrito:" + aviso)
+                        campo_cambiado(w, campo, aviso)
                         js_tecla(w, "suelta", tecla)
                     elif r == FORM_ENVIAR and js_campo(w, campo, "campo:entrar") and w.foco == campo
                         enviar(w, campo)
