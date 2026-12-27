@@ -12372,3 +12372,23 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
   sin maquetar, como Chrome: los flotantes se suman a las líneas y a los bloques que se apartan de ellos, y a los demás no.
 - Era la barra de compartir de amigatronics.com, que salía encima del texto en cuanto la página la tocaba.
 - WPT CSS2: floats, floats-clear, positioning, visudet y css-sizing, igual. Test: test_maqueta_encoge_flotantes.
+
+### 2026-12-27 — Los vídeos de YouTube, otra vez en todas las máquinas
+
+- YouTube casi nunca da ya el MP4 único de 360p (itag 18). La imagen (H.264) y el sonido (AAC) se piden por separado al cliente de
+  visionOS también en el Amiga, no solo en el escritorio: hasta 360p allí (`youtube_alto`) y solo lo que quepa en la memoria
+  (`youtube_tope`, la libre menos 24 MB). El MP4 único queda para cuando no se puede.
+- La primera petición sin "visitor data" suele volver vacía, pero lo trae: la segunda va con él. Ya no hace falta la página (1,4 MB).
+- Uno de cada cuatro "visitor data" es malo, siempre él: las direcciones que da solo sirven el primer minuto del vídeo, y pedir más
+  allá es un 403 (medido: 16 de 60; el bueno lo es para todos los vídeos). Con un 403 se pide otro, hasta tres veces
+  (`youtube_otra_vez`), antes del MP4 único; y el bueno se guarda, solo en memoria, para los vídeos siguientes (`youtube_visitante`).
+  Al borrar los datos de navegación se olvida.
+- En la página de un vídeo, YouTube pone encima de su reproductor "Your browser can't play this video": la maqueta colocaba lo
+  absoluto de dentro de un vídeo, un `<canvas>` o un `<svg>`, que no se ve nunca. Tapaba el vídeo, que sonaba debajo.
+- Con algo delante del vídeo, cada imagen repintaba a la vista la página entera de esa zona, fondo incluido: parpadeaba y no pasaba de
+  2-3 imágenes/s. Ahora se empieza por el vídeo y se pinta en el búfer del lienzo (`mui_canvas_update_area`, `pintor_videos_zona`): 25.
+  "Delante" cuenta con el recorte de cada dibujo y con lo que se mueve una cabecera fija (`pintor_tapado`): el brillo de los botones de
+  YouTube contaba sin tocarlo. En el escritorio, donde nadie recorta, las letras que asomaban por el borde salían en negrita.
+- `background: red pink` (dos colores en una capa) no vale y se queda el de antes: la barbilla de Acid2.
+- Medido, emulado: 25 imágenes/s en el 68040 con JIT; en AmigaOS 4, 59; en MorphOS, 16.
+  En máquinas reales, sin medir. Tests: test_youtube, test_video_tapado, test_maqueta_flex_tope, test_css_valores_validos.
