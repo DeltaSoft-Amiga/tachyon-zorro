@@ -106,6 +106,27 @@ En `third_party/quickjs/quickjs.c` (segundo commit del repo, para ver el diff):
     - Van enteras las de menos de 200 bytes, las que se llaman al momento, y las que llevan `eval`, un `with` alrededor,
       `super` o nombres privados de fuera, o letras que el buscador no entiende.
     - `TACHYON_JS_ENTERO` (variable de entorno) lo apaga, para comparar.
+17. Expresiones regulares (`libregexp.c`, `libregexp-opcode.h`, `quickjs.c`; 2026-12-27). Un test propio comparó el motor
+    nuevo con el de antes con 2,8 millones de expresiones al azar (13,7 millones de aciertos): dicen lo mismo.
+    - Al compilar se mira por qué puede empezar lo que casa: un texto fijo, un carácter de una tabla de bits o el principio
+      del texto. Con eso, `exec` salta hasta el primer sitio posible en vez de probar en cada posición (`/^x/` en 5 KB: 190
+      veces menos en el Amiga).
+    - Las clases (`\w`, `[a-z-]`) de un texto de 8 bits van con una tabla de bits, y un bucle de una clase (`\s+`) avanza de
+      una vez, sin apuntar una vuelta atrás por carácter. Las perezosas (`.*?;`) buscan antes lo que sigue.
+    - La pila de vueltas atrás es fija para lo corriente y las capturas van en la pila de C: ejecutar una no pide memoria.
+    - `new RegExp` con un texto y banderas ya vistos sale de una caché de 32.
+    - `test`, `exec`, `match`, `replace`, `search` y `split` hacen su bucle en C, sin crear los resultados intermedios, mientras
+      nadie haya tocado `RegExp.prototype` ni la expresión (`js_re_normal`). Si se ha tocado, el camino de la norma.
+18. Textos (`quickjs.c`; 2026-12-27):
+    - los de un carácter Latin-1 están hechos (`rt->una_letra`): `s[i]`, `charAt`, `split('')` y recorrer un texto no crean nada;
+    - `s += x` crece en su sitio, con un cuarto de más, si nadie más tiene el texto; las plantillas miden y copian una vez;
+    - `indexOf`, `includes`, `split` y `replace` con un texto buscan por sus dos primeras letras (`string_indexof`);
+    - `toLowerCase` y `toUpperCase` no copian si no hay nada que cambiar; `replace`, tampoco;
+    - `JSON.stringify` copia de una vez los trozos sin nada que escapar, y `JSON.parse` añade las propiedades sin buscarlas;
+    - llamar a una función de C no pasa por `JS_CallInternal`, y los métodos y `length` de un texto se leen sin salir del
+      intérprete.
+
+    Se mide con `tests/bench/textos.js`. Lo guarda `test_js_regex` y `test_js_textos`.
 
 ## Problemas encontrados
 

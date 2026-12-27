@@ -87,6 +87,27 @@ In `third_party/quickjs/quickjs.c` (second commit of the repo, to see the diff):
     - Compiled at once: those under 200 bytes, those called right away, and those with `eval`, a `with` around them, `super` or
       private names from outside, or characters the scanner does not know.
     - `TACHYON_JS_ENTERO` (environment variable) turns it off, to compare.
+14. Regular expressions (`libregexp.c`, `libregexp-opcode.h`, `quickjs.c`; 2026-12-27). A test of our own compared the new
+    engine with the previous one on 2.8 million random expressions (13.7 million matches): the answers are the same.
+    - The compiler works out how a match can start: a fixed text, a character from a bit table, or the start of the input.
+      `exec` then jumps to the first possible place instead of trying every position (`/^x/` on 5 KB: 190 times less on the
+      Amiga).
+    - Classes (`\w`, `[a-z-]`) on 8-bit strings use a bit table, and a loop over one class (`\s+`) advances in one go, without
+      saving a backtrack point per character. Lazy loops (`.*?;`) look for what follows first.
+    - The backtrack stack is fixed for ordinary cases and the captures live on the C stack: running one allocates nothing.
+    - `new RegExp` with a source and flags seen before comes from a 32-entry cache.
+    - `test`, `exec`, `match`, `replace`, `search` and `split` loop in C, without building the intermediate results, as long as
+      nobody has touched `RegExp.prototype` or the expression (`js_re_normal`). Otherwise, the path of the standard.
+15. Strings (`quickjs.c`; 2026-12-27):
+    - those of one Latin-1 character are ready-made (`rt->una_letra`): `s[i]`, `charAt`, `split('')` and iterating create nothing;
+    - `s += x` grows in place, with a quarter to spare, if nobody else holds the string; templates measure and copy once;
+    - `indexOf`, `includes`, `split` and `replace` with a string search by its first two letters (`string_indexof`);
+    - `toLowerCase` and `toUpperCase` do not copy when nothing changes; neither does `replace`;
+    - `JSON.stringify` copies runs with nothing to escape in one go, and `JSON.parse` adds properties without looking them up;
+    - calling a C function does not go through `JS_CallInternal`, and the methods and `length` of a string are read without
+      leaving the interpreter.
+
+    Measured with `tests/bench/textos.js`; kept by `test_js_regex` and `test_js_textos`.
 
 ## Problems found
 
