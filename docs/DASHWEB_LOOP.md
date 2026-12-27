@@ -723,7 +723,7 @@ tarea, con el estilo de Dash.
       sugerencias y atajos de búsqueda en la dirección; d. [x] instalar desde Aminet (bajar, descomprimir y abrir el
       cajón); e. [x] marcar y copiar texto, copiar direcciones y guardar imagen, con el botón derecho (la imagen al portapapeles
       necesita Dash); f. [x] ventana de preferencias; g. [x] marcadores con carpetas, importar y exportar; h. [x]
-      favicon (la 74); i. [x] ventana privada y borrar datos; j. [~] más ARexx (hecho) y scripts en el menú (espera a Dash); k. [ ] lector de
+      favicon (la 74); i. [x] ventana privada y borrar datos; j. [~] más ARexx (hecho) y scripts en el menú (espera a Dash); k. [x] lector de
       RSS; l. [~] JavaScript e imágenes por web (hecho; los rastreadores, no: se bloquean en todas); m. [ ] capturar la página entera
       (necesita Dash: dibujar fuera de la pantalla y leer los píxeles); n. [ ] imprimir (la 63 f; printer.device en
       Dash); ñ. [ ] traducir; o. [ ] contraseñas cifradas (la 63 g; AES, derivar la clave y un azar seguro en Dash).
@@ -11723,3 +11723,23 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
 - `texto_a_html_ascii` junta los trozos de mil en mil: con 256 KB de letras de fuera de ASCII no cabía en el Amiga de las pruebas.
 - Una `<img>` que no llega no enseña su `alt` (solo el hueco), y con las imágenes apagadas se echa en falta: es de la maqueta.
 - Test: `test_sin_js`. Textos 683-699, en los nueve idiomas. Probado en Linux y en el Amiga emulado con MUI 3.8 y MUI 5.
+
+### 2026-12-27 — Tarea 82k: lector de noticias (RSS y Atom)
+
+- **Abrir un RSS** (`noticias_pagina`, `src/dashweb.dash`) enseña una página con sus noticias y un botón para seguirlo; antes salía el XML en bruto.
+  Vale con el tipo que sea (hay webs que lo sirven como text/html) si empieza como RSS 2.0, RSS 1.0 o Atom. Guardar la página y ver su código dan el
+  RSS tal como llegó.
+- **Marcadores, Noticias de esta web**: abre el que anuncia la página (`<link rel=alternate>`; el de los comentarios, solo si no hay otro).
+- **Marcadores, Noticias** (`tachyon:noticias`, también en la página de inicio): las de todas las webs mezcladas por fecha, 60 y "Ver más"; las de una
+  sola; sin leer en negrita y con su cuenta; añadir por la dirección del RSS o de la web ("www.osnews.com": se busca en su HTML), quitar, marcar como
+  leídas, e importar y exportar OPML.
+- Al abrirla se miran las que llevan más de 30 minutos, de una en una, cuando no se carga ninguna página y preguntando con If-None-Match. Si una falla,
+  se dice y se queda lo que había. En una ventana privada solo si se pide, y no se guarda nada. Borrar el historial las deja todas como leídas.
+- **El lector** (`lib/noticias.dash`) recorre las etiquetas, sin árbol: CDATA, entidades dobles, juegos de letras, fechas RFC 822 e ISO 8601 con su zona.
+  30 noticias por web, y no más de 3 MB de RSS. Los textos se guardan ya como HTML con solo ASCII y sin etiquetas, y los enlaces, solo http y https:
+  un RSS no puede meter nada en una página de Tachyon. El botón Seguir solo vale en la página que se ha hecho con ese mismo RSS (`destino_permitido`).
+- Una web que no dice las fechas (amiga-news.de): las primeras van sin fecha y repartidas, para no tapar a las demás; las que lleguen luego, de cuando
+  llegaron.
+- PROGDIR:Tachyon.noticias: una línea por web y por noticia, con tabuladores. Se escribe a los 3 s y al salir.
+- Test: `test_noticias`. Textos 700-725, en los nueve idiomas. Probado en Linux y en el Amiga emulado con MUI 3.8 y MUI 5, con OSnews, amiga-news.de,
+  freemem.space y las versiones de Tachyon en GitHub: 78 noticias, la página en 0,34 s en el Amiga.

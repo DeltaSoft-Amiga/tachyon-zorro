@@ -39,6 +39,7 @@ import "../lib/control.dash"
 import "../lib/sugerencias.dash"
 import "../lib/codigo.dash"
 import "../lib/sitios.dash"
+import "../lib/noticias.dash"
 import "../lib/ayuda.dash"
 import "../lib/desplegable.dash"
 
@@ -138,6 +139,8 @@ const ID_DUPLICAR = 203        # otra pestaña con la misma página y su histori
 const ID_CERRAR_OTRAS = 204
 const ID_CODIGO = 205          # menú Navegar: el HTML de la página tal como llegó (lib/codigo.dash)
 const ID_AYUDA = 206           # menú Ayuda, y la tecla Help (F1 en el escritorio): lib/ayuda.dash
+const ID_NOTICIAS_WEB = 94     # menú Marcadores: las noticias de esta web, y las de las que se siguen (lib/noticias.dash)
+const ID_NOTICIAS = 95
 const ID_SITIO_JS = 208        # menú Herramientas: el JavaScript de esta web, sus imágenes (lib/sitios.dash)
 const ID_SITIO_IMG = 209
 const ID_SITIOS = 210          # y las que tienen algo cambiado (tachyon:sitios)
@@ -166,6 +169,7 @@ const FICHERO_SESION = "PROGDIR:Tachyon.sesion"       # las pestañas abiertas (
 # los certificados que no se pudieron comprobar y el usuario aceptó tras avisarle (lib/certificados.dash)
 const FICHERO_CERTIFICADOS = "PROGDIR:Tachyon.certificados"
 const FICHERO_SITIOS = "PROGDIR:Tachyon.sitios"       # lo apagado en cada web (lib/sitios.dash)
+const FICHERO_NOTICIAS = "PROGDIR:Tachyon.noticias"   # las webs que se siguen y sus noticias (lib/noticias.dash)
 const CAJON_ICONOS = "PROGDIR:Tachyon.iconos"      # los de las webs de los marcadores
 
 # Una ventana del navegador y lo que tiene
@@ -235,6 +239,9 @@ struct Ventana
     sel_hora: Int = 0        # cuándo se pulsó (para el doble clic)
     sel_dicha: String = ""   # lo marcado que ya sabe el JavaScript de la página, y lo de la vuelta anterior
     sel_antes: String = ""
+    noticias: FuenteNoticias = nil   # el RSS que se ve como página, para seguirlo sin traerlo otra vez
+    noticias_web: String = ""        # en tachyon:noticias: solo las de esa web, y cuántas como mucho
+    noticias_mas: Int = 60
     busca_cuenta: Bool = false # su "3 de 12", por poner al día (no se toca MUI mientras se pinta)
     busca: Busqueda = nil      # la barra de buscar en la página, abierta (nil: cerrada)
     # las sugerencias de la barra de la dirección, pintadas encima de la página (nil: cerradas)
@@ -525,6 +532,7 @@ func dw_inicio() -> String
     h = h + "<button type=submit>" + tr(142, "Search") + "</button></form></div>"
     h = h + "<div class=rejilla>"
     h = h + "<a href=\"tachyon:marcadores\"><b>" + tr(143, "Bookmarks") + "</b>" + tr(144, "Your saved pages") + "</a>"
+    h = h + "<a href=\"tachyon:noticias\"><b>" + tr(700, "News") + "</b>" + tr(702, "From the sites you follow") + "</a>"
     h = h + "<a href=\"tachyon:cookies\"><b>Cookies</b>" + tr(145, "What each site stores") + "</a>"
     h = h + "<a href=\"tachyon:historial\"><b>" + tr(146, "History") + "</b>" + tr(147, "What you have seen") + "</a>"
     h = h + "<a href=\"tachyon:buscadores\"><b>" + tr(148, "Search engine") + "</b>" + tr(149, "Which one to search with") + "</a>"
@@ -873,12 +881,173 @@ func sesiones_borrar(dominio: String)
     vivas_olvidar()
 end
 
+# === Las noticias de las webs que se siguen (lib/noticias.dash; tarea 82k) ===
+
+const NOTICIAS_CADA = 30            # minutos: al abrir la página, se miran las que llevan más
+const NOTICIAS_GUARDAR_MS = 3000
+var dw_noticias_cuando: Int = 0     # desde cuándo hay algo por guardar (0: nada), y la última vez que se rehizo la página
+var dw_noticias_pagina: Int = 0
+
+# Si lo que ha llegado es un RSS, su cuerpo pasa a ser una página con sus noticias; da el RSS, o "" si no lo es
+func noticias_pagina(w: Ventana, r: Respuesta) -> String
+    w.noticias = nil
+    if r.error != "" or r.estado < 200 or r.estado >= 300 or not noticias_es(r.tipo, r.cuerpo)
+        return ""
+    end
+    f = noticias_leer(noticias_utf8(r.cuerpo, r.juego), r.url)
+    if f == nil
+        return ""
+    end
+    noticias_cargar(FICHERO_NOTICIAS)
+    fuente = r.cuerpo
+    w.noticias = f
+    r.cuerpo = documento_propio(noticias_html_fuente(f, noticias_de(f.direccion) != nil))
+    r.tipo = "text/html"
+    r.juego = "iso-8859-1"
+    return fuente
+end
+
+# tachyon:noticias, después de hacer lo que pida la dirección
+func noticias_atender(w: Ventana, direccion: String) -> String
+    noticias_cargar(FICHERO_NOTICIAS)
+    p = str_find(direccion, "?")
+    q = str_find(direccion, "=")
+    accion = ""
+    if p >= 0 and q > p
+        accion = direccion[p + 1:q]
+    end
+    valor = direccion_parametro(direccion, accion)
+    aviso = ""
+    if accion != "mas" and accion != "leidas" and accion != "actualizar"
+        w.noticias_web = ""
+    end
+    w.noticias_mas = 60
+    if accion == "web"
+        w.noticias_web = valor
+    elif accion == "mas"
+        w.noticias_mas = Int(valor)
+    elif accion == "seguir" and w.noticias != nil and w.noticias.direccion == valor
+        noticias_seguir(w.noticias)
+        w.noticias_web = valor
+    elif accion == "quitar"
+        noticias_quitar(valor)
+    elif accion == "leidas"
+        noticias_leidas(valor)
+    elif accion == "anadir"
+        if not noticias_anadir(valor)
+            aviso = hueco(tr(722, "%1 is not an address"), valor)
+        end
+    elif accion == "importar"
+        aviso = noticias_importar()
+    elif accion == "exportar"
+        ruta = pedir_ruta("Tachyon.opml")
+        if ruta != ""
+            aviso = hueco(tr(164, "Can't save %1"), ruta)
+            if file_write_text(ruta, noticias_a_opml())
+                aviso = hueco(tr(167, "Saved in %1"), ruta)
+            end
+        end
+    end
+    if accion == "actualizar"
+        noticias_pedir(0)
+    elif not dw_privada
+        # (en una privada, solo si se pide: preguntar a todas las webs que se siguen dice quién es)
+        noticias_pedir(NOTICIAS_CADA)
+    end
+    return noticias_html(w.noticias_web, w.noticias_mas, aviso)
+end
+
+func noticias_importar() -> String
+    ruta = dialog_file_at(tr(719, "Sites to follow (OPML)"), "", false, preferencia(FICHERO_PREFERENCIAS, "cajon_abrir"), "")
+    if ruta == ""
+        return ""
+    end
+    preferencia_poner(FICHERO_PREFERENCIAS, "cajon_abrir", dialog_cajon(ruta))
+    texto = file_read_text(ruta)
+    if texto == nil
+        return hueco(tr(615, "Can't read %1"), ruta)
+    end
+    n = noticias_de_opml(noticias_utf8(texto, ""))
+    if n < 0
+        return hueco(tr(721, "%1 is not a list of sites (OPML)"), ruta)
+    end
+    return hueco(tr(720, "New sites: %1"), "" + n)
+end
+
+# Menú Marcadores, "Noticias de esta web": el RSS que anuncia la página
+func noticias_de_esta(w: Ventana)
+    d = ""
+    if w.actual != nil and w.actual.doc != nil and str_starts(w.actual.direccion, "http")
+        d = noticias_enlace_de(w.actual.doc, documento_base(w.actual))
+    end
+    if d == ""
+        dw_estado(w, tr(717, "This page does not say where its news are (RSS)"))
+        return
+    end
+    navegar(w, d)
+end
+
+func noticias_a_disco()
+    dw_noticias_cuando = 0
+    if dw_privada
+        noticias_cambiadas = false
+    elif noticias_cambiadas and not noticias_guardar()
+        w = activa()
+        if w != nil
+            dw_estado(w, hueco(tr(164, "Can't save %1"), "Tachyon.noticias"))
+        end
+    end
+end
+
+# De una en una, cuando no se está cargando ninguna página; la que las enseña, al día cada 3 s y al acabar
+func noticias_tic()
+    if noticias_cambiadas
+        if dw_noticias_cuando == 0
+            dw_noticias_cuando = time_ms()
+        elif noticias_pendientes() == 0 and time_ms() - dw_noticias_cuando >= NOTICIAS_GUARDAR_MS
+            noticias_a_disco()
+        end
+    end
+    if noticias_pendientes() == 0
+        return
+    end
+    for w in dw_ventanas
+        if w.abierta and (w.carga != nil or w.preparando != nil or w.cargando)
+            return
+        end
+    end
+    if not noticias_avanzar()
+        return
+    end
+    quedan = noticias_pendientes()
+    rehacer = quedan == 0 or time_ms() - dw_noticias_pagina > 3000
+    for w in dw_ventanas
+        if w.abierta and w.actual != nil and w.actual.direccion == "tachyon:noticias"
+            if rehacer
+                dw_noticias_pagina = time_ms()
+                desde = w.desde
+                mostrar(w, documento_de_tachyon("tachyon:noticias", noticias_html(w.noticias_web, w.noticias_mas, "")), "")
+                w.desde = desde
+                ajustar_barra(w)
+                mui_canvas_redraw(w.v.pagina)
+            end
+            if quedan > 0
+                dw_estado(w, hueco(tr(718, "Looking for news: %1 sites left"), "" + quedan))
+            end
+        end
+    end
+end
+
 # tachyon:borrar, después de borrar lo que pida la dirección
 func datos_borrar(direccion: String) -> String
     aviso = ""
     if direccion_parametro(direccion, "hacer") == "1"
         if direccion_parametro(direccion, "historial") == "1"
             historial_borrar(FICHERO_HISTORIAL)
+            # (cuáles se han leído también cuenta por dónde se ha pasado: todas igual)
+            noticias_cargar(FICHERO_NOTICIAS)
+            noticias_leidas("")
+            noticias_a_disco()
             visitadas_cargar()
             dw_cerradas.clear()
             iconos_limpiar(CAJON_ICONOS, marcadores_direcciones(FICHERO_MARCADORES))
@@ -2033,6 +2202,7 @@ func abrir(w: Ventana, direccion: String)
     end
     if not str_starts(direccion, "tachyon:")
         registro_anotar("open " + informe_sin_parametros(direccion))
+        noticias_abierta(direccion)
         dw_ultima_pagina = direccion
     end
     if str_starts(direccion, "http://") or str_starts(direccion, "https://")
@@ -2192,6 +2362,8 @@ func abrir(w: Ventana, direccion: String)
         end
         dw_informe = informe_texto(DASHWEB_VERSION, http_idiomas, dw_ultima_pagina)
         d = documento_de_tachyon("tachyon:informe", informe_html(dw_informe))
+    elif str_starts(direccion, "tachyon:noticias")
+        d = documento_de_tachyon("tachyon:noticias", noticias_atender(w, direccion))
     elif str_starts(direccion, "tachyon:sitios")
         # ?olvidar=web: la deja como las demás
         p = str_find(direccion, "?olvidar=")
@@ -2382,12 +2554,17 @@ func avanzar_carga(w: Ventana)
             documento_uso_cache = w.carga_uso
         end
         w.carga_uso = CACHE_NORMAL
+        rss = noticias_pagina(w, c.respuesta)
         documento_sin_js = not sitios_js(c.respuesta.url, dw_js_de_serie)
         documento_sin_imagenes = not sitios_img(c.respuesta.url) and not str_starts(str_lower(c.respuesta.tipo), "image/")
         w.preparando = documento_empezar(w.carga_dir, c.respuesta)
         # (si no llegó a leer un HTML, que no le toque a la siguiente)
         documento_sin_js = false
         documento_sin_imagenes = false
+        if rss != ""
+            # (guardar la página o ver su código: lo que llegó)
+            w.preparando.fuente = rss
+        end
         if w.actual != nil
             # (las hojas iguales a las de la página de antes no se leen otra vez)
             w.preparando.hojas_vecinas = w.actual.hojas
@@ -3740,6 +3917,12 @@ func programar()
     if iconos_pendientes() and (espera < 0 or espera > 100)
         espera = 100
     end
+    if noticias_pendientes() > 0 and (espera < 0 or espera > 100)
+        espera = 100
+    end
+    if noticias_cambiadas and (espera < 0 or espera > 1000)
+        espera = 1000
+    end
     if cookies_cambiadas
         e = COOKIES_CADA_MS - (time_ms() - dw_cookies_guardadas)
         if e < 1
@@ -4529,6 +4712,10 @@ func destino_permitido(w: Ventana, destino: String) -> String
     actual = ""
     if w.actual != nil
         actual = w.actual.direccion
+        # (el botón Seguir de un RSS, en la página que hace Tachyon con él: solo a ese)
+        if w.noticias != nil and actual == w.noticias.direccion and destino == "tachyon:noticias?seguir=" + url_codificar(actual)
+            return destino
+        end
     end
     return tachyon_destino_permitido(actual, destino)
 end
@@ -6761,6 +6948,7 @@ Main
                 versiones_avanzar()
                 descargas_tic()
                 iconos_tic()
+                noticias_tic()
                 cookies_tic()
                 sesion_tic()
                 certificados_al_registro()
@@ -6923,6 +7111,14 @@ Main
             end
             if ev == ID_SITIO_IMG
                 sitio_cambiar(w, "img")
+                continue
+            end
+            if ev == ID_NOTICIAS
+                navegar(w, "tachyon:noticias")
+                continue
+            end
+            if ev == ID_NOTICIAS_WEB
+                noticias_de_esta(w)
                 continue
             end
             if ev == ID_SITIOS
@@ -7279,6 +7475,8 @@ Main
         if dw_reiniciar
             como = SESION_REINICIO
         end
+        noticias_parar()
+        noticias_a_disco()
         if abiertas() > 0 or dw_sesion_final == nil
             sesion_guardar(como, sesion_pestanas())
         else
