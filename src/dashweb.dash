@@ -1722,10 +1722,17 @@ func js_campo(w: Ventana, n: Nodo, aviso: String) -> Bool
     return sigue
 end
 
+# La tecla que se avisó a la página al pulsarla y todavía no al soltarla; -1: ninguna
+var dw_tecla_js: Int = -1
+
 # La tecla de ahora ("tecla", al pulsarla; "suelta", al soltarla: el lienzo no dice cuándo, va detrás)
 func js_tecla(w: Ventana, que: String, tecla: Int) -> Bool
     if w.actual == nil or w.actual.js == 0 or w.actual.doc == nil or w.carga != nil
         return true
+    end
+    dw_tecla_js = -1
+    if que == "tecla"
+        dw_tecla_js = tecla
     end
     letra = mui_canvas_char(w.v.pagina)
     if letra.length == 1 and str_code(letra, 0) < 32
@@ -1743,6 +1750,10 @@ func foco_al_dia(w: Ventana)
     jsdom_foco_cambio = false
     n = jsdom_enfocado
     var nadie: Nodo = nil
+    if n != nil and formulario_es_texto(n) and n.cursor == nil
+        # (focus() deja el cursor al principio de lo que ya trae; un clic lo ha puesto donde se pulsó)
+        formulario_cursor_poner(n, 0, 0, 0)
+    end
     # (sin retenerlo: con él se quedaría en memoria su página entera)
     jsdom_enfocado = nadie
     if n != nil and (not formulario_es_texto(n) or not nodo_en_documento(w.actual.doc, n))
@@ -3804,7 +3815,7 @@ func raton(w: Ventana)
         insp_raton(w)
         return
     end
-    if dw_marco_tirado != nil or dw_deslizador != nil or maqueta_rodillo_tirando() or w.sel_tira
+    if dw_marco_tirado != nil or dw_deslizador != nil or maqueta_rodillo_tirando() or w.sel_tira or dw_campo_tirado != nil
         # (en Linux y Windows no llega ID_ARRASTRE, pero mui_canvas_mouse_x/y sí siguen al ratón con el botón pulsado)
         arrastrar(w)
     end
@@ -4050,6 +4061,101 @@ func tic(w: Ventana)
     actualizar_giro(w)
 end
 
+# El campo donde se está marcando con el ratón, y los clics seguidos en él (dos marcan la palabra; tres, todo)
+var dw_campo_tirado: Nodo = nil
+var dw_campo_clics: Int = 0
+var dw_campo_hora: Int = 0
+var dw_campo_x: Int = 0
+var dw_campo_y: Int = 0
+
+# El cursor, donde se pulsó en un campo de texto. Antes de avisar a la página, que puede marcarlo entero en su click
+func campo_pulsado(w: Ventana, n: Nodo)
+    if n == nil or not formulario_es_texto(n) or dom_tiene_atributo(n, "disabled")
+        return
+    end
+    d = dibujo_de_control(w, n)
+    if d == nil
+        return
+    end
+    x = mui_canvas_mouse_x(w.v.pagina)
+    y = mui_canvas_mouse_y(w.v.pagina)
+    k = pintor_campo_letra(d, _control_x, _control_y, x, y)
+    ahora = time_ms()
+    if ahora - dw_campo_hora < 500 and cerca(x, dw_campo_x) and cerca(y, dw_campo_y)
+        dw_campo_clics = dw_campo_clics + 1
+    else
+        dw_campo_clics = 1
+    end
+    dw_campo_hora = ahora
+    dw_campo_x = x
+    dw_campo_y = y
+    if dw_campo_clics == 2
+        formulario_marcar_palabra(n, k)
+    elif dw_campo_clics > 2
+        formulario_marcar_todo(n)
+    else
+        formulario_cursor_a(n, k, n == w.foco and (mui_canvas_qualifiers(w.v.pagina) & 1) != 0)
+        dw_campo_tirado = n
+    end
+    mui_canvas_redraw(w.v.pagina)
+end
+
+# Tirando del ratón dentro de un campo: lo marcado, hasta él
+func campo_tirar(w: Ventana)
+    d = dibujo_de_control(w, dw_campo_tirado)
+    if d == nil
+        return
+    end
+    x = mui_canvas_mouse_x(w.v.pagina)
+    y = mui_canvas_mouse_y(w.v.pagina)
+    if x == dw_campo_x and y == dw_campo_y
+        # (sin el botón, el ratón se mueve pero esto no: el cursor puede haberlo movido ya una tecla)
+        return
+    end
+    dw_campo_x = x
+    dw_campo_y = y
+    k = pintor_campo_letra(d, _control_x, _control_y, x, y)
+    if k != formulario_cursor_en(dw_campo_tirado)
+        formulario_cursor_a(dw_campo_tirado, k, true)
+        campo_repintar(w, dw_campo_tirado)
+    end
+end
+
+# Solo el campo: antes, cada letra repintaba la ventana entera
+func campo_repintar(w: Ventana, campo: Nodo)
+    w.actual.desde = w.desde
+    w.actual.alto_vista = mui_height(w.v.pagina)
+    if documento_zona_de(w.actual, campo)
+        repintar_cambiado(w)
+    else
+        mui_canvas_redraw(w.v.pagina)
+    end
+end
+
+# Las teclas que en un <textarea> dependen de sus líneas: arriba, abajo, Inicio y Fin; false si no es una de ellas
+func campo_por_lineas(w: Ventana, campo: Nodo, tecla: Int, mods: Int) -> Bool
+    if campo.nombre != "textarea" or (mods & 10) != 0 or (tecla != 0x4C and tecla != 0x4D and tecla != 0x70 and tecla != 0x71)
+        return false
+    end
+    d = dibujo_de_control(w, campo)
+    if d == nil
+        return false
+    end
+    salto = 0
+    punta = 0
+    if tecla == 0x4C
+        salto = -1
+    elif tecla == 0x4D
+        salto = 1
+    elif tecla == 0x70
+        punta = -1
+    else
+        punta = 1
+    end
+    formulario_cursor_a(campo, pintor_campo_vertical(d, salto, punta), (mods & 1) != 0)
+    return true
+end
+
 func clic(w: Ventana)
     if w.actual == nil or w.actual.pagina == nil
         return
@@ -4075,6 +4181,7 @@ func clic(w: Ventana)
         n = n.padre
     end
     dw_pulsado = n
+    campo_pulsado(w, n)
     if n == nil
         # (donde no hay nada, el clic es de <html>: una página cierra así lo que tiene abierto)
         for h in w.actual.doc.hijos
@@ -5221,6 +5328,7 @@ func arrastre_fin()
     dw_marco_tirado = nada
     var ninguno: Nodo = nil
     dw_deslizador = ninguno
+    dw_campo_tirado = ninguno
 end
 
 func arrastrar(w: Ventana)
@@ -5228,6 +5336,10 @@ func arrastrar(w: Ventana)
     y = mui_canvas_mouse_y(w.v.pagina)
     if w.sel_tira
         marcado_tirar(w, x, y)
+        return
+    end
+    if dw_campo_tirado != nil
+        campo_tirar(w)
         return
     end
     if dw_deslizador != nil
@@ -6789,7 +6901,7 @@ Main
                     tab_sin_js(w)
                 elif tecla >= 0 and not js_tecla(w, "tecla", tecla)
                     # (la canceló el JavaScript de la página)
-                    js_tecla(w, "suelta", tecla)
+                    traza("tecla " + tecla + " cancelada por la página")
                 elif tecla == 0x33 and (mui_canvas_qualifiers(w.v.pagina) & 10) != 0 and w.sel != nil and seleccion_hay(w.sel)
                     copiar_marcado(w)
                 elif tecla == 0x20 and (mui_canvas_qualifiers(w.v.pagina) & 10) != 0 and w.foco == nil
@@ -6802,8 +6914,11 @@ Main
                     # el DOM en Latin-1
                     atajo = (mui_canvas_qualifiers(w.v.pagina) & 10) != 0 and (tecla == 0x34 or tecla == 0x33 or tecla == 0x32)
                     if atajo and tecla == 0x34
-                        r = formulario_pegar(w.foco, utf8_to_latin1(clip_read_text()))
                         aviso = "insertFromPaste:"
+                        pegado = clip_read_text()
+                        if js_campo(w, campo, "campo:antes:" + aviso + pegado) and w.foco == campo
+                            r = formulario_pegar(campo, utf8_to_latin1(pegado))
+                        end
                     elif atajo and tecla == 0x33
                         copia = formulario_copiable(w.foco)
                         if copia != ""
@@ -6813,32 +6928,37 @@ Main
                         # cortar: el campo se vacía solo si el texto ha llegado al portapapeles
                         copia = formulario_copiable(w.foco)
                         if copia != "" and clip_write_text(latin1_to_utf8(copia))
-                            formulario_poner_valor(w.foco, "")
-                            r = FORM_CAMBIO
+                            r = formulario_cortar(w.foco)
                             aviso = "deleteByCut:"
                         end
+                    elif tecla == 0x20 and (mui_canvas_qualifiers(w.v.pagina) & 10) != 0
+                        formulario_marcar_todo(campo)
+                        r = FORM_CURSOR
+                    elif campo_por_lineas(w, campo, tecla, mui_canvas_qualifiers(w.v.pagina))
+                        r = FORM_CURSOR
                     elif (mui_canvas_qualifiers(w.v.pagina) & 8) == 0
                         # (Amiga con otra tecla no escribe: con el puntero sobre la página llegan aquí los atajos)
-                        r = formulario_tecla(w.foco, mui_canvas_char(w.v.pagina), tecla)
+                        letra = mui_canvas_char(w.v.pagina)
                         if tecla == 0x41
                             aviso = "deleteContentBackward:"
+                        elif tecla == 0x46
+                            aviso = "deleteContentForward:"
                         elif tecla == 0x44 or tecla == 0x43
                             aviso = "insertLineBreak:"
                         else
-                            aviso = aviso + latin1_to_utf8(mui_canvas_char(w.v.pagina))
+                            aviso = aviso + latin1_to_utf8(letra)
+                        end
+                        # (antes de escribir, a la página, que puede no dejar; las teclas que no escriben, no)
+                        escribe = tecla == 0x41 or tecla == 0x46 or tecla == 0x44 or tecla == 0x43 or (letra.length == 1 and str_code(letra, 0) >= 32 and str_code(letra, 0) != 127)
+                        if not escribe or not formulario_escribible(campo) or (js_campo(w, campo, "campo:antes:" + aviso) and w.foco == campo)
+                            r = formulario_tecla_con(campo, letra, tecla, mui_canvas_qualifiers(w.v.pagina))
                         end
                     end
                     if r == FORM_CAMBIO
-                        # (solo el campo: antes, cada letra repintaba la ventana entera)
-                        w.actual.desde = w.desde
-                        w.actual.alto_vista = mui_height(w.v.pagina)
-                        if documento_zona_de(w.actual, campo)
-                            repintar_cambiado(w)
-                        else
-                            mui_canvas_redraw(w.v.pagina)
-                        end
+                        campo_repintar(w, campo)
                         js_campo(w, campo, "campo:escrito:" + aviso)
-                        js_tecla(w, "suelta", tecla)
+                    elif r == FORM_CURSOR
+                        campo_repintar(w, campo)
                     elif r == FORM_ENVIAR and js_campo(w, campo, "campo:entrar") and w.foco == campo
                         enviar(w, campo)
                     end
@@ -6870,6 +6990,10 @@ Main
                     if not lista_clic(w) and not sugerencias_clic(w)
                         clic(w)
                     end
+                end
+                if tecla >= 0 and tecla == dw_tecla_js
+                    # (el lienzo no dice cuándo se suelta: detrás de lo que hizo la tecla)
+                    js_tecla(w, "suelta", tecla)
                 end
             end
             if ev == ID_MARCADORES

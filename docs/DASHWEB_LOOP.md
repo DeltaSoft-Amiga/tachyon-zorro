@@ -11631,3 +11631,23 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - `history.go(n)` cuenta desde donde se esté al hacerlo; `scrollIntoView` va por la caja de borde.
 - WPT: scroll-to-fragid 9 → 17 de 32, the-history-interface (0-20) 44 → 47 de 56, selectors/invalidation (60-140) 131 → 132 de 144.
 - Prueba: `test_jsdom_ancla`.
+
+### 2026-12-27 — El cursor de los campos de texto, y los sucesos del ratón y del teclado que faltaban
+
+- **En un campo solo se escribía y se borraba al final.** Ahora tiene su cursor (`Nodo.cursor`, un `CampoSel`; lib/formularios.dash),
+  en letras del valor: se pone donde se pulsa, se mueve con las flechas, Inicio y Fin (con Ctrl por palabras; con Alt hasta la punta,
+  que el teclado del Amiga no tiene esas teclas) y en un `<textarea>` también por líneas. Con Mayúsculas o tirando del ratón se marca;
+  doble clic, la palabra; triple, todo; Ctrl o Amiga-A, todo. Escribir y pegar cambian lo marcado; copiar y cortar cogen lo marcado,
+  o todo si no hay nada. Supr borra hacia delante.
+- `selectionStart`, `setSelectionRange`, `select()` y `setRangeText` son ese mismo cursor (`__dashweb_cursor`): antes la página llevaba
+  su cuenta y Tachyon no la miraba. `focus()` lo deja al principio de lo que ya trae el campo y Tab lo marca entero, como en Chrome.
+- **`readonly`** se podía escribir: ya no; sí mover el cursor y copiar.
+- Un campo sin el foco enseña el principio de su texto (enseñaba el final), y `text-align` vale dentro del campo.
+- Un `<textarea>` perdía los espacios del principio de una línea larga.
+- El pintado y el clic salen de la misma cuenta (`_campo_hueco`, `pintor_campo_letra`). En la pantalla va en Latin-1, donde "…" son
+  tres letras: `formulario_a_pintado` y `formulario_de_pintado` pasan de una a otra.
+- Sucesos: `dblclick` y `detail` (los clics seguidos), `beforeinput` (la página puede no dejar escribir), y `keyup` detrás de todas
+  las teclas (faltaba con Return, las flechas y las que no escriben).
+- Falta: `contextmenu` (el botón derecho lo abre el sistema sin avisar), deshacer, y el cursor en los campos de un `<iframe>`, que se
+  pone al final.
+- WPT: textfieldselection 501 → 502 de 525. Prueba: `test_formularios_cursor`.

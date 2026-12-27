@@ -4440,6 +4440,25 @@ static JSValue _jsdom_foco(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     return JS_UNDEFINED;
 }
 
+/* __dashweb_cursor(el): [start, end, direction] of a text field, null if it has none yet; (el, i, f, d) sets it */
+static JSValue _jsdom_cursor(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL;
+    int32_t v[3] = {0, 0, 0};
+    int k;
+    JSValue r;
+    if (!n) return JS_NULL;
+    if (argc > 1) {
+        for (k = 0; k < 3 && k + 1 < argc; k++) if (JS_ToInt32(ctx, &v[k], argv[k + 1])) return JS_EXCEPTION;
+        jsdom_cursor(n, 3, (LONG)v[0], (LONG)v[1], (LONG)v[2]);
+        _jsdom_tocado(ctx, NULL);
+        return JS_NULL;
+    }
+    if (jsdom_cursor(n, 0, 0, 0, 0) < 0) return JS_NULL;
+    r = JS_NewArray(ctx);
+    for (k = 0; k < 3; k++) JS_SetPropertyUint32(ctx, r, (uint32_t)k, JS_NewInt32(ctx, (int32_t)jsdom_cursor(n, (LONG)k, 0, 0, 0)));
+    return r;
+}
+
 /* __dashweb_alta(el[, layer]): the top layer (0 none, 1 modal dialog, 2 popover) */
 static JSValue _jsdom_alta(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL;
@@ -5262,6 +5281,7 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_cerca", JS_NewCFunction(m->ctx, _jsdom_cerca_js, "__dashweb_cerca", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_selector_vale", JS_NewCFunction(m->ctx, _jsdom_selector_vale, "__dashweb_selector_vale", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_marco_desde", JS_NewCFunction(m->ctx, _jsdom_marco_desde, "__dashweb_marco_desde", 2));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_cursor", JS_NewCFunction(m->ctx, _jsdom_cursor, "__dashweb_cursor", 4));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_alta", JS_NewCFunction(m->ctx, _jsdom_alta, "__dashweb_alta", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_marcar", JS_NewCFunction(m->ctx, _jsdom_marcar, "__dashweb_marcar", 4));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_copiar", JS_NewCFunction(m->ctx, _jsdom_copiar, "__dashweb_copiar", 1));
