@@ -181,6 +181,8 @@ struct Ventana
     aviso_scroll: Bool = false   # la vista se movió: el evento scroll del JavaScript, en el siguiente tic
     animando: Bool = false       # alguna animación de CSS viva: un fotograma en cada tic (unos 15 por segundo)
     fotograma: Int = 0           # time_ms del último fotograma pintado
+    anim_en: Int = 0             # time_ms del siguiente (con animando) y con qué desplazamiento se hizo el último
+    anim_desde: Int = -1
     io_pagina: Pagina = nil      # la maqueta de la última vez que se miraron los IntersectionObserver
     # el <meta http-equiv="refresh"> de la página (tarea 51): de qué documento, cuándo y adónde ("": nada)
     refresco_doc: Documento = nil
@@ -245,6 +247,7 @@ struct Pestana
     io_pagina: Pagina = nil
     animando: Bool = false
     fotograma: Int = 0
+    anim_en: Int = 0
     url: String = ""          # lo escrito en la barra de la dirección
     estado: String = ""       # lo que decía la barra de estado
     descartada: Bool = false  # sin su página por falta de memoria (como Chrome): se carga otra vez al volver
@@ -1664,9 +1667,11 @@ end
 
 # Lo que hizo el JavaScript tras un aviso: la página, sus temporizadores, el foco y un envío
 func js_despues(w: Ventana)
+    w.actual.desde = w.desde
+    w.actual.alto_vista = mui_height(w.v.pagina)
     if documento_al_dia(w.actual)
         ajustar_barra(w)
-        mui_canvas_redraw(w.v.pagina)
+        repintar_cambiado(w)
     end
     temporizadores(w)
     foco_al_dia(w)
@@ -3354,8 +3359,11 @@ func programar()
                 espera = 50
             end
             # una página con animaciones de CSS vivas (o recién maquetada: aún no se sabe): el siguiente fotograma
-            if w.actual != nil and w.carga == nil and documento_animado(w.actual) and (w.animando or w.fotograma == 0)
+            if w.actual != nil and w.carga == nil and documento_animado(w.actual) and (w.animando or w.fotograma == 0 or w.actual.anim_nueva)
                 e = ANIMACION_MS - (time_ms() - w.fotograma)
+                if w.animando and not w.actual.anim_nueva
+                    e = w.anim_en - time_ms()
+                end
                 if e < 10
                     e = 10
                 end
@@ -3406,7 +3414,7 @@ func programar()
     if espera > 0
         dw_debe_recorte = true
     elif dw_debe_recorte
-        espera = 2010 - (time_ms() - dw_recorte)
+        espera = dw_recorte_cada + 10 - (time_ms() - dw_recorte)
         if espera < 10
             espera = 10
         end
@@ -3420,6 +3428,29 @@ end
 # (tarea 37e7). Con la ventana a pantalla completa abierta, todo.
 func repintar_cambiado(w: Ventana)
     d = w.actual
+    if d.zonas != nil
+        # (un fotograma de las animaciones: varios trozos)
+        rs = d.zonas
+        var ya: [Int] = nil
+        d.zonas = ya
+        if dw_completa == nil or dw_completa_de != w
+            k = 0
+            while k < rs.length
+                d.zx0 = rs[k]
+                d.zy0 = rs[k + 1]
+                d.zx1 = rs[k + 2]
+                d.zy1 = rs[k + 3]
+                w.zona = true
+                mui_canvas_update_area(w.v.pagina, d.zx0, d.zy0, d.zx1 - d.zx0, d.zy1 - d.zy0)
+                w.zona = false
+                k = k + 4
+            end
+            return
+        end
+        if rs.length == 0
+            return
+        end
+    end
     if d.zona and (dw_completa == nil or dw_completa_de != w)
         if d.zx0 >= d.zx1 or d.zy0 >= d.zy1 or d.zy1 <= 0 or d.zy0 >= mui_height(w.v.pagina)
             return
@@ -3596,7 +3627,10 @@ func js_sin_memoria(w: Ventana) -> Bool
     return true
 end
 
-# Las animaciones de CSS de la página: un fotograma (como mucho cada ANIMACION_MS) y se repinta
+# Las animaciones de CSS de la página: un fotograma (como mucho cada ANIMACION_MS) y se repinta lo que cambia. Las que no
+# se ven esperan a que la vista se mueva. Una que no acaba nunca se lleva como mucho una cuarta parte del tiempo: si un
+# fotograma cuesta 100 ms, el siguiente va 300 después (antes, en el Amiga, las barras de la portada de Tachyon no
+# dejaban sitio para nada más)
 const ANIMACION_MS = 66
 
 func animar_ventana(w: Ventana)
@@ -3604,16 +3638,27 @@ func animar_ventana(w: Ventana)
         w.animando = false
         return
     end
-    if time_ms() - w.fotograma < ANIMACION_MS
-        w.animando = true
+    t0 = time_ms()
+    if t0 - w.fotograma < ANIMACION_MS or (w.animando and t0 < w.anim_en and w.anim_desde == w.desde and not w.actual.anim_nueva)
+        if not w.animando
+            w.animando = true
+            w.anim_en = w.fotograma + ANIMACION_MS
+        end
         return
     end
-    w.fotograma = time_ms()
+    w.fotograma = t0
+    w.anim_desde = w.desde
     w.actual.desde = w.desde
     w.actual.alto_vista = mui_height(w.v.pagina)
-    w.animando = documento_animar(w.actual)
+    espera = documento_animar(w.actual)
     dw_gasto_animar = dw_gasto_animar + time_ms() - w.fotograma
     repintar_cambiado(w)
+    w.animando = espera >= 0
+    coste = time_ms() - t0
+    if not anima_con_fin
+        coste = coste * 3
+    end
+    w.anim_en = time_ms() + maxi(espera - (time_ms() - t0), coste)
 end
 
 # Si el JavaScript pidió desplazar la vista (scrollTo, scrollIntoView...), se desplaza
@@ -3739,11 +3784,21 @@ end
 # Los bloques pequeños de Dash que se han quedado libres, de vuelta al sistema cada 2 s (D80): sin esto se quedaban en
 # charcos repartidos por la memoria, y con 128 MB el mayor bloque libre no daba para el script principal de YouTube
 # (10,5 MB seguidos)
+# (recorrerlos cuesta: 20 ms en un PC con una página grande. Mientras no aparece nada que devolver, cada vez más tarde,
+# hasta 30 s; al cargar, maquetar o cambiar de página, otra vez cada 2 s)
+var dw_recorte_cada: Int = 2000
+var dw_recorte_maqueta: Int = 0
 func memoria_recortar()
-    if time_ms() - dw_recorte >= 2000
+    if time_ms() - dw_recorte >= dw_recorte_cada
         dw_recorte = time_ms()
         dw_debe_recorte = false
         n = mem_trim()
+        if n >= 65536 or maqueta_total != dw_recorte_maqueta
+            dw_recorte_cada = 2000
+        elif dw_recorte_cada < 30000
+            dw_recorte_cada = mini(dw_recorte_cada * 2, 30000)
+        end
+        dw_recorte_maqueta = maqueta_total
         if n >= 65536
             traza("devueltos al sistema " + (n / 1024) + " KB de bloques pequeños")
         end
@@ -5155,6 +5210,7 @@ func pestana_guardar(w: Ventana)
     p.io_pagina = w.io_pagina
     p.animando = w.animando
     p.fotograma = w.fotograma
+    p.anim_en = w.anim_en
     p.url = mui_get_text(w.v.url)
     p.estado = mui_get_text(w.v.estado)
     # (detrás, sin sus imágenes decodificadas: se quedan sus ficheros y se decodifican otra vez al volver)
@@ -5182,6 +5238,8 @@ func pestana_traer(w: Ventana, i: Int)
     w.io_pagina = p.io_pagina
     w.animando = p.animando
     w.fotograma = p.fotograma
+    w.anim_en = p.anim_en
+    w.anim_desde = -1
     if w.actual != nil
         documento_delante(w.actual)
         imagenes_despertar(w.actual.im)
@@ -6604,7 +6662,14 @@ Main
                         end
                     end
                     if r == FORM_CAMBIO
-                        mui_canvas_redraw(w.v.pagina)
+                        # (solo el campo: antes, cada letra repintaba la ventana entera)
+                        w.actual.desde = w.desde
+                        w.actual.alto_vista = mui_height(w.v.pagina)
+                        if documento_zona_de(w.actual, campo)
+                            repintar_cambiado(w)
+                        else
+                            mui_canvas_redraw(w.v.pagina)
+                        end
                         js_campo(w, campo, "campo:escrito:" + aviso)
                         js_tecla(w, "suelta", tecla)
                     elif r == FORM_ENVIAR and js_campo(w, campo, "campo:entrar") and w.foco == campo

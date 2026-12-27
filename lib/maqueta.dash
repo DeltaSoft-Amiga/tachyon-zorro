@@ -203,6 +203,8 @@ struct Dibujo
     propio: [Int] = nil  # y su recorte sin el de ella: x0, y0, x1, y1 y las esquinas
     pega_r: Pegajoso = nil  # el position: sticky de dentro de ella
     color0: Int = -1     # el color de un texto (o de su subrayado) sin la opacity de fuera; -1: sin ella (_opacar)
+    corte: [Int] = nil   # (con anim) su recorte por partes: si lo hay de dentro de lo animado (0 o 1) y dónde (x0, y0, x1,
+                         # y1), que va con él, y lo mismo del de los de fuera, que se queda quieto
 end
 const BORDE_RAYAS = 1
 const BORDE_PUNTOS = 2
@@ -1772,6 +1774,7 @@ var _maqueta_epoca: Int = 0
 var maqueta_conservar: Bool = false
 # (para la traza: bloques maquetados, medidas hechas y las que se sacaron de lo guardado, en la última maqueta)
 var maqueta_bloques: Int = 0
+var maqueta_total: Int = 0       # (cuántas maquetas se han hecho, enteras o de una caja)
 var maqueta_medidas: Int = 0
 var maqueta_guardadas: Int = 0
 
@@ -1808,6 +1811,7 @@ func maquetar(doc: Nodo, ancho: Int) -> Pagina
     _sueltos.clear()
     _cuantos_contornos = 0
     maqueta_bloques = 0
+    maqueta_total = maqueta_total + 1
     maqueta_medidas = 0
     maqueta_guardadas = 0
     _guardadas = nil
@@ -3792,6 +3796,7 @@ func _bloque_de_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedo
         while k < m.pagina.dibujos.length
             if m.pagina.dibujos[k].anim == nil
                 m.pagina.dibujos[k].anim = n
+                _corte_poner(m.pagina.dibujos[k])
             end
             k = k + 1
         end
@@ -5524,10 +5529,103 @@ func _radios_entra(radios: Int, arriba: Int, derecha: Int, abajo: Int, izquierda
     return _radios_poner(xs, ys)
 end
 
+# El recorte de d hasta ahora es de dentro de lo animado: va con él. Los que vengan después son de los de fuera
+func _corte_poner(d: Dibujo)
+    if d.recorte
+        d.corte = [1, d.rx0, d.ry0, d.rx1, d.ry1, 0, 0, 0, 0, 0]
+    else
+        d.corte = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    end
+end
+
+# El recorte que resulta de sus dos partes: si lo hay, y dónde
+func _corte_junto(d: Dibujo) -> [Int]
+    c = d.corte
+    if c[0] == 0
+        return [c[5], c[6], c[7], c[8], c[9]]
+    elif c[5] == 0
+        return [1, c[1], c[2], c[3], c[4]]
+    end
+    return [1, _mayor_de(c[1], c[6]), _mayor_de(c[2], c[7]), _menor_de(c[3], c[8]), _menor_de(c[4], c[9])]
+end
+
+# ¿Vale lo apuntado? (si algo lo recortó por otro camino, no: entonces el recorte va entero con el dibujo, como antes)
+func maqueta_corte_mirar(d: Dibujo)
+    if d.corte == nil
+        return
+    end
+    r = _corte_junto(d)
+    vale = (r[0] == 1) == d.recorte
+    if vale and d.recorte
+        vale = r[1] == d.rx0 and r[2] == d.ry0 and r[3] == d.rx1 and r[4] == d.ry1
+    end
+    if not vale
+        var nada: [Int] = nil
+        d.corte = nada
+    end
+end
+
+# Mueve un dibujo de un elemento animado (lib/animacion.dash): el recorte de los de fuera (el overflow de la caja donde
+# está) no se mueve con él. Antes iba con el dibujo, y lo que entra o cruza por dentro de una caja con overflow: hidden
+# se veía por fuera de ella (las barras grises de GitHub mientras carga, corridas fuera de su sitio)
+func maqueta_mover_animado(d: Dibujo, dx: Int, dy: Int)
+    if d.rueda != nil
+        if d.anim == nil or _dentro_de(d.rueda.nodo, d.anim)
+            _mover(d, dx, dy)
+            return
+        end
+        d.recorte = false
+        _mover(d, dx, dy)
+        if d.propio != nil
+            d.propio[0] = d.propio[0] + dx
+            d.propio[1] = d.propio[1] + dy
+            d.propio[2] = d.propio[2] + dx
+            d.propio[3] = d.propio[3] + dy
+        end
+        _rodar_recorte(d)
+        return
+    end
+    if d.corte == nil
+        _mover(d, dx, dy)
+        return
+    end
+    c = d.corte
+    fx0 = c[6]
+    fy0 = c[7]
+    fx1 = c[8]
+    fy1 = c[9]
+    _mover(d, dx, dy)
+    c[6] = fx0
+    c[7] = fy0
+    c[8] = fx1
+    c[9] = fy1
+    r = _corte_junto(d)
+    d.recorte = r[0] == 1
+    d.rx0 = r[1]
+    d.ry0 = r[2]
+    d.rx1 = r[3]
+    d.ry1 = r[4]
+end
+
 func _recortar_uno(d: Dibujo, x0: Int, y0: Int, x1: Int, y1: Int)
     if d.rueda != nil
         # (lo recorta el hueco de su caja, que es a quien recortan los de fuera: _rodar_recorte)
         return
+    end
+    if d.corte != nil
+        c = d.corte
+        if c[5] == 0
+            c[5] = 1
+            c[6] = x0
+            c[7] = y0
+            c[8] = x1
+            c[9] = y1
+        else
+            c[6] = _mayor_de(c[6], x0)
+            c[7] = _mayor_de(c[7], y0)
+            c[8] = _menor_de(c[8], x1)
+            c[9] = _menor_de(c[9], y1)
+        end
     end
     if not d.recorte
         d.recorte = true
@@ -7538,6 +7636,18 @@ func _transformar(m: Maquetador, n: Nodo, t: String, antes: Int)
                 d.ry1 = ry0
             end
         end
+        if d.corte != nil
+            if sx < 0 or sy < 0
+                var sin_corte: [Int] = nil
+                d.corte = sin_corte
+            else
+                c = d.corte
+                for k in [1, 3, 6, 8]
+                    c[k] = ox + dx + (c[k] - ox) * sx / 1000
+                    c[k + 1] = oy + dy + (c[k + 1] - oy) * sy / 1000
+                end
+            end
+        end
         i = i + 1
     end
     if fino != 0 and not _solo_mover
@@ -9166,9 +9276,6 @@ func _retoque_raya(p: Pagina, r: Retoque, viejo: {String: String}) -> Bool
     if a == 1
         for d in p.dibujos
             if d.tipo == D_LINEA and d.estilo == 7 and d.sub_de == n
-                if d.anim != nil
-                    return false
-                end
                 r.quitar.push(d)
             elif d.tipo == D_GIRADO and d.nodo != nil and _dentro_de(d.nodo, n)
                 return false
@@ -9209,7 +9316,7 @@ func _retoque_raya(p: Pagina, r: Retoque, viejo: {String: String}) -> Bool
         if d.nodo == nil or not _dentro_de(d.nodo, n)
             continue
         end
-        if d.tipo == D_GIRADO or d.anim != nil or d.mov != nil
+        if d.tipo == D_GIRADO or not _retoque_en_su_sitio(d)
             return false
         end
         if d.tipo != D_TEXTO or d.sombra or d.texto == ""
@@ -9245,6 +9352,45 @@ func _retoque_raya(p: Pagina, r: Retoque, viejo: {String: String}) -> Bool
         ln.ancho = ln.ancho - font_text_width(" ")
     end
     return true
+end
+
+# ¿Está d donde lo dejó la maqueta? (lo de una ventanita que ya acabó de entrar, sí: su animación o su transform lo
+# tienen sin mover)
+func _retoque_en_su_sitio(d: Dibujo) -> Bool
+    if d.mov != nil and (d.mov[0] != 0 or d.mov[1] != 0 or d.mov[2] != d.ancho or d.mov[3] != d.alto)
+        return false
+    end
+    return d.anim == nil or not d.base or (d.x == d.bx and d.y == d.by)
+end
+
+# La raya nueva se anima con su texto
+func _retoque_anima(ln: Dibujo, d: Dibujo)
+    if d.mov != nil
+        ln.mov = [0, 0, ln.ancho, ln.alto]
+    end
+    if d.anim == nil
+        return
+    end
+    ln.anim = d.anim
+    if d.corte != nil
+        var ct: [Int] = []
+        for v in d.corte
+            ct.push(v)
+        end
+        ln.corte = ct
+    end
+    if d.base
+        ln.base = true
+        ln.bx = ln.x
+        ln.by = ln.y
+        ln.bw = ln.ancho
+        ln.bh = ln.alto
+        ln.bcolor = ln.color
+        ln.bespaciado = ln.espaciado
+        ln.bvelado = d.bvelado
+        ln.bcx = ln.cx
+        ln.bcy = ln.cy
+    end
 end
 
 # ¿Acaba en un blanco el último texto de n?
@@ -9330,6 +9476,7 @@ func maqueta_retocar(p: Pagina, r: Retoque, tocados: [Dibujo])
                         _retoque_como(ln, d)
                         ln.lim = d.lim
                         maqueta_opacar(p, ln)
+                        _retoque_anima(ln, d)
                         ds.push(ln)
                         tocados.push(ln)
                     end
@@ -11101,6 +11248,15 @@ func _mover(d: Dibujo, dx: Int, dy: Int)
         d.ry0 = d.ry0 + dy
         d.ry1 = d.ry1 + dy
     end
+    if d.corte != nil
+        c = d.corte
+        for k in [1, 6]
+            c[k] = c[k] + dx
+            c[k + 1] = c[k + 1] + dy
+            c[k + 2] = c[k + 2] + dx
+            c[k + 3] = c[k + 3] + dy
+        end
+    end
 end
 
 # El ancho que ocupa un flotante, márgenes incluidos: su width, o lo que mide su contenido
@@ -12692,6 +12848,13 @@ func _dibujo_copia(d: Dibujo) -> Dibujo
     r.mosaico = d.mosaico
     r.sobra = d.sobra
     r.color0 = d.color0
+    if d.corte != nil
+        var ct: [Int] = []
+        for v in d.corte
+            ct.push(v)
+        end
+        r.corte = ct
+    end
     return r
 end
 
@@ -27438,6 +27601,7 @@ end
 
 func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     maqueta_por_alto = false
+    maqueta_total = maqueta_total + 1
     _ma_epoca = _ma_epoca + 1
     _fuentes_de(doc)
     maqueta_bloques = 0
