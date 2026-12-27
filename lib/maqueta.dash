@@ -19473,6 +19473,8 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
     ancho_css = _val(e, "width", "auto")
     # (en %, también dentro de calc(): width: calc(100% - 20px))
     ancho_cien = str_find(ancho_css, "%") >= 0
+    llena = _forzado != nil and _forzado.hijos.length == 1 and _forzado.hijos[0] == n and _forzado.estilo.has("-dw-llena")
+    topes_fuera = llena and _forzado.estilo["-dw-llena"] == "2"
     if _forzado != nil and _forzado.hijos.length == 1 and _forzado.hijos[0] == n and tipo != "checkbox" and tipo != "radio" and ancho_css == "auto" and _midiendo == 0 and m.ancho_linea > 1 and m.ancho_linea < FLEX_GRANDE and barra < 2 and _padre_grid(n)
         # en un grid, el ancho de su columna (con justify-self: center y demás, su caja ya viene de lo suyo)
         w = m.ancho_linea - _px(e, "margin-left", 0) - _px(e, "margin-right", 0)
@@ -19486,7 +19488,7 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
         # márgenes
         w = _forzado_w - _px(e, "margin-left", 0) - _px(e, "margin-right", 0)
         _algo_estirado = true
-    elif ancho_cien and _midiendo == 0 and m.ancho_linea > 1 and m.ancho_linea < FLEX_GRANDE and _forzado != nil and _forzado.hijos.length == 1 and _forzado.hijos[0] == n and _forzado.estilo.has("-dw-llena")
+    elif llena and (ancho_cien or topes_fuera) and _midiendo == 0 and m.ancho_linea > 1 and m.ancho_linea < FLEX_GRANDE
         # (su caja anónima ya lleva su %: toda ella)
         w = _mayor_de(m.ancho_linea - _px(e, "margin-left", 0) - _px(e, "margin-right", 0), 0)
         if tipo != "checkbox" and tipo != "radio"
@@ -19576,13 +19578,13 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
         end
     end
     # (max-width y min-width; en %, no al medir lo mínimo o lo máximo)
-    if e.has("max-width") and e["max-width"] != "none" and not (_con_pc(e, "max-width") and (m.ancho_linea <= 1 or m.ancho_linea >= FLEX_GRANDE))
+    if e.has("max-width") and e["max-width"] != "none" and not (_con_algun_pc(e, "max-width") and (topes_fuera or m.ancho_linea <= 1 or m.ancho_linea >= FLEX_GRANDE))
         tope = _px(e, "max-width", m.ancho_linea) + _lados_control(n, e)
         if tope > 0 and w > tope
             w = tope
         end
     end
-    if e.has("min-width") and (_medida_puesta(e["min-width"]) or (_con_pc(e, "min-width") and m.ancho_linea > 1 and m.ancho_linea < FLEX_GRANDE))
+    if e.has("min-width") and (_medida_puesta(e["min-width"]) or (_con_algun_pc(e, "min-width") and not topes_fuera and m.ancho_linea > 1 and m.ancho_linea < FLEX_GRANDE))
         tope = _px(e, "min-width", m.ancho_linea) + _lados_control(n, e)
         if w < tope
             w = tope
@@ -27160,6 +27162,7 @@ struct FlexHijo
     base_l: Int = 0          # con align baseline: su línea base, desde su borde exterior de arriba
     con_titulo: Bool = false # una tabla con título, mientras se vuelve a maquetar sin su alto
     ultima: Bool = false     # con last baseline: la de su última línea, y se apoya en el final
+    cien: Int = 0        # el ancho de su flex: de él van sus márgenes y su relleno en %
 end
 
 struct FlexLinea
@@ -27255,6 +27258,7 @@ end
 # Los elementos flex de n, ya ordenados por order (estable)
 func _flex_hijos(n: Nodo) -> [Nodo]
     var r: [Nodo] = []
+    en_fila = str_find(_val(n.estilo, "display", ""), "flex") >= 0 and not str_starts(_val(n.estilo, "flex-direction", "row"), "column")
     var texto: Nodo = nil
     for h in _hijos(n)
         if _oculto(h)
@@ -27286,6 +27290,23 @@ func _flex_hijos(n: Nodo) -> [Nodo]
         # (y un lienzo o un vídeo, igual)
         if _reemplazado(h) and not _boton_propio(h) and not dom_es_imagen(h) and h.nombre != "canvas" and not dom_es_video(h)
             caja = _anonima(n)
+            mas = 0
+            if _es_control(h) and (_con_algun_pc(h.estilo, "width") or _con_algun_pc(h.estilo, "min-width") or _con_algun_pc(h.estilo, "max-width"))
+                # (lo que lleva en %, a su caja, y toda ella: con su relleno, su borde y sus márgenes; y él la llena: _control)
+                mas = _px(h.estilo, "margin-left", 0) + _px(h.estilo, "margin-right", 0)
+                tp = str_lower(dom_atributo(h, "type"))
+                if h.nombre != "input" or (tp != "checkbox" and tp != "radio")
+                    mas = mas + _lados_control(h, h.estilo)
+                end
+                if en_fila
+                    for k in ["min-width", "max-width"]
+                        if _con_algun_pc(h.estilo, k)
+                            caja.estilo[k] = "calc(" + h.estilo[k] + " + " + mas + "px)"
+                            caja.estilo["-dw-llena"] = "2"
+                        end
+                    end
+                end
+            end
             caja.hijos.push(h)
             # (el elemento es un bloque: sin el hueco que deja una línea bajo lo que se apoya en ella, como un textarea)
             caja.estilo["line-height"] = "0"
@@ -27300,19 +27321,17 @@ func _flex_hijos(n: Nodo) -> [Nodo]
             if _con_algun_pc(h.estilo, "width") and h.nombre != "iframe" and h.nombre != "svg" and h.nombre != "canvas"
                 caja.estilo["width"] = h.estilo["width"]
                 if _es_control(h)
-                    # (toda la caja: su relleno, su borde y sus márgenes; y él, toda ella: _control)
-                    mas = _px(h.estilo, "margin-left", 0) + _px(h.estilo, "margin-right", 0)
-                    tp = str_lower(dom_atributo(h, "type"))
-                    if h.nombre != "input" or (tp != "checkbox" and tp != "radio")
-                        mas = mas + _lados_control(h, h.estilo)
-                    end
                     if mas != 0
                         caja.estilo["width"] = "calc(" + h.estilo["width"] + " + " + mas + "px)"
                     end
-                    caja.estilo["-dw-llena"] = "1"
+                    if not caja.estilo.has("-dw-llena")
+                        caja.estilo["-dw-llena"] = "1"
+                    end
                 end
-                caja.estilo["min-width"] = "0"
-            elif h.estilo.has("min-width") and _es_cero(h.estilo["min-width"])
+                if not caja.estilo.has("min-width")
+                    caja.estilo["min-width"] = "0"
+                end
+            elif h.estilo.has("min-width") and _es_cero(h.estilo["min-width"]) and not caja.estilo.has("min-width")
                 caja.estilo["min-width"] = "0"
             end
             # (y con su alto en %, que es del alto del flex; dentro de su caja, toda ella: _control)
@@ -27604,6 +27623,25 @@ end
 
 func _flex_contenido_ancho(m: Maquetador, it: FlexHijo, max: Bool) -> Int
     e = it.nodo.estilo
+    if _con_algun_pc(e, "margin-left") or _con_algun_pc(e, "margin-right") or _con_algun_pc(e, "padding-left") or _con_algun_pc(e, "padding-right")
+        # (en %, del ancho del flex y no del sitio con que se mide)
+        var eran: {String: String} = {}
+        for k in ["margin-left", "margin-right", "padding-left", "padding-right"]
+            if _con_algun_pc(e, k)
+                eran[k] = e[k]
+                e[k] = "" + _px(e, k, it.cien) + "px"
+            end
+        end
+        it.nodo.af_pase = 0
+        it.nodo.sg_pase = 0
+        r = _flex_contenido_ancho(m, it, max)
+        it.nodo.af_pase = 0
+        it.nodo.sg_pase = 0
+        for k in eran.keys()
+            e[k] = eran[k]
+        end
+        return r
+    end
     if max and e.has("max-width") and e["max-width"] != "none" and _val(e, "width", "auto") == "auto"
         # (la base es sin su max-width, que limita después: con él salía más estrecho al repartir; CSS Flexbox 9.2)
         tope = e["max-width"]
@@ -27801,6 +27839,7 @@ end
 func _flex_base(m: Maquetador, it: FlexHijo, fila: Bool, ancho: Int, alto_fijo: Int, estirar: Bool, cruz_def: Int)
     e = it.nodo.estilo
     it.estira = estirar
+    it.cien = ancho
     it.crecer = _mil(_val(e, "flex-grow", "0"))
     it.encoger = _mil(_val(e, "flex-shrink", "1"))
     if fila
@@ -30638,14 +30677,21 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
         end
         # stretch (normal) con width auto: el área entera; con width, o con otra alineación: lo suyo
         w = area
+        ext = area
         auto_h = _val(it.nodo.estilo, "margin-left", "0") == "auto" or _val(it.nodo.estilo, "margin-right", "0") == "auto"
         if _val(it.nodo.estilo, "width", "auto") != "auto" or (js != "normal" and js != "stretch") or auto_h
             w = _ancho_flotante(m, it.nodo, area)
+            ext = w
             if w > area
                 w = area
+                if auto_h or _val(it.nodo.estilo, "width", "auto") == "auto"
+                    # (con márgenes auto, que sin sitio son 0, empieza donde su celda)
+                    ext = w
+                end
             end
         end
-        it.ancho_ext = w
+        # (con su width, si no cabe, se sale: por los dos lados con center, por la izquierda con end)
+        it.ancho_ext = ext
         fh = FlexHijo(it.nodo)
         fh.llena = w == area and (js == "normal" or js == "stretch") and not auto_h
         var sub_antes: GridSub = _grid_sub

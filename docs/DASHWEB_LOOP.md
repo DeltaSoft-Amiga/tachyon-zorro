@@ -12176,3 +12176,15 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
   medida entera (`-dw-llena`) y el control la llena. También se nota con % normales.
 - Test: `test_maqueta_campo_calc`, con las cifras de Chrome. WPT: css-position 66 → 69 de 92.
 - Queda: un elemento de rejilla con `width: 100%` y relleno (content-box) no se sale de su celda, y debería.
+
+### 2026-12-27 — El flex y los porcentajes
+
+- Un elemento de un flex con `margin` o `padding` en % se medía con el % del sitio de mentira con que se mide lo más ancho: con
+  `margin-left: 30%` un texto de 8 px ocupaba 272. Ahora van con el ancho del flex (`FlexHijo.cien`).
+- `max-width` y `min-width` en % de un campo, un botón o un `<select>` en una fila flex van a su caja anónima, que es el elemento
+  (`-dw-llena` = 2), y el control la llena. Antes ocupaba su ancho entero aunque se viera más estrecho.
+- `min-width` con `calc()`, `min()` o `clamp()` en un control se perdía también fuera del flex.
+- Rejilla: con `justify-self: center` o `end`, lo que no cabe en su celda se sale por los dos lados o por la izquierda.
+- Comparadas con Chrome 476 medidas (17 piezas, 7 valores, en bloque, flex, inline-flex y rejilla): quedan los `<svg>` con ancho
+  en % en un flex, `text-indent` en el ancho de un elemento flex, y los `<iframe>` sin `src`, que no se muestran.
+- WPT: css-flexbox entra gap-010-ltr y dynamic-isize-change-004; nada perdido.
