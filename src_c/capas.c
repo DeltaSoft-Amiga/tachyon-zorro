@@ -40,6 +40,275 @@ LONG capa_trozo(LONG dst, LONG tw, LONG th, LONG src, LONG w, LONG h, LONG k, LO
     return 0;
 }
 
+/* filter (lib/pintor.dash, _filtrar): una matriz de color de 3 x 4 en 1/65536, la opacidad, lo borroso y la sombra */
+static LONG _cap_mat[12];
+LONG capa_matriz_poner(LONG i, LONG v) { if (i >= 0 && i < 12) _cap_mat[i] = v; return 0; }
+
+LONG capa_matriz(LONG b, LONG n)
+{
+    UBYTE *p = (UBYTE *)b; LONG k, v, *m;
+    for (; n > 0; n--, p += 4) {
+        LONG r = p[0], g = p[1], a = p[2];
+        if (p[3] == 0) continue;
+        for (k = 0, m = _cap_mat; k < 3; k++, m += 4) {
+            v = m[0] * r + m[1] * g + m[2] * a + m[3] + 32768;
+            p[k] = (UBYTE)(v <= 0 ? 0 : v >= 0xff0000 ? 255 : v >> 16);
+        }
+    }
+    return 0;
+}
+
+/* mask: la opacidad, por lo claro de su color (mask-mode: luminance), y la de una capa mezclada con las de debajo
+   (mask-composite: 0 add, 1 subtract, 2 intersect, 3 exclude) */
+LONG capa_luz(LONG b, LONG n)
+{
+    UBYTE *p = (UBYTE *)b;
+    for (; n > 0; n--, p += 4)
+        p[3] = (UBYTE)((((p[0] * 54UL + p[1] * 183UL + p[2] * 19UL + 128) >> 8) * p[3] + 127) / 255);
+    return 0;
+}
+
+LONG capa_mezclar(LONG dst, LONG src, LONG n, LONG modo)
+{
+    UBYTE *p = (UBYTE *)dst, *q = (UBYTE *)src; LONG v;
+    for (; n > 0; n--, p += 4, q += 4) {
+        LONG d = p[3], s = q[3], sd = (s * d + 127) / 255;
+        v = modo == 1 ? s - sd : modo == 2 ? sd : modo == 3 ? s + d - 2 * sd : s + d - sd;
+        p[3] = (UBYTE)(v < 0 ? 0 : v > 255 ? 255 : v);
+    }
+    return 0;
+}
+
+LONG capa_opaca(LONG b, LONG n, LONG v)
+{
+    UBYTE *p = (UBYTE *)b;
+    for (; n > 0; n--, p += 4) p[3] = (UBYTE)((p[3] * v + 127) / 255);
+    return 0;
+}
+
+/* La media de cada punto con sus vecinos, de antes a despues, en una fila de n puntos separados salto octetos */
+static void _cap_media(UBYTE *p, LONG n, LONG salto, LONG antes, LONG despues, UBYTE *lin)
+{
+    ULONG s[4], d = (ULONG)(antes + despues + 1), m = (65536UL + d / 2) / d; LONG i, k; UBYTE *q = p, *l = lin;
+    s[0] = s[1] = s[2] = s[3] = 0;
+    for (i = 0; i < n; i++, q += salto, l += 4) { l[0] = q[0]; l[1] = q[1]; l[2] = q[2]; l[3] = q[3]; }
+    for (i = 0; i < despues && i < n; i++) for (k = 0; k < 4; k++) s[k] += lin[i * 4 + k];
+    for (i = 0; i < n; i++, p += salto) {
+        if (i + despues < n) for (l = lin + (i + despues) * 4, k = 0; k < 4; k++) s[k] += l[k];
+        if (i - antes > 0) for (l = lin + (i - antes - 1) * 4, k = 0; k < 4; k++) s[k] -= l[k];
+        for (k = 0; k < 4; k++) { ULONG v = (s[k] * m + 32768) >> 16; p[k] = (UBYTE)(v > 255 ? 255 : v); }
+    }
+}
+
+/* feGaussianBlur: tres medias seguidas (Filter Effects 1). sigma, en centesimas de punto; lin, para una fila o una columna */
+static void _cap_difumina(UBYTE *b, LONG w, LONG h, UBYTE *lin, LONG sigma)
+{
+    LONG d = (sigma * 188 + 5000) / 10000, r = d / 2, i, v;
+    if (d < 2) return;
+    for (v = 0; v < 2; v++) {
+        LONG n = v ? h : w, salto = v ? w * 4 : 4, otras = v ? w : h, paso = v ? 4 : w * 4;
+        for (i = 0; i < otras; i++) {
+            UBYTE *p = b + i * paso;
+            if (d & 1) {
+                _cap_media(p, n, salto, r, r, lin); _cap_media(p, n, salto, r, r, lin); _cap_media(p, n, salto, r, r, lin);
+            } else {
+                _cap_media(p, n, salto, r, r - 1, lin); _cap_media(p, n, salto, r - 1, r, lin); _cap_media(p, n, salto, r, r, lin);
+            }
+        }
+    }
+}
+
+LONG capa_borrosa(LONG b, LONG w, LONG h, LONG tmp, LONG sigma)
+{
+    UBYTE *p = (UBYTE *)b; LONG n, k;
+    for (n = w * h; n > 0; n--, p += 4) for (k = 0; k < 3; k++) p[k] = (UBYTE)((p[k] * p[3] + 127) / 255);
+    _cap_difumina((UBYTE *)b, w, h, (UBYTE *)tmp, sigma);
+    for (p = (UBYTE *)b, n = w * h; n > 0; n--, p += 4)
+        if (p[3] != 0 && p[3] != 255) for (k = 0; k < 3; k++) { LONG v = (p[k] * 255 + p[3] / 2) / p[3]; p[k] = (UBYTE)(v > 255 ? 255 : v); }
+    return 0;
+}
+
+/* drop-shadow(): la forma de b, movida, borrosa y de un color, debajo de b. tmp, w x h puntos y ademas una fila y una columna */
+LONG capa_proyectar(LONG b, LONG w, LONG h, LONG tmp, LONG dx, LONG dy, LONG sigma, LONG rgb, LONG alfa)
+{
+    UBYTE *p = (UBYTE *)b, *t = (UBYTE *)tmp, *q; LONG i, j;
+    for (q = t, j = 0; j < h; j++) for (i = 0; i < w; i++, q += 4) {
+        LONG x = i - dx, y = j - dy;
+        q[0] = q[1] = q[2] = 0;
+        q[3] = x < 0 || y < 0 || x >= w || y >= h ? 0 : p[(y * w + x) * 4 + 3];
+    }
+    _cap_difumina(t, w, h, t + w * h * 4, sigma);
+    for (q = t, i = w * h; i > 0; i--, p += 4, q += 4) {
+        ULONG a = (q[3] * (ULONG)alfa + 127) / 255; UBYTE r = p[0], g = p[1], z = p[2], c = p[3];
+        if (c == 255) continue;
+        p[0] = (UBYTE)(rgb >> 16); p[1] = (UBYTE)(rgb >> 8); p[2] = (UBYTE)rgb; p[3] = (UBYTE)a;
+        if (c) _cap_sobre(p, r, g, z, c);
+    }
+    return 0;
+}
+
+/* Los <filter> de los SVG (lib/imagenes.dash, _svg_filtrar) */
+LONG capa_llena(LONG b, LONG n, LONG rgb, LONG alfa)
+{
+    UBYTE *p = (UBYTE *)b;
+    for (; n > 0; n--, p += 4) { p[0] = (UBYTE)(rgb >> 16); p[1] = (UBYTE)(rgb >> 8); p[2] = (UBYTE)rgb; p[3] = (UBYTE)alfa; }
+    return 0;
+}
+
+LONG capa_mover(LONG dst, LONG src, LONG w, LONG h, LONG dx, LONG dy)
+{
+    UBYTE *d = (UBYTE *)dst, *s = (UBYTE *)src, *q; LONG i, j;
+    for (j = 0; j < h; j++) for (i = 0; i < w; i++, d += 4) {
+        LONG x = i - dx, y = j - dy;
+        if (x < 0 || y < 0 || x >= w || y >= h) { d[0] = d[1] = d[2] = d[3] = 0; continue; }
+        q = s + (y * w + x) * 4; d[0] = q[0]; d[1] = q[1]; d[2] = q[2]; d[3] = q[3];
+    }
+    return 0;
+}
+
+/* De sRGB a lineal (vuelta 0) o al reves: los filtros trabajan en lineal si no se dice otra cosa */
+static UBYTE _cap_lin[2][256]; static LONG _cap_lin_hay = 0;
+LONG capa_lineal(LONG b, LONG n, LONG vuelta)
+{
+    UBYTE *p = (UBYTE *)b, *t; LONG i;
+    if (!_cap_lin_hay) {
+        for (i = 0; i < 256; i++) {
+            double v = i / 255.0;
+            _cap_lin[0][i] = (UBYTE)((v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)) * 255.0 + 0.5);
+            _cap_lin[1][i] = (UBYTE)((v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1.0 / 2.4) - 0.055) * 255.0 + 0.5);
+        }
+        _cap_lin_hay = 1;
+    }
+    t = _cap_lin[vuelta ? 1 : 0];
+    for (; n > 0; n--, p += 4) { p[0] = t[p[0]]; p[1] = t[p[1]]; p[2] = t[p[2]]; }
+    return 0;
+}
+
+/* Todo del mismo color? (borroso da lo mismo en lineal que sin pasar, y se ahorra el redondeo) */
+LONG capa_un_color(LONG b, LONG n)
+{
+    UBYTE *p = (UBYTE *)b, *q = 0;
+    for (; n > 0; n--, p += 4) {
+        if (!p[3]) continue;
+        if (!q) q = p;
+        else if (p[0] != q[0] || p[1] != q[1] || p[2] != q[2]) return 0;
+    }
+    return 1;
+}
+
+/* feColorMatrix: 20 numeros, en diezmilesimas; y los cuatro de un feComposite arithmetic */
+static float _cap_fm[20];
+LONG capa_fm_poner(LONG i, LONG v) { if (i >= 0 && i < 20) _cap_fm[i] = v / 10000.0f; return 0; }
+LONG capa_fm(LONG b, LONG n)
+{
+    UBYTE *p = (UBYTE *)b; LONG k; float *m;
+    for (; n > 0; n--, p += 4) {
+        float r = p[0], g = p[1], z = p[2], a = p[3], v;
+        for (k = 0, m = _cap_fm; k < 4; k++, m += 5) {
+            v = m[0] * r + m[1] * g + m[2] * z + m[3] * a + m[4] * 255.0f + 0.5f;
+            p[k] = (UBYTE)(v <= 0 ? 0 : v >= 255.0f ? 255 : v);
+        }
+    }
+    return 0;
+}
+
+/* feComposite: a con b, en a. 0 over, 1 in, 2 out, 3 atop, 4 xor, 5 arithmetic */
+LONG capa_componer(LONG a, LONG b, LONG n, LONG op)
+{
+    UBYTE *p = (UBYTE *)a, *q = (UBYTE *)b; LONG k;
+    for (; n > 0; n--, p += 4, q += 4) {
+        float pa = p[3] / 255.0f, qa = q[3] / 255.0f, fa = 1, fb = 1 - pa, r[4];
+        if (op == 1) { fa = qa; fb = 0; } else if (op == 2) { fa = 1 - qa; fb = 0; } else if (op == 3) { fa = qa; }
+        else if (op == 4) { fa = 1 - qa; }
+        for (k = 0; k < 4; k++) {
+            float x = k == 3 ? pa : p[k] / 255.0f * pa, y = k == 3 ? qa : q[k] / 255.0f * qa;
+            r[k] = op == 5 ? _cap_fm[0] * x * y + _cap_fm[1] * x + _cap_fm[2] * y + _cap_fm[3] : x * fa + y * fb;
+            if (r[k] < 0) r[k] = 0; if (r[k] > 1) r[k] = 1;
+        }
+        for (k = 0; k < 3; k++) { float v = r[3] > 0 ? r[k] / r[3] : 0; p[k] = (UBYTE)((v > 1 ? 1 : v) * 255.0f + 0.5f); }
+        p[3] = (UBYTE)(r[3] * 255.0f + 0.5f);
+    }
+    return 0;
+}
+
+/* Las mezclas de Compositing 1 (feBlend y mix-blend-mode): a encima de b, en a. 1 multiply, 2 screen, 3 overlay, 4 darken,
+   5 lighten, 6 color-dodge, 7 color-burn, 8 hard-light, 9 soft-light, 10 difference, 11 exclusion, 12 hue, 13 saturation,
+   14 color, 15 luminosity, 16 plus-lighter */
+static float _mez_uno(LONG modo, float b, float s)
+{
+    float t;
+    switch (modo) {
+        case 1: return b * s;
+        case 2: return b + s - b * s;
+        case 3: t = b; b = s; s = t; /* sigue */
+        case 8: return s <= 0.5f ? b * 2 * s : b + (2 * s - 1) - b * (2 * s - 1);
+        case 4: return b < s ? b : s;
+        case 5: return b > s ? b : s;
+        case 6: return b <= 0 ? 0 : s >= 1 ? 1 : b / (1 - s) > 1 ? 1 : b / (1 - s);
+        case 7: return b >= 1 ? 1 : s <= 0 ? 0 : (1 - b) / s > 1 ? 0 : 1 - (1 - b) / s;
+        case 9:
+            if (s <= 0.5f) return b - (1 - 2 * s) * b * (1 - b);
+            t = b <= 0.25f ? ((16 * b - 12) * b + 4) * b : (float)sqrt(b);
+            return b + (2 * s - 1) * (t - b);
+        case 10: return b > s ? b - s : s - b;
+        case 11: return b + s - 2 * b * s;
+    }
+    return s;
+}
+
+static float _mez_lum(float *c) { return 0.3f * c[0] + 0.59f * c[1] + 0.11f * c[2]; }
+static float _mez_sat(float *c)
+{
+    float a = c[0], z = c[0]; LONG k;
+    for (k = 1; k < 3; k++) { if (c[k] > a) a = c[k]; if (c[k] < z) z = c[k]; }
+    return a - z;
+}
+static void _mez_con_lum(float *c, float l, float *r)
+{
+    float d = l - _mez_lum(c), n, x; LONG k;
+    for (k = 0; k < 3; k++) r[k] = c[k] + d;
+    n = x = r[0];
+    for (k = 1; k < 3; k++) { if (r[k] < n) n = r[k]; if (r[k] > x) x = r[k]; }
+    if (n < 0) for (k = 0; k < 3; k++) r[k] = l + (r[k] - l) * l / (l - n);
+    if (x > 1) for (k = 0; k < 3; k++) r[k] = l + (r[k] - l) * (1 - l) / (x - l);
+}
+static void _mez_con_sat(float *c, float s, float *r)
+{
+    float n = c[0], x = c[0]; LONG k;
+    for (k = 1; k < 3; k++) { if (c[k] < n) n = c[k]; if (c[k] > x) x = c[k]; }
+    for (k = 0; k < 3; k++) r[k] = x > n ? (c[k] - n) * s / (x - n) : 0;
+}
+
+LONG capa_fundir(LONG a, LONG b, LONG n, LONG modo)
+{
+    UBYTE *p = (UBYTE *)a, *q = (UBYTE *)b; LONG k;
+    for (; n > 0; n--, p += 4, q += 4) {
+        float s[3], d[3], m[3], t[3], pa, qa, ra;
+        if (p[3] == 0) { p[0] = q[0]; p[1] = q[1]; p[2] = q[2]; p[3] = q[3]; continue; }
+        if (q[3] == 0) continue;
+        pa = p[3] / 255.0f; qa = q[3] / 255.0f;
+        for (k = 0; k < 3; k++) { s[k] = p[k] / 255.0f; d[k] = q[k] / 255.0f; }
+        if (modo == 16) {
+            ra = pa + qa > 1 ? 1 : pa + qa;
+            for (k = 0; k < 3; k++) { float v = (s[k] * pa + d[k] * qa) / ra; p[k] = (UBYTE)((v > 1 ? 1 : v) * 255.0f + 0.5f); }
+            p[3] = (UBYTE)(ra * 255.0f + 0.5f);
+            continue;
+        }
+        if (modo == 12) { _mez_con_sat(s, _mez_sat(d), t); _mez_con_lum(t, _mez_lum(d), m); }
+        else if (modo == 13) { _mez_con_sat(d, _mez_sat(s), t); _mez_con_lum(t, _mez_lum(d), m); }
+        else if (modo == 14) _mez_con_lum(s, _mez_lum(d), m);
+        else if (modo == 15) _mez_con_lum(d, _mez_lum(s), m);
+        else for (k = 0; k < 3; k++) m[k] = _mez_uno(modo, d[k], s[k]);
+        ra = pa + qa - pa * qa;
+        for (k = 0; k < 3; k++) {
+            float v = ((1 - qa) * pa * s[k] + qa * pa * m[k] + (1 - pa) * qa * d[k]) / ra;
+            p[k] = (UBYTE)((v <= 0 ? 0 : v > 1 ? 1 : v) * 255.0f + 0.5f);
+        }
+        p[3] = (UBYTE)(ra * 255.0f + 0.5f);
+    }
+    return 0;
+}
+
 /* La capa encima de la base */
 LONG capa_juntar(LONG base, LONG capa, LONG n)
 {
@@ -48,13 +317,99 @@ LONG capa_juntar(LONG base, LONG capa, LONG n)
     return 0;
 }
 
+/* Las curvas suaves de lib/pintor.dash: cu√°nto entra cada lado de la fila f de una caja con esquinas de elipse, en 8
+   subfilas, y lo que cubre de cada p√≠xel. Los radios, en medios p√≠xeles: 0-3 los de fuera, 4-7 los de dentro del borde,
+   8-11 los de curva_entra */
+#define CUR_SUB 8
+static float _cur_rx[12], _cur_ry[12], _cur_l[CUR_SUB], _cur_r[CUR_SUB], _cur_il[CUR_SUB], _cur_ir[CUR_SUB];
+static LONG _cur_w, _cur_anillo, _cur_lim[4];
+LONG curva_radio(LONG k, LONG rx2, LONG ry2)
+{
+    if (rx2 <= 0 || ry2 <= 0) rx2 = ry2 = 0;
+    _cur_rx[k] = (float)rx2 / 2.0f; _cur_ry[k] = (float)ry2 / 2.0f;
+    return 0;
+}
+static float _cur_en(LONG base, LONG lado, float y, float h)
+{
+    LONG k = base + lado; float d = y, t;
+    if (y >= _cur_ry[k]) { k = base + 3 - lado; d = h - y; }
+    if (_cur_ry[k] <= 0 || d >= _cur_ry[k]) return 0;
+    t = 1.0f - d / _cur_ry[k];
+    return _cur_rx[k] * (1.0f - (float)sqrt(1.0f - t * t));
+}
+/* devuelve si la fila lleva tambi√©n la curva de dentro (un borde de g px) */
+LONG curva_fila(LONG w, LONG h, LONG g, LONG f)
+{
+    LONG k; float a = (float)w, m = 0, b = (float)w, n = 0, y, l, r;
+    _cur_w = w;
+    _cur_anillo = g > 0 && f >= g && f < h - g && w > 2 * g;
+    for (k = 0; k < CUR_SUB; k++) {
+        y = (float)f + ((float)k + 0.5f) / CUR_SUB;
+        l = _cur_l[k] = _cur_en(0, 0, y, (float)h);
+        r = _cur_r[k] = _cur_en(0, 1, y, (float)h);
+        if (l < a) a = l;
+        if (r < b) b = r;
+        if (_cur_anillo) {
+            l = _cur_il[k] = (float)g + _cur_en(4, 0, y - g, (float)(h - 2 * g));
+            r = _cur_ir[k] = (float)g + _cur_en(4, 1, y - g, (float)(h - 2 * g));
+        }
+        if (l > m) m = l;
+        if (r > n) n = r;
+    }
+    _cur_lim[0] = (LONG)a; _cur_lim[1] = (LONG)(m + 0.999f); _cur_lim[2] = (LONG)b; _cur_lim[3] = (LONG)(n + 0.999f);
+    return _cur_anillo;
+}
+LONG curva_limite(LONG i) { return _cur_lim[i & 3]; }
+static float _cur_parte(float v) { return v <= 0 ? 0 : v >= 1 ? 1 : v; }
+LONG curva_cubre(LONG p)
+{
+    LONG k; float s = 0, v, a = (float)(p + 1), b = (float)(_cur_w - p);
+    for (k = 0; k < CUR_SUB; k++) {
+        v = _cur_parte(a - _cur_l[k]) + _cur_parte(b - _cur_r[k]) - 1.0f;
+        if (v <= 0) continue;
+        s += v;
+        if (!_cur_anillo) continue;
+        v = _cur_parte(a - _cur_il[k]) + _cur_parte(b - _cur_ir[k]) - 1.0f;
+        if (v > 0) s -= v;
+    }
+    return (LONG)(s * 255.0f / CUR_SUB + 0.5f);
+}
+/* lo que entra el lado en la fila f: hasta donde la caja ya cubre del todo (dentro) o desde donde empieza a cubrir */
+LONG curva_entra(LONG lado, LONG h, LONG f, LONG dentro)
+{
+    float a = _cur_en(8, lado, (float)f + 0.0625f, (float)h), b = _cur_en(8, lado, (float)f + 0.9375f, (float)h);
+    if ((a < b) == (dentro != 0)) a = b;
+    return (LONG)(dentro ? a + 0.999f : a);
+}
+
 /* Cu√°nto cubre (0-255) un rect√°ngulo de esquinas redondas del p√≠xel px, py; radios: tl, tr, br, bl, un byte cada uno */
+/* (o, en negativo, los de elipse que puso capa_radio_poner: el hueco 0 o el 1) */
+static LONG _cap_radio[16][2];
+LONG capa_radio_poner(LONG i, LONG rx, LONG ry) { _cap_radio[i & 15][0] = rx; _cap_radio[i & 15][1] = ry; return 0; }
 static ULONG _cap_cubre(LONG px, LONG py, LONG x, LONG y, LONG w, LONG h, ULONG radios, LONG menos)
 {
     LONG r, izq, arr; float dx, dy, d;
     if (px < x || py < y || px >= x + w || py >= y + h) return 0;
     if (!radios) return 255;
     izq = px - x < w / 2; arr = py - y < h / 2;
+    if ((LONG)radios < 0) {
+        LONG k = (-1 - (LONG)radios) * 8, rx, ry; float nx, ny;
+        /* (la esquina en la que cae: con radios distintos no basta con el cuarto de la caja) */
+        for (r = 0; r < 4; r++) {
+            izq = r == 0 || r == 3; arr = r < 2;
+            rx = _cap_radio[k + r][0] - menos; ry = _cap_radio[k + r][1] - menos;
+            if (rx <= 0 || ry <= 0) continue;
+            dx = izq ? (float)(x + rx - px) - 0.5f : (float)(px - (x + w - rx)) + 0.5f;
+            dy = arr ? (float)(y + ry - py) - 0.5f : (float)(py - (y + h - ry)) + 0.5f;
+            if (dx <= 0 || dy <= 0) continue;
+            nx = dx / rx; ny = dy / ry;
+            d = (float)sqrt(nx * nx + ny * ny);
+            d = (1.0f - d) * d / (float)sqrt(nx * nx / ((float)rx * rx) + ny * ny / ((float)ry * ry)) + 0.5f;
+            if (d <= 0) return 0;
+            return d >= 1 ? 255 : (ULONG)(d * 255.0f);
+        }
+        return 255;
+    }
     r = (LONG)((radios >> (arr ? (izq ? 24 : 16) : (izq ? 0 : 8))) & 255) - menos;
     if (r <= 0) return 255;
     dx = izq ? (float)(x + r - px) - 0.5f : (float)(px - (x + w - r)) + 0.5f;
@@ -150,6 +505,10 @@ LONG capa_sombra(LONG b, LONG w, LONG h, LONG x, LONG y, LONG cw, LONG ch, LONG 
             ULONG tapa = _cap_hay ? _cap_cubre(i, j, _cap_rx, _cap_ry, _cap_rw, _cap_rh, _cap_rr, 0) : 0, a;
             if (tapa >= 255) continue;
             dx = (float)i + 0.5f - mx; dy = (float)j + 0.5f - my;
+            if (radios < 0) {
+                r = (-1 - radios) * 8 + (dy < 0 ? (dx < 0 ? 0 : 1) : (dx < 0 ? 3 : 2));
+                r = _cap_radio[r][0] < _cap_radio[r][1] ? _cap_radio[r][0] : _cap_radio[r][1];
+            } else
             r = (LONG)(((ULONG)radios >> (dy < 0 ? (dx < 0 ? 24 : 16) : (dx < 0 ? 0 : 8))) & 255);
             if (r < difuso) r = difuso;
             if (r > cw / 2) r = cw / 2;
@@ -168,6 +527,9 @@ LONG capa_sombra(LONG b, LONG w, LONG h, LONG x, LONG y, LONG cw, LONG ch, LONG 
     return 0;
 }
 
+/* (de Dash, runtime/fontweb: dibuja las letras de una fuente de la web que a˙n no se han escrito; otra fuente la deja como est·) */
+void dash_fontweb_ready(void *font, const char *text, long n);
+
 /* Un texto en Latin-1 con esa fuente (un TextFont, de font_open o font_from_ttf), con su esquina de arriba en x, y: de sus
    puntos o, en el escritorio, de sus grises (el plano de cobertura que Dash pone detr·s). estilo, el de font_style;
    aparte, los px de m·s tras cada letra. 0 si esa fuente no se sabe leer */
@@ -182,6 +544,8 @@ LONG capa_texto(LONG b, LONG w, LONG h, LONG fuente, LONG estilo, const char *te
     sola = !f->tf_CharLoc;      /* la topaz 8 del escritorio: ocho bytes por letra */
 #endif
     if (!sola && (!f->tf_CharLoc || f->tf_HiChar < f->tf_LoChar)) return 0;
+    /* (sin esto, una letra que solo salÌa en una lÌnea cortada no se veÌa: "pers nliches Pro ekt" en morph.zone) */
+    dash_fontweb_ready((void *)f, texto, (long)strlen(texto));
     mod = (LONG)f->tf_Modulo * 8;
 #ifndef __amigaos__
     if (f->tf_Message.mn_Node.ln_Name && strcmp(f->tf_Message.mn_Node.ln_Name, "dash-web-gris.font") == 0)
@@ -249,8 +613,62 @@ LONG capa_girar(LONG dst, LONG dw, LONG dh, LONG src, LONG w, LONG h, LONG mg, L
     return 0;
 }
 
+/* Un plano con su transform (skew, perspective, preserve-3d): en dst (dw x dh), la capa src (w x h) vista por una homograf√≠a. La vuelta,
+   de dst a src, en _cap_v: cada n√∫mero, en dos mitades (parte entera por 2^-exp) */
+static double _cap_v[9];
+LONG capa_vuelta(LONG i, LONG n, LONG e) {
+    double v = (double)n;   /* (sin ldexp: el runtime del Amiga no lo trae) */
+    for (; e > 0; e--) v *= 0.5;
+    for (; e < 0; e++) v += v;
+    if (i >= 0 && i < 9) _cap_v[i] = v;
+    return 0;
+}
+LONG capa_plano(LONG dst, LONG dw, LONG dh, LONG src, LONG w, LONG h)
+{
+    UBYTE *d = (UBYTE *)dst; const UBYTE *s = (const UBYTE *)src; const double *m = _cap_v; LONG i, j, q;
+    for (j = 0; j < dh; j++) for (i = 0; i < dw; i++, d += 4) {
+        double x = i + 0.5, y = j + 0.5, k = m[6] * x + m[7] * y + m[8], u, v, ux, uy, vx, vy, pu, pv;
+        d[0] = d[1] = d[2] = d[3] = 0;
+        if (k > 1e-9) {
+            u = (m[0] * x + m[1] * y + m[2]) / k; v = (m[3] * x + m[4] * y + m[5]) / k;
+            /* (cu√°nto se mueve en src con un p√≠xel de dst) */
+            ux = fabs((m[0] - u * m[6]) / k); uy = fabs((m[1] - u * m[7]) / k); vx = fabs((m[3] - v * m[6]) / k); vy = fabs((m[4] - v * m[7]) / k);
+            pu = ux > uy ? ux + uy * 0.5 : uy + ux * 0.5; pv = vx > vy ? vx + vy * 0.5 : vy + vx * 0.5;
+            if (u < -pu || v < -pv || u > w + pu || v > h + pv) { if (pu < 64 && pv < 64) continue; }
+            else if (u > pu && v > pv && u < w - pu && v < h - pv && pu < 1.6 && pv < 1.6) {
+                /* (dentro y sin encoger: entre los cuatro vecinos) */
+                double fu = u - 0.5, fv = v - 0.5; LONG a = (LONG)floor(fu), b = (LONG)floor(fv); ULONG fx = (ULONG)((fu - a) * 256.0), fy = (ULONG)((fv - b) * 256.0), r = 0, g = 0, z = 0, t = 0;
+                for (q = 0; q < 4; q++) {
+                    LONG xx = a + (q & 1), yy = b + (q >> 1); const UBYTE *p; ULONG f;
+                    if (xx < 0) xx = 0; if (yy < 0) yy = 0; if (xx >= w) xx = w - 1; if (yy >= h) yy = h - 1;
+                    p = s + (yy * w + xx) * 4;
+                    f = ((q & 1) ? fx : 256 - fx) * ((q >> 1) ? fy : 256 - fy) * p[3];
+                    r += p[0] * (f >> 8); g += p[1] * (f >> 8); z += p[2] * (f >> 8); t += f >> 8;
+                }
+                if (t) { d[0] = (UBYTE)(r / t); d[1] = (UBYTE)(g / t); d[2] = (UBYTE)(z / t); d[3] = (UBYTE)((t + 128) >> 8); }
+                continue;
+            }
+        }
+        {   /* (el borde, o algo que encoge: 16 muestras) */
+            ULONG r = 0, g = 0, z = 0, t = 0;
+            for (q = 0; q < 16; q++) {
+                double xx = i + ((q & 3) + 0.5) / 4, yy = j + ((q >> 2) + 0.5) / 4, kk = m[6] * xx + m[7] * yy + m[8]; LONG a, b; const UBYTE *p;
+                if (kk <= 1e-9) continue;
+                u = (m[0] * xx + m[1] * yy + m[2]) / kk; v = (m[3] * xx + m[4] * yy + m[5]) / kk;
+                if (u < -1e-6 || v < -1e-6 || u > w + 1e-6 || v > h + 1e-6) continue;
+                a = (LONG)u; b = (LONG)v;
+                if (a >= w) a = w - 1; if (b >= h) b = h - 1;
+                p = s + (b * w + a) * 4;
+                r += p[0] * p[3]; g += p[1] * p[3]; z += p[2] * p[3]; t += p[3];
+            }
+            if (t) { d[0] = (UBYTE)(r / t); d[1] = (UBYTE)(g / t); d[2] = (UBYTE)(z / t); d[3] = (UBYTE)((t + 8) >> 4); }
+        }
+    }
+    return 0;
+}
+
 /* clip-path: los puntos de un polÌgono, en 1/16 de pÌxel */
-#define CAP_PUNTOS 512
+#define CAP_PUNTOS 1024
 static LONG _cap_px[CAP_PUNTOS], _cap_py[CAP_PUNTOS]; static LONG _cap_n = 0;
 LONG capa_punto(LONG x, LONG y)
 {

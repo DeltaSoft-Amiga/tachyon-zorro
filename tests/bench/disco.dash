@@ -1,0 +1,200 @@
+# Banco: lo que cuesta el disco en el Amiga (abrir, leer o escribir y cerrar ficheros de 5 KB, 100 KB y 1 MB, y mirar si
+# existe uno en un cajón con 500), y al lado lo mismo bajado por HTTPS con la conexión abierta y con una nueva.
+#   disco cajon DH0:zz_disco          (el cajón se crea y se borra)
+#   disco red cdn.jsdelivr.net 443 /5k,/100k,/1m
+# Varias órdenes en la misma ejecución, separadas por +
+
+const TAM5 = 5000
+const TAM100 = 100000
+const TAM1000 = 1000000
+
+func nombre(cajon: String, i: Int) -> String
+    return cajon + "/h" + (i * 2654435 % 99999989 + 77)
+end
+
+func escribir(fichero: String, b: Int, n: Int) -> Bool
+    f = file_open(fichero, 1006)
+    if f == 0
+        return false
+    end
+    k = file_write(f, b, n)
+    file_close(f)
+    return k == n
+end
+
+func leer(fichero: String, b: Int, n: Int) -> Int
+    f = file_open(fichero, 1005)
+    if f == 0
+        return -1
+    end
+    k = file_read(f, b, n)
+    file_close(f)
+    return k
+end
+
+# (media en centésimas de ms)
+func media(ms: Int, n: Int) -> String
+    c = ms * 100 / n
+    r = c % 100
+    if r < 10
+        return "" + (c / 100) + ",0" + r
+    end
+    return "" + (c / 100) + "," + r
+end
+
+func cajon(c: String)
+    dir_create(c)
+    b = buffer_alloc(TAM1000)
+    for i in (0..TAM1000 / 4 - 1)
+        buffer_set_long(b, i * 4, i * 7919)
+    end
+    Print "cajón " + c
+    t = time_ms()
+    for i in (0..499)
+        if not escribir(nombre(c, i), b, TAM5)
+            Print "  no se puede escribir " + nombre(c, i)
+            buffer_free(b)
+            return
+        end
+    end
+    Print "  escribir 5 KB (500 ficheros nuevos): " + media(time_ms() - t, 500) + " ms cada uno"
+    t = time_ms()
+    k = 0
+    for i in (0..499)
+        k = k + leer(nombre(c, (i * 37) % 500), b, TAM5)
+    end
+    Print "  leer 5 KB (500, salteados): " + media(time_ms() - t, 500) + " ms; bytes " + k
+    t = time_ms()
+    k = 0
+    for i in (0..199)
+        if file_exists(nombre(c, (i * 37) % 500))
+            k = k + 1
+        end
+    end
+    Print "  mirar si existe, uno que está: " + media(time_ms() - t, 200) + " ms (" + k + " de 200)"
+    t = time_ms()
+    k = 0
+    for i in (0..199)
+        if file_exists(nombre(c, i + 1000))
+            k = k + 1
+        end
+    end
+    Print "  mirar si existe, uno que no está: " + media(time_ms() - t, 200) + " ms (" + k + " de 200)"
+    for caso in (0..1)
+        n = TAM100
+        veces = 20
+        que = "100 KB"
+        if caso == 1
+            n = TAM1000
+            veces = 5
+            que = "1 MB"
+        end
+        t = time_ms()
+        for i in (0..veces - 1)
+            escribir(c + "/g" + caso + "_" + i, b, n)
+        end
+        Print "  escribir " + que + ": " + media(time_ms() - t, veces) + " ms"
+        t = time_ms()
+        k = 0
+        for i in (0..veces - 1)
+            k = k + leer(c + "/g" + caso + "_" + i, b, n)
+        end
+        Print "  leer " + que + ": " + media(time_ms() - t, veces) + " ms; bytes " + k
+        t = time_ms()
+        for i in (0..veces - 1)
+            file_delete(c + "/g" + caso + "_" + i)
+        end
+        Print "  borrar " + que + ": " + media(time_ms() - t, veces) + " ms"
+    end
+    t = time_ms()
+    for i in (0..499)
+        file_delete(nombre(c, i))
+    end
+    Print "  borrar 5 KB: " + media(time_ms() - t, 500) + " ms"
+    file_delete(c)
+    buffer_free(b)
+end
+
+# Una respuesta entera por una conexión que sigue abierta (con Content-Length); los bytes del cuerpo o -1
+func una(t: Int, host: String, ruta: String, b: Int) -> Int
+    tls_send(t, "GET " + ruta + " HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: banco\r\nAccept-Encoding: identity\r\nConnection: keep-alive\r\n\r\n")
+    n = 0
+    fin = -1
+    largo = -1
+    while fin < 0 or n < fin + largo
+        k = tls_recv_buffer(t, b + n, 1900000 - n, 10000)
+        if k <= 0
+            return -1
+        end
+        n = n + k
+        if fin < 0
+            m = n
+            if m > 8000
+                m = 8000
+            end
+            cab = str_lower(str_from_buffer(b, 0, m))
+            p = str_find(cab, "\r\n\r\n")
+            if p >= 0
+                fin = p + 4
+                q = str_find(cab, "content-length:")
+                if q < 0 or q > p
+                    Print "  (sin Content-Length)"
+                    return -1
+                end
+                r = str_find(cab[q:], "\r")
+                largo = Int(str_trim(cab[q + 15:q + r]))
+            end
+        end
+    end
+    return largo
+end
+
+func red(host: String, puerto: Int, rutas: String)
+    b = buffer_alloc(2000000)
+    Print "red " + host
+    for ruta in str_split(rutas, ",")
+        for vez in (1..3)
+            t0 = time_ms()
+            s = net_connect(host, puerto, 10000)
+            if s < 0
+                Print "  no conecta: " + net_error()
+                return
+            end
+            t = tls_connect(s, host)
+            if t < 0
+                Print "  sin TLS: " + net_error()
+                net_close(s)
+                return
+            end
+            t1 = time_ms()
+            k = una(t, host, ruta, b)
+            t2 = time_ms()
+            abierta = ""
+            for i in (1..4)
+                t3 = time_ms()
+                una(t, host, ruta, b)
+                abierta = abierta + " " + (time_ms() - t3)
+            end
+            Print "  " + ruta + " " + k + " bytes: conexión nueva " + (t2 - t0) + " ms (abrirla " + (t1 - t0) + "); ya abierta" + abierta
+            tls_close(t)
+            net_close(s)
+        end
+    end
+    buffer_free(b)
+end
+
+Main
+    i = 0
+    while i < arg_count()
+        if arg(i) == "cajon"
+            cajon(arg(i + 1))
+            i = i + 3
+        elif arg(i) == "red"
+            red(arg(i + 1), Int(arg(i + 2)), arg(i + 3))
+            i = i + 5
+        else
+            i = i + 1
+        end
+    end
+    Print "fin"
+end

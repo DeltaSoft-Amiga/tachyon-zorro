@@ -339,6 +339,10 @@ hubbub_error process_start_tag(hubbub_treebuilder *treebuilder,
 		err = insert_element(treebuilder, &token->data.tag, false);
 		if (err == HUBBUB_OK)
 			treebuilder->context.frameset_ok = false;
+	} else if (type == SOURCE || type == TRACK) {
+		/* (Tachyon: they have no content. They were not known, and the <img> of a <picture> went inside its
+		 * <source>, so none of them was used: found by DeltaSoft-Amiga) */
+		err = insert_element(treebuilder, &token->data.tag, false);
 	} else if (type == HR) {
 		err = process_hr_in_body(treebuilder, token);
 	} else if (type == IMAGE) {
@@ -474,6 +478,7 @@ hubbub_error process_end_tag(hubbub_treebuilder *treebuilder,
 			type == INPUT || type == ISINDEX ||
 			type == NOEMBED || type == NOFRAMES ||
 			type == PARAM || type == SELECT ||
+			type == SOURCE || type == TRACK ||
 			type == SPACER || type == TABLE ||
 			type == TEXTAREA || type == WBR ||
 			(treebuilder->context.enable_scripting && 

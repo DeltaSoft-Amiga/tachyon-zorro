@@ -6,6 +6,8 @@ $TLS_LENTO_S) before the handshake; autofirmado: HTTPS with the self-signed cert
 tests/certs/autofirmado_a.pem, which nobody can verify: the accept-after-warning pages)"""
 import socketserver
 import sys
+import threading
+import time
 
 PORT = int(sys.argv[1])
 CAFE = "café".encode("utf-8")
@@ -41,6 +43,11 @@ ROUTES = {
 
 
 CONEXIONES = [0]     # connections served so far (for /conexion)
+DATOS = []
+MODULOS = []          # /mod/: the ones asked
+TARDA = [0, 0, 0]    # /tarda/: being served now, asked, and the most at the same time
+CERROJO = threading.Lock()
+CACHE = {}           # /cache/: [times served whole, times "304", the last request headers seen] of each name
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -49,6 +56,7 @@ class Handler(socketserver.StreamRequestHandler):
         CONEXIONES[0] += 1
         self.conexion = CONEXIONES[0]
         self.peticiones = 0
+        self.desde = time.monotonic()       # (when the connection was accepted: /pronto)
         while self.una():
             pass
 
@@ -56,14 +64,17 @@ class Handler(socketserver.StreamRequestHandler):
         line = self.rfile.readline().decode("latin-1")
         if not line:
             return False
+        self.tardo = time.monotonic() - self.desde
         self.peticiones += 1
         length = 0
         seguir = False
         self.acepta = ""
         self.galletas = ""
+        self.origen = ""
         self.prueba = ""
         self.tipo = ""
         self.idiomas = "-"
+        self.condicion = "-"
         while True:
             header = self.rfile.readline()
             if header in (b"\r\n", b"\n", b""):
@@ -72,6 +83,10 @@ class Handler(socketserver.StreamRequestHandler):
                 length = int(header.split(b":", 1)[1])
             if header.lower().startswith(b"cookie:"):
                 self.galletas = header.split(b":", 1)[1].strip().decode("latin-1")
+            if header.lower().startswith(b"origin:"):
+                self.origen = header.split(b":", 1)[1].strip().decode("latin-1")
+            if header.lower().startswith(b"if-none-match:"):
+                self.condicion = header.split(b":", 1)[1].strip().decode("latin-1")
             if header.lower().startswith(b"x-prueba:"):
                 self.prueba = header.split(b":", 1)[1].strip().decode("latin-1")
             if header.lower().startswith(b"content-type:"):
@@ -102,6 +117,39 @@ class Handler(socketserver.StreamRequestHandler):
             codigo = path[2:]
             self.wfile.write(reply(codigo + " Redirect", [("Location", "/eco"), ("Content-Length", "0")]))
             return
+        if path.startswith("/cache/"):     # /cache/NAME?h=Header:+value&h=...&estado=200&cuerpo=x: those headers and the body
+            # "NAME v1", "NAME v2"... (each time it is served whole; binary with &bin=1); 304 when its ETag is the asked
+            # one. /cache_cuenta/NAME: "whole not_modified"
+            import time
+            import urllib.parse
+            from email.utils import formatdate
+            nombre, _, q = path[7:].partition("?")
+            q = urllib.parse.parse_qs(q)
+            c = CACHE.setdefault(nombre, [0, 0])
+            cab = [tuple(x.split(": ", 1)) for x in q.get("h", [])]
+            cab = [(k, formatdate(time.time() + int(v[1:]), usegmt=True) if v[:1] == "@" else v) for k, v in cab]
+            etag = [v for k, v in cab if k.lower() == "etag"]
+            if etag and etag[0] == self.condicion:
+                c[1] += 1
+                self.wfile.write(reply("304 Not Modified", cab + [("X-Vez", str(c[1]))]))
+                return
+            c[0] += 1
+            cuerpo = f"{nombre} v{c[0]}".encode()
+            if "bin" in q:
+                cuerpo += bytes(range(256)) * 4
+            if "fich" in q:        # (&fich=NAME: that file of tests/pages)
+                import os
+                raiz = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pages")
+                with open(os.path.join(raiz, os.path.basename(q["fich"][0])), "rb") as f:
+                    cuerpo = f.read()
+            self.wfile.write(reply(q.get("estado", ["200"])[0] + " X", cab + [("Content-Length", str(len(cuerpo)))], cuerpo))
+            return
+        if path.startswith("/cache_cuenta/"):
+            c = CACHE.get(path[14:], [0, 0])
+            cuerpo = f"{c[0]} {c[1]}".encode()
+            self.wfile.write(reply("200 OK", [("Content-Type", "text/plain"), ("Cache-Control", "no-store"),
+                                              ("Content-Length", str(len(cuerpo)))], cuerpo))
+            return
         if path == "/cerrar":       # no length: the body ends when the connection closes
             self.wfile.write(b"HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\n" + b"z" * 5000)
             return
@@ -111,6 +159,36 @@ class Handler(socketserver.StreamRequestHandler):
             self.wfile.flush()
             time.sleep(1.5)
             self.wfile.write(b"b" * 1000)
+            return
+        if path.startswith("/tarda/"):     # N.css and N.js after 1.5 s; varios.js imports four of them; cuenta: how many
+            import time                    # were asked and how many at the same time, and starts again
+            nombre = path[7:].split("?")[0]
+            if nombre == "cuenta":
+                data = f"{TARDA[1]} pedidas, {TARDA[2]} a la vez".encode()
+                TARDA[:] = [0, 0, 0]
+                self.wfile.write(reply("200 OK", [("Content-Type", "text/plain"), ("Content-Length", str(len(data)))], data))
+                return
+            with CERROJO:
+                TARDA[0] += 1
+                TARDA[1] += 1
+                TARDA[2] = max(TARDA[2], TARDA[0])
+            time.sleep(1.5)                # (0.3 was not enough for a slow Amiga to ask for the four)
+            with CERROJO:
+                TARDA[0] -= 1
+            n, _, tipo = nombre.partition(".")
+            if nombre == "varios.js":
+                data = "".join(f"import {{ n as n{i} }} from './{i}.js'; " for i in range(1, 5)) + "export default n1 + n2 + n3 + n4;"
+            elif tipo == "css":
+                data = f"#c{n} {{ z-index: {n} }}"
+            else:
+                data = f"export const n = {n};"
+            data = data.encode()
+            self.wfile.write(reply("200 OK", [("Content-Type", "text/css" if tipo == "css" else "text/javascript"),
+                                              ("Content-Length", str(len(data)))], data))
+            return
+        if path.startswith("/pronto"):     # did the request come as soon as the connection opened, or after the client
+            data = b"pronto" if self.tardo < 0.4 else b"tarde"       # looked at it again? (test_http_pronto)
+            self.wfile.write(reply("200 OK", [("Content-Length", str(len(data)))], data))
             return
         if path.startswith("/mudo"):       # accepts the request and never answers (a stuck one; tarea 68)
             import time
@@ -140,6 +218,8 @@ class Handler(socketserver.StreamRequestHandler):
         if path.startswith("/act/"):       # a pretend GitHub for the updater (lib/actualizar.dash): the releases
             import gzip, os                    # (v9.9.0-alfa first) and its Tachyon.gz, a tiny hunk file with a $VER;
             exe = b"\x00\x00\x03\xf3" + b"\x00" * 60 + b"$VER: Tachyon 9.9.0-alfa (1.1.2030)\x00" + b"x" * 200
+            if "-os4" in path or "-mos" in path:   # (the PowerPC ones: Tachyon-os4.gz, Tachyon-mos.gz, an ELF)
+                exe = b"\x7fELF\x01\x02\x01" + b"\x00" * 9 + b"\x00\x02\x00\x14" + b"\x00" * 44 + exe[64:]
             if os.environ.get("ACT_EXE"):          # (or a real one, to try Reiniciar)
                 exe = open(os.environ["ACT_EXE"], "rb").read()
             # each Tachyon.gz with its Tachyon.gz.sig, signed with the test key (seed 11...11; tests/test_actualizar.dash)
@@ -154,6 +234,10 @@ class Handler(socketserver.StreamRequestHandler):
                         '{"name":"tachyon.lha","browser_download_url":"' + base + '/tachyon.lha"},'
                         '{"name":"Tachyon.gz","browser_download_url":"' + base + '/Tachyon.gz"},'
                         '{"name":"Tachyon.gz.sig","browser_download_url":"' + base + '/Tachyon.gz.sig"},'
+                        '{"name":"Tachyon-os4.gz","browser_download_url":"' + base + '/Tachyon-os4.gz"},'
+                        '{"name":"Tachyon-os4.gz.sig","browser_download_url":"' + base + '/Tachyon-os4.gz.sig"},'
+                        '{"name":"Tachyon-mos.gz","browser_download_url":"' + base + '/Tachyon-mos.gz"},'
+                        '{"name":"Tachyon-mos.gz.sig","browser_download_url":"' + base + '/Tachyon-mos.gz.sig"},'
                         '{"name":"Tachyon-espanol.catalog","browser_download_url":"' + base + '/Tachyon-espanol.catalog"}],"body":"a"},'
                         '{"url":"y","tag_name":"v0.4.0-alfa","assets":[]}]').encode()
                 kind = "application/json; charset=utf-8"
@@ -165,9 +249,9 @@ class Handler(socketserver.StreamRequestHandler):
             elif path.endswith(".catalog"):
                 self.wfile.write(reply("404 Not Found", [("Content-Length", "0")], b""))
                 return
-            elif path in ("/act/Tachyon.gz", "/act/roto/Tachyon.gz", "/act/falsa/Tachyon.gz"):
+            elif path.endswith(".gz"):
                 data, kind = gz_de(path), "application/octet-stream"
-            elif path.endswith("/Tachyon.gz.sig"):
+            elif path.endswith(".gz.sig"):
                 from cryptography.hazmat.primitives.asymmetric import ed25519
                 k = ed25519.Ed25519PrivateKey.from_private_bytes(bytes.fromhex("11" * 32))
                 firmado = gz_de(path) if "falsa" not in path else b"otra cosa"
@@ -178,7 +262,7 @@ class Handler(socketserver.StreamRequestHandler):
             return
         if path.startswith("/acid3/"):     # tests/pages/acid3 (Acid3, tarea 41c) con los tipos de acid3.acidtests.org
             import os
-            nombre = os.path.basename(path) or "index.html"
+            nombre = os.path.basename(path.split("?")[0]) or "index.html"
             f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pages", "acid3", nombre)
             if os.path.isfile(f):
                 data = open(f, "rb").read()
@@ -251,6 +335,12 @@ class Handler(socketserver.StreamRequestHandler):
                    ("Set-Cookie", "segura=3; Path=/; Secure")]
             self.wfile.write(reply("200 OK", cab, b"ok"))
             return
+        if path == "/galletas/corta":   # half an hour by the server's clock, 25 years behind: kept (and one already
+            self.wfile.write(reply("200 OK", [("Content-Length", "2"),      # expired by that same clock: not)
+                                              ("Date", "Tue, 02 Jan 2001 10:00:00 GMT"),
+                                              ("Set-Cookie", "corta=1; Path=/corta; Expires=Tue, 02 Jan 2001 10:30:00 GMT"),
+                                              ("Set-Cookie", "vieja=1; Path=/corta; Expires=Tue, 02 Jan 2001 09:59:00 GMT")], b"ok"))
+            return
         if path == "/galletas/borrar":  # Max-Age=0 removes one
             self.wfile.write(reply("200 OK", [("Content-Length", "2"), ("Set-Cookie", "sesion=; Max-Age=0; Path=/")], b"ok"))
             return
@@ -274,6 +364,57 @@ class Handler(socketserver.StreamRequestHandler):
             cab = [("Content-Length", str(len(data)))]
             if path == "/cors_eco":
                 cab.append(("Access-Control-Allow-Origin", "*"))
+            self.wfile.write(reply("200 OK", cab, data))
+            return
+        if path.startswith("/datos/"):      # (test_datos_red) what each request carried: "GET /datos/x [cookies] [Origin] [X-Prueba]"
+            nombre = path[7:].split("?")[0]     # /datos/pedidos: all of them, and starts again
+            if nombre == "pedidos":
+                data = "\n".join(DATOS).encode("latin-1")
+                DATOS.clear()
+                self.wfile.write(reply("200 OK", [("Content-Type", "text/plain"), ("Content-Length", str(len(data)))], data))
+                return
+            DATOS.append(f"{line.split(' ')[0]} {nombre} [{self.galletas}] [{self.origen}] [{self.prueba}]")
+            cab = [("Set-Cookie", "oculta=1; HttpOnly; Path=/oculta"), ("X-Suya", "a"), ("X-Expuesta", "b"), ("Content-Type", "text/plain")]
+            if nombre.startswith("pone"):       # one without SameSite and one that says None without being Secure
+                cab = [("Set-Cookie", "ajena=1; Path=/"), ("Set-Cookie", "todas=1; Path=/; SameSite=None"), ("Content-Type", "text/css")]
+            if not nombre.startswith("cerrado"):
+                cab += [("Access-Control-Allow-Origin", "*"), ("Access-Control-Expose-Headers", "X-Expuesta")]
+            if line.startswith("OPTIONS") and nombre.startswith("deja"):
+                cab += [("Access-Control-Allow-Methods", "PUT"), ("Access-Control-Allow-Headers", "x-prueba")]
+            data = b"1;" if nombre == "script" else b"ok"
+            if nombre.startswith("marco"):
+                cab[3] = ("Content-Type", "text/html")
+                data = (b"<body onstorage=\"top.corrio += ' storage'\"><p id=p onclick=\"top.corrio += ' onclick'\">x</p>"
+                        b"<a id=a href=\"javascript:top.corrio += ' enlace'\">y</a><script>top.corrio += ' script'</script>"
+                        b"<iframe srcdoc=\"<script>top.corrio += ' dentro'</script>\"></iframe></body>")
+            if nombre.startswith("lleno"):      # (test_marcos_red) /datos/lleno?http://.../datos/xx-: a page with a bit of everything from there
+                cab[3] = ("Content-Type", "text/html")
+                data = ("<!DOCTYPE html><link rel=stylesheet href='{0}hoja'><style>@import url('{0}import'); div {{ background: url('{0}fondo'); "
+                        "width: 9px; height: 9px }}</style><div></div><img src='{0}img' width=9 height=9><iframe src='{0}dentro'></iframe>"
+                        "<a href='{0}enlace'>x</a>").format(path.split("?", 1)[1]).encode("latin-1")
+            if nombre.endswith(("-dentro", "-enlace", "-pagina")):
+                cab[3] = ("Content-Type", "text/html")
+            elif nombre.endswith(("-hoja", "-import")):
+                cab[3] = ("Content-Type", "text/css")
+            self.wfile.write(reply("200 OK", cab + [("Content-Length", str(len(data)))], data))
+            return
+        if path.startswith("/mod/"):        # JavaScript modules that export the cookies and the Origin they were asked with:
+            nombre = path[5:].split("?")[0]     # libre (Access-Control-Allow-Origin: *), eco (the one of the page) and
+            if nombre == "pedidos":             # cerrado (none); pedidos: which were asked, and starts again
+                data = (" ".join(sorted(MODULOS)) or "ninguno").encode()
+                MODULOS.clear()
+                self.wfile.write(reply("200 OK", [("Content-Type", "text/plain"), ("Content-Length", str(len(data)))], data))
+                return
+            MODULOS.append(nombre)
+            data = (f"export const v = '{nombre} [{self.galletas}] [{self.origen}]'; globalThis.corrio = (globalThis.corrio || '')"
+                    f" + ' {nombre}';").encode("latin-1")
+            if nombre.startswith("clasico"):
+                data = b"globalThis.clasico = 1;"
+            cab = [("Content-Type", "text/javascript"), ("Content-Length", str(len(data)))]
+            if nombre.startswith("libre"):
+                cab.append(("Access-Control-Allow-Origin", "*"))
+            if nombre.startswith("eco") and self.origen:
+                cab.append(("Access-Control-Allow-Origin", self.origen))
             self.wfile.write(reply("200 OK", cab, data))
             return
         if path.startswith("/trozo/"):      # a chunk that says it has <hex> bytes and does not (test_http_malo)

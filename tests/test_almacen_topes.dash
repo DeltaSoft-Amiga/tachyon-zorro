@@ -1,0 +1,116 @@
+# Test: los topes de lo que guarda una web (lib/almacen.dash) y borrar lo de una sola. Cada origen tiene dos sitios, el de
+# localStorage y el de sus bases de datos, y ninguno más; ni ella sola ni entre todas pasan del tope, y si no caben, sale
+# lo de la que más tiene; la que cambia mil veces lo mismo no acumula lo de antes, tampoco en IndexedDB. Borrar una web se
+# lleva lo de sus subdominios, sus puertos y sus bases de datos, y nada de las demás.
+# memcheck
+# expect-out: suyos: true true | otros: false false false false 2
+# expect-out: no cabe: false, sigue 8 | cabe: true
+# expect-out: entre todas: true, caben 4 de 100 KB; la pequeña sigue: true
+# expect-out: bases: ["uno","c"],["d\"os","b"] | del disco: ["uno","z"],["d\"os","b"]
+# expect-out: borrado: quedan 2, las de otras true true
+# expect-out: cien veces 5 KB: poco true, y al volver 99
+# expect-out: IndexedDB: una sola vez true, y al volver 40
+# expect-out: memcheck: vivos 0 objetos y 0 strings (escapados 0 y 0), errores 0
+
+import "../lib/jsdom.dash"
+import "../lib/html5.dash"
+
+func abrir(direccion: String) -> Int
+    doc = dom_desde_html5("<html><head></head><body></body></html>")
+    js = js_nuevo()
+    jsdom_preparar(js, doc)
+    jsdom_lugar(js, direccion)
+    return js
+end
+
+func largo(n: Int) -> String
+    t = "0123456789"
+    while t.length < n
+        t = t + t
+    end
+    return t[:n]
+end
+
+func esperar(js: Int)
+    i = 0
+    while js_evaluar(js, "v", "t.js") == "" and i < 1500
+        jsdom_temporizadores(js)
+        time_delay(1)
+        i = i + 1
+    end
+end
+
+Main
+    js = abrir("http://a.example/p.html")
+    r = "suyos: " + js_evaluar(js, "__dashweb_almacen_poner('http://a.example', '[\"k\",\"v\"]', false) + ' ' + __dashweb_almacen_poner('http://a.example#idb', '[\"b\",\"v\"]', false)", "t.js")
+    r = r + " | otros: " + js_evaluar(js, "['http://a.example/', 'http://a.example#x', 'http://a.example/#idb', 'http://a.example:80'].map(function (o) { return __dashweb_almacen_poner(o, '[\"k\",\"v\"]', false); }).join(' ')", "t.js")
+    Print r + " " + almacen_sitios.length
+    js_liberar(js)
+    almacen_borrar("")
+    # lo de uno (con topes cien veces más pequeños: 100 KB y 400)
+    almacen_tope = 100000
+    almacen_todo = 400000
+    almacen_poner("http://a.example", "[\"a\",\"\"]")
+    grande = largo(60000)
+    r = "no cabe: " + almacen_anadir("http://a.example", grande + grande) + ", sigue " + almacen_leer("http://a.example").length
+    Print r + " | cabe: " + almacen_anadir("http://a.example", largo(1000))
+    almacen_borrar("")
+    # lo de todos
+    almacen_poner("http://buena.example", "[\"b\",\"1\"]")
+    diez = largo(99900)
+    bien = true
+    for i in (1..6)
+        bien = almacen_poner("http://s" + i + ".example", diez[i * 10:]) and bien
+    end
+    n = 0
+    for i in (1..6)
+        if almacen_leer("http://s" + i + ".example") != ""
+            n = n + 1
+        end
+    end
+    Print "entre todas: " + bien + ", caben " + n + " de 100 KB; la pequeña sigue: " + (almacen_leer("http://buena.example") != "")
+    almacen_borrar("")
+    # las bases de datos, una vez cada una; también las que vienen del disco
+    o = "http://a.example" + ALMACEN_IDB
+    almacen_anadir(o, "[\"uno\",\"a\"]")
+    almacen_anadir(o, "[\"uno\",\"c\"]")
+    almacen_anadir(o, "[\"d\\\"os\",\"b\"]")
+    r = "bases: " + almacen_leer(o)
+    almacen_guardar("T:topes")
+    almacen_borrar("")
+    almacen_cargar("T:topes")
+    almacen_anadir(o, "[\"d\\\"os\",\"b\"]")
+    almacen_anadir(o, "[\"uno\",\"z\"]")
+    almacen_anadir(o, "[\"d\\\"os\",\"b\"]")
+    Print r + " | del disco: " + almacen_leer(o)
+    file_delete("T:topes")
+    almacen_borrar("")
+    # borrar una web
+    for s in ["http://a.example", "https://a.example", "https://a.example:8443", "http://w.a.example", "https://w.a.example#idb", "http://otra.example", "http://noa.example"]
+        almacen_poner(s, "[\"k\",\"v\"]")
+    end
+    almacen_borrar_dominio("a.example")
+    Print "borrado: quedan " + almacen_sitios.length + ", las de otras " + almacen_sitios.has("http://otra.example") + " " + almacen_sitios.has("http://noa.example")
+    almacen_borrar("")
+    # el JavaScript que cambia mucho lo mismo
+    almacen_tope = 10000000
+    almacen_todo = 40000000
+    js = abrir("http://a.example/p.html")
+    for i in (0..99)
+        js_evaluar(js, "localStorage.k = '" + i + "'.padEnd(5000, 'x'); ''", "t.js")
+    end
+    n = almacen_leer("http://a.example").length
+    js_liberar(js)
+    js = abrir("http://a.example/p.html")
+    Print "cien veces 5 KB: poco " + (n < 250000) + ", y al volver " + js_evaluar(js, "String(parseInt(localStorage.k))", "t.js")
+    js_evaluar(js, "var v = '', q = indexedDB.open('b', 1); q.onupgradeneeded = function () { q.result.createObjectStore('s'); }; q.onsuccess = function () { var n = 0; (function otra() { if (n++ >= 40) { v = 'ya'; return; } var t = q.result.transaction('s', 'readwrite'); t.objectStore('s').put(n + ' '.repeat(5000), 1); t.oncomplete = otra; })(); };", "t.js")
+    esperar(js)
+    n = almacen_leer("http://a.example#idb").length
+    js_liberar(js)
+    js = abrir("http://a.example/p.html")
+    js_evaluar(js, "var v = ''; var q = indexedDB.open('b', 1); q.onsuccess = function () { q.result.transaction('s').objectStore('s').get(1).onsuccess = function (e) { v = String(parseInt(e.target.result)); }; };", "t.js")
+    esperar(js)
+    Print "IndexedDB: una sola vez " + (n > 5000 and n < 8000) + ", y al volver " + js_evaluar(js, "v", "t.js")
+    js_liberar(js)
+    almacen_borrar("")
+end

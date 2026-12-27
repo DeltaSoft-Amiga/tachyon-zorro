@@ -124,3 +124,35 @@ empieza por lo que pese (estilo, maqueta, pintado) con las ideas de Velox.
   la mitad en cada visita. GitHub en Linux: 42 ficheros, 15 MB; la segunda visita sale igual (captura idéntica).
   En Coffin, segunda visita a GitHub: el módulo core (448 KB, con lo que importa) de 14,1 s a 7,8 s y code-view de 23,9 s
   a 14,3 s. Lo que queda ya no es compilar: ejecutar (React arrancando) y leer el bytecode; J0b lo partirá.
+- 2026-12-26, J0b hecho: GitHub (github.com/FreeMEM/tachyon) por dentro de QuickJS, con `-DJS_PERFIL`, en FS-UAE (68040
+  con JIT, sys32rtg38, 256 MB). El perfil dice ahora también cuánto se va en funciones según las veces que se repiten
+  (llamadas y saltos hacia atrás) y, dentro del bytecode, cuánto es interpretar, buscar propiedades y pedir memoria. El PC
+  iba cargado (de 25 a 95 de carga con 32 núcleos): valen las proporciones, no los segundos sueltos.
+
+  | s | Página hasta | Compilar | Nativas (DOM, estilo y maqueta pedidos por el JS) | Interpretar | Propiedades | Memoria |
+  |---|---|---|---|---|---|---|
+  | Primera visita (dos veces, casi iguales hasta los 241 s) | 283 | 81 | 77 | 33 | 8 | 3 |
+  | Segunda visita (Tachyon.js/ ya lleno) | 236 | 3 | 109 | 43 | 12 | 4 |
+
+  - Interpretar es el 12 % de la primera visita y el 18 % de la segunda: es el tope de lo que quitaría un JIT perfecto. Uno
+    de plantillas que fuera el doble de rápido (estimación, sin medir) quitaría la mitad: un 6 % y un 9 %.
+  - Más de tres cuartas partes del bytecode son funciones que se repiten 100 veces o más: código para un JIT hay, pero
+    pesa poco en el total.
+  - La caché de scripts funciona: compilar, de 81 s a 3.
+  - Lo que más pesa del JavaScript es lo nativo: `offsetWidth` (rehace estilo y maqueta), `querySelectorAll` y
+    `getComputedStyle`.
+  - customElements.define() recorre la página entera por cada elemento que se define (`ce_todos(reg.doc)` en
+    lib/jsdom_preludio.js): en GitHub son 72 definiciones y ~134.000 vueltas, entre 13 y 35 s según la pasada. Con buscar solo
+    los de su nombre (también dentro de las sombras y los `is=`) sobraría casi todo.
+  - Decisión: el JIT sigue el último. Antes, define(), y rehacer menos estilo y maqueta cuando el JavaScript pide medidas.
+- 2026-12-26, customElements.define() hecho: busca solo los elementos de su etiqueta, en el documento y en cada sombra que cuelga
+  de él (`ce_deDefinir`, lib/jsdom_preludio.js; los anfitriones, apuntados con WeakRef en attachShadow). Mejora los mismos y
+  en el mismo orden (`tests/test_jsdom_define_busca.dash`, escrito con la salida del código de antes).
+  - 72 definiciones con 1.872 elementos: en Linux, de 47 a 7 ms (con 40 sombras, de 51 a 9); en el Amiga (68040 con JIT de
+    FS-UAE), de 9-14 s a 0,6 (con sombras, de 11 a 1,2).
+  - github.com/FreeMEM/tachyon en el Amiga, primera visita, antes y después a la vez (una pasada): los scripts, de 73,0 a 63,7 s;
+    la primera vez que la página está entera, de 138 a 129 s.
+  - Linux, 322 de 342 (los 20 de siempre); Amiga con JIT, los 89 test_jsdom_*; WPT custom-elements 955/1070 y shadow-dom
+    706/760, iguales fichero a fichero. Sin pasar la batería entera del Amiga.
+  - Visto de paso, también con el código de antes: a los 215 s las filas de los ficheros de ese repositorio siguen en gris, sin
+    su último commit ni su fecha. Sin mirar.

@@ -11,7 +11,9 @@ Es también el banco de pruebas de Dash: un programa grande y exigente que oblig
 lenguaje, sus librerías y su rendimiento.
 
 **Descarga:** versión beta
-[v0.14.3-beta](https://github.com/FreeMEM/tachyon/releases/tag/v0.14.3-beta) (`tachyon.lha`). Está en beta:
+[v0.14.4-beta](https://github.com/FreeMEM/tachyon/releases/tag/v0.14.4-beta): `tachyon.lha` para AmigaOS 3 (68020 o
+superior, con FPU), `tachyon-os4.lha` para AmigaOS 4.1 (PowerPC; para HTTPS hace falta AmiSSL 6.2 o posterior, y aún
+no se ha probado en una máquina real), y paquetes para Linux (x64 y ARM64) y Windows. Está en beta:
 puede pararse en algunas páginas. Si algo va mal, *Proyecto → Enviar informe de depuración...* manda lo que
 Tachyon ha apuntado (lo ves entero antes) y te da un código para ponerlo en la
 [incidencia](https://github.com/FreeMEM/tachyon/issues).

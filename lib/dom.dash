@@ -10,6 +10,7 @@
 # nadie retiene el documento). estilo: las propiedades CSS calculadas (lib/estilo.dash).
 
 import "html.dash"
+import "variables.dash"
 
 const DOM_ELEMENTO = 1
 const DOM_TEXTO = 3
@@ -58,6 +59,17 @@ struct Letra
     resto: Nodo = nil       # y lo que queda del texto
 end
 
+# Una caja por la que preguntó algún @container (cada condición y lo que dio) o de la que salió alguna medida en cqw,
+# cqh...: con qué tamaño. Si al maquetar mide otra cosa, lo de dentro puede tener otro estilo
+struct Contenedor
+    w: Int
+    h: Int
+    conds: [String]
+    vals: [Bool]
+    em: Int = 0
+    cq: Bool = false
+end
+
 struct Nodo
     tipo: Int
     nombre: String
@@ -66,6 +78,7 @@ struct Nodo
     hijos: [Nodo]
     weak padre: Nodo
     estilo: {String: String}
+    et: Int = 0                    # el número de su nombre (dom_et); 0 si no es un elemento
     # ::before y ::after (lib/estilo.dash): nodos aparte (el JavaScript no los ve) con su estilo y lo que dice
     # su content (un texto, o un nodo "::icono" con el código de un icono de Font Awesome); nil si no hay
     pseudo_antes: Nodo = nil
@@ -74,6 +87,7 @@ struct Nodo
     # se maqueta en vez de ese texto (lib/maqueta.dash _letra_poner)
     letra_pe: Letra = nil
     letra: Letra = nil
+    ayuda_pe: {String: String} = nil   # ::placeholder de un campo: lo que le dan las reglas de la página
     cuenta: String = ""            # de un ::before o ::after con counter(): el texto que se le ha puesto
     marca_num: Int = 0             # con contadores en la página, el número de un elemento de lista (estilo_contar)
     # la capa alta (lib/jsdom.dash jsdom_alta): 1, un <dialog> abierto con showModal(); 2, un popover abierto. Se pinta
@@ -89,11 +103,12 @@ struct Nodo
     # saber) y otro por sus --x (0 ninguna): con ellos, los elementos con las mismas reglas comparten estilo calculado
     her: Int = 0
     vid: Int = 0
+    cont: Contenedor = nil         # lib/estilo.dash: lo que se miró de esta caja en los @container y las unidades cq
     ids: {String: Nodo} = nil      # en el documento: el primer elemento con cada id (dom_por_id; nil: sin hacer)
     form: Nodo = nil               # un campo: su <form> según el analizador de HTML, si no está dentro de él (<table><form><tr>)
     ids_sucio: Bool = false        # (hay que rehacerlo: un id repetido que entra, o algo que no se sabe ordenar)
     ids_dobles: Bool = false       # (al hacerlo había ids repetidos)
-    vars: {String: String} = nil   # las propiedades --x que le llegan a sus hijos (lib/estilo.dash)
+    vars: Vars = nil               # las propiedades --x que le llegan a sus hijos (lib/estilo.dash)
     toques: [Toque] = nil          # en el documento: lo que ha cambiado el JavaScript (lib/jsdom.dash)
     # lib/maqueta.dash: los anchos medidos en la época af_pase con dom_reloj af_reloj (de tres en tres: ancho, alto
     # definido, resultado); valen mientras no cambie nada dentro (sub_cambio, dom_tocar)
@@ -163,9 +178,12 @@ struct Nodo
     nat_h: Int = 0           # escribía en sus atributos y la página lo veía en getAttribute y outerHTML)
     nat_modo: Int = 0        # (de un SVG: 1, con proporción y sin ancho propio, ocupa el que haya; 2, sin proporción)
     svg_fichero: String = "" # un <svg> de la página: el fichero con su dibujo (lib/imagenes.dash, _imagenes_svg)
+    svg_fuera: String = ""   # ... y, si algo se sale de su caja (overflow: visible), el dibujo con todo
+    svg_sale: [Int] = nil    # ... lo que se sale por la izquierda, arriba, la derecha y abajo, y el tamaño de la caja
     est_pase: Int = 0        # lib/maqueta.dash: donde iría en el flujo (posición estática) un absoluto sin top ni
-    est_y: Int = 0           # bottom, en la maqueta est_pase
+    est_y: Int = 0           # bottom, en la maqueta est_pase (_ma_epoca: cada una el suyo, aunque conserve lo medido)
     est_x: Int = 0           # (y el borde derecho del contenido de su padre: el sitio estático en RTL)
+    est_l: Bool = false      # est_x es su borde izquierdo: donde iría en su línea
     # lib/documento.dash, al aplicar cambios del JavaScript sin maqueta: marca (el número de la vuelta), lo que se
     # desplaza y si puede haber cambiado su visibilidad
     lig_marca: Int = 0
@@ -178,6 +196,8 @@ struct Nodo
     k_bloque: Bool = false
     k_pos: Int = 0
     k_caja: Bool = false     # es la caja de sus fixed (transform, filter, will-change...; lib/maqueta.dash)
+    k_recorta: Bool = false  # algún overflow que no es visible
+    k_ctx: Bool = false      # crea un contexto de apilado sin z-index (transform, opacity, filter, isolation...)
     k_flota: Int = 0
     k_opaca: Int = 1000      # opacity, en milésimas
     k_deco: Int = 0          # text-decoration: 1, subrayado; 2, tachado; 4, no deja pasar el de sus antepasados
@@ -209,6 +229,15 @@ struct Nodo
     toq_hechos: Int = 0
     toq_lista: [Toque] = nil
     toq_todo: Bool = false
+    # lib/maqueta.dash, los bloques guardados: dónde está el suyo en Pagina.guardados (1, el primero; 0, ninguno), la última
+    # vez que se repasaron sus cajas, y lo que cuenta para lo de dentro de él y de los de fuera (_fuera_de) en la maqueta
+    # fu_pase. maq_epoca (en el documento): la época de lo que se midió y se guardó de él
+    gu_idx: Int = 0
+    gu_marca: Int = 0
+    fu_pase: Int = 0
+    fu_val: Int = 0
+    maq_epoca: Int = 0
+    maq_letras: Int = 0       # (y la fuentes_web_version con que se maquetó: lib/maqueta.dash _letras_llegadas)
 end
 
 # ¿Algún texto de algún documento tiene unicode? (si no, el JavaScript no mira nada más)
@@ -272,6 +301,11 @@ func dom_anfitrion(n: Nodo) -> Nodo
 end
 
 func _dom_slot(s: Nodo, r: [Nodo])
+    # (un <slot> escondido, con el atributo hidden o por una regla de su sombra, esconde lo que le toca: los menús de
+    # developer.mozilla.org salían todos abiertos, encima del texto)
+    if s.estilo != nil and s.estilo.get("display", "") == "none"
+        return
+    end
     a = dom_anfitrion(s)
     if a == nil or a.sombra == nil
         for h in s.hijos
@@ -421,6 +455,7 @@ struct Toque
     antes: String
     despues: String
     quitado: Nodo = nil      # TOQUE_SALE: el que salió (lib/documento.dash quita sus dibujos si no ocupaba sitio)
+    vaciado: [Nodo] = nil    # TOQUE_CONTENIDO: los elementos que tenía, si se sabe (qué :has() pueden cambiar)
 end
 
 # lib/maqueta.dash guarda lo medido de una maqueta a la siguiente (tarea 37e6): dom_tocar(n) dice que n cambió (su
@@ -443,6 +478,15 @@ end
     return dom_version_arbol
 end
 
+# De esos cambios, los que no tocan lo que encuentra un selector de solo nombres y atributos: los del atributo style. La
+# resta (dom_version_sel) es la versión de lo que recuerda querySelectorAll (_jsdom_recordado de lib/jsdom.dash). Lo que no
+# se apunta aquí cuenta como que sí lo toca
+var dom_sin_sel: Int = 0
+
+func dom_version_sel() -> Int
+    return dom_version - dom_sin_sel
+end
+
 func dom_cambio()
     dom_version = dom_version + 1
     dom_version_arbol = dom_version_arbol + 1
@@ -454,15 +498,39 @@ func dom_tocar(n: Nodo)
     a = n
     while a != nil
         a.sub_cambio = dom_reloj
+        if dom_hay_sombras and a.sombra != nil
+            # (sus hijos se maquetan en los <slot> de su sombra, que no son sus padres)
+            _dom_tocar_dentro(a.sombra)
+        end
         a = a.padre
     end
 end
+
+func _dom_tocar_dentro(n: Nodo)
+    if n.sub_cambio == dom_reloj
+        return
+    end
+    n.sub_cambio = dom_reloj
+    for h in n.hijos
+        _dom_tocar_dentro(h)
+    end
+    if n.sombra != nil
+        _dom_tocar_dentro(n.sombra)
+    end
+end
+
+# Sube con lo que puede cambiar un contador de CSS (estilo_contar de lib/estilo.dash): un atributo que no sea class ni style
+# (start, value, lang, uno que lea attr()) o un estilo que toque las cuentas (_ct_otro)
+var dom_cuentas: Int = 0
 
 # Apunta un cambio en el documento de n (si n está en uno)
 func dom_apuntar(n: Nodo, tipo: Int, nombre: String, antes: String, despues: String)
     dom_version = dom_version + 1
     if n == nil
         return
+    end
+    if tipo == TOQUE_ATRIBUTO and nombre != "class" and nombre != "style" and str_code(nombre, 0) != 58
+        dom_cuentas = dom_cuentas + 1
     end
     doc = n
     while doc.padre != nil
@@ -526,6 +594,25 @@ func dom_quitar_altas(padre: Nodo, hijo: Nodo)
 end
 
 # El elemento hijo sale de padre: un TOQUE_SALE en padre que lo recuerda
+# n se ha quedado sin lo que tenía dentro (textContent, innerHTML): de lo de antes, sus elementos
+func dom_apuntar_vaciado(n: Nodo, antes: [Nodo])
+    marca = "#texto"
+    if antes.length > 0
+        marca = ""
+    end
+    dom_apuntar(n, TOQUE_CONTENIDO, marca, "", "")
+    doc = n
+    while doc != nil and doc.padre != nil
+        doc = doc.padre
+    end
+    if doc != nil and doc.toques != nil and doc.toques.length > 0
+        t = doc.toques[doc.toques.length - 1]
+        if t.tipo == TOQUE_CONTENIDO and t.nodo == n
+            t.vaciado = antes
+        end
+    end
+end
+
 func dom_apuntar_salida(padre: Nodo, hijo: Nodo)
     if hijo.foco != 0
         # (el que tenía el foco se va: nadie lo tiene, ni él ni los de arriba)
@@ -534,7 +621,7 @@ func dom_apuntar_salida(padre: Nodo, hijo: Nodo)
         while a != nil and a.tipo != DOM_DOCUMENTO
             if a.foco != 0
                 a.foco = 0
-                dom_apuntar(a, TOQUE_ATRIBUTO, ":focus", "", "")
+                dom_apuntar(a, TOQUE_ATRIBUTO, ":focus-within", "", "")
             end
             a = a.padre
         end
@@ -674,12 +761,38 @@ func dom_olvidar_atributos(n: Nodo)
     n.id_cache = sin_id
 end
 
+# Un número por cada nombre de elemento: el de cada nodo va en Nodo.et y el de un selector en SelSimple.et, y se
+# comparan números en vez de textos. Y cuántos elementos se han creado de cada nombre: de uno que no se ha creado nunca
+# no hay nada que buscar (querySelector('base[href]') recorría la página entera; GitHub y Menéame, cientos de veces)
+var _dom_et_nums: {String: Int} = {}
+var _dom_et_creados: [Int] = [0]
+
+func dom_et(nombre: String) -> Int
+    k = _dom_et_nums.get(nombre, 0)
+    if k == 0
+        k = _dom_et_creados.length
+        _dom_et_nums[nombre] = k
+        _dom_et_creados.push(0)
+    end
+    return k
+end
+
+# ¿Se ha creado algún elemento con ese número?
+func dom_et_hay(k: Int) -> Bool
+    return _dom_et_creados[k] > 0
+end
+
 func dom_nodo(tipo: Int, nombre: String, texto: String) -> Nodo
     var atributos: [Atributo] = []
     var hijos: [Nodo] = []
     var nadie: Nodo = nil
     var estilo: {String: String} = {}
-    return Nodo(tipo, nombre, texto, atributos, hijos, nadie, estilo)
+    r = Nodo(tipo, nombre, texto, atributos, hijos, nadie, estilo)
+    if tipo == DOM_ELEMENTO
+        r.et = dom_et(nombre)
+        _dom_et_creados[r.et] = _dom_et_creados[r.et] + 1
+    end
+    return r
 end
 
 func dom_agregar(padre: Nodo, hijo: Nodo)
@@ -1134,8 +1247,25 @@ func _dom_ids_meter(r: Nodo, n: Nodo)
     end
 end
 
+# n sale de su padre: los <iframe> que lleva dentro lo retienen. dom_marcos los guarda y sube por ellos (dom_raiz_pagina), y
+# con lo de alrededor ya liberado subía por memoria suelta
+func dom_marcos_sujetar(n: Nodo)
+    for m in dom_marcos
+        a = m.el
+        while a != nil and a != n
+            a = a.padre
+        end
+        if a != nil
+            m.suelto = n
+        end
+    end
+end
+
 # Un elemento (con lo suyo) que sale de padre: sus ids, fuera del índice
 func dom_ids_sale(padre: Nodo, n: Nodo)
+    if dom_marcos.length > 0
+        dom_marcos_sujetar(n)
+    end
     r = _dom_raiz(padre)
     if r.tipo != DOM_DOCUMENTO or r.ids == nil or r.ids_sucio
         return
@@ -1475,6 +1605,13 @@ struct Marco
     desde: Int = 0           # lo que se ha bajado dentro de él
     movido: Bool = false     # se ha desplazado: hay que pintarlo
     barra: Bool = false      # lleva barra de desplazamiento (su página no cabe)
+    hueco_i: Int = -1        # el puesto de su hueco entre los dibujos de la página la última vez (_marco_hueco)
+    sin_hueco: Int = 0       # y si no se veía: con cuántos dibujos, de qué maqueta y hasta cuándo vale
+    sin_hueco_num: Int = 0
+    sin_hueco_hasta: Int = 0
+    aparte: Bool = false     # con sandbox sin allow-same-origin, o dentro de uno así: no es del sitio de la página
+    fuera: Bool = false      # era de dentro de otro que ya tiene otra página: su sitio puede no existir (no subir por él)
+    suelto: Nodo = nil       # lo que el JavaScript quitó de la página con él dentro (dom_marcos_sujetar)
 end
 
 var dom_marcos: [Marco] = []
@@ -1492,9 +1629,48 @@ func dom_con_marco(el: Nodo) -> Bool
     return false
 end
 
+# Fuera los de dentro del documento de un marco que ha ido a otra página, y los de dentro de ellos. Seguían apuntados, y
+# subir por sus elementos (dom_raiz) leía memoria ya liberada
+func _dom_marcos_fuera(doc: Nodo)
+    var quedan: [Marco] = []
+    var dentro: [Marco] = []
+    for m in dom_marcos
+        if dom_raiz(m.el) == doc
+            m.fuera = true
+            dentro.push(m)
+        else
+            quedan.push(m)
+        end
+    end
+    if dentro.length == 0
+        return
+    end
+    dom_marcos = quedan
+    for m in dentro
+        _dom_marcos_fuera(m.doc)
+    end
+end
+
+# (se mira al poner su documento: quitar luego el atributo no cambia el que ya está)
+func _dom_marco_aparte(el: Nodo) -> Bool
+    fuera = dom_marco_de_doc(dom_raiz(el))
+    if fuera != nil and fuera.aparte
+        return true
+    end
+    if el.nombre != "iframe" or not dom_tiene_atributo(el, "sandbox")
+        return false
+    end
+    v = str_lower(dom_atributo(el, "sandbox"))
+    for c in ["\t", "\n", "\r", "\f"]
+        v = str_replace(v, c, " ")
+    end
+    return str_find(" " + v + " ", " allow-same-origin ") < 0
+end
+
 func dom_marco_poner(el: Nodo, doc: Nodo, base: String)
     var traidas: {String: String} = {}
     m = Marco(el, doc, base, traidas)
+    m.aparte = _dom_marco_aparte(el)
     i = 0
     while i < dom_marcos.length
         if dom_marcos[i].el == el
@@ -1504,7 +1680,9 @@ func dom_marco_poner(el: Nodo, doc: Nodo, base: String)
                 dom_marcos[i].sucio = true
                 return
             end
+            viejo = dom_marcos[i].doc
             dom_marcos[i] = m
+            _dom_marcos_fuera(viejo)
             return
         end
         i = i + 1
@@ -1541,6 +1719,35 @@ func dom_raiz(n: Nodo) -> Nodo
         r = r.padre
     end
     return r
+end
+
+# ¿Está n en la página doc, también dentro de sus marcos o de una sombra? Para lo que se guardó de antes (lo pulsado, el foco,
+# una lista abierta): se busca de arriba abajo, porque puede ser de una página ya soltada o de un trozo que el JavaScript
+# quitó, y su padre (weak) apunta entonces a memoria liberada. Subir por él podía parar el Amiga entero: pulsar un enlace y,
+# con la página nueva, una tecla de cursor (lo encontró DeltaSoft-Amiga)
+func dom_dentro(doc: Nodo, n: Nodo) -> Bool
+    if doc == nil or n == nil
+        return false
+    end
+    if doc == n
+        return true
+    end
+    for h in doc.hijos
+        if h.tipo == DOM_ELEMENTO and dom_dentro(h, n) or h == n
+            return true
+        end
+    end
+    if doc.sombra != nil and dom_dentro(doc.sombra, n)
+        return true
+    end
+    if doc.nombre == "iframe" or doc.nombre == "frame"
+        for m in dom_marcos
+            if m.el == doc
+                return dom_dentro(m.doc, n)
+            end
+        end
+    end
+    return false
 end
 
 # El documento de la página que se ve: el de n o, si está dentro de un marco (o de uno dentro de otro), el de fuera

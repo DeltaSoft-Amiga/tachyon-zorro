@@ -1,0 +1,76 @@
+# Test: los límites de espera de una página cuando sus scripts ocupan la CPU mucho rato (la prueba de reCAPTCHA en un
+# PiStorm se quedaba muerta con la rueda girando; lo contó Miguel, C= Amiga Factory). Un setTimeout largo no cuenta el
+# tiempo en que la página estuvo ocupada de un tirón, así que la respuesta que llega después aún entra; uno corto y un
+# setInterval, sí; y el largo acaba saliendo. Lo que se manda a un MessagePort que aún no escucha espera a que escuche.
+# Una vuelta de temporizadores deja sitio a la ventana y a la red (no hace todos los que tocan si tardan). Y un
+# <iframe> que llega con innerHTML se carga. El texto de un alert() queda para la barra de estado.
+# expect-out: ocupada: corto cada
+# expect-out: respuesta antes del límite: true
+# expect-out: el límite sale: true
+# expect-out: quitado: false
+# expect-out: puerto: 1 2 3
+# expect-out: con start(): 4
+# expect-out: vuelta a trozos: true, todos 10
+# expect-out: marco de innerHTML: hola
+# expect-out: alert: No se puede
+# expect-out: conectar
+# expect-out: alert: otro
+# expect-out: aviso: [No se puede conectar] []
+
+import "../lib/jsdom.dash"
+
+func vueltas(js: Int, ms: Int)
+    hasta = time_ms() + ms
+    while time_ms() < hasta
+        jsdom_temporizadores(js)
+        time_delay(1)
+    end
+end
+
+Main
+    doc = dom_desde_html("<body><div id=\"d\"></div></body>")
+    js = js_nuevo()
+    jsdom_preparar(js, doc)
+    # el límite de 1,2 s, con 2 s de otro script en medio: la respuesta, 300 ms después, aún vale
+    c = "var s = [], limite = false, quitado = false; setTimeout(function () { limite = true; }, 1200);"
+    c = c + "var q = setTimeout(function () { quitado = true; }, 1200); setTimeout(function () { s.push('corto'); }, 700);"
+    c = c + "var cada = setInterval(function () { s.push('cada'); clearInterval(cada); }, 1000);"
+    js_evaluar(js, c, "t.js")
+    js_evaluar(js, "var t = Date.now(); while (Date.now() - t < 2000) {}", "t.js")
+    vueltas(js, 100)
+    Print "ocupada: " + js_evaluar(js, "s.join(' ')", "t.js")
+    js_evaluar(js, "var bien = null; setTimeout(function () { bien = !limite; }, 300)", "t.js")
+    vueltas(js, 500)
+    Print "respuesta antes del límite: " + js_evaluar(js, "bien", "t.js")
+    js_evaluar(js, "clearTimeout(q)", "t.js")
+    vueltas(js, 1500)
+    Print "el límite sale: " + js_evaluar(js, "limite", "t.js")
+    Print "quitado: " + js_evaluar(js, "quitado", "t.js")
+    # un puerto que aún no escucha
+    js_evaluar(js, "var p = [], k = new MessageChannel(); k.port1.postMessage(1); k.port1.postMessage(2)", "t.js")
+    vueltas(js, 60)
+    js_evaluar(js, "k.port2.onmessage = function (e) { p.push(e.data); }; k.port1.postMessage(3)", "t.js")
+    vueltas(js, 100)
+    Print "puerto: " + js_evaluar(js, "p.join(' ')", "t.js")
+    js_evaluar(js, "p = []; k = new MessageChannel(); k.port2.addEventListener('message', function (e) { p.push(e.data); }); k.port1.postMessage(4)", "t.js")
+    vueltas(js, 60)
+    js_evaluar(js, "if (p.length) p.push('antes de start'); k.port2.start()", "t.js")
+    vueltas(js, 60)
+    Print "con start(): " + js_evaluar(js, "p.join(' ')", "t.js")
+    # diez de 100 ms: no van todos en una vuelta
+    js_evaluar(js, "var n = 0; for (var i = 0; i < 10; i++) setTimeout(function () { n++; var t = Date.now(); while (Date.now() - t < 100) {} }, 0)", "t.js")
+    time_delay(1)
+    jsdom_temporizadores(js)
+    una = Int(js_evaluar(js, "n", "t.js"))
+    vueltas(js, 2500)
+    Print "vuelta a trozos: " + (una > 0 and una < 6) + ", todos " + js_evaluar(js, "n", "t.js")
+    # un <iframe> con innerHTML
+    js_evaluar(js, "var m = '', cargado = function (f) { m += f.contentDocument.body.textContent; }; document.getElementById('d').innerHTML = '<p><iframe srcdoc=\"<b>hola</b>\" onload=\"cargado(this)\"></iframe></p>'", "t.js")
+    vueltas(js, 200)
+    Print "marco de innerHTML: " + js_evaluar(js, "m", "t.js")
+    js_evaluar(js, "alert('No se puede\\nconectar'); alert('otro')", "t.js")
+    uno = js_aviso()
+    dos = js_aviso()
+    Print "aviso: [" + uno + "] [" + dos + "]"
+    js_liberar(js)
+end

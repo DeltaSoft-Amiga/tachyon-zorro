@@ -553,7 +553,7 @@ static __inline Word64 SAR64(Word64 x, int n)
 	return (x >> n);
 }
 
-#elif defined(__GNUC__) && (defined(__x86_64__) || defined(__aarch64__) || defined(__i386__))
+#elif defined(__GNUC__) && (defined(__x86_64__) || defined(__aarch64__) || defined(__i386__) || defined(__PPC__))
 
 /* (dashweb: Tachyon en un escritorio, Linux o Windows en x86-64 o ARM64; solo C, el compilador hace lo demás) */
 typedef long long Word64;

@@ -378,6 +378,10 @@ void JS_SetMaxStackSize(JSRuntime *rt, size_t stack_size);
 void JS_UpdateStackTop(JSRuntime *rt);
 JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque);
 void JS_FreeRuntime(JSRuntime *rt);
+/* Tachyon: instead of JS_FreeRuntime(), when all the memory of the runtime is given back at once by who allocates it
+   (JS_NewRuntime2 on a pool). Called twice: from the first call on, no value is freed; the second one runs the finalizers of
+   the embedder's classes, and nothing of the runtime can be used after it */
+void JS_AbandonRuntime(JSRuntime *rt);
 void *JS_GetRuntimeOpaque(JSRuntime *rt);
 void JS_SetRuntimeOpaque(JSRuntime *rt, void *opaque);
 typedef void JS_MarkFunc(JSRuntime *rt, JSGCObjectHeader *gp);
@@ -397,6 +401,9 @@ JSValue JS_GetClassProto(JSContext *ctx, JSClassID class_id);
 /* the following functions are used to select the intrinsic object to
    save memory */
 JSContext *JS_NewContextRaw(JSRuntime *rt);
+/* Tachyon: another global object, with the rest of the objects those of 'from' (the window of a frame) */
+JSContext *JS_NewContextShared(JSContext *from);
+void JS_ReplaceContextOpaque(JSRuntime *rt, void *from, void *to);
 int JS_AddIntrinsicBaseObjects(JSContext *ctx);
 int JS_AddIntrinsicDate(JSContext *ctx);
 int JS_AddIntrinsicEval(JSContext *ctx);
@@ -760,6 +767,8 @@ static inline JSValue JS_NewString(JSContext *ctx, const char *str)
 JSValue JS_NewAtomString(JSContext *ctx, const char *str);
 JSValue JS_ToString(JSContext *ctx, JSValueConst val);
 JSValue JS_ToPropertyKey(JSContext *ctx, JSValueConst val);
+const char *JS_ToLatin1(JSContext *ctx, JSValueConst v);
+JSValue JS_NewStringLatin1(JSContext *ctx, const char *s, size_t n);
 const char *JS_ToCStringLen2(JSContext *ctx, size_t *plen, JSValueConst val1, JS_BOOL cesu8);
 static inline const char *JS_ToCStringLen(JSContext *ctx, size_t *plen, JSValueConst val1)
 {
@@ -949,6 +958,9 @@ void JS_SetCanBlock(JSRuntime *rt, JS_BOOL can_block);
 #define JS_STRIP_DEBUG  (1 << 1) /* strip all debug info including source code */
 void JS_SetStripInfo(JSRuntime *rt, int flags);
 int JS_GetStripInfo(JSRuntime *rt);
+/* Tachyon: in scripts of at least 'min_size' bytes, long functions are compiled when they are first called (0, the
+   default: never). A syntax error in one of them is thrown then */
+void JS_SetLazyFunctions(JSRuntime *rt, int min_size);
 
 /* set the [IsHTMLDDA] internal slot */
 void JS_SetIsHTMLDDA(JSContext *ctx, JSValueConst obj);
@@ -981,6 +993,10 @@ void JS_SetModuleLoaderFunc2(JSRuntime *rt,
                              JSModuleLoaderFunc2 *module_loader,
                              JSModuleCheckSupportedImportAttributes *module_check_attrs,
                              void *opaque);
+/* Tachyon: func is called with the name of each module about to be loaded (see quickjs.c) */
+void JS_SetModuleAskFunc(JSRuntime *rt, void (*func)(JSContext *ctx, const char *module_name));
+/* Tachyon: whether a module of that (normalized) name is loaded already */
+int JS_IsModuleLoaded(JSContext *ctx, const char *module_name);
 /* return the import.meta object of a module */
 JSValue JS_GetImportMeta(JSContext *ctx, JSModuleDef *m);
 JSAtom JS_GetModuleName(JSContext *ctx, JSModuleDef *m);
@@ -1001,6 +1017,14 @@ int JS_ExecutePendingJob(JSRuntime *rt, JSContext **pctx);
 #define JS_WRITE_OBJ_REFERENCE (1 << 3) /* allow object references to
                                            encode arbitrary object
                                            graph */
+#define JS_WRITE_OBJ_NO_TEXT   (1 << 4) /* Tachyon: without the text of the script, for JS_ReadObjectText() */
+/* Tachyon: what JS_Eval(COMPILE_ONLY) gives, written after running it, with the lazy functions already compiled: obj and
+   the JS_CompiledFunction() taken before JS_EvalFunction() */
+JSValue JS_CompiledFunction(JSContext *ctx, JSValueConst obj);
+uint32_t JS_LazyCompiled(JSValueConst func);
+/* the same script in another context of the same runtime, from what 'from' has already compiled */
+JSValue JS_CloneCompiled(JSContext *ctx, JSContext *from, JSValueConst obj, JSValueConst func);
+uint8_t *JS_WriteCompiled(JSContext *ctx, size_t *psize, JSValueConst obj, JSValueConst func, int flags);
 uint8_t *JS_WriteObject(JSContext *ctx, size_t *psize, JSValueConst obj,
                         int flags);
 uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
@@ -1010,6 +1034,8 @@ uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
 #define JS_READ_OBJ_ROM_DATA  (1 << 1) /* avoid duplicating 'buf' data */
 #define JS_READ_OBJ_SAB       (1 << 2) /* allow SharedArrayBuffer */
 #define JS_READ_OBJ_REFERENCE (1 << 3) /* allow object references */
+JSValue JS_ReadObjectText(JSContext *ctx, const uint8_t *buf, size_t buf_len,
+                          int flags, const char *text, size_t text_len);
 JSValue JS_ReadObject(JSContext *ctx, const uint8_t *buf, size_t buf_len,
                       int flags);
 /* instantiate and evaluate a bytecode function. Only used when

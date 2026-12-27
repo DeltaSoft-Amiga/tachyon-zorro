@@ -11,7 +11,11 @@
 #   r.traidos["http://.../a.css"]              # el texto (Latin-1); "" si no se pudo traer
 #   recursos_cancelar(r)
 
-import "estilo.dash"
+import "css.dash"
+import "dom.dash"
+import "http.dash"
+import "traza.dash"
+import "ceder.dash"
 
 const RECURSOS_A_LA_VEZ = 4
 
@@ -24,6 +28,8 @@ struct Pedido
     intentos: Int = 0
     frenos: Int = 0            # las veces que el servidor pidió esperar (http_frenada) y hasta cuándo
     desde: Int = 0
+    supuesta: Bool = false     # vista en el <head> antes de leer el HTML (recursos_adelantar), aún sin confirmar
+    modulo: Bool = false       # un módulo de JavaScript (recursos_pedir_modulo)
 end
 
 # Una hoja o un script que tarda más que esto llegando a menos de RECURSO_GOTAS bytes/s se da por atascado (además
@@ -43,6 +49,16 @@ struct Recursos
     cola: [Pedido]
     # la página es de internet (http o https): no lee ficheros del Amiga como hojas ni scripts (aviso de seguridad del 31/10/2026)
     remota: Bool = false
+    # alguien espera parado a que lleguen (recursos_esperar): un intento por recurso, sin los de más ni las esperas que
+    # pide un servidor (429), que dejarían el programa quieto mucho rato
+    de_prisa: Bool = false
+    # el origen de la página (url_origen de su dirección de verdad, no de su <base href>), para sus módulos
+    origen: String = ""
+    # la caché: el sitio de la página ("": sin ella) y cómo usarla (http_para_cache)
+    sitio: String = ""
+    uso_cache: Int = 0
+    # quién los pide, para las cookies (http_sitio_de de la página; http_de)
+    de: String = "x"
 end
 
 func recursos_nuevos() -> Recursos
@@ -73,6 +89,11 @@ func recursos_pedir(r: Recursos, direccion: String, es_css: Bool, nivel: Int)
     end
     for p in r.cola
         if p.direccion == direccion
+            p.supuesta = false
+            if p.carga == nil
+                # (también es un script de los de siempre: se pide como tal, y el módulo se pedirá aparte)
+                p.modulo = false
+            end
             return
         end
     end
@@ -105,10 +126,140 @@ func recursos_pedir(r: Recursos, direccion: String, es_css: Bool, nivel: Int)
     end
 end
 
+# Un módulo de JavaScript (<script type=module src>, <link rel=modulepreload>, import). Quien lo importa lee lo que
+# exporta, así que va como un fetch de la página (HTML, "fetch a module script": siempre con CORS): una de internet no
+# llega con él a la red de casa, ni saltando ni con un nombre que lleve a ella; a otro origen va sin cookies, y solo vale
+# si el servidor lo permite. Un <script src> de los de siempre no lleva nada de esto: la página no ve su texto
+func recursos_pedir_modulo(r: Recursos, direccion: String)
+    u = url_parse(direccion)
+    if (u.esquema != "http" and u.esquema != "https") or (URL_RASTREO_BLOQUEAR and url_rastreador(direccion))
+        recursos_pedir(r, direccion, false, 0)
+        return
+    end
+    if r.traidos.has(direccion)
+        return
+    end
+    for p in r.cola
+        if p.direccion == direccion
+            return
+        end
+    end
+    pu = url_parse(r.origen)
+    if (pu.esquema == "http" or pu.esquema == "https") and not url_red_local(pu) and url_red_local(u)
+        traza("módulo bloqueado (red local): " + direccion)
+        r.traidos[direccion] = ""
+        return
+    end
+    var sin: Carga = nil
+    p = Pedido(direccion, false, 0, sin)
+    p.modulo = true
+    r.cola.push(p)
+end
+
+# La petición de un módulo, con el origen de su página
+func _recursos_carga_modulo(r: Recursos, direccion: String, nueva: Bool) -> Carga
+    origen = r.origen
+    if origen == ""
+        # (no se sabe de quién es: de nadie)
+        origen = "x"
+    end
+    extra = ""
+    if url_origen(url_parse(direccion)) != origen
+        extra = "Origin: " + url_origen_cabecera(url_parse(origen))
+    end
+    http_de(http_sitio_de(origen), COOKIES_RECURSO)
+    var c: Carga = nil
+    if nueva
+        c = http_empezar_nueva(direccion, recurso_espera_ms)
+    else
+        c = http_empezar(direccion, recurso_espera_ms)
+    end
+    # (aún no ha salido nada: la petición se manda en http_avanzar)
+    c.extra = extra
+    return http_con_galletas_de(c, origen)
+end
+
 func recursos_del_documento(r: Recursos, doc: Nodo, base: String)
     b = url_parse(base)
+    if r.origen == ""
+        r.origen = url_origen(b)
+    end
     r.remota = b.esquema == "http" or b.esquema == "https"
     _recursos_en(r, doc, b)
+    # (las que se adelantaron y la página no pide: fuera)
+    i = 0
+    while i < r.cola.length
+        p = r.cola[i]
+        if p.supuesta
+            if p.carga != nil
+                http_cancelar(p.carga)
+            end
+            r.cola.remove(i)
+        else
+            i = i + 1
+        end
+    end
+end
+
+# Las hojas del <head>, pedidas antes de leer el HTML: leer una página grande le lleva al Amiga unos 300 ms, y mientras
+# la tarea de la red abre las conexiones y trae las hojas, que es lo que se espera para pintar. Es un repaso por encima
+# de los primeros RECURSOS_CABEZA bytes, hasta el <body>: lo que no acierte lo arregla recursos_del_documento, que va
+# después (pide las que falten y suelta las que sobren). html: el cuerpo tal como llegó
+const RECURSOS_CABEZA = 131072
+
+func recursos_adelantar(r: Recursos, html: String, direccion: String)
+    base = url_parse(direccion)
+    if base.esquema != "http" and base.esquema != "https"
+        return
+    end
+    fin = str_find(html, "<body")
+    if fin < 0
+        fin = html.length
+    end
+    if fin > RECURSOS_CABEZA
+        fin = RECURSOS_CABEZA
+    end
+    t = html_tokenizador(html[:fin])
+    callado = false            # dentro de un <noscript> o una <template>
+    tok = html_siguiente(t)
+    while tok != nil
+        n = tok.nombre
+        if tok.tipo == HT_INICIO and (n == "noscript" or n == "template")
+            callado = true
+        elif tok.tipo == HT_FIN and (n == "noscript" or n == "template")
+            callado = false
+        elif (tok.tipo == HT_FIN and n == "head") or (tok.tipo == HT_INICIO and n == "body")
+            break
+        elif tok.tipo == HT_INICIO and n == "base" and html_atributo(tok, "href") != ""
+            b = url_resolve(base, html_atributo(tok, "href"))
+            if b.esquema != "http" and b.esquema != "https"
+                return
+            end
+            base = b
+        elif tok.tipo == HT_INICIO and n == "link" and not callado and str_find(str_lower(html_atributo(tok, "rel")), "stylesheet") >= 0
+            href = html_atributo(tok, "href")
+            if href != "" and not url_es_data(href)
+                u = url_resolve(base, href)
+                d = url_text(u)
+                nueva = u.esquema == "http" or u.esquema == "https"
+                for p in r.cola
+                    if p.direccion == d
+                        nueva = false
+                    end
+                end
+                if nueva
+                    var sin: Carga = nil
+                    p = Pedido(d, true, 0, sin)
+                    p.supuesta = true
+                    r.cola.push(p)
+                end
+            end
+        end
+        tok = html_siguiente(t)
+    end
+    if r.cola.length > 0
+        recursos_avanzar(r)
+    end
 end
 
 # Solo sus hojas de fuera (las de un <iframe>, que sus scripts los pide el JavaScript); las que falten, a la cola
@@ -128,10 +279,14 @@ func _recursos_en(r: Recursos, n: Nodo, base: Url)
         elif n.nombre == "script" and dom_atributo(n, "src") != "" and not url_es_data(str_trim(dom_atributo(n, "src"))) and not dom_tiene_atributo(n, "nomodule")
             # (un data: no se pide: lo lee lib/jsdom.dash _jsdom_data; Acid3 97. Uno con nomodule no se ejecuta: es
             # para los navegadores sin módulos)
-            recursos_pedir(r, url_text(url_resolve(base, dom_atributo(n, "src"))), false, 0)
+            if str_lower(str_trim(dom_atributo(n, "type"))) == "module"
+                recursos_pedir_modulo(r, url_text(url_resolve(base, dom_atributo(n, "src"))))
+            else
+                recursos_pedir(r, url_text(url_resolve(base, dom_atributo(n, "src"))), false, 0)
+            end
         elif n.nombre == "link" and str_lower(str_trim(dom_atributo(n, "rel"))) == "modulepreload" and dom_atributo(n, "href") != "" and not url_es_data(dom_atributo(n, "href"))
             # los módulos que la página dice que va a importar, ya (github.com: unos 60)
-            recursos_pedir(r, url_text(url_resolve(base, dom_atributo(n, "href"))), false, 0)
+            recursos_pedir_modulo(r, url_text(url_resolve(base, dom_atributo(n, "href"))))
         elif n.nombre == "style"
             # los @import de un <style> también
             for imp in css_importes(dom_texto(n))
@@ -179,13 +334,17 @@ func recursos_avanzar(r: Recursos) -> Int
             end
             p.desde = 0
         end
-        if p.carga == nil and not p.es_css and (hojas or http_aplazada(url_fuentes_latin1(p.direccion)))
+        if p.carga == nil and not p.es_css and not r.de_prisa and (hojas or http_aplazada(url_fuentes_latin1(p.direccion)))
             # (primero las hojas: la página se pinta con ellas, antes de sus scripts)
             i = i + 1
             continue
         end
         if p.carga == nil and activas < RECURSOS_A_LA_VEZ
-            if p.intentos == 0
+            http_para_cache(r.sitio, r.uso_cache, "")
+            http_de(r.de, COOKIES_RECURSO)
+            if p.modulo
+                p.carga = _recursos_carga_modulo(r, p.direccion, p.intentos > 0)
+            elif p.intentos == 0
                 p.carga = http_empezar(url_fuentes_latin1(p.direccion), recurso_espera_ms)
             else
                 p.carga = http_empezar_nueva(url_fuentes_latin1(p.direccion), recurso_espera_ms)
@@ -204,7 +363,7 @@ func recursos_avanzar(r: Recursos) -> Int
                 hecha = true
             end
             # (un certificado que no se pudo comprobar no cambia por intentarlo otra vez)
-            if hecha and p.carga.respuesta.error != "" and p.carga.respuesta.cert_host == "" and p.intentos < RECURSO_INTENTOS
+            if hecha and p.carga.respuesta.error != "" and p.carga.respuesta.cert_host == "" and p.intentos < RECURSO_INTENTOS and not r.de_prisa
                 traza("otra vez (" + p.carga.respuesta.error + "): " + p.direccion)
                 var otra: Carga = nil
                 p.carga = otra
@@ -214,7 +373,9 @@ func recursos_avanzar(r: Recursos) -> Int
             end
             if hecha
                 activas = activas - 1
-                p.desde = http_frenada(p.carga.respuesta, p.direccion, p.frenos)
+                if not r.de_prisa
+                    p.desde = http_frenada(p.carga.respuesta, p.direccion, p.frenos)
+                end
                 if p.desde != 0
                     p.frenos = p.frenos + 1
                     p.intentos = 0
@@ -224,7 +385,15 @@ func recursos_avanzar(r: Recursos) -> Int
                     continue
                 end
                 resp = p.carga.respuesta
-                if resp.error == "" and resp.estado == 200
+                if p.modulo and resp.error == "" and resp.estado == 200 and not http_permitida(resp, r.origen)
+                    traza("módulo bloqueado, de otro origen y sin su permiso: " + resp.url)
+                    r.traidos[p.direccion] = ""
+                elif p.modulo and resp.error == "" and resp.estado == 200
+                    # (un módulo siempre es UTF-8, diga lo que diga su Content-Type; HTML)
+                    resp.permitida = true
+                    r.scripts[p.direccion] = resp
+                    r.traidos[p.direccion] = ""
+                elif resp.error == "" and resp.estado == 200
                     # (una hoja que llega con otro tipo, como text/html, no vale: Acid3 pone un empty.css que es HTML y
                     # el <h1> salía rojo. Sin tipo, sí)
                     t = str_lower(str_trim(resp.tipo))
@@ -255,6 +424,20 @@ func recursos_avanzar(r: Recursos) -> Int
         i = i + 1
     end
     return hechas
+end
+
+# Espera parado hasta que llegue algo o pase un momento, para lo que hace falta ya: las hojas que mete el JavaScript
+# (lib/estilo.dash) y los módulos que importa (lib/jsdom.dash). r, con de_prisa
+func recursos_esperar(r: Recursos)
+    prisa = red_prisa
+    red_prisa = true
+    hechas = recursos_avanzar(r)
+    red_prisa = prisa
+    if hechas == 0 and r.cola.length > 0
+        # (y lo demás de la página sigue bajando)
+        ceder_red_si_toca()
+        red_siesta()
+    end
 end
 
 func recursos_cancelar(r: Recursos)

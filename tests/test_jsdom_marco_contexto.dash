@@ -1,0 +1,59 @@
+# Test: los scripts de un marco corren en el contexto de su ventana (src_c/tachyon.c _marco_ventana, JS_NewContextShared):
+# sus var, function, let y class de arriba son del marco y los ven sus otros scripts; this, eval indirecto, new Function y
+# una función suelta dan su ventana; lo que no es suyo se lee de la página, que no se ensucia; el onload de su body; un
+# cierre suyo sigue vivo con el marco ya quitado. Y un script grande que ya compiló la página no se vuelve a compilar en
+# un marco ni en un Worker (js_cache_leidos).
+# memcheck
+# expect-out: marco: var 5 | function 7 | let 3 | class C | this true | eval 5 | Function 5 | suelta true | pagina 1
+# expect-out: página: a undefined | f undefined | b undefined | p 1 | window true
+# expect-out: ventana: eval 5 | Function igual true | Array igual true | instancia true
+# expect-out: onload: true load
+# expect-out: quitado: 6 7
+# expect-out: grande: 101 101 | Worker 101 | sin compilar otra vez: 2
+# expect-out: memcheck: vivos 0 objetos y 0 strings (escapados 0 y 0), errores 0
+
+import "../lib/documento.dash"
+import "../lib/borrar_datos.dash"
+
+func vueltas(js: Int)
+    for k in (1..20)
+        jsdom_temporizadores(js)
+        time_delay(1)
+    end
+end
+
+func comillas(t: String) -> String
+    return "'" + str_replace(str_replace(t, "\\", "\\\\"), "'", "\\'") + "'"
+end
+
+Main
+    borrar_cajon("PROGDIR:Tachyon.js")
+    d = documento_html("http://x.test/a", "<body><script>var r = {}, p = 1;</script></body>")
+    s = "<body onload=\"r.onload = (this === window) + ' ' + event.type; return false;\">"
+    s = s + "<script>var a = 5; function f(x) { return x + 2; } let b = 3; class C {} s2 = 9;</script>"
+    s = s + "<script>function suelta() { return this; } r.d = ['var ' + a, 'function ' + f(5), 'let ' + b, 'class ' + C.name, 'this ' + (this === window && this !== parent),"
+    s = s + " 'eval ' + (0, eval)('a'), 'Function ' + new Function('return a')(), 'suelta ' + (suelta() === window), 'pagina ' + p].join(' | ');"
+    s = s + " p = 2; r.cierre = function () { return ++a; }; r.otro = function () { return s2 - 2; };</script></body>"
+    js_evaluar(d.js, "var m = document.createElement('iframe'); m.srcdoc = " + comillas(s) + "; document.body.appendChild(m);", "t.js")
+    vueltas(d.js)
+    Print js_evaluar(d.js, "'marco: ' + r.d", "t.js") + js_error(d.js)
+    Print js_evaluar(d.js, "'página: a ' + typeof a + ' | f ' + typeof f + ' | b ' + typeof b + ' | p ' + p + ' | window ' + (this === window)", "t.js")
+    Print js_evaluar(d.js, "var w = m.contentWindow; 'ventana: eval ' + w.eval('a') + ' | Function igual ' + (w.Function === Function) + ' | Array igual ' + (w.eval('[]').constructor === Array) + ' | instancia ' + (w.eval('(function () {})') instanceof Function)", "t.js")
+    Print js_evaluar(d.js, "'onload: ' + r.onload", "t.js")
+    js_evaluar(d.js, "document.body.removeChild(m); m = w = null;", "t.js")
+    Print js_evaluar(d.js, "'quitado: ' + r.cierre() + ' ' + r.otro()", "t.js")
+    # un script de 40 KB en la página, en un marco y en un Worker, con la misma dirección
+    relleno = ""
+    for i in (0..399)
+        relleno = relleno + "function g" + i + "(a) { var t = 0; for (var i = 0; i < a; i++) t += i % 3 ? i : -1; return t + " + i + "; } "
+    end
+    c = relleno + "var cuenta = (globalThis.cuenta || 100) + g0(1) + 2; if (globalThis.anota) anota(cuenta);"
+    js_evaluar(d.js, "var n = []; function anota(x) { n.push(x); }", "t.js")
+    js_evaluar(d.js, c, "http://x.test/a")
+    antes = js_cache_leidos()
+    js_evaluar(d.js, "m = document.createElement('iframe'); m.srcdoc = '<script>' + " + comillas(c) + " + '<' + '/script>'; document.body.appendChild(m);", "t.js")
+    vueltas(d.js)
+    js_evaluar(d.js, "var t = __dashweb_reino(), e = t.evaluar(" + comillas(c) + ", 'http://x.test/a');", "t.js")
+    Print js_evaluar(d.js, "'grande: ' + n.join(' ') + ' | Worker ' + e + t.global.cuenta", "t.js") + js_error(d.js) + " | sin compilar otra vez: " + (js_cache_leidos() - antes)
+    documento_liberar(d)
+end

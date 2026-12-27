@@ -1,0 +1,99 @@
+# Test: un módulo de JavaScript va como un fetch de la página, porque quien lo importa lee lo que exporta. A su propio
+# origen, con sus cookies; a otro, sin ellas, con Origin, y solo vale si el servidor lo permite
+# (Access-Control-Allow-Origin); una página de internet no llega con él a la red de casa ni al propio equipo. Vale para
+# import(), import, <script type=module src> y <link rel=modulepreload>, también con <base href>. Un <script src> de los
+# de siempre que ya ha llegado no sirve para leerlo con import(), y lo traído para una página no vale para otra.
+# emu-server: http.py 40984
+# memcheck
+# expect-out: mismo origen: libre.js [g=1] []
+# expect-out: otro, con permiso: libre.js [] [http://localhost:40984]
+# expect-out: otro, permiso a esta página: eco.js [] [http://localhost:40984]
+# expect-out: otro, sin permiso: ReferenceError
+# expect-out: script de siempre: 1 ReferenceError
+# expect-out: en el HTML: cerrado2.js cerrado3.js libre2.js libre3.js | libre3.js libre2.js
+# expect-out: de internet: ReferenceError | pedidos: ninguno
+# expect-out: JS: ReferenceError: could not load module 'http://127.0.0.1:40984/mod/libre2.js'
+# expect-out: de internet, en el HTML: undefined | pedidos: ninguno
+# expect-out: JS: ReferenceError: could not load module 'http://127.0.0.1:40984/mod/libre4.js'
+# expect-out: de internet, con base: undefined | pedidos: ninguno
+# expect-out: lo de otra página: ReferenceError | libre5.js [g=1] []
+# expect-out: memcheck: vivos 0 objetos y 0 strings (escapados 0 y 0), errores 0
+
+import "../lib/jsdom.dash"
+import "../lib/recursos.dash"
+import "../lib/html5.dash"
+
+const B = "http://127.0.0.1:40984/mod/"
+
+func pedidos() -> String
+    return http_get(B + "pedidos", 10000).cuerpo
+end
+
+# Una página con sus recursos ya traídos, como lib/documento.dash; su motor
+func pagina(direccion: String, base: String, html: String) -> Int
+    doc = dom_desde_html5(html)
+    r = recursos_nuevos()
+    r.origen = url_origen(url_parse(direccion))
+    recursos_del_documento(r, doc, base)
+    while recursos_pendientes(r) > 0
+        recursos_avanzar(r)
+        time_delay(1)
+    end
+    js = js_nuevo()
+    jsdom_preparar(js, doc)
+    jsdom_ejecutar_scripts_con(js, doc, direccion, base, r.traidos, r.scripts)
+    recursos_cancelar(r)
+    return js
+end
+
+func importar(js: Int, direccion: String) -> String
+    js_evaluar(js, "var leido = 'nada'; import('" + direccion + "').then(function (m) { leido = m.v; }, function (e) { leido = e.name; });", "t.js")
+    return js_evaluar(js, "leido", "t.js")
+end
+
+func cerrar(js: Int)
+    jsdom_peticiones_cancelar(js)
+    js_liberar(js)
+end
+
+Main
+    cookies_poner(url_parse("http://127.0.0.1:40984/"), "g=1", false)
+    vacia = "<html><body><p>x</p></body></html>"
+    js = pagina("http://127.0.0.1:40984/x.html", "http://127.0.0.1:40984/x.html", vacia)
+    Print "mismo origen: " + importar(js, B + "libre.js")
+    cerrar(js)
+    otra = "http://localhost:40984/x.html"
+    js = pagina(otra, otra, "<html><body><script src='" + B + "clasico.js'></script></body></html>")
+    Print "otro, con permiso: " + importar(js, B + "libre.js")
+    Print "otro, permiso a esta página: " + importar(js, B + "eco.js")
+    Print "otro, sin permiso: " + importar(js, B + "cerrado.js")
+    Print "script de siempre: " + js_evaluar(js, "clasico", "t.js") + " " + importar(js, B + "clasico.js")
+    cerrar(js)
+    pedidos()
+    js = pagina(otra, otra, "<html><head><link rel=modulepreload href='" + B + "libre2.js'><link rel=modulepreload href='" + B + "cerrado2.js'></head><body><script type=module src='" + B + "libre3.js'></script><script type=module src='" + B + "cerrado3.js'></script></body></html>")
+    vistos = pedidos()
+    importar(js, B + "libre2.js")
+    importar(js, B + "cerrado3.js")
+    Print "en el HTML: " + vistos + " |" + js_evaluar(js, "corrio", "t.js")
+    cerrar(js)
+    pedidos()
+    # una página de internet: ni llega a pedirlos
+    js = pagina("http://a.example/p.html", "http://a.example/p.html", vacia)
+    l = importar(js, B + "libre.js")
+    Print "de internet: " + l + " | pedidos: " + pedidos()
+    cerrar(js)
+    js = pagina("http://a.example/p.html", "http://a.example/p.html", "<html><head><link rel=modulepreload href='" + B + "libre2.js'></head><body><script type=module src='" + B + "libre3.js'></script><script type=module>import { v } from '" + B + "libre2.js'; globalThis.corrio = v;</script></body></html>")
+    Print "de internet, en el HTML: " + js_evaluar(js, "typeof corrio", "t.js") + " | pedidos: " + pedidos()
+    cerrar(js)
+    js = pagina("http://a.example/p.html", B + "x.html", "<html><body><script type=module src=libre3.js></script><script type=module>import { v } from './libre4.js'; globalThis.corrio = v;</script></body></html>")
+    Print "de internet, con base: " + js_evaluar(js, "typeof corrio", "t.js") + " | pedidos: " + pedidos()
+    cerrar(js)
+    # dos páginas a la vez: lo que precargó la de casa no lo lee la de internet, y la de casa sigue pudiendo
+    js = pagina("http://a.example/p.html", "http://a.example/p.html", vacia)
+    casa = pagina("http://127.0.0.1:40984/x.html", "http://127.0.0.1:40984/x.html", "<html><head><link rel=modulepreload href='" + B + "libre5.js'></head></html>")
+    l = importar(js, B + "libre5.js")
+    Print "lo de otra página: " + l + " | " + importar(casa, B + "libre5.js")
+    cerrar(js)
+    cerrar(casa)
+    red_terminar()
+end
