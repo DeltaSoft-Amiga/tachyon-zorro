@@ -724,7 +724,7 @@ tarea, con el estilo de Dash.
       cajón); e. [x] marcar y copiar texto, copiar direcciones y guardar imagen, con el botón derecho (la imagen al portapapeles
       necesita Dash); f. [x] ventana de preferencias; g. [x] marcadores con carpetas, importar y exportar; h. [x]
       favicon (la 74); i. [x] ventana privada y borrar datos; j. [~] más ARexx (hecho) y scripts en el menú (espera a Dash); k. [ ] lector de
-      RSS; l. [ ] JavaScript, imágenes y rastreadores por web (toca el motor); m. [ ] capturar la página entera
+      RSS; l. [~] JavaScript e imágenes por web (hecho; los rastreadores, no: se bloquean en todas); m. [ ] capturar la página entera
       (necesita Dash: dibujar fuera de la pantalla y leer los píxeles); n. [ ] imprimir (la 63 f; printer.device en
       Dash); ñ. [ ] traducir; o. [ ] contraseñas cifradas (la 63 g; AES, derivar la clave y un azar seguro en Dash).
       p. [x] (2026-12-27) menús Edición, Pestañas y Ayuda, cambiar de pestaña con el teclado, duplicar y cerrar las
@@ -11706,3 +11706,20 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
 - **Ayuda** (`lib/ayuda.dash`, `tachyon:ayuda`; tecla Help, y F1 en el escritorio): las teclas, con los mismos textos que los menús, y unos consejos.
 - Los números de evento nuevos van desde 200. Textos 650-682, en los nueve idiomas (los ocho que no son el castellano, sin revisar por quien los hable).
 - Test: `test_codigo`. Probado en Linux y en el Amiga emulado con MUI 3.8 y MUI 5.
+
+### 2026-12-27 — Tarea 82l: apagar el JavaScript y las imágenes de una web
+
+- **Menú Herramientas**: "JavaScript en esta web" e "Imágenes en esta web", con su marca. Al pulsarlas se apunta la web (`lib/sitios.dash`,
+  PROGDIR:Tachyon.sitios; www.a.es y blog.a.es son la misma, como en la caché) y la página se trae otra vez de la caché. "Webs con ajustes propios"
+  (`tachyon:sitios`) las enseña y las deja como las demás; también en Borrar datos, sin marcar de serie. En Preferencias, "Ejecutar el JavaScript de
+  las páginas" (`javascript=no`), y entonces la marca lo enciende solo en esa web. Una ventana privada los respeta y no los guarda.
+- **Cómo se apaga** (`sin_js_limpiar`, `lib/sin_js.dash`): el árbol recién leído se deja como el de una página que no trae scripts. Fuera los
+  `<script>`, los `on...`, los enlaces `javascript:` y los `modulepreload`; lo de cada `<noscript>` se lee como HTML y se queda en su sitio. El resto del
+  motor no se entera: QuickJS no arranca. Con un `<iframe>` sí (los marcos los trae el preludio), pero ni la página ni sus marcos ejecutan nada.
+- Enganches: `documento_sin_js` y `documento_sin_imagenes` (`lib/documento.dash`, valen para una página), `jsdom_marco` (`lib/jsdom.dash`) y
+  `Imagenes.apagadas` (`lib/imagenes.dash`: las de la red fallan sin pedirse, también los fondos y las de `new Image()`; las letras y los `<svg>`, no).
+- **Lo que se gana** (Amiga emulado, 68040 con JIT, MUI 3.8, los dos a la vez): es.wikipedia.org/wiki/Amiga, de 16,4 a 6,8 s; el repositorio de
+  Tachyon en GitHub, 22,7 s, y con JavaScript seguía trabajando a los 45. Se ven igual, salvo el aviso de donaciones de la Wikipedia, que ya no sale.
+- `texto_a_html_ascii` junta los trozos de mil en mil: con 256 KB de letras de fuera de ASCII no cabía en el Amiga de las pruebas.
+- Una `<img>` que no llega no enseña su `alt` (solo el hueco), y con las imágenes apagadas se echa en falta: es de la maqueta.
+- Test: `test_sin_js`. Textos 683-699, en los nueve idiomas. Probado en Linux y en el Amiga emulado con MUI 3.8 y MUI 5.
