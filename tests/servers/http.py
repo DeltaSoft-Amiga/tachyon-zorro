@@ -45,6 +45,7 @@ ROUTES = {
 CONEXIONES = [0]     # connections served so far (for /conexion)
 TARDA = [0, 0, 0]    # /tarda/: being served now, asked, and the most at the same time
 CERROJO = threading.Lock()
+CACHE = {}           # /cache/: [times served whole, times "304", the last request headers seen] of each name
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -70,6 +71,7 @@ class Handler(socketserver.StreamRequestHandler):
         self.prueba = ""
         self.tipo = ""
         self.idiomas = "-"
+        self.condicion = "-"
         while True:
             header = self.rfile.readline()
             if header in (b"\r\n", b"\n", b""):
@@ -78,6 +80,8 @@ class Handler(socketserver.StreamRequestHandler):
                 length = int(header.split(b":", 1)[1])
             if header.lower().startswith(b"cookie:"):
                 self.galletas = header.split(b":", 1)[1].strip().decode("latin-1")
+            if header.lower().startswith(b"if-none-match:"):
+                self.condicion = header.split(b":", 1)[1].strip().decode("latin-1")
             if header.lower().startswith(b"x-prueba:"):
                 self.prueba = header.split(b":", 1)[1].strip().decode("latin-1")
             if header.lower().startswith(b"content-type:"):
@@ -107,6 +111,34 @@ class Handler(socketserver.StreamRequestHandler):
         if path in ("/r307", "/r308", "/r303"):   # una redirección que guarda el método (307, 308) o pasa a GET (303)
             codigo = path[2:]
             self.wfile.write(reply(codigo + " Redirect", [("Location", "/eco"), ("Content-Length", "0")]))
+            return
+        if path.startswith("/cache/"):     # /cache/NAME?h=Header:+value&h=...&estado=200&cuerpo=x: those headers and the body
+            # "NAME v1", "NAME v2"... (each time it is served whole; binary with &bin=1); 304 when its ETag is the asked
+            # one. /cache_cuenta/NAME: "whole not_modified"
+            import time
+            import urllib.parse
+            from email.utils import formatdate
+            nombre, _, q = path[7:].partition("?")
+            q = urllib.parse.parse_qs(q)
+            c = CACHE.setdefault(nombre, [0, 0])
+            cab = [tuple(x.split(": ", 1)) for x in q.get("h", [])]
+            cab = [(k, formatdate(time.time() + int(v[1:]), usegmt=True) if v[:1] == "@" else v) for k, v in cab]
+            etag = [v for k, v in cab if k.lower() == "etag"]
+            if etag and etag[0] == self.condicion:
+                c[1] += 1
+                self.wfile.write(reply("304 Not Modified", cab + [("X-Vez", str(c[1]))]))
+                return
+            c[0] += 1
+            cuerpo = f"{nombre} v{c[0]}".encode()
+            if "bin" in q:
+                cuerpo += bytes(range(256)) * 4
+            self.wfile.write(reply(q.get("estado", ["200"])[0] + " X", cab + [("Content-Length", str(len(cuerpo)))], cuerpo))
+            return
+        if path.startswith("/cache_cuenta/"):
+            c = CACHE.get(path[14:], [0, 0])
+            cuerpo = f"{c[0]} {c[1]}".encode()
+            self.wfile.write(reply("200 OK", [("Content-Type", "text/plain"), ("Cache-Control", "no-store"),
+                                              ("Content-Length", str(len(cuerpo)))], cuerpo))
             return
         if path == "/cerrar":       # no length: the body ends when the connection closes
             self.wfile.write(b"HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\n\r\n" + b"z" * 5000)

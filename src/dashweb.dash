@@ -225,6 +225,8 @@ struct Ventana
     sug_solo: Bool = false         # el repintado pedido es solo de la lista
     sug_tapaba: Int = 0            # el alto de la lista de antes, más larga: la página vuelve a verse ahí
     paso: Int = -1                 # la entrada de pasos de la página que se ve (visto es la pedida, que puede no haber llegado)
+    uso_cache: Int = 0             # cómo usa la caché la página que se pida ahora, y la que está llegando
+    carga_uso: Int = 0
     viva: PaginaViva = nil         # la página que se dejó, entera, para volver a ella al momento (lib/viva.dash)
 end
 
@@ -666,6 +668,8 @@ end
 # van con ella, y no toca el historial, la sesión, la lista de descargas ni la caché de los scripts. Al ser otro programa,
 # no hay camino por el que lo de una llegue a la otra.
 
+const CAJON_CACHE = "PROGDIR:Tachyon.cache"   # lo que se guarda de la red (lib/http_cache.dash)
+const CACHE_MB = 40                             # su tope; otro, con cache_mb= en las preferencias (0: sin caché)
 const CAJON_SCRIPTS = "PROGDIR:Tachyon.js"      # los scripts ya compilados (src_c/tachyon.c)
 
 var dw_privada: Bool = false
@@ -712,6 +716,15 @@ func datos_cargar()
         certificados_cargar(dw_certificados_t)
         return
     end
+    cajon = preferencia(FICHERO_PREFERENCIAS, "cache_cajon")
+    if cajon == ""
+        cajon = CAJON_CACHE
+    end
+    mb = CACHE_MB
+    if preferencia(FICHERO_PREFERENCIAS, "cache_mb") != ""
+        mb = Int(preferencia(FICHERO_PREFERENCIAS, "cache_mb"))
+    end
+    cache_abrir(cajon, mb)
     cookies_cargar(FICHERO_COOKIES)
     certificados_cargar(FICHERO_CERTIFICADOS)
     almacen_cargar(FICHERO_ALMACEN)
@@ -765,6 +778,7 @@ func datos_borrar(direccion: String) -> String
         end
         if direccion_parametro(direccion, "scripts") == "1"
             borrar_cajon(CAJON_SCRIPTS)
+            cache_vaciar()
         end
         if direccion_parametro(direccion, "certificados") == "1"
             certificados_olvidar(certificados_donde(), "")
@@ -772,7 +786,7 @@ func datos_borrar(direccion: String) -> String
         end
         aviso = tr(634, "Done: what you chose has been cleared.")
     end
-    return borrar_html(aviso, historial_cuantas(FICHERO_HISTORIAL), cookies_todas.length, borrar_cajon_kb(CAJON_SCRIPTS))
+    return borrar_html(aviso, historial_cuantas(FICHERO_HISTORIAL), cookies_todas.length, borrar_cajon_kb(CAJON_SCRIPTS) + cache_kb())
 end
 
 # === El icono de cada web (lib/iconos_web.dash; tarea 74, idea de Alex Agauser) ===
@@ -1860,6 +1874,8 @@ end
 # Abre la dirección en la ventana (direccion "" = la página de inicio). Por http(s) empieza la carga y
 # vuelve: la página llega en los tics (la ventana sigue respondiendo y se puede parar).
 func abrir(w: Ventana, direccion: String)
+    uso_cache = w.uso_cache
+    w.uso_cache = CACHE_NORMAL
     parar_carga(w)
     w.desde_volver = -1
     # (las direcciones internas de antes del nombre Tachyon: dashweb:marcadores...)
@@ -1893,7 +1909,9 @@ func abrir(w: Ventana, direccion: String)
     if str_starts(direccion, "http://") or str_starts(direccion, "https://")
         dw_estado(w, hueco(tr(104, "Connecting to %1..."), direccion))
         mui_set_value(w.v.progreso, 5)
+        http_para_cache(cache_sitio(direccion), uso_cache, "d")
         w.carga = http_empezar(direccion, 20000)
+        w.carga_uso = uso_cache
         w.carga_dir = direccion
         w.empezada = time_ms()
         modo_carga(w, true)
@@ -2052,6 +2070,7 @@ func abrir_post(w: Ventana, direccion: String, cuerpo: String, tipo: String)
     dw_estado(w, hueco(tr(106, "Sending to %1..."), direccion))
     mui_set_value(w.v.progreso, 5)
     url_poner(w, direccion_de_control(direccion))
+    http_para_cache(cache_sitio(direccion), CACHE_NORMAL, "d")
     w.carga = http_con_binario(http_empezar_post(direccion, cuerpo, tipo, 20000), tipo != "")
     w.carga_dir = direccion
     modo_carga(w, true)
@@ -2146,6 +2165,11 @@ func avanzar_carga(w: Ventana)
             end
         end
         traza("leyendo el HTML")
+        if w.carga_uso != CACHE_VALIDAR
+            # (al recargar se pregunta por la página; lo demás, como siempre)
+            documento_uso_cache = w.carga_uso
+        end
+        w.carga_uso = CACHE_NORMAL
         w.preparando = documento_empezar(w.carga_dir, c.respuesta)
         w.preparando.t_red = time_ms() - w.empezada - w.preparando.t_html
         traza("HTML leído en " + w.preparando.t_html + " ms: " + recursos_pendientes(w.preparando.recursos) + " hojas y scripts por traer")
@@ -3249,6 +3273,9 @@ func programar()
             if trayendo and (espera < 0 or espera > 50)
                 espera = 50
             end
+            if cache_pendiente() and (espera < 0 or espera > 100)
+                espera = 100
+            end
             if w.aviso_scroll and (espera < 0 or espera > 30)
                 espera = 30
             end
@@ -3674,6 +3701,10 @@ func tic(w: Ventana)
     end
     avanzar_carga(w)
     avanzar_scripts(w)
+    if w.carga == nil and w.preparando == nil and not scripts_pendientes(w) and (w.actual == nil or imagenes_pendientes(w.actual.im) == 0)
+        # (con la página ya puesta: lo que ha llegado, al disco)
+        cache_tic(10)
+    end
     pendientes_a_la_traza(w)
     ir_pedido(w)
     # (la pestaña descartada que volvía a su sitio: con la página ya cargada, lo más cerca que se pueda)
@@ -4700,6 +4731,8 @@ func paso_historial(w: Ventana, n: Int, con_js: Bool)
         temporizadores(w)
         return
     end
+    # (sin preguntar si ha cambiado, como los navegadores: lo que se vio)
+    w.uso_cache = CACHE_AUNQUE_VIEJA
     abrir(w, direccion)
     botones(w)
 end
@@ -4752,6 +4785,10 @@ func ir_a(w: Ventana, destino: String, sustituir: Bool)
     end
     destino = destino_permitido(w, destino)
     url_poner(w, direccion_de_control(tachyon_sin_accion(destino)))
+    if w.actual != nil and destino == w.actual.direccion
+        # (location.reload(), o un refresh a ella misma)
+        w.uso_cache = CACHE_VALIDAR
+    end
     abrir(w, destino)
     w.pasos[w.visto] = tachyon_sin_accion(destino)
     botones(w)
@@ -5102,6 +5139,7 @@ func pestana_traer(w: Ventana, i: Int)
             # (sin página: la barra a cero, que su aviso no parezca un desplazamiento de quien mira)
             w.desde = 0
             mui_set_value(w.v.barra, 0)
+            w.uso_cache = CACHE_AUNQUE_VIEJA
             abrir(w, w.pasos[w.visto])
             w.desde_volver = p.desde
         end
@@ -6296,6 +6334,11 @@ Main
                 end
             end
             if ev == ID_RECARGAR and w.actual != nil
+                w.uso_cache = CACHE_VALIDAR
+                if input_qualifiers() & 3 != 0
+                    # (con Mayúsculas: todo otra vez del servidor)
+                    w.uso_cache = CACHE_A_FONDO
+                end
                 if w.visto >= 0
                     abrir(w, w.pasos[w.visto])
                 else
@@ -6639,6 +6682,7 @@ Main
         red_terminar()
         cookies_a_disco()
         almacen_a_disco()
+        cache_cerrar()
         if dw_certificados_t != ""
             file_delete(dw_certificados_t)
         end

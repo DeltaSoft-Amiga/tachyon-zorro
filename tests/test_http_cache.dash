@@ -1,0 +1,221 @@
+# Test: la caché de respuestas (lib/http_cache.dash con lib/http.dash). El servidor cuenta las veces que da cada
+# dirección ("a v1", "a v2") y las que contesta 304. Lo reciente no se pide; lo caducado con ETag se pregunta; no-store
+# no se guarda y no-cache se pregunta siempre; sin nada dicho, la décima parte de su edad; Vary; las formas de usarla
+# (recargar, a fondo, aunque sea vieja, solo lo que haya); un POST la olvida; cada sitio la suya; las redirecciones; un
+# cuerpo a un fichero, con sus bytes 0; las cookies no se repiten. Y en el disco: lo mismo tras cerrarla y abrirla, un
+# fichero estropeado no cuenta, el tope echa a los menos usados y vaciarla no deja nada.
+# emu-server: http.py 40937
+# expect-out: reciente: a v1 | a v1
+# expect-out: sin sitio: a v2
+# expect-out: otro sitio: a v3
+# expect-out: no-store: b v1 | b v2
+# expect-out: no-cache con etag: c v1 | c v1, veces 1 1, X-Vez 1
+# expect-out: caducada con etag: d v1 | d v1, veces 1 1
+# expect-out: sin nada dicho: e v1 | e v2
+# expect-out: por su edad: f v1 | f v1
+# expect-out: expires: g v1 | g v1
+# expect-out: age: h v1 | h v2
+# expect-out: vary: i v1 | i v1 | i v2
+# expect-out: vary *: j v1 | j v2
+# expect-out: validar: k v1, veces 1 1
+# expect-out: a fondo: k v2 | y ya con esa: k v2
+# expect-out: ni leer ni guardar: k v3 | sigue: k v2
+# expect-out: vieja: l v1 | l v1 | l v2
+# expect-out: solo lo que haya: l v2 | not in cache
+# expect-out: tras un POST: a v5
+# expect-out: 404 con max-age: 404 m v1 | 404 m v1
+# expect-out: 500: 500 n v1 | 500 n v2
+# expect-out: redirección: o v1 r http://127.0.0.1:40937/cache/o | o v1, veces 1 0
+# expect-out: página sin decir nada, atrás: p v1 | normal: p v2
+# expect-out: a fichero: 1028 igual | 1028 igual, veces 1 0
+# expect-out: cookie: [x=1] | [x=2]
+# expect-out: authorization: s v1 | s v2
+# expect-out: la caché, otra vez: a v5 | k v2 | fichero 1028
+# expect-out: estropeado: a v6
+# expect-out: tras el tope: menos de 1024 KB | la última: true | la primera: false
+# expect-out: vacía: 0 KB, ficheros 0, a v7
+# expect-out: sitios: https://github.com https://github.com https://bbc.co.uk https://a.github.io http://127.0.0.1 http://localhost []
+
+import "../lib/http.dash"
+
+const B = "http://127.0.0.1:40937"
+const S = "http://127.0.0.1"
+const DIR = "T:test_http_cache"
+
+func pide_a(u: String, sitio: String, uso: Int, forma: String, fichero: String, extra: String) -> Respuesta
+    http_para_cache(sitio, uso, forma)
+    var c: Carga = nil
+    if fichero != ""
+        c = http_empezar_a_fichero(u, fichero, 10000)
+    elif extra != ""
+        c = http_empezar_metodo(u, "GET", "", "", extra, 10000)
+    else
+        c = http_empezar(u, 10000)
+    end
+    while not http_avanzar(c)
+        time_delay(1)
+    end
+    return c.respuesta
+end
+
+func pide(ruta: String, uso: Int) -> String
+    r = pide_a(B + "/cache/" + ruta, S, uso, "", "", "")
+    if r.error != ""
+        return r.error
+    end
+    return r.cuerpo
+end
+
+func con(ruta: String, extra: String) -> String
+    return pide_a(B + "/cache/" + ruta, S, CACHE_NORMAL, "", "", extra).cuerpo
+end
+
+func veces(n: String) -> String
+    return http_get(B + "/cache_cuenta/" + n, 10000).cuerpo
+end
+
+func dos(q: String, ruta: String)
+    Print q + ": " + pide(ruta, CACHE_NORMAL) + " | " + pide(ruta, CACHE_NORMAL)
+end
+
+func ficheros() -> Int
+    n = 0
+    for i in (0..63)
+        k = dir_read(DIR + "/" + i)
+        if k > 0
+            n = n + k
+        end
+    end
+    return n
+end
+
+func muchas(que: String, n: Int) -> String
+    r = que
+    while r.length < n
+        r = r + r
+    end
+    return r[:n]
+end
+
+func escribe()
+    while cache_tic(1000)
+        time_delay(1)
+    end
+end
+
+Main
+    http_seguir = true
+    cache_abrir(DIR, 1)
+    cache_vaciar()
+    a = "a?h=Cache-Control:+max-age%3D60"
+    dos("reciente", a)
+    Print "sin sitio: " + pide_a(B + "/cache/" + a, "", CACHE_NORMAL, "", "", "").cuerpo
+    Print "otro sitio: " + pide_a(B + "/cache/" + a, "http://otro.es", CACHE_NORMAL, "", "", "").cuerpo
+    dos("no-store", "b?h=Cache-Control:+no-store,+max-age%3D60")
+    c = "c?h=Cache-Control:+no-cache&h=ETag:+%22x%22"
+    pide(c, CACHE_NORMAL)
+    r = pide_a(B + "/cache/" + c, S, CACHE_NORMAL, "", "", "")
+    Print "no-cache con etag: c v1 | " + r.cuerpo + ", veces " + veces("c") + ", X-Vez " + r.cabeceras.get("x-vez", "")
+    d = "d?h=Cache-Control:+max-age%3D0&h=ETag:+%22x%22"
+    Print "caducada con etag: " + pide(d, CACHE_NORMAL) + " | " + pide(d, CACHE_NORMAL) + ", veces " + veces("d")
+    dos("sin nada dicho", "e?h=Content-Type:+text/plain")
+    dos("por su edad", "f?h=Last-Modified:+@-86400")
+    # (dos días: el servidor no dice Date, y el reloj del Amiga puede ir en hora local)
+    dos("expires", "g?h=Expires:+@172800")
+    dos("age", "h?h=Cache-Control:+max-age%3D60&h=Age:+90")
+    v = "i?h=Cache-Control:+max-age%3D60&h=Vary:+X-Prueba"
+    Print "vary: " + con(v, "X-Prueba: uno") + " | " + con(v, "X-Prueba: uno") + " | " + con(v, "X-Prueba: dos")
+    dos("vary *", "j?h=Cache-Control:+max-age%3D60&h=Vary:+*")
+    k = "k?h=Cache-Control:+max-age%3D60&h=ETag:+%22x%22"
+    pide(k, CACHE_NORMAL)
+    Print "validar: " + pide(k, CACHE_VALIDAR) + ", veces " + veces("k")
+    Print "a fondo: " + pide(k, CACHE_A_FONDO) + " | y ya con esa: " + pide(k, CACHE_NORMAL)
+    Print "ni leer ni guardar: " + pide(k, CACHE_NADA) + " | sigue: " + pide(k, CACHE_NORMAL)
+    l = "l?h=Cache-Control:+max-age%3D0&h=Last-Modified:+@-100"
+    Print "vieja: " + pide(l, CACHE_NORMAL) + " | " + pide(l, CACHE_AUNQUE_VIEJA) + " | " + pide(l, CACHE_NORMAL)
+    Print "solo lo que haya: " + pide(l, CACHE_SOLO) + " | " + pide("nunca", CACHE_SOLO)
+    http_para_cache(S, CACHE_NORMAL, "")
+    q = http_empezar_post(B + "/cache/" + a, "x=1", "", 10000)
+    while not http_avanzar(q)
+        time_delay(1)
+    end
+    Print "tras un POST: " + pide(a, CACHE_NORMAL)
+    m = "m?estado=404&h=Cache-Control:+max-age%3D60"
+    r = pide_a(B + "/cache/" + m, S, CACHE_NORMAL, "", "", "")
+    t = "404 con max-age: " + r.estado + " " + r.cuerpo
+    r = pide_a(B + "/cache/" + m, S, CACHE_NORMAL, "", "", "")
+    Print t + " | " + r.estado + " " + r.cuerpo
+    m = "n?estado=500"
+    r = pide_a(B + "/cache/" + m, S, CACHE_NORMAL, "", "", "")
+    t = "500: " + r.estado + " " + r.cuerpo
+    r = pide_a(B + "/cache/" + m, S, CACHE_NORMAL, "", "", "")
+    Print t + " | " + r.estado + " " + r.cuerpo
+    m = "salto?estado=301&h=Cache-Control:+max-age%3D60&h=Location:+/cache/o"
+    r = pide_a(B + "/cache/" + m, S, CACHE_NORMAL, "d", "", "")
+    t = "redirección: " + r.cuerpo + " r " + r.url
+    r = pide_a(B + "/cache/" + m, S, CACHE_AUNQUE_VIEJA, "d", "", "")
+    Print t + " | " + r.cuerpo + ", veces " + veces("salto")
+    m = B + "/cache/p?h=Content-Type:+text/html"
+    pide_a(m, S, CACHE_NORMAL, "d", "", "")
+    t = pide_a(m, S, CACHE_AUNQUE_VIEJA, "d", "", "").cuerpo
+    Print "página sin decir nada, atrás: " + t + " | normal: " + pide_a(m, S, CACHE_NORMAL, "d", "", "").cuerpo
+    # a un fichero: con todos los valores de un byte
+    m = B + "/cache/q?bin=1&h=Cache-Control:+max-age%3D60"
+    r = pide_a(m, S, CACHE_NORMAL, "", "T:zz_cache1", "")
+    escribe()
+    t = "a fichero: " + r.bytes + " igual"
+    r = pide_a(m, S, CACHE_NORMAL, "", "T:zz_cache2", "")
+    b1 = buffer_alloc(2000)
+    b2 = buffer_alloc(2000)
+    igual = file_load("T:zz_cache1", b1, 2000) == file_load("T:zz_cache2", b2, 2000)
+    for i in (0..1027)
+        if buffer_get_byte(b1, i) != buffer_get_byte(b2, i)
+            igual = false
+        end
+    end
+    t = t + " | " + r.bytes
+    if igual
+        t = t + " igual"
+    end
+    Print t + ", veces " + veces("q")
+    # lo guardado no vuelve a poner su cookie
+    m = "r?h=Cache-Control:+max-age%3D60&h=Set-Cookie:+x%3D1"
+    pide(m, CACHE_NORMAL)
+    u = url_parse(B + "/cache/")
+    t = "cookie: [" + cookies_para(u) + "] | ["
+    cookies_recibir(u, "x=2")
+    pide(m, CACHE_NORMAL)
+    Print t + cookies_para(u) + "]"
+    m = "s?h=Cache-Control:+max-age%3D60"
+    Print "authorization: " + con(m, "Authorization: Basic eDp5") + " | " + con(m, "Authorization: Basic eDp5")
+    # otra vez que se abre
+    cache_cerrar()
+    cache_abrir(DIR, 1)
+    r = pide_a(B + "/cache/q?bin=1&h=Cache-Control:+max-age%3D60", S, CACHE_NORMAL, "", "T:zz_cache2", "")
+    Print "la caché, otra vez: " + pide(a, CACHE_NORMAL) + " | " + pide(k, CACHE_NORMAL) + " | fichero " + r.bytes
+    # el fichero de a, con otra cosa dentro
+    e = cache_buscar(cache_clave("t", S, B + "/cache/" + a))
+    file_write_text(DIR + "/" + e.id % 64 + "/" + e.id, muchas("x", e.bytes))
+    Print "estropeado: " + pide(a, CACHE_NORMAL)
+    # más de lo que cabe
+    grande = muchas("0123456789", 100000)
+    for i in (1..12)
+        n = cache_apta(200, {"cache-control": "max-age=60"}, false)
+        cache_guardar(n, "t x grande" + i, 200, "OK", {"cache-control": "max-age=60"}, grande, "", 0)
+        escribe()
+    end
+    t = "tras el tope: "
+    if cache_kb() < 1024
+        t = t + "menos de 1024 KB"
+    end
+    Print t + " | la última: " + (cache_buscar("t x grande12") != nil) + " | la primera: " + (cache_buscar("t x grande1") != nil)
+    cache_vaciar()
+    Print "vacía: " + cache_kb() + " KB, ficheros " + ficheros() + ", " + pide(a, CACHE_NORMAL)
+    cache_vaciar()
+    cache_cerrar()
+    file_delete("T:zz_cache1")
+    file_delete("T:zz_cache2")
+    http_cerrar_libres()
+    red_terminar()
+    Print "sitios: " + cache_sitio("https://github.com/x") + " " + cache_sitio("https://gist.github.com/x") + " " + cache_sitio("https://www.bbc.co.uk/") + " " + cache_sitio("https://www.a.github.io/") + " " + cache_sitio("http://127.0.0.1:80/") + " " + cache_sitio("http://localhost/") + " [" + cache_sitio("tachyon:inicio") + "]"
+end
