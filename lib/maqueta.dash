@@ -955,6 +955,99 @@ func _fuente_ancha_buscar(m: Maquetador, familia: String, tam: Int, ancho: Int) 
     return h
 end
 
+# Han llegado letras de la página desde la última maqueta de doc: toca (dom_tocar) solo los elementos a los que les
+# cambia la suya. Lo medido y guardado de los demás sigue valiendo; antes, con cada tanda, la página entera
+var _ll_version: Int = 0
+var _ll_her: {Int: Bool} = {}       # por el número de lo que hereda (Nodo.her)
+var _ll_familia: {String: Bool} = {}
+var maqueta_letras_tocados: Int = 0
+
+func _letras_llegadas(doc: Nodo)
+    _ll_version = doc.maq_letras
+    _ll_her.clear()
+    _ll_familia.clear()
+    maqueta_letras_tocados = 0
+    _letras_mirar(doc)
+    if traza_activa
+        traza("letras nuevas: " + maqueta_letras_tocados + " elementos con otra")
+    end
+end
+
+func _letras_mirar(n: Nodo)
+    # (lo que no se ve, también: lo medido de cuando se vio puede volver a valer)
+    if n.tipo == DOM_ELEMENTO and n.estilo != nil
+        otra = false
+        if n.her != 0 and _ll_her.has(n.her)
+            otra = _ll_her[n.her]
+        else
+            otra = _letra_otra(n.estilo)
+            if n.her != 0
+                _ll_her[n.her] = otra
+            end
+        end
+        if not otra and (n.estilo.has("-marca-font-family") or n.estilo.has("-marca-font-weight") or n.estilo.has("-marca-font-style"))
+            otra = _letra_otra(_marca_letra(n))
+        end
+        if not otra and n.pseudo_antes != nil
+            otra = _letra_otra(n.pseudo_antes.estilo)
+        end
+        if not otra and n.pseudo_despues != nil
+            otra = _letra_otra(n.pseudo_despues.estilo)
+        end
+        if not otra and n.letra_pe != nil
+            otra = true
+        end
+        if otra
+            maqueta_letras_tocados = maqueta_letras_tocados + 1
+            dom_tocar(n)
+        end
+    end
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO
+            _letras_mirar(h)
+        end
+    end
+    if n.sombra != nil
+        _letras_mirar(n.sombra)
+    end
+end
+
+# ¿Le toca otra letra que en _ll_version? (y la corriente de esa familia: de ella salen el alto de línea, la x y los iconos)
+func _letra_otra(e: {String: String}) -> Bool
+    if e == nil or not e.has("font-family")
+        return false
+    end
+    familia = e["font-family"]
+    cara = _estilo_texto(e)
+    peso = 400
+    if e.has("font-weight")
+        peso = _peso_de(e)
+    end
+    clave = familia + "|" + cara + "|" + peso
+    if _ll_familia.has(clave)
+        return _ll_familia[clave]
+    end
+    corriente = 400
+    if cara % 4 >= EST_NEGRITA
+        corriente = 700
+    end
+    era = corriente
+    if fuente_web_variables_en(_ll_version)
+        era = peso
+    end
+    es = corriente
+    if fuentes_web_variables
+        es = peso
+    end
+    estilo = "normal"
+    if cara >= EST_CURSIVA
+        estilo = "italic"
+    end
+    otra = fuente_web_cambia(_ll_version, familia, era, es, estilo) or fuente_web_cambia(_ll_version, familia, 400, 400, "normal")
+    _ll_familia[clave] = otra
+    return otra
+end
+
 # El alto de una línea de este estilo, a tam px y con la letra f. Con line-height: normal, el que da un navegador a esa
 # letra: subida, bajada y separación, redondeadas cada una (las de Arial, Times y Courier; una de la página, lo que mide).
 # -1 con la topaz, la de reserva: _poner_linea le deja 1 px arriba y 1 abajo
@@ -1812,12 +1905,16 @@ func maquetar(doc: Nodo, ancho: Int) -> Pagina
     sigue = maqueta_conservar and doc.maq_epoca > 0
     if sigue
         _maqueta_epoca = doc.maq_epoca
+        if doc.maq_letras != fuentes_web_version
+            _letras_llegadas(doc)
+        end
     else
         _maqueta_epocas = _maqueta_epocas + 1
         _maqueta_epoca = _maqueta_epocas
         doc.maq_epoca = _maqueta_epoca
     end
     maqueta_conservar = false
+    doc.maq_letras = fuentes_web_version
     _sueltos.clear()
     _cuantos_contornos = 0
     maqueta_bloques = 0
@@ -4064,6 +4161,10 @@ func _fuera_de(p: Pagina, n: Nodo) -> Int
             end
         end
         r = ((r & 8388607) * 131 + v) & 1073741823
+        if (e.has("background-clip") or e.has("-webkit-background-clip")) and _clip_texto(e)
+            # (el color de las letras de dentro sale de su fondo: _color_recortado)
+            r = ((r & 8388607) * 131 + (_color_recortado(n, 1) & 16777215)) & 1073741823
+        end
     end
     n.fu_pase = _ma_epoca
     n.fu_val = r
