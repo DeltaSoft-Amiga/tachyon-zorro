@@ -11928,3 +11928,20 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
   (`animacion_mandar`), y el script la encuentra por donde va (`@lleva`).
 - WPT: css-properties-values-api 126 → 557 de 789, css-animations (0-50) 227 → 233 de 294.
 - Test: `test_animacion_viva`.
+
+### 2026-12-27 — Las transiciones se ven
+
+- `transition` en lo pintado, fuera del Amiga (`lib/transicion.dash`, nuevo; `estilo_transiciones`): al cambiar el estilo de
+  un elemento ya puesto, lo que nombra su transition sale del valor que se ve y va al nuevo, en sus `::before` y `::after`
+  también. Hasta ahora saltaba al final. En el Amiga, igual que antes.
+- Si cambia otra vez a medias, sale de donde está, y si vuelve al valor de partida tarda solo lo que llevaba.
+- `none` frente a un transform o un filtro es el mismo con sus números neutros; una sombra que no está, la otra
+  transparente; un cero toma la unidad del otro (de 0 a 100 %). Lo que no se mezcla, de golpe.
+- Con más de 200 elementos a la vez (un cambio de tema), de golpe.
+- `offsetWidth` y `getBoundingClientRect` dan lo que se ve en ese momento; el JavaScript lee en el estilo el valor final
+  (`transicion_final`) y lleva su propia cuenta para getComputedStyle, como antes.
+- Un elemento corrido por su transform sin rehacer la maqueta conserva su caja sin transform (`caja_mov`): offsetLeft daba
+  la corrida.
+- Los fotogramas fuera del Amiga, cada 33 ms (`anima_paso`); en el Amiga siguen a 66.
+- WPT: css-transitions (30-60) 1195 → 1434 de 2128.
+- Test: `test_transicion`.

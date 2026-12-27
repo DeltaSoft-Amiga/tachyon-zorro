@@ -1,0 +1,566 @@
+# Las transiciones de CSS (transition) en lo pintado, fuera del Amiga: cuando el estilo de un elemento cambia, lo que
+# nombra su transition no salta al valor nuevo, va hacia él. lib/estilo.dash llama a transicion_estilo con cada estilo
+# recién calculado, y lib/documento.dash (documento_animar_vivas) lo rehace en cada fotograma mientras quede alguna.
+# getComputedStyle sigue leyendo el valor final (transicion_final): lib/jsdom_preludio.js lleva su propia cuenta.
+
+import "dom.dash"
+import "css.dash"
+import "mezcla.dash"
+
+var estilo_transiciones: Bool = false    # (en el Amiga, el valor nuevo de golpe)
+var transicion_ya: Bool = false          # el estilo que se calcula es el de un cambio en una página ya puesta
+
+const TRANSICION_TOPE = 200              # elementos a la vez: con más (un cambio de tema), de golpe
+
+struct TransDice
+    prop: String
+    dura: Int
+    retardo: Int
+    curva: String
+end
+
+var _trans_dichas: {String: [TransDice]} = {}
+
+func _trans_valor(e: {String: String}, p: String) -> String
+    return mezcla_val_de(e, p, mezcla_val_de(e, "-webkit-" + p, ""))
+end
+
+# ¿Dice e alguna transición?
+func _trans_hay(e: {String: String}) -> Bool
+    return e.has("transition") or e.has("transition-duration") or e.has("-webkit-transition") or e.has("-webkit-transition-duration")
+end
+
+func _trans_leer(e: {String: String}) -> [TransDice]
+    atajo = _trans_valor(e, "transition")
+    clave = atajo
+    for k in ["property", "duration", "delay", "timing-function"]
+        clave = clave + "|" + _trans_valor(e, "transition-" + k)
+    end
+    if _trans_dichas.has(clave)
+        return _trans_dichas[clave]
+    end
+    var r: [TransDice] = []
+    if atajo != ""
+        for item in css_partir(atajo, 44)
+            t = TransDice("all", 0, 0, "ease")
+            tiempos = 0
+            for trozo in css_partir(str_trim(item), 32)
+                x = str_lower(str_trim(trozo))
+                if x == ""
+                    continue
+                end
+                c = str_code(x, 0)
+                if (c >= 48 and c <= 57) or c == 46 or c == 45 and x.length > 1 and (str_code(x, 1) == 46 or (str_code(x, 1) >= 48 and str_code(x, 1) <= 57)) or str_starts(x, "calc(")
+                    if tiempos == 0
+                        t.dura = mezcla_ms(x)
+                    else
+                        t.retardo = mezcla_ms(x)
+                    end
+                    tiempos = tiempos + 1
+                elif str_find(x, "(") > 0 or x == "ease" or x == "linear" or str_starts(x, "ease-") or str_starts(x, "step-")
+                    t.curva = x
+                elif x != "normal" and x != "allow-discrete"
+                    t.prop = str_trim(trozo)
+                end
+            end
+            r.push(t)
+        end
+    end
+    # (las sueltas mandan sobre el atajo)
+    nombres = _trans_valor(e, "transition-property")
+    if nombres != ""
+        var otros: [TransDice] = []
+        i = 0
+        for p in css_partir(nombres, 44)
+            t = TransDice(str_trim(p), 0, 0, "ease")
+            if r.length > 0
+                t.dura = r[i % r.length].dura
+                t.retardo = r[i % r.length].retardo
+                t.curva = r[i % r.length].curva
+            end
+            otros.push(t)
+            i = i + 1
+        end
+        r = otros
+    elif r.length == 0
+        r.push(TransDice("all", 0, 0, "ease"))
+    end
+    for k in ["duration", "delay", "timing-function"]
+        v = _trans_valor(e, "transition-" + k)
+        if v == ""
+            continue
+        end
+        partes = css_partir(v, 44)
+        i = 0
+        while i < r.length
+            x = str_lower(str_trim(partes[i % partes.length]))
+            if k == "duration"
+                r[i].dura = mezcla_ms(x)
+            elif k == "delay"
+                r[i].retardo = mezcla_ms(x)
+            else
+                r[i].curva = x
+            end
+            i = i + 1
+        end
+    end
+    if _trans_dichas.length > 300
+        var vacio: {String: [TransDice]} = {}
+        _trans_dichas = vacio
+    end
+    _trans_dichas[clave] = r
+    return r
+end
+
+# La que vale para k (la última que la nombra), o nil
+func _trans_de(dice: [TransDice], k: String) -> TransDice
+    var nada: TransDice = nil
+    i = dice.length - 1
+    while i >= 0
+        if _trans_nombra(dice[i].prop, k)
+            if dice[i].dura > 0 and dice[i].dura + dice[i].retardo > 0
+                return dice[i]
+            end
+            return nada
+        end
+        i = i - 1
+    end
+    return nada
+end
+
+func _trans_nombra(p: String, k: String) -> Bool
+    if p == k or p == "all"
+        return true
+    elif p == "none"
+        return false
+    elif p == "border-color" or p == "border-width" or p == "border-radius"
+        return str_starts(k, "border-") and str_ends(k, p[6:])
+    elif p == "inset"
+        return k == "top" or k == "right" or k == "bottom" or k == "left"
+    elif str_starts(p, "-webkit-")
+        return _trans_nombra(p[8:], k)
+    end
+    return str_starts(k, p + "-")
+end
+
+# Lo que vale una propiedad que el estilo no dice ("": no se sabe o no se puede mezclar)
+func _trans_inicial(k: String) -> String
+    if k == "opacity" or k == "scale" or k == "flex-shrink"
+        return "1"
+    elif k == "transform" or k == "box-shadow" or k == "filter" or k == "backdrop-filter" or k == "text-shadow"
+        return "none"
+    elif k == "background-color"
+        return "transparent"
+    elif k == "rotate"
+        return "0deg"
+    elif k == "flex-grow"
+        return "0"
+    elif k == "visibility"
+        return "visible"
+    elif str_starts(k, "margin-") or str_starts(k, "padding-") or str_ends(k, "-radius") or k == "translate" or k == "letter-spacing" or k == "word-spacing" or k == "text-indent" or k == "outline-offset" or k == "min-width" or k == "min-height"
+        return "0px"
+    elif k == "background-position"
+        return "0% 0%"
+    end
+    return ""
+end
+
+func _trans_se_mira(k: String) -> Bool
+    if str_starts(k, "--")
+        return mezcla_es_registrada(k)
+    end
+    c = str_code(k, 0)
+    if c == 126 or c == 45
+        return false
+    end
+    return not (str_starts(k, "animation") or str_starts(k, "transition") or k == "display" or k == "content" or k == "position" or k == "z-index" or k == "order" or str_starts(k, "font-family") or str_ends(k, "-image") or str_starts(k, "grid-") or k == "will-change")
+end
+
+# Las sombras de v con la misma forma: "inset x y difusa tamaño rgba()"
+func _trans_sombras(v: String, caja: Bool) -> [String]
+    var r: [String] = []
+    if v == "none"
+        return r
+    end
+    for s in css_partir(v, 44)
+        dentro = ""
+        color = "rgba(0, 0, 0, 1)"
+        medidas = ""
+        cuantas = 0
+        for t in css_partir(str_trim(s), 32)
+            x = str_trim(t)
+            if x == ""
+                continue
+            end
+            c = css_color_opaco(x)
+            if str_lower(x) == "inset"
+                dentro = "inset "
+            elif c >= 0
+                color = "rgba(" + c / 65536 % 256 + ", " + c / 256 % 256 + ", " + c % 256 + ", " + mezcla_alfa(css_alfa(x)) + ")"
+            else
+                if x == "0"
+                    x = "0px"
+                end
+                medidas = medidas + x + " "
+                cuantas = cuantas + 1
+            end
+        end
+        tope = 3
+        if caja
+            tope = 4
+        end
+        while cuantas < tope
+            medidas = medidas + "0px "
+            cuantas = cuantas + 1
+        end
+        r.push(dentro + medidas + color)
+    end
+    return r
+end
+
+# Una lista de sombras tan larga como la otra: las que faltan, transparentes y sin tamaño
+func _trans_sombras_como(l: [String], otra: [String]) -> String
+    r = ""
+    i = 0
+    while i < l.length or i < otra.length
+        if i > 0
+            r = r + ", "
+        end
+        if i < l.length
+            r = r + l[i]
+        else
+            x = otra[i]
+            p = str_find(x, "rgba(")
+            coma = p
+            for k in (0..x.length - 1)
+                if str_code(x, k) == 44
+                    coma = k
+                end
+            end
+            if str_starts(x, "inset ")
+                r = r + "inset "
+            end
+            for m in str_split(str_trim(str_replace(x[:p], "inset ", "")), " ")
+                r = r + "0px "
+            end
+            r = r + x[p:coma] + ", 0)"
+        end
+        i = i + 1
+    end
+    return r
+end
+
+# El valor que no hace nada con la forma del otro: "none" frente a "translateX(10px) scale(2)" es "translateX(0px)
+# scale(1)"
+func _trans_neutro(k: String, otro: String) -> String
+    # (las funciones, cada una con su número: 1 en las de escala y en las de brillo; 0 en las demás)
+    r = ""
+    for f in css_partir(otro, 32)
+        x = str_trim(f)
+        if x == ""
+            continue
+        end
+        p = str_find(x, "(")
+        if p <= 0
+            return ""
+        end
+        nombre = str_lower(x[:p])
+        if str_starts(nombre, "matrix") or nombre == "perspective" or nombre == "drop-shadow" or nombre == "url"
+            return ""
+        end
+        uno = str_starts(nombre, "scale") or nombre == "brightness" or nombre == "contrast" or nombre == "saturate" or nombre == "opacity"
+        r = r + x[:p + 1]
+        i = p + 1
+        while i < x.length
+            c = str_code(x, i)
+            if (c >= 48 and c <= 57) or c == 46 or c == 45 or c == 43
+                j = i + 1
+                while j < x.length and ((str_code(x, j) >= 48 and str_code(x, j) <= 57) or str_code(x, j) == 46)
+                    j = j + 1
+                end
+                if uno and j < x.length and str_code(x, j) == 37
+                    r = r + "100"
+                elif uno
+                    r = r + "1"
+                else
+                    r = r + "0"
+                end
+                # (la unidad, tal cual)
+                while j < x.length and ((str_code(x, j) >= 97 and str_code(x, j) <= 122) or (str_code(x, j) >= 65 and str_code(x, j) <= 90) or str_code(x, j) == 37)
+                    r = r + x[j:j + 1]
+                    j = j + 1
+                end
+                i = j
+            else
+                r = r + x[i:i + 1]
+                i = i + 1
+            end
+        end
+        r = r + " "
+    end
+    return str_trim(r)
+end
+
+# Un color transparente frente a otro: el mismo sin opacidad (si no, de camino se veía negruzco)
+func _trans_velado(v: String, otro: String) -> String
+    if css_color_opaco(v) >= 0 and css_color_opaco(otro) >= 0 and css_alfa(v) == 0
+        c = css_color_opaco(otro)
+        return "rgba(" + c / 65536 % 256 + ", " + c / 256 % 256 + ", " + c % 256 + ", 0)"
+    end
+    return v
+end
+
+# Un cero (0, 0px) frente a una medida: con su unidad ("0%" frente a "100%")
+func _trans_cero(v: String, otro: String) -> String
+    i = 0
+    while i < v.length and (str_code(v, i) == 48 or str_code(v, i) == 46)
+        i = i + 1
+    end
+    if i == 0 or (v[i:] != "" and v[i:] != "px" and v[i:] != "%")
+        return v
+    end
+    k = 0
+    while k < otro.length and ((str_code(otro, k) >= 48 and str_code(otro, k) <= 57) or str_code(otro, k) == 46 or str_code(otro, k) == 45)
+        k = k + 1
+    end
+    unidad = otro[k:]
+    if k == 0 or unidad == "" or str_find(unidad, " ") >= 0 or str_find(unidad, "(") >= 0
+        return v
+    end
+    return "0" + unidad
+end
+
+func _trans_nueva(k: String, antes: String, fin: String, d: TransDice, ahora: Int) -> Transicion
+    var nada: Transicion = nil
+    de = antes
+    a = fin
+    if de == ""
+        de = _trans_inicial(k)
+    end
+    if a == ""
+        a = _trans_inicial(k)
+    end
+    if de == "" or a == "" or de == a or str_find(de, "url(") >= 0 or str_find(a, "url(") >= 0 or str_find(de, "\"") >= 0 or str_find(a, "\"") >= 0
+        return nada
+    end
+    if k != "visibility"
+        if k == "box-shadow" or k == "text-shadow"
+            sd = _trans_sombras(de, k == "box-shadow")
+            sa = _trans_sombras(a, k == "box-shadow")
+            de = _trans_sombras_como(sd, sa)
+            a = _trans_sombras_como(sa, sd)
+        elif de == "none"
+            de = _trans_neutro(k, a)
+        elif a == "none"
+            a = _trans_neutro(k, de)
+        end
+        de = _trans_cero(de, a)
+        a = _trans_cero(a, de)
+        x = _trans_velado(de, a)
+        a = _trans_velado(a, de)
+        de = x
+        if de == "" or a == ""
+            return nada
+        end
+        m = animacion_mezcla(de, a, 500)
+        if m == de or m == a
+            m = animacion_mezcla(de, a, 300)
+            if m == de or m == a
+                return nada
+            end
+        end
+    end
+    t = Transicion(k, fin, de, a, ahora, d.dura, d.retardo, d.curva)
+    t.antes = antes
+    return t
+end
+
+func _trans_ahora(t: Transicion, ahora: Int) -> String
+    x = ahora - t.t0 - t.retardo
+    if x < 0
+        return t.de
+    elif x >= t.dura
+        return t.a
+    end
+    p = animacion_curva(t.curva, mezcla_parte(x, t.dura))
+    if t.prop == "visibility"
+        if (t.de == "visible" or t.a == "visible") and p > 0 and p < 1000
+            return "visible"
+        elif p >= 1000
+            return t.a
+        end
+        return t.de
+    end
+    r = animacion_mezcla(t.de, t.a, p)
+    if r.length > 1 and str_code(r, 0) == 45 and mezcla_sin_negativos(t.prop)
+        return "0px"
+    end
+    return r
+end
+
+# El estilo e, recién calculado, con sus transiciones por donde van; viejo: el que llevaba
+func transicion_estilo(n: Nodo, viejo: {String: String}, e: {String: String}) -> {String: String}
+    if n.trans == nil and not (transicion_ya and viejo != nil and _trans_hay(e))
+        return e
+    end
+    var ninguna: [Transicion] = nil
+    if viejo == nil or mezcla_val_de(e, "display", "") == "none" or mezcla_val_de(viejo, "display", "") == "none"
+        n.trans = ninguna
+        return e
+    end
+    ahora = time_ms()
+    dice = _trans_leer(e)
+    var vivas: [Transicion] = []
+    var vistas: {String: Bool} = {}
+    if n.trans != nil
+        for t in n.trans
+            vistas[t.prop] = true
+            fin = mezcla_val_de(e, t.prop, "")
+            d = _trans_de(dice, t.prop)
+            if fin == t.fin
+                if d != nil and ahora < t.t0 + t.retardo + t.dura
+                    vivas.push(t)
+                end
+                continue
+            end
+            if d == nil
+                continue
+            end
+            # (cambia a mitad de camino: sale de donde está; si vuelve a donde estaba, tarda lo que llevaba)
+            otra = _trans_nueva(t.prop, _trans_ahora(t, ahora), fin, d, ahora)
+            if otra == nil
+                continue
+            end
+            otra.antes = t.fin
+            if fin == t.antes
+                x = ahora - t.t0 - t.retardo
+                hecho = 0
+                if x >= t.dura
+                    hecho = 1000
+                elif x > 0
+                    hecho = animacion_curva(t.curva, mezcla_parte(x, t.dura))
+                end
+                hecho = hecho * t.acorta / 1000 + 1000 - t.acorta
+                if hecho < 0
+                    hecho = 0
+                elif hecho > 1000
+                    hecho = 1000
+                end
+                otra.acorta = hecho
+                otra.dura = d.dura * hecho / 1000
+                if d.retardo < 0
+                    otra.retardo = d.retardo * hecho / 1000
+                end
+            end
+            if otra.dura > 0
+                vivas.push(otra)
+            end
+        end
+    end
+    if transicion_ya and _trans_hay(e)
+        for k in e.keys()
+            if not vistas.has(k) and mezcla_val_de(viejo, k, "") != e[k]
+                _trans_mirar(n, k, mezcla_val_de(viejo, k, ""), e[k], dice, e, ahora, vivas)
+            end
+        end
+        for k in viejo.keys()
+            if not vistas.has(k) and not e.has(k)
+                _trans_mirar(n, k, viejo[k], "", dice, e, ahora, vivas)
+            end
+        end
+    end
+    if vivas.length == 0
+        n.trans = ninguna
+        return e
+    end
+    quien = n
+    if str_starts(n.nombre, "::") and n.padre != nil
+        # (un ::before o un ::after: su elemento)
+        quien = n.padre
+    end
+    if not mezcla_anotar_viva(quien, TRANSICION_TOPE)
+        n.trans = ninguna
+        return e
+    end
+    n.trans = vivas
+    # (una copia: el calculado se comparte con otros elementos)
+    var r: {String: String} = {}
+    for k in e.keys()
+        r[k] = e[k]
+    end
+    for t in vivas
+        r[t.prop] = _trans_ahora(t, ahora)
+    end
+    return r
+end
+
+func _trans_mirar(n: Nodo, k: String, antes: String, fin: String, dice: [TransDice], e: {String: String}, ahora: Int, vivas: [Transicion])
+    if not _trans_se_mira(k) or e.has("~" + k)
+        return
+    end
+    d = _trans_de(dice, k)
+    if d == nil
+        return
+    end
+    t = _trans_nueva(k, antes, fin, d, ahora)
+    if t != nil
+        vivas.push(t)
+    end
+end
+
+# ¿Tiene n, o su ::before o su ::after, alguna en marcha?
+func transicion_alguna(n: Nodo) -> Bool
+    return n.trans != nil or (n.pseudo_antes != nil and n.pseudo_antes.trans != nil) or (n.pseudo_despues != nil and n.pseudo_despues.trans != nil)
+end
+
+func transicion_quitar(n: Nodo)
+    var ninguna: [Transicion] = nil
+    n.trans = ninguna
+    if n.pseudo_antes != nil
+        n.pseudo_antes.trans = ninguna
+    end
+    if n.pseudo_despues != nil
+        n.pseudo_despues.trans = ninguna
+    end
+end
+
+# Los ms hasta que se mueva la primera de n (0: ya se mueve), con las de sus ::before y ::after
+func transicion_falta(n: Nodo, ahora: Int) -> Int
+    r = 1000000
+    for q in [n, n.pseudo_antes, n.pseudo_despues]
+        if q == nil or q.trans == nil
+            continue
+        end
+        for t in q.trans
+            f = t.t0 + t.retardo - ahora
+            if f < r
+                r = f
+            end
+        end
+    end
+    if r < 0
+        return 0
+    end
+    return r
+end
+
+# Lo que dice el estilo de una propiedad que está cambiando (lo que leerá el JavaScript)
+func transicion_en(n: Nodo, k: String) -> Bool
+    if n.trans != nil
+        for t in n.trans
+            if t.prop == k
+                return true
+            end
+        end
+    end
+    return false
+end
+
+func transicion_final(n: Nodo, k: String) -> String
+    for t in n.trans
+        if t.prop == k
+            return t.fin
+        end
+    end
+    return ""
+end

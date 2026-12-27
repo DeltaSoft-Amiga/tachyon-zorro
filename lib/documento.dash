@@ -1778,7 +1778,7 @@ end
 # si cambió algo
 func documento_animar_vivas(d: Documento) -> Int
     d.viva_cambio = false
-    if d.doc.vivas == nil or d.doc.vivas.length == 0 or d.pagina == nil or d.hojas == nil or d.hojas.cuadros == nil
+    if d.doc.vivas == nil or d.doc.vivas.length == 0 or d.pagina == nil or d.hojas == nil
         return -1
     end
     if d.anim_t0 == 0
@@ -1793,13 +1793,30 @@ func documento_animar_vivas(d: Documento) -> Int
     while i >= 0
         n = d.doc.vivas[i]
         i = i - 1
-        if dom_raiz(n) != d.doc or n.animas == nil and (n.estilo == nil or animaciones_leer(n, n.estilo).length == 0)
+        if dom_raiz(n) != d.doc or not transicion_alguna(n) and n.animas == nil and (n.estilo == nil or animaciones_leer(n, n.estilo).length == 0)
             n.animas = sin
             d.doc.vivas.remove(i + 1)
             continue
         end
         if animacion_sin_caja(n)
             n.animas = sin
+            transicion_quitar(n)
+            continue
+        end
+        if transicion_alguna(n)
+            # (en su retardo, sin rehacer nada hasta que se mueva)
+            falta = transicion_falta(n, animacion_ahora)
+            if falta == 0
+                falta = anima_paso
+                dom_apuntar(n, TOQUE_ATRIBUTO, ":anima", "", "")
+                tocado = true
+                anima_con_fin = true
+            end
+            if espera < 0 or falta < espera
+                espera = falta
+            end
+        end
+        if d.hojas.cuadros == nil
             continue
         end
         for a in animaciones_leer(n, n.estilo)
@@ -1814,7 +1831,7 @@ func documento_animar_vivas(d: Documento) -> Int
             ms = animacion_ahora - animacion_t0
             punto = animacion_punto(a, animacion_progreso(a, ms))
             if animacion_viva(a, ms)
-                falta = ANIMA_PASO
+                falta = anima_paso
                 if ms < a.retardo
                     falta = a.retardo - ms
                 end
@@ -2002,7 +2019,7 @@ func _documento_animar_svgs(d: Documento, z: ZonaAnim) -> Int
         # cursor que parpadea en el logo de dash.freemem.space se escribía 6 veces por segundo para siempre; tarea 68)
         if animaciones_quietas(g.anims, t)
             if animaciones_vivas(g.anims, t)
-                r = ANIMA_PASO
+                r = anima_paso
             else
                 g.acabado = true
             end
@@ -2062,7 +2079,7 @@ func _documento_animar_svgs(d: Documento, z: ZonaAnim) -> Int
         if not alguna
             g.acabado = true
         else
-            r = ANIMA_PASO
+            r = anima_paso
         end
     end
     return r
@@ -2746,11 +2763,17 @@ func _documento_al_dia(d: Documento) -> Bool
         end
     end
     estilo_marcar = true
+    transicion_ya = estilo_transiciones and not hojas_nuevas and d.pagina != nil
     parte = toques != nil and not hojas_nuevas and estilo_aplicar_partes(d.doc, d.hojas, toques)
     estilo_marcar = false
     estilo_apuntar = false
     if not parte
         estilo_aplicar(d.doc, d.hojas)
+    end
+    transicion_ya = false
+    if d.doc.vivas != nil and d.doc.vivas.length > 0
+        # (que la ventana pida el siguiente fotograma)
+        d.anim_nueva = true
     end
     svgs = _documento_svgs_tocados(d, toques)
     _documento_zona_vacia(d)
@@ -3312,7 +3335,9 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
         n.lig_dy = dys[i]
         n.lig_vis = _val_estilo(c.viejo, "opacity", "1") != _val_estilo(n.estilo, "opacity", "1") or _val_estilo(c.viejo, "visibility", "visible") != _val_estilo(n.estilo, "visibility", "visible")
         if dxs[i] != 0 or dys[i] != 0
-            _documento_mover_cajas(d.doc, n, dxs[i], dys[i])
+            v = cambios[i].viejo
+            por_transform = v != nil and _val_estilo(v, "left", "") == _val_estilo(n.estilo, "left", "") and _val_estilo(v, "top", "") == _val_estilo(n.estilo, "top", "")
+            _documento_mover_cajas(d.doc, n, dxs[i], dys[i], por_transform)
             maqueta_limites_correr(d.pagina, n, dxs[i], dys[i], true)
         end
         i = i + 1
@@ -3985,22 +4010,26 @@ func _val_estilo(e: {String: String}, k: String, defecto: String) -> String
 end
 
 # Las cajas (para el JavaScript) de n y lo de dentro, movidas
-func _documento_mover_cajas(doc: Nodo, n: Nodo, dx: Int, dy: Int)
+# (por_transform: la caja sin transform, caja_mov, se queda donde estaba: offsetLeft y de donde sale su matriz)
+func _documento_mover_cajas(doc: Nodo, n: Nodo, dx: Int, dy: Int, por_transform: Bool)
     if n.caja_pase == doc.caja_pase
+        if por_transform and n.caja_mov == nil
+            n.caja_mov = [n.caja_x, n.caja_y, n.caja_w, n.caja_h]
+        end
         n.caja_x = n.caja_x + dx
         n.caja_y = n.caja_y + dy
-        if n.caja_mov != nil
+        if n.caja_mov != nil and not por_transform
             n.caja_mov[0] = n.caja_mov[0] + dx
             n.caja_mov[1] = n.caja_mov[1] + dy
         end
     end
     for h in n.hijos
-        _documento_mover_cajas(doc, h, dx, dy)
+        _documento_mover_cajas(doc, h, dx, dy, por_transform)
     end
     # (y lo de su sombra; tarea 81a)
     if n.sombra != nil
         for h in n.sombra.hijos
-            _documento_mover_cajas(doc, h, dx, dy)
+            _documento_mover_cajas(doc, h, dx, dy, por_transform)
         end
     end
 end
