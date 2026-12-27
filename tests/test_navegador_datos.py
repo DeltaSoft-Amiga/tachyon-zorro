@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""El navegador entero (Linux, sin pantalla): lo que se borra no vuelve, y la ventana privada no deja nada en el disco.
+
+Una página con sesión (pone una cookie y se puede guardar en la caché) y otra detrás. Se borran las cookies, el
+historial o la caché escribiendo la dirección tachyon: que lo hace, y se vuelve atrás hasta la primera: ninguna de las dos
+sale viva (lib/viva.dash), y al borrar cookies o caché la de la sesión se pide otra vez y sin su cookie. Sin borrar
+nada, atrás sí la trae viva: así se sabe que la prueba mira lo que dice.
+
+Uso: tests/test_navegador_datos.py [TROZO DEL NOMBRE...]. Lo pasa también tools/tests_nativo.py. Compila src/dashweb.dash con
+$DASH_NATIVO. Los clics van por tiempo (DASH_EVENTS): si la máquina va cargada y no llegan, se repite más despacio."""
+import hashlib
+import http.server
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DASH = os.environ.get("DASH_NATIVO") or str(Path.home() / "Projects/dash/dash")
+# (sin los iconos del paquete al lado, los botones llevan su nombre: el de atrás y la barra de la dirección, ahí)
+ATRAS, DIRECCION, PAGINA = "70,68", "690,68", "300,300"
+
+
+class Servidor(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def do_GET(self):
+        self.server.pedidas.append((self.path, self.headers.get("Cookie") or ""))
+        bien = self.path in ("/uno", "/dos")
+        cuerpo = (f"<!DOCTYPE html><title>{self.path}</title><body style='margin:0'><a href='/dos' style='display:block;"
+                  f"height:900px'>{self.path}</a><script>var a=1</script>").encode() if bien else b""
+        self.send_response(200 if bien else 404)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(cuerpo)))
+        if self.path == "/uno":
+            self.send_header("Set-Cookie", "sesion=abierta; Path=/; Max-Age=86400")
+        if bien:
+            self.send_header("Cache-Control", "max-age=3600")
+        self.end_headers()
+        self.wfile.write(cuerpo)
+
+    def log_message(self, *a):
+        pass
+
+
+def huella(cajon):
+    return {str(f.relative_to(cajon)): hashlib.sha1(f.read_bytes()).hexdigest() for f in sorted(cajon.rglob("*")) if f.is_file()}
+
+
+def corre(exe, raiz, url, pasos, paso_ms, *args):
+    """Abre url y hace un paso cada paso_ms: un clic ("x,y") o una dirección. La traza"""
+    ev, t = [], paso_ms
+    for p in pasos:
+        if re.fullmatch(r"\d+,\d+", p):
+            ev.append(f"click@{t}:{p}")
+        else:
+            # (la barra de la dirección: al final, borrarla entera, y la nueva con su intro)
+            ev += [f"click@{t}:{DIRECCION}", f"raw@{t + 100}:107"] + [f"raw@{t + 120 + i * 5}:14" for i in range(60)]
+            ev += [f"text@{t + 600}:{p}", f"key@{t + 700 + 20 * len(p)}:\n"]
+            t += 700 + 20 * len(p)
+        t += paso_ms
+    ev.append(f"close@{t}")
+    env = dict(os.environ, DASH_EVENTS=",".join(ev), SDL_VIDEO_DRIVER="offscreen", SDL_AUDIO_DRIVER="dummy", HOME=str(raiz))
+    env.pop("WAYLAND_DISPLAY", None)
+    r = subprocess.run([str(exe), url, "TRAZA", *args], cwd=exe.parent, env=env, capture_output=True, text=True,
+                       errors="replace", timeout=t / 1000 + 60)
+    return r.stdout
+
+
+def monta(raiz, compilado, nombre):
+    d = raiz / nombre
+    d.mkdir()
+    # (un enlace: copiarlo mientras otro hilo lanza el suyo da "Text file busy")
+    os.link(compilado, d / "tachyon")
+    (d / "Tachyon.prefs").write_text("avisar_versiones=no\n")
+    return d / "tachyon"
+
+
+def main():
+    raiz = Path(tempfile.mkdtemp(prefix="navegador_", dir=os.environ.get("TMPDIR") or None))
+    fallos, hechas, filtros = [], [], sys.argv[1:]
+    def mira(nombre, prueba, *cosas):
+        """prueba(servidor, paso_ms, intento) -> lo que falla ("": nada), con un servidor suyo. Con más tiempo si no
+        sale: la máquina puede ir cargada"""
+        if filtros and not any(f in nombre for f in filtros):
+            return
+        mal = ""
+        hechas.append(nombre)
+        sv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Servidor)
+        sv.pedidas = []
+        threading.Thread(target=sv.serve_forever, daemon=True).start()
+        for k, ms in enumerate((1000, 4000)):
+            mal = prueba(sv, ms, f"{nombre}{k}", *cosas)
+            if not mal:
+                break
+        sv.shutdown()
+        print(("PASS  " if not mal else "FAIL  ") + nombre + (": " + mal if mal else ""), flush=True)
+        if mal:
+            fallos.append(nombre)
+
+    def sin_borrar(sv, ms, d):
+        sv.pedidas.clear()
+        t = corre(monta(raiz, compilado, d), raiz, f"http://127.0.0.1:{sv.server_port}/uno", [PAGINA, ATRAS], ms)
+        n = [p for p, _ in sv.pedidas if p in ("/uno", "/dos")]
+        if n != ["/uno", "/dos"]:
+            return f"pedidas {n}"
+        return "" if "la página guardada, otra vez" in t else "atrás no la trajo viva"
+
+    def borrar(sv, ms, d, direccion, otra_vez, sin_cookie=False):
+        sv.pedidas.clear()
+        # (antes, la misma página sin borrar: desde una de la web no se deja ir a una dirección tachyon: que hace algo)
+        t = corre(monta(raiz, compilado, d), raiz, f"http://127.0.0.1:{sv.server_port}/uno",
+                  [PAGINA, direccion.partition("?")[0], direccion, ATRAS, ATRAS, ATRAS], ms)
+        n = [(p, c) for p, c in sv.pedidas if p in ("/uno", "/dos")]
+        if [p for p, _ in n[:2]] != ["/uno", "/dos"] or "se guarda para volver" not in t:
+            return f"no llegó a guardarse: {n}"
+        if "la página guardada, otra vez" in t:
+            return "una página de antes de borrar volvió viva"
+        if [p for p, _ in n[2:]] != otra_vez:
+            return f"tras borrar se piden {n[2:]}, y no {otra_vez}"
+        if sin_cookie and any(c for _, c in n[2:]):
+            return f"va con la cookie borrada: {n[2:]}"
+        return ""
+
+    def privada(sv, ms, d):
+        exe = monta(raiz, compilado, d)
+        cajon = exe.parent / "Tachyon.cache"
+        corre(exe, raiz, f"http://127.0.0.1:{sv.server_port}/uno", [PAGINA], ms, "PRIVADA")
+        if cajon.exists():
+            return "ha creado Tachyon.cache"
+        corre(exe, raiz, f"http://127.0.0.1:{sv.server_port}/uno", [PAGINA], ms)
+        antes = huella(cajon) if cajon.exists() else {}
+        if len(antes) < 2:
+            return "la ventana normal no guardó nada"
+        sv.pedidas.clear()
+        corre(exe, raiz, f"http://127.0.0.1:{sv.server_port}/uno", [PAGINA], ms, "PRIVADA")
+        if [p for p, _ in sv.pedidas if p in ("/uno", "/dos")] != ["/uno", "/dos"]:
+            return f"ha leído la caché del disco, o no llegó: {sv.pedidas}"
+        return "" if huella(cajon) == antes else "ha cambiado Tachyon.cache"
+
+    try:
+        compilado = raiz / "compilado"
+        if os.environ.get("TACHYON_LINUX"):       # (uno ya compilado)
+            shutil.copy(os.environ["TACHYON_LINUX"], compilado)
+        r = None if compilado.exists() else subprocess.run([DASH, "--linux", str(ROOT / "src/dashweb.dash"), "-o", str(compilado)], capture_output=True, text=True, cwd=ROOT)
+        if not compilado.exists():
+            print("FAIL  no compila\n" + (r.stdout + r.stderr)[-600:])
+            return 1
+        with ThreadPoolExecutor(6) as ex:
+            casos = [ex.submit(mira, *caso) for caso in [
+                ("sin borrar nada, atrás la trae viva", sin_borrar),
+                ("borrar cookies", borrar, "tachyon:borrar?hacer=1&cookies=1", ["/dos", "/uno"], True),
+                ("borrar las cookies de un sitio", borrar, "tachyon:cookies?borrar=127.0.0.1", ["/dos", "/uno"], True),
+                ("borrar la caché", borrar, "tachyon:borrar?hacer=1&scripts=1", ["/dos", "/uno"]),
+                ("borrar el historial", borrar, "tachyon:borrar?hacer=1&historial=1", []),
+                ("la ventana privada no toca la caché del disco", privada),
+            ]]
+            for c in casos:
+                c.result()          # (lo que se haya roto en la prueba misma)
+    finally:
+        shutil.rmtree(raiz, ignore_errors=True)
+    print(f"{len(hechas) - len(fallos)}/{len(hechas)}")
+    return 1 if fallos else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
