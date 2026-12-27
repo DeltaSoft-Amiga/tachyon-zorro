@@ -12372,3 +12372,11 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
   sin maquetar, como Chrome: los flotantes se suman a las líneas y a los bloques que se apartan de ellos, y a los demás no.
 - Era la barra de compartir de amigatronics.com, que salía encima del texto en cuanto la página la tocaba.
 - WPT CSS2: floats, floats-clear, positioning, visudet y css-sizing, igual. Test: test_maqueta_encoge_flotantes.
+
+### 2026-12-27 — text-transform como en Chrome
+
+- `letras_transformar` (lib/letras.dash), en un solo sitio para el texto corriente, el de `<pre>` y el de fuera de Latin-1:
+  la "ß" en mayúsculas son dos letras ("STRASSE"); `capitalize` cambia la primera letra aunque la palabra lleve signos
+  delante ("«Hola»"), parte por guiones, barras y puntos, y no por el apóstrofo; y no toca la letra de en medio cuando una
+  etiqueta parte la palabra ("W<b>wide</b>", `_sigue_palabra` en lib/maqueta.dash). En `<pre>` no se hacía nunca.
+- WPT css-text/text-transform: 60 -> 65 de 103. Test: test_letras_transformar.

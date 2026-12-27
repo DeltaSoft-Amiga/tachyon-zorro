@@ -20751,10 +20751,61 @@ func _palabras_crudas(u: String) -> [String]
     return r
 end
 
+# ¿El texto de antes de n, en su misma línea, acaba en una letra? (la palabra de n empieza en él: "W<b>wide</b>")
+func _sigue_palabra(n: Nodo) -> Bool
+    h = n
+    p = h.padre
+    while p != nil
+        i = p.hijos.length - 1
+        while i >= 0 and p.hijos[i] != h
+            i = i - 1
+        end
+        i = i - 1
+        while i >= 0
+            r = _acaba_en_letra(p.hijos[i])
+            if r != 0
+                return r == 1
+            end
+            i = i - 1
+        end
+        if p.estilo == nil or _val(p.estilo, "display", "inline") != "inline"
+            return false
+        end
+        h = p
+        p = h.padre
+    end
+    return false
+end
+
+# 1, lo último de n es una letra; 2, es otra cosa; 0, no hay nada que mirar
+func _acaba_en_letra(n: Nodo) -> Int
+    if n.tipo == DOM_TEXTO
+        if n.texto == ""
+            return 0
+        elif letras_de_palabra(str_code(n.texto, n.texto.length - 1))
+            return 1
+        end
+        return 2
+    elif n.tipo != DOM_ELEMENTO or n.estilo == nil or _val(n.estilo, "display", "inline") == "none"
+        return 0
+    elif _val(n.estilo, "display", "inline") != "inline" or n.nombre == "br" or _es_media(n)
+        return 2
+    end
+    i = n.hijos.length - 1
+    while i >= 0
+        r = _acaba_en_letra(n.hijos[i])
+        if r != 0
+            return r
+        end
+        i = i - 1
+    end
+    return 0
+end
+
 # La fuente con que se pinta la palabra cruda (UTF-8), con letras de fuera de Latin-1; en letras_bytes, sus bytes. 0: como
 # hasta ahora, en Latin-1 (palabra: lo que hay ahí, que tiene que ser la misma)
-func _fuente_palabra(cruda: String, palabra: String, f: Int, tam: Int, estilo: Int, transformar: String) -> Int
-    if str_lower(utf8_a_latin1(cruda)) != str_lower(palabra) or not letras_palabra(cruda, transformar)
+func _fuente_palabra(cruda: String, palabra: String, f: Int, tam: Int, estilo: Int, transformar: String, sigue: Bool) -> Int
+    if str_lower(letras_transformar(utf8_a_latin1(cruda), transformar, sigue)) != str_lower(palabra) or not letras_palabra(cruda, transformar, sigue)
         return 0
     end
     r = letras_fuente(f, letras_pagina)
@@ -20816,15 +20867,10 @@ func _trozos_pre(cruda: String, f: Int, tam: Int, estilo: Int, transformar: Stri
         while j < n and str_code(cruda, j) != 32
             j = j + 1
         end
-        palabra = utf8_a_latin1(cruda[i:j])
-        if transformar == "uppercase"
-            palabra = str_upper(palabra)
-        elif transformar == "lowercase"
-            palabra = str_lower(palabra)
-        end
+        palabra = letras_transformar(utf8_a_latin1(cruda[i:j]), transformar, false)
         fp = 0
         if texto_fuera_de_latin1(cruda[i:j])
-            fp = _fuente_palabra(cruda[i:j], palabra, f, tam, estilo, transformar)
+            fp = _fuente_palabra(cruda[i:j], palabra, f, tam, estilo, transformar, false)
         end
         if fp == 0
             junto = junto + blancos + palabra
@@ -21162,10 +21208,12 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
             _letra_guardar(LetraDe(e, tam, transformar, ls, f, estilo, tachado, color, sub_color, sub_grosor, sub_sep, sub_raya))
         end
     end
-    if transformar == "uppercase"
-        texto = str_upper(texto)
-    elif transformar == "lowercase"
-        texto = str_lower(texto)
+    sigue = false
+    if transformar != "" and transformar != "none"
+        if transformar == "capitalize" and nodo_texto != nil and texto != "" and letras_de_palabra(str_code(texto, 0))
+            sigue = _sigue_palabra(nodo_texto)
+        end
+        texto = letras_transformar(texto, transformar, sigue)
     end
     font_use(f)
     font_style(estilo)
@@ -21327,6 +21375,9 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
     # con su letra: cada elemento se maqueta varias veces al medir las cajas flex, y recorrer el texto y medir cada
     # palabra con la fuente era casi el 10 % del tiempo al bajar por pre.opentimetrack.com (tarea 37e6)
     clave = "" + f + "|" + estilo + "|" + transformar + "|" + ls
+    if sigue
+        clave = clave + "|s"
+    end
     # font-variant: small-caps: las minúsculas, mayúsculas con una letra de 7 décimas
     f_chica = 0
     if e.has("font-variant") and str_find(e["font-variant"], "small-caps") >= 0
@@ -21377,13 +21428,10 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
                     j = j + 1
                 end
                 palabra = texto[i:j]
-                if transformar == "capitalize"
-                    palabra = str_upper(palabra[:1]) + palabra[1:]
-                end
                 fp = 0
                 if crudas != nil
                     if cual < crudas.length and texto_fuera_de_latin1(crudas[cual])
-                        fp = _fuente_palabra(crudas[cual], palabra, f, tam, estilo, transformar)
+                        fp = _fuente_palabra(crudas[cual], palabra, f, tam, estilo, transformar, sigue and cual == 0)
                         if fp != 0
                             palabra = letras_bytes
                             font_use(fp)
