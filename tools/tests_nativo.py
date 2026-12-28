@@ -33,8 +33,8 @@ from pathlib import Path
 import limpia_tmp
 
 ROOT = Path(__file__).resolve().parent.parent
-# Dash 3 (./dash --linux): el main de ~/Projects/dash; donde siga aparte, el worktree dash3 de ~/Projects/FreeMEMLang
-DASH_DEF = next((d for d in (Path.home() / "Projects/dash/dash", Path.home() / "Projects/FreeMEMLang/.worktrees/dash3/dash")
+# Dash 3 (./dash --linux): ~/Projects/dash; donde aún tiene su nombre de antes, ~/Projects/FreeMEMLang
+DASH_DEF = next((d for d in (Path.home() / "Projects/dash/dash", Path.home() / "Projects/FreeMEMLang/dash")
                  if d.exists()), Path.home() / "Projects/dash/dash")
 
 

@@ -12787,6 +12787,26 @@ Prueba: `test_estilo_abreviada_inicial`.
 - Falta: `attr()` en `::part()` (lee el elemento y no su anfitrión), `::marker`, `::placeholder` y `::backdrop` al cambiar el atributo;
   `contain: size` en imágenes y demás elementos reemplazados. Sin probar ni medir en el Amiga.
 
+### 2026-12-28 — Los % de margen y de relleno al ajustarse una caja a su contenido
+
+- Una caja que se ajusta a lo de dentro (flotante, absoluta, inline-block, celda, elemento de flex o grid) con un `margin-left: 50%` o un
+  `padding: 0 5%` dentro se iba a todo el ancho del sitio: al medir lo más ancho, con un sitio de mentira de 4000 px (`FLEX_GRANDE`),
+  ese % contaba como 2000. Ahora es de nada (CSS Sizing 3, 5.2.1), en bloques (`_ancho_flotante_medir`) y en línea (`_cien_linea`).
+- En una caja flex medida así, un elemento con `width` pide ese ancho, también con `flex: 1` (salía el de su texto), y una imagen el suyo
+  sin tener que maquetar la caja entera.
+- Prueba: test_maqueta_pc_encoge. Comparado con Chrome en 51 cajas: como mucho, 1 px. WPT, dibujos: ocho carpetas (flexbox, grid,
+  sizing, tables, position, CSS2 floats, floats-clear y tables), 1618 -> 1623, sin bajas. Sin probar ni medir en el Amiga.
+
+### 2026-12-28 — El ancho de una caja absoluta con el alto sabido
+
+- Con `top` y `bottom` puestos, o con `height` en %, el alto de una caja absoluta se sabe antes que su ancho. Una imagen con
+  `height: 100%` dentro se medía aun así con su tamaño natural, y la caja salía más estrecha que ella: `_absoluto` calcula ahora el alto
+  primero y mide el ancho con él, solo si algo de dentro mide un % del alto (`_flex_pide_alto`).
+- La columna `auto` de un grid con el alto puesto y una sola fila, cuando el elemento es la propia imagen con `height` en %: `_grid`
+  mide esa columna con el alto de la fila (`fila_mide`).
+- Prueba: test_absoluto_alto_ancho. Las 22 cajas de dos páginas iguales a Chrome, salvo 1 px de las letras. WPT, las mismas ocho carpetas:
+  1623 -> 1627, sin bajas; en positioning, images y align, igual (654). Sin probar ni medir en el Amiga.
+
 ### 2026-12-28 — Lo de dentro de algo fijo, y las letras que llegan
 
 - Lo de dentro de una caja fija a la ventana se maqueta solo, si no cambia de alto; antes, siempre la fija entera, y si ella no podía, la
@@ -13212,3 +13232,25 @@ Los lineales de varias bandas van igual; los cónicos y los que se repiten, punt
 de 61 millones.
 
 En CoffinOS con 256 MB: la primera pintada, de 1.583 a 99 ms; la segunda, de 1.100 a 118. La página se ve a los 1,65 segundos en vez de a los 3,0.
+
+### 2026-12-28 — La rueda llega al JavaScript, y una caja en su tope no arrastra la página
+
+- YouTube, 0.15.0-beta: tras aceptar o rechazar las cookies, la portada quedaba en blanco (lo contó Miguel, C= Amiga Factory).
+  Dos causas: la portada medía dos pantallas (ya no, con los cambios de maqueta de esta tanda) y la rueda, al llegar el aviso
+  a su final, seguía con la página de detrás.
+- `wheel`: se avisa antes de mover nada ("campo:rueda:DY:X:Y:MODS"), y si alguien lo cancela no se mueve nada. Solo si hay quien
+  escuche ("campo:oyerueda"): sin nadie, la página no paga nada. Un `onwheel="..."` puesto como atributo no cuenta como oyente.
+- Los pasos seguidos (menos de 500 ms) son de la caja en la que empezaron, como en Chrome; `overscroll-behavior: contain` y
+  `none` no dejan pasar nunca a la de fuera (`maqueta_rodillo_retiene`).
+- Prueba: `test_rueda`.
+
+### 2026-12-28 — Los cortos de YouTube, también con la página ligera
+
+- `/shorts/ID` sale de los datos de su HTML, como `/watch` (receta de DeltaSoft-Amiga): título, canal, visitas, fecha y descripción.
+  Los cortos siguientes no vienen en ese HTML. Si no hay título, la página es la de siempre.
+- CoffinOS en Amiberry (68040 con JIT), 128 MB: la página, en 3,1 s, y el vídeo a 24,4-24,7 imágenes por segundo. La página entera de
+  YouTube, con 256 MB, lo dejaba en 9-11.
+- La portada ligera, sin historial, no trae vídeos: lo dice (texto 745 de los catálogos).
+- `dash_shot` tarda varios fotogramas en leer la pantalla: un vídeo con fundidos sale con franjas. Para verlo, `import` sobre el
+  Xvfb del emulador.
+- Prueba: `test_youtube_ligera`.
