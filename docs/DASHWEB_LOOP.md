@@ -13198,3 +13198,14 @@ github.com en CoffinOS con 128 MB, a los 110 segundos: el JavaScript sigue vivo 
 
 Reparto de lo que usa allí el JavaScript (~39 MB en el Amiga): 22.868 funciones, 46.411 cierres, 61.269 objetos (React y sus esquemas), 64.074
 variables capturadas y 6,9 MB de texto de scripts. En la memoria de la página, 233.605 textos de los que solo 24.432 son distintos (11,5 MB).
+
+### 2026-12-28 — La rueda llega al JavaScript, y una caja en su tope no arrastra la página
+
+- YouTube, 0.15.0-beta: tras aceptar o rechazar las cookies, la portada quedaba en blanco (lo contó Miguel, C= Amiga Factory).
+  Dos causas: la portada medía dos pantallas (ya no, con los cambios de maqueta de esta tanda) y la rueda, al llegar el aviso
+  a su final, seguía con la página de detrás.
+- `wheel`: se avisa antes de mover nada ("campo:rueda:DY:X:Y:MODS"), y si alguien lo cancela no se mueve nada. Solo si hay quien
+  escuche ("campo:oyerueda"): sin nadie, la página no paga nada. Un `onwheel="..."` puesto como atributo no cuenta como oyente.
+- Los pasos seguidos (menos de 500 ms) son de la caja en la que empezaron, como en Chrome; `overscroll-behavior: contain` y
+  `none` no dejan pasar nunca a la de fuera (`maqueta_rodillo_retiene`).
+- Prueba: `test_rueda`.
