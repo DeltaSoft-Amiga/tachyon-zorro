@@ -13445,3 +13445,19 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 - `properties-value-001` (css-transitions) depende del reloj: con el mismo programa da entre 444 y 464 de 580.
 - A propósito: `width: calc(infinity * 1px)` se queda en lo que cabe en la ventana.
 - Prueba: `test_animacion_unidades`.
+
+### 2026-12-28 — Bordes con relieve, lo que se hereda y las pistas de una rejilla
+
+- `double`, `groove` y `ridge` de un solo lado (o distintos en cada lado) salían lisos: `_borde_pico` (lib/maqueta.dash) los pinta por
+  tiras, con sus puntas en diagonal. Con los bordes juntos (`border-collapse`), la mitad de fuera va en la tabla y la de dentro en la
+  celda, y cada una lleva su tono: `<table border=5>` salía con un marco negro. Comparado con Chrome en fotos.
+- `pointer-events` se hereda al buscar qué hay bajo el ratón (`_sin_raton`): los hijos de una capa con `none` tapaban lo de debajo. Y
+  dentro de ella sí cuenta lo que lleva `auto`.
+- `getComputedStyle` sube a buscar lo que se hereda y no lee la maqueta (`estilo_hereda_aparte`: cursor, caret-color, hyphens, orphans,
+  image-rendering, font-variant-*, fill, stroke...): daba el valor inicial. No viaja de estilo en estilo, para no copiarlo en cada caja.
+- `grid-template-columns` y `-rows` dan lo que miden las pistas, con los nombres de sus líneas (`Rejilla`, en lib/dom.dash).
+- WPT: css-grid de 155 a 178 de 186, css-fonts +12, css-text +6, css-text-decor +5, css-ui +2.
+- No se tocan: `:first-child` no vale para `<html>` (lo pide Acid3 y WPT dice lo contrario), el color de `<table border>` es el del texto,
+  como en Chrome (WPT pide gris), y `frame` con `border` da el grosor de `border` (en Chrome, 1px).
+- Sin hacer: `::first-line` no se pinta.
+- Pruebas: `test_bordes_relieve`, `test_calculado_heredado`.
