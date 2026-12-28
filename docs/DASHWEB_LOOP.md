@@ -13514,3 +13514,13 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 - Las sugerencias y la lista de un `<select>` eran lo único con letras que iba directo a la ventana (`mui_canvas_update`). Ahora van con
   `mui_canvas_update_area`, por la copia en memoria, como el resto de la página: sin el recuadro y sin verse a medio pintar.
 - Comprobado con las dos listas en MorphOS, CoffinOS emulado y Linux, y con GitHub en MorphOS. En AmigaOS 4 y Windows, sin mirar.
+
+### 2026-12-29 — `getComputedStyle(el, "::marker")`
+
+- `estilo_marca_calculado` (lib/estilo.dash) calcula el estilo de `::marker` al preguntar por él; la maqueta sigue mirando solo lo que deja
+  `_con_marca`. Solo cuentan las propiedades que admite `::marker` (`_marca_admite`) y lleva lo de la hoja del navegador
+  (`unicode-bidi: isolate`, `tabular-nums`, sin `text-transform` ni `text-indent`).
+- `content` se devuelve con comillas dobles, y el `::before` de un control o una imagen no da un ancho en píxeles: no tiene caja.
+- WPT: css-pseudo de 232 a 302 de 451. Faltan el tamaño de la marca (`marker-computed-size`), pulsar en una marca de fuera
+  (`marker-hit-testing`) y el ancho de un `<li>` vacío con la marca dentro.
+- Prueba: `test_marca_calculada`.
