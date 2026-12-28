@@ -13445,3 +13445,11 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 - `properties-value-001` (css-transitions) depende del reloj: con el mismo programa da entre 444 y 464 de 580.
 - A propósito: `width: calc(infinity * 1px)` se queda en lo que cabe en la ventana.
 - Prueba: `test_animacion_unidades`.
+
+### 2026-12-28 — Versión 0.17.0-beta, y el C del Amiga sin la pasada "p" de -fbbb
+
+- `-fbbb` sin la "p" en `build_img.sh`, `build_pegamento.sh` y `build_qjs.sh`. El fallo lo encontró DeltaSoft-Amiga (issue 54): si un bucle
+  lee con `(a1)+` y la cuenta de letras se hace con el puntero al salir, sale uno de más o cero. Su ejemplo falla también con el gcc
+  20260819. En el C de Tachyon la pasada solo tocaba cuatro sitios (`js_parse_skip_parens_token`, tres; `src_c/tachyon.c`, uno) y otro
+  sin salida a medias (`lossless.c` de libwebp): mirados en el ensamblador, los cuatro estaban bien, así que la 0.16.0 no lo tiene.
+- Los paquetes, con Dash 7a0a98d1 (la rueda del ratón de AmigaOS 4).
