@@ -13121,3 +13121,18 @@ Pruebas: `test_estilo_sin_repetir`, `test_memoria_texto`.
 Por hacer, según el censo: los textos son entre un tercio y la mitad de todo, y solo uno de cada diez es distinto (encargado a Dash:
 compartirlos). Un nodo ocupa 340 bytes y la mitad son textos, que no usan ni la cuarta parte de sus campos. Y los bloques guardados copian los
 dibujos en cada nivel: Amazon tiene 26.800 para una página de 3.300.
+
+### Un nodo, 136 bytes en vez de 340 (2026-12-28)
+
+El tipo que más pesa: la documentación de Python tiene 45.700 nodos, y la mitad son textos, que no usaban 62 de sus 83 campos.
+
+- `n.blq` (`NodoBlq`): lo que solo hace falta para maquetarlo como un bloque. Nueve de cada diez nodos no son bloques y comparten uno
+  vacío. Se escribe con `nodo_blq(n).campo = v`; a cero, con `blq_campo_no(n)`.
+- `n.k` (`NodoK`): lo que dice su estilo en números. Hay unas decenas distintos por página y se comparten (`_k_de`); no se escriben.
+- `n.pal` (`Palabras`): las palabras medidas de un texto.
+- A `n.raro`: `ids`, `web`, `foco`, `raton`, `valor`, `letra`, `altas`, `sueltas` y el sitio estático de un absoluto (`est_x`, `est_y`, `est_l`).
+
+Memoria libre mínima en el Amiga con 128 MB: documentación de Python, de 66,5 a 74,7 MB; Wikipedia "España", de 63,9 a 68,6; Amazon, de 48,2 a
+50,8; MDN, de 84,0 a 87,1. El tiempo en el Amiga, igual. En Linux, un 6 % menos en las páginas largas.
+
+Para pasar una rama abierta, los guiones `nodo_bloque.py` y `nodo_raro2.py`, junto a los de antes.
