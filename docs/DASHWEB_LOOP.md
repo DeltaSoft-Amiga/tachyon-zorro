@@ -13514,3 +13514,9 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 - Las sugerencias y la lista de un `<select>` eran lo único con letras que iba directo a la ventana (`mui_canvas_update`). Ahora van con
   `mui_canvas_update_area`, por la copia en memoria, como el resto de la página: sin el recuadro y sin verse a medio pintar.
 - Comprobado con las dos listas en MorphOS, CoffinOS emulado y Linux, y con GitHub en MorphOS. En AmigaOS 4 y Windows, sin mirar.
+
+### 2026-12-29 — Pendiente: un recuadro con márgenes al lado de un flotante
+
+- En en.wikipedia.org/wiki/MorphOS, con la ventana a 1842 de ancho, el aviso "This section needs to be updated" (una tabla con margen del 10 %
+  a cada lado) pisa unos puntos de la ficha flotante de la derecha. En Chrome se estrecha y acaba donde el texto. Visto en MorphOS con la
+  0.17.0-beta; sin mirar en los demás sistemas ni buscar la causa.
