@@ -13367,3 +13367,9 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   `font-family`, o con la del sistema.
 - Sin hacer: el texto de `<pre>`, los controles y las letras en WOFF 1 (su `cmap` va comprimida).
 - Prueba: `test_letras_que_faltan`.
+
+### Para la próxima versión
+
+- AmigaOS 4: la rueda del ratón mueve las páginas (lo contó Javier de las Rivas). Es de Dash: el paquete se compila con 7a0a98d1 (PR 356)
+  o posterior. Antes de publicar, probarla con Tachyon en una página (`input_key(0x7B, 0)` la gira): solo se ha visto en un programa
+  pequeño, en el emulador.
