@@ -13136,3 +13136,29 @@ Memoria libre mínima en el Amiga con 128 MB: documentación de Python, de 66,5 
 50,8; MDN, de 84,0 a 87,1. El tiempo en el Amiga, igual. En Linux, un 6 % menos en las páginas largas.
 
 Para pasar una rama abierta, los guiones `nodo_bloque.py` y `nodo_raro2.py`, junto a los de antes.
+
+### Los bloques guardados no copian lo que llevan dentro (2026-12-28)
+
+Un bloque guardado copiaba todos sus dibujos, sus cajas y sus recortes, también los de los guardados de dentro: en una búsqueda de Amazon,
+26.800 dibujos y 62.700 cajas para una página de 3.300. Ahora el de fuera apunta al de dentro (`GuTramo`) con lo que se ha corrido desde que se
+guardó. Antes de apuntarlo se compara, dibujo a dibujo y caja a caja, con lo que hay en la página: si algo ha cambiado de otra manera, se
+copia como antes.
+
+- Lo que ponen los de fuera (el recorte de un `overflow`, la capa, el orden) no impide compartir: va en `GuRopa`, uno para todos los seguidos
+  que llevan lo mismo.
+- No se comparten los que llevan cajas que se desplazan, `position: sticky` o grupos girados: sus dibujos se atan unos a otros al copiarlos.
+
+La maqueta de Amazon ocupa 8 MB menos en el Amiga. Memoria libre mínima con 128 MB: Amazon, de 55,6 a 63,8 MB; MDN, de 87,1 a 94,8. El tiempo
+no cambia. Desde el principio del día, Amazon ha pasado de 34,5 a 63,8 y MDN de 82,6 a 94,8.
+
+Con los nodos más pequeños, lo que se recorta de una página que no cabe se ha vuelto a medir (`_documento_recortar`: los estilos y la maqueta
+piden otro tanto que el árbol). Con 32 MB, la documentación de Python sale casi entera (24.000 dibujos de 26.200; antes 15.000), Wikipedia
+"España" 15.900 de 19.800 (antes 8.600) y Amazon, con sus estilos, 2.000 de 3.300.
+
+La prueba `test_maqueta_guardados_azar` (páginas al azar y cambios sueltos, con lo guardado y sin ello) ha destapado dos fallos de antes:
+
+- Al cambiar el color de un elemento subrayado, la raya de lo de dentro se quedaba con el de antes (`_fuera_de` no lo contaba).
+- En un elemento con `transform` y algo absoluto dentro, las cajas vacías de antes de él no se movían: `getBoundingClientRect` daba su sitio
+  sin el `transform` (`_transformar` paraba en la marca del absoluto).
+
+Quedan cuatro casos de cada 5.000 páginas: una barra de desplazamiento dentro de cajas que se miden dos veces (tabla, absoluto o inline-block).

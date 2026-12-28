@@ -499,6 +499,7 @@ struct Limite
     suelto: Bool = false      # de un absoluto que no lo tenía apuntado (maqueta_limite_suelto): ya en su sitio de la página
     apunte: Int = 0      # apuntada para rehacerse en la vuelta apunte: maqueta_apuntar
     en_linea: Bool = false    # sin left ni right, donde iría en su línea (est_l): pl y pt son ese sitio, y su ancho va hasta él
+    gi: Int = 0          # en un bloque guardado, su ref: el puesto en él, desde 1; 0, no tiene
 end
 
 # El repaso de los dibujos de ahora: cada uno que pregunta con _de_limite por todos suma uno antes
@@ -1098,6 +1099,7 @@ struct CajaNodo
     ty: Int = 0
     en_linea: Bool = false  # (un inline-block o un control en una línea; pie: de su borde de abajo a la línea base)
     pie: Int = 0
+    gi: Int = 0         # en un bloque guardado, su ref: el puesto en él, desde 1; en negativo, el de refs; 0, no tiene
 end
 
 # La caja del último bloque maquetado (de borde a borde), para su transform: por lo que dibuja no se sabe si no tiene
@@ -5690,8 +5692,10 @@ struct Guardado
     alto: Int           # lo que dio, y cómo dejó el maquetador
     blanco1: Int
     base: Int
-    dibujos: [Dibujo]
+    dibujos: [Dibujo]   # (los suyos, sin los de tramos; en gi, su puesto entre todos)
     cajas: [CajaNodo]   # (de la última a la primera)
+    total: Int = 0      # los dibujos, contando los de tramos
+    tramos: [GuTramo] = nil   # lo de dentro que ya estaba guardado
     limites: [Limite] = nil
     refs: [Dibujo] = nil   # los que ya no están entre los dibujos y son la referencia de alguna caja (gi: -1, -2...)
     apilados: [Nodo] = nil
@@ -5706,6 +5710,56 @@ struct Guardado
     toca: Bool = false     # puso alguna línea: m.blanco queda como blanco1; si no, como estuviera
     tc: [Int] = nil        # su caja para transform, si la dejó apuntada (_tc)
     otro: Guardado = nil   # el de antes, con otra clave
+end
+
+# Un guardado dentro de otro: sus dibujos, sus cajas y sus recortes no se copian, se ponen los suyos con lo que se han corrido
+# desde que se guardó. Una búsqueda de Amazon guardaba ocho veces cada dibujo, una por cada caja que lleva alrededor
+struct GuTramo
+    g: Guardado
+    orden: Int
+    px: Int             # lo que se corrió al ponerlo: los recortes y las cajas que van con un dibujo
+    py: Int
+    dx: Int = 0         # los dibujos: eso y lo que lo han movido los de fuera
+    dy: Int = 0
+    qx: Int = 0         # las cajas sin dibujo
+    qy: Int = 0
+    rx: Int = 0         # y los de refs
+    ry: Int = 0
+    dib: Int = 0        # el puesto de su primer dibujo en el de fuera
+    caja: Int = 0       # cuántas de las cajas del de fuera (Guardado.cajas) van detrás de las suyas
+    lim: Int = 0        # y cuántos de sus límites, delante
+    ropas: [GuRopa] = nil   # si los de fuera los recortan o los cambian de capa: lo de todos sus dibujos
+    tapa: Bool = false      # (y tapan todas sus cajas: CajaNodo.tapada)
+    en_linea: Bool = false  # (y lo que la línea le puso a la caja del bloque)
+    pie: Int = 0
+end
+
+# Lo que ponen a un dibujo los de fuera de él: su recorte y dónde se apila. De los que van seguidos con lo mismo, hasta uno
+struct GuRopa
+    hasta: Int
+    capa: Int
+    pos: Int
+    lim: Nodo
+    en_ctx: ClaveCtx
+    recorte: Bool
+    rx0: Int
+    ry0: Int
+    rx1: Int
+    ry1: Int
+    redondeo: Int
+end
+
+# Un bloque recién guardado o recién puesto: dónde está lo suyo en la página que se maqueta
+struct GuHecho
+    g: Guardado
+    primero: Dibujo
+    caj0: Int
+    caj1: Int
+    lim0: Int
+    lim1: Int
+    px: Int
+    py: Int
+    orden: Int
 end
 
 # Un absoluto que espera a su caja (_abs_apuntar): su sitio, el hueco donde se alinea y dónde iría en el flujo
@@ -5736,6 +5790,22 @@ var _gu_lims: [Limite] = []          # los límites según se apuntan
 var _gu_dentro: Int = 0              # los dibujos del bloque de ahora que ya están en algún guardado de dentro
 var _gu_bloques: Int = 0             # y los bloques de la maqueta que ya cubre alguno
 var _gu_repaso: Int = 0
+var _gu_hechos: [GuHecho] = []       # los últimos guardados y puestos, sin los que van dentro de otro de la lista
+var maqueta_compartidos: Int = 0     # cuántos dibujos de los guardados de la última maqueta no se han copiado
+var _gc_i: Int = 0                   # (_gu_mismas_cajas: la caja de la página por la que va, y dónde acaban)
+var _gc_fin: Int = 0
+var _gc_q: Bool = false              # (y si ya se sabe lo que se corren las que no tienen dibujo, y los de refs)
+var _gc_r: Bool = false
+var _gc_tapa: Bool = false           # (alguna está tapada y al guardarla no; y alguna no lo está)
+var _gc_sin: Bool = false
+# (los tramos con ropas que se recorren, el de más fuera: las suyas, por cuál va, dónde empieza y lo que se corren)
+var _gv_ropas: [GuRopa] = nil
+var _gv_i: Int = 0
+var _gv_b: Int = 0
+var _gv_dx: Int = 0
+var _gv_dy: Int = 0
+var _gv_orden: Int = 0
+var _gv_otras: Bool = false          # (_gu_mismos_dibujos: alguno lleva otra ropa que la guardada)
 var _gu_salta: Nodo = nil            # este no: su estilo está cambiado un momento
 var _gu_ultimos: Int = 0
 var _gu_lineas: Int = 0              # cuántas veces se ha puesto m.blanco a 0 (_contenido)
@@ -5758,6 +5828,8 @@ func _guardados_de(p: Pagina, sigue: Bool, ancho: Int)
     maqueta_antes = ninguna
     var sin: [Limite] = []
     _gu_lims = sin
+    _gu_hechos.clear()
+    maqueta_compartidos = 0
     _gu_dentro = 0
     _gu_bloques = 0
     _alto_leido = false
@@ -5809,6 +5881,7 @@ func maqueta_guardados_soltar(p: Pagina)
         return
     end
     p.guardados.clear()
+    _gu_hechos.clear()
     var ningunos: [Guardado] = nil
     p.guardados = ningunos
     _gu_ultimos = 0
@@ -5818,6 +5891,7 @@ end
 func _guardados_listos(p: Pagina)
     var sin: [Limite] = []
     _gu_lims = sin
+    _gu_hechos.clear()
     if p.guardados == nil or p.guardados.length < _gu_ultimos * 2 + 64
         return
     end
@@ -5856,6 +5930,20 @@ func _fuera_de(p: Pagina, n: Nodo) -> Int
         v = n.k.k_deco & 7
         if n.k.k_deco & 16 != 0
             v = v | 1048576
+        end
+        if n.k.k_deco & 19 != 0
+            # (la raya de lo de dentro es suya: su color, su forma, su grueso y su distancia)
+            r = ((r & 8388607) * 131 + (css_color(_val(e, "color", "black")) & 16777215)) & 1073741823
+            for q in ["text-decoration-color", "text-decoration-style", "text-decoration-thickness", "text-underline-offset"]
+                if e.has(q)
+                    t = e[q]
+                    j = 0
+                    while j < t.length
+                        r = ((r & 8388607) * 131 + str_code(t, j)) & 1073741823
+                        j = j + 1
+                    end
+                end
+            end
         end
         if n.k.k_flota != 0 or n.k.k_pos == KP_ABSOLUTE or n.k.k_pos == KP_FIXED
             v = v | 8
@@ -6020,6 +6108,7 @@ func _bloque_guardado(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, conten
     antes = p.dibujos.length
     cajas0 = m.cajas.length
     lims0 = _gu_lims.length
+    hechos0 = _gu_hechos.length
     pend0 = _abs_pend.length
     apil0 = _cuantos_nodos(p.apilados)
     anon0 = _cuantos_nodos(p.anonimas)
@@ -6104,8 +6193,14 @@ func _bloque_guardado(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, conten
     if _tc_nodo == n
         g.tc = [_tc[0] - x, _tc[1] - y, _tc[2], _tc[3]]
     end
-    if not _guardado_hacer(m, g, antes, cajas0, lims0, rods0, pegs0, pend0)
+    if not _guardado_hacer(m, g, antes, cajas0, lims0, rods0, pegs0, pend0, hechos0)
         return r
+    end
+    if _gu_compartible(g)
+        while _gu_hechos.length > hechos0
+            _gu_hechos.pop()
+        end
+        _gu_hechos.push(GuHecho(g, p.dibujos[antes], cajas0, m.cajas.length, lims0, _gu_lims.length, 0, 0, 0))
     end
     g.apilados = _nodos_desde(p.apilados, apil0)
     g.anonimas = _nodos_desde(p.anonimas, anon0)
@@ -6165,18 +6260,30 @@ end
 
 # Las copias de lo recién maquetado (los dibujos desde antes, las cajas desde cajas0, los límites desde lims0) en g; false
 # si lleva algo que no se sabe copiar
-func _guardado_hacer(m: Maquetador, g: Guardado, antes: Int, cajas0: Int, lims0: Int, rods0: Int, pegs0: Int, pend0: Int) -> Bool
+func _guardado_hacer(m: Maquetador, g: Guardado, antes: Int, cajas0: Int, lims0: Int, rods0: Int, pegs0: Int, pend0: Int, hechos0: Int) -> Bool
     p = m.pagina
     hasta = p.dibujos.length
     i = antes
     while i < hasta
         d = p.dibujos[i]
-        if d.raro.giro != nil and (d.raro.giro.m4 != nil or _giro_de_otro(d.raro.giro))
-            return false
+        if d.raro != dib_nada
+            if d.raro.giro != nil and (d.raro.giro.m4 != nil or _giro_de_otro(d.raro.giro))
+                return false
+            end
+            if d.raro.salvo != nil
+                g.salvos = true
+            end
         end
         d.gi = i - antes
         i = i + 1
     end
+    g.total = hasta - antes
+    # lo que ya está guardado, sin copiarlo
+    var hechos: [GuHecho] = []
+    if not g.salvos and _gu_hechos.length > hechos0
+        _gu_buscar(m, g, hechos0, antes, cajas0, lims0, hechos)
+    end
+    cuantos = hechos.length
     _cl_empezar()
     if p.rodillos != nil and p.rodillos.length > rods0
         var rs: [Rodillo] = []
@@ -6199,15 +6306,17 @@ func _guardado_hacer(m: Maquetador, g: Guardado, antes: Int, cajas0: Int, lims0:
         _pegajosos_atar(ps)
     end
     i = antes
+    k = 0
     while i < hasta
-        d = p.dibujos[i]
-        c = _dibujo_clon(d, 0, 0, 0)
+        if k < cuantos and i - antes == g.tramos[k].dib
+            i = i + g.tramos[k].g.total
+            k = k + 1
+            continue
+        end
+        c = _dibujo_clon(p.dibujos[i], 0, 0, 0)
         c.gi = i - antes
         g.dibujos.push(c)
         i = i + 1
-        if d.raro.salvo != nil
-            g.salvos = true
-        end
     end
     if g.salvos
         for c in g.dibujos
@@ -6222,14 +6331,28 @@ func _guardado_hacer(m: Maquetador, g: Guardado, antes: Int, cajas0: Int, lims0:
             if k < 0 or antes + k >= hasta or p.dibujos[antes + k] != ro.marca
                 return false
             end
-            ro.marca = g.dibujos[k]
+            suya = _gu_propio(g, k)
+            if suya == nil
+                return false
+            end
+            ro.marca = suya
         end
     end
     # (de cada elemento vale la última: las de las maquetas de un momento, fuera)
     _gu_repaso = _gu_repaso + 1
     i = m.cajas.length - 1
     var sin: Dibujo = nil
-    while i >= cajas0
+    t = cuantos - 1
+    while i >= cajas0 or t >= 0
+        if t >= 0 and i < hechos[t].caj1
+            g.tramos[t].caja = g.cajas.length
+            while i >= hechos[t].caj0
+                nodo_blq(m.cajas[i].nodo).gu_marca = _gu_repaso
+                i = i - 1
+            end
+            t = t - 1
+            continue
+        end
         c = m.cajas[i]
         i = i - 1
         if c.nodo.blq.gu_marca == _gu_repaso or (c.w == 0 and c.h == 0 and c.nodo.nombre == "#marca")
@@ -6240,11 +6363,11 @@ func _guardado_hacer(m: Maquetador, g: Guardado, antes: Int, cajas0: Int, lims0:
             # (no se mueve con lo de fuera)
             return false
         end
-        ref = sin
+        gi = 0
         if c.ref != nil
             k = c.ref.gi
             if k >= 0 and antes + k < hasta and p.dibujos[antes + k] == c.ref
-                ref = g.dibujos[k]
+                gi = k + 1
             else
                 # (se quitó: solo cuenta lo que se movió desde que se apuntó la caja)
                 if g.refs == nil
@@ -6257,10 +6380,12 @@ func _guardado_hacer(m: Maquetador, g: Guardado, antes: Int, cajas0: Int, lims0:
                     dib_mov(ref, [c.ref.raro.mov[0], c.ref.raro.mov[1], c.ref.raro.mov[2], c.ref.raro.mov[3]])
                 end
                 g.refs.push(ref)
-                ref.gi = 0 - g.refs.length
+                gi = 0 - g.refs.length
             end
         end
-        g.cajas.push(_caja_clon(c, ref, 0, 0))
+        cc = _caja_clon(c, sin, 0, 0)
+        cc.gi = gi
+        g.cajas.push(cc)
     end
     if _abs_pend.length > pend0
         var es: [GuEspera] = []
@@ -6300,25 +6425,591 @@ func _guardado_hacer(m: Maquetador, g: Guardado, antes: Int, cajas0: Int, lims0:
     if lims0 < _gu_lims.length
         var suyos: [Limite] = []
         i = lims0
-        while i < _gu_lims.length
-            l = _gu_lims[i]
-            i = i + 1
-            if l.nodo.blq.lim_pag != p.num or l.nodo.blq.lim_idx >= p.limites.length or p.limites[l.nodo.blq.lim_idx] != l
+        t = 0
+        while i < _gu_lims.length or t < cuantos
+            if t < cuantos and i >= hechos[t].lim0
+                g.tramos[t].lim = suyos.length
+                i = hechos[t].lim1
+                t = t + 1
                 continue
             end
-            ref = sin
-            if l.ref != nil
-                k = l.ref.gi
-                if k < 0 or antes + k >= hasta or p.dibujos[antes + k] != l.ref
-                    continue
-                end
-                ref = g.dibujos[k]
+            l = _gu_lims[i]
+            i = i + 1
+            if not _gu_limite_vale(p, l, antes, hasta)
+                continue
             end
-            suyos.push(_limite_clon(l, ref, 0, 0))
+            nl = _limite_clon(l, sin, 0, 0)
+            if l.ref != nil
+                nl.gi = l.ref.gi + 1
+            end
+            suyos.push(nl)
         end
-        g.limites = suyos
+        if suyos.length > 0
+            g.limites = suyos
+        end
     end
     return true
+end
+
+# ¿Es el de su nodo en esta página, y su dibujo, si tiene, uno de esos?
+func _gu_limite_vale(p: Pagina, l: Limite, antes: Int, hasta: Int) -> Bool
+    q = l.nodo.blq
+    if q.lim_pag != p.num or q.lim_idx >= p.limites.length or p.limites[q.lim_idx] != l
+        return false
+    end
+    if l.ref == nil
+        return true
+    end
+    k = antes + l.ref.gi
+    return k >= antes and k < hasta and p.dibujos[k] == l.ref
+end
+
+# El dibujo de g que va en ese puesto; nil si es de un tramo
+func _gu_propio(g: Guardado, k: Int) -> Dibujo
+    i = k
+    if g.tramos != nil
+        for t in g.tramos
+            if k >= t.dib
+                if k < t.dib + t.g.total
+                    var nada: Dibujo = nil
+                    return nada
+                end
+                i = i - t.g.total
+            end
+        end
+    end
+    return g.dibujos[i]
+end
+
+# ¿Puede ir g dentro de otro sin copiarlo? (las cajas que se desplazan y los pegajosos se atan a sus dibujos al copiarlos)
+func _gu_compartible(g: Guardado) -> Bool
+    return g.rodillos == nil and g.pegajosos == nil and not g.salvos and g.total > 0
+end
+
+# Los tramos de g: de los guardados que hay dentro, los que siguen como se guardaron, aunque se hayan movido. En hechos, dónde
+# está cada uno
+func _gu_buscar(m: Maquetador, g: Guardado, hechos0: Int, antes: Int, cajas0: Int, lims0: Int, hechos: [GuHecho])
+    p = m.pagina
+    hasta = p.dibujos.length
+    cajas = m.cajas.length
+    lims = _gu_lims.length
+    var ts: [GuTramo] = []
+    i = _gu_hechos.length - 1
+    while i >= hechos0
+        h = _gu_hechos[i]
+        i = i - 1
+        b = antes + h.primero.gi
+        if b < antes or b + h.g.total > hasta or p.dibujos[b] != h.primero or h.caj1 > cajas or h.lim1 > lims or h.caj0 < cajas0 or h.lim0 < lims0
+            continue
+        end
+        t = _gu_tramo(m, h, b)
+        if t == nil
+            continue
+        end
+        t.dib = b - antes
+        ts.insert(0, t)
+        hechos.insert(0, h)
+        maqueta_compartidos = maqueta_compartidos + h.g.total
+        hasta = b
+        cajas = h.caj0
+        lims = h.lim0
+    end
+    if ts.length > 0
+        g.tramos = ts
+    end
+end
+
+# El tramo de un guardado que está en la página desde el dibujo b; nil si algo suyo ha cambiado de otra manera que moviéndose
+func _gu_tramo(m: Maquetador, h: GuHecho, b: Int) -> GuTramo
+    p = m.pagina
+    g = h.g
+    var nada: GuTramo = nil
+    t = GuTramo(g, h.orden, h.px, h.py)
+    # (lo que se han corrido los dibujos, por el primero)
+    t.dx = h.primero.x
+    t.dy = h.primero.y
+    q = g
+    while q.tramos != nil and q.tramos[0].dib == 0
+        t.dx = t.dx - q.tramos[0].dx
+        t.dy = t.dy - q.tramos[0].dy
+        q = q.tramos[0].g
+    end
+    t.dx = t.dx - q.dibujos[0].x
+    t.dy = t.dy - q.dibujos[0].y
+    var ninguna: [GuRopa] = nil
+    _gv_ropas = ninguna
+    _gv_otras = false
+    if not _gu_mismos_dibujos(p, g, b, t.dx, t.dy, h.orden)
+        _gv_ropas = ninguna
+        return nada
+    end
+    if _gv_otras
+        t.ropas = _gu_ropas(p, b, g.total)
+    end
+    _gu_repaso = _gu_repaso + 1
+    _gc_i = h.caj1 - 1
+    _gc_fin = h.caj0
+    _gc_q = false
+    _gc_r = false
+    _gc_tapa = false
+    _gc_sin = false
+    if not _gu_mismas_cajas(m, t, t, false, b, h.px, h.py, 0, 0, 0, 0) or _gu_caja_sig(m) != nil or (_gc_tapa and _gc_sin)
+        return nada
+    end
+    t.tapa = _gc_tapa
+    c = _gu_mismos_limites(p, g, b, h.px, h.py)
+    i = h.lim0
+    while i < h.lim1 and c >= 0
+        if _gu_limite_vale(p, _gu_lims[i], b - h.primero.gi, p.dibujos.length)
+            c = c - 1
+        end
+        i = i + 1
+    end
+    if c != 0
+        return nada
+    end
+    return t
+end
+
+func _gu_mismos_dibujos(p: Pagina, g: Guardado, b: Int, dx: Int, dy: Int, orden: Int) -> Bool
+    i = b
+    k = 0
+    t = 0
+    nt = 0
+    if g.tramos != nil
+        nt = g.tramos.length
+    end
+    while true
+        hasta = b + g.total
+        if t < nt
+            hasta = b + g.tramos[t].dib
+        end
+        while i < hasta
+            d = p.dibujos[i]
+            if not _dibujo_mismo(d, g.dibujos[k], dx, dy)
+                return false
+            end
+            if not _gv_otras
+                if _gv_ropas != nil
+                    _gv_otras = not _misma_ropa(d, _gu_ropa_de(i), _gv_dx, _gv_dy, _gv_orden)
+                else
+                    _gv_otras = not _mismo_sitio(d, g.dibujos[k], dx, dy, orden)
+                end
+            end
+            i = i + 1
+            k = k + 1
+        end
+        if t == nt
+            return true
+        end
+        tr = g.tramos[t]
+        entra = _gu_ropas_entra(tr, i, dx, dy, orden)
+        if not _gu_mismos_dibujos(p, tr.g, i, dx + tr.dx, dy + tr.dy, orden + tr.orden)
+            return false
+        end
+        if entra
+            var fuera: [GuRopa] = nil
+            _gv_ropas = fuera
+        end
+        i = i + tr.g.total
+        t = t + 1
+    end
+    return true
+end
+
+# Se empieza a recorrer un tramo cuyo primer dibujo es el b de la página: true si las ropas que valen ahora son las suyas
+func _gu_ropas_entra(t: GuTramo, b: Int, dx: Int, dy: Int, orden: Int) -> Bool
+    if t.ropas == nil or _gv_ropas != nil
+        return false
+    end
+    _gv_ropas = t.ropas
+    _gv_i = 0
+    _gv_b = b
+    _gv_dx = dx
+    _gv_dy = dy
+    _gv_orden = orden
+    return true
+end
+
+func _gu_ropa_de(i: Int) -> GuRopa
+    while _gv_ropas[_gv_i].hasta <= i - _gv_b
+        _gv_i = _gv_i + 1
+    end
+    return _gv_ropas[_gv_i]
+end
+
+# Lo de fuera de esos dibujos de la página, junto lo de los seguidos que llevan lo mismo
+func _gu_ropas(p: Pagina, b: Int, cuantos: Int) -> [GuRopa]
+    var l: [GuRopa] = []
+    var v: GuRopa = nil
+    k = 0
+    while k < cuantos
+        d = p.dibujos[b + k]
+        k = k + 1
+        if v == nil or not _misma_ropa(d, v, 0, 0, 0)
+            v = GuRopa(k, d.capa, d.pos, d.lim, d.en_ctx, d.recorte, d.rx0, d.ry0, d.rx1, d.ry1, d.redondeo)
+            l.push(v)
+        else
+            v.hasta = k
+        end
+    end
+    return l
+end
+
+func _misma_ropa(d: Dibujo, v: GuRopa, dx: Int, dy: Int, orden: Int) -> Bool
+    if d.capa != v.capa or d.lim != v.lim or d.recorte != v.recorte or d.pos != _pos_corrida(v.pos, orden)
+        return false
+    end
+    if v.recorte and (d.rx0 != v.rx0 + dx or d.ry0 != v.ry0 + dy or d.rx1 != v.rx1 + dx or d.ry1 != v.ry1 + dy or d.redondeo != v.redondeo)
+        return false
+    end
+    return _misma_clave(d.en_ctx, v.en_ctx, orden)
+end
+
+func _mismo_sitio(d: Dibujo, c: Dibujo, dx: Int, dy: Int, orden: Int) -> Bool
+    if d.capa != c.capa or d.lim != c.lim or d.recorte != c.recorte or d.pos != _pos_corrida(c.pos, orden)
+        return false
+    end
+    if c.recorte and (d.rx0 != c.rx0 + dx or d.ry0 != c.ry0 + dy or d.rx1 != c.rx1 + dx or d.ry1 != c.ry1 + dy or d.redondeo != c.redondeo)
+        return false
+    end
+    return _misma_clave(d.en_ctx, c.en_ctx, orden)
+end
+
+func _pos_corrida(pos: Int, orden: Int) -> Int
+    if pos == 0
+        return 0
+    end
+    return pos + orden
+end
+
+# ¿Es a la clave o con el orden corrido? (_clave_corrida)
+func _misma_clave(a: ClaveCtx, o: ClaveCtx, orden: Int) -> Bool
+    if a == o and (orden == 0 or o == nil or o.pos == 0)
+        return true
+    end
+    if a == nil or o == nil
+        return false
+    end
+    return a.ctx == o.ctx and a.capa == o.capa and a.cat == o.cat and a.pos == _pos_corrida(o.pos, orden)
+end
+
+# ¿Es d como sale de _dibujo_clon(c, dx, dy, orden), sin contar lo que ponen los de fuera (GuRopa)?
+func _dibujo_mismo(d: Dibujo, c: Dibujo, dx: Int, dy: Int) -> Bool
+    if d.x != c.x + dx or d.y != c.y + dy or d.tipo != c.tipo or d.ancho != c.ancho or d.alto != c.alto or d.color != c.color or d.fuente != c.fuente or d.estilo != c.estilo
+        return false
+    end
+    if d.nodo != c.nodo or d.radio != c.radio or d.cat != c.cat or d.resto != c.resto or d.sube != c.sube or d.pie != c.pie or d.velado != c.velado
+        return false
+    end
+    if (d.raro != dib_nada or c.raro != dib_nada) and not _dibujo_raro_mismo(d.raro, c.raro, dx, dy)
+        return false
+    end
+    return d.texto == c.texto and d.enlace == c.enlace
+end
+
+func _dibujo_raro_mismo(d: DibujoRaro, c: DibujoRaro, dx: Int, dy: Int) -> Bool
+    # (lo que se ata a otros al copiarlo, no)
+    if d.salvo != nil or d.giro != nil or d.corte != nil or d.rueda != nil or d.pega != nil or c.salvo != nil or c.giro != nil or c.corte != nil or c.rueda != nil or c.pega != nil
+        return false
+    end
+    if d.espaciado != c.espaciado or d.difuso != c.difuso or d.espera != c.espera or d.anim != c.anim or d.sombra != c.sombra or d.cw != c.cw or d.ch != c.ch or d.sub_de != c.sub_de or d.borde != c.borde or d.color0 != c.color0 or d.fijo != c.fijo
+        return false
+    end
+    if d.paradas != c.paradas or d.mosaico != c.mosaico or d.sobra != c.sobra or d.relleno != c.relleno
+        return false
+    end
+    mx = 0
+    my = 0
+    if c.sombra
+        mx = dx
+        my = dy
+    end
+    return d.cx == c.cx + mx and d.cy == c.cy + my and _mov_mismo(d.mov, c.mov)
+end
+
+func _mov_mismo(a: [Int], b: [Int]) -> Bool
+    if a == nil or b == nil
+        return a == nil and b == nil
+    end
+    return a[0] == b[0] and a[1] == b[1] and a[2] == b[2] and a[3] == b[3]
+end
+
+# La siguiente caja de la página, hacia atrás, que se guardaría (_guardado_hacer); nil si no quedan
+func _gu_caja_sig(m: Maquetador) -> CajaNodo
+    while _gc_i >= _gc_fin
+        c = m.cajas[_gc_i]
+        _gc_i = _gc_i - 1
+        if c.nodo.blq.gu_marca != _gu_repaso and (c.w != 0 or c.h != 0 or c.nodo.nombre != "#marca")
+            return c
+        end
+    end
+    var nada: CajaNodo = nil
+    return nada
+end
+
+# Las cajas de g, que va en el tramo de, de la última a la primera, contra las de la página. Lo que se han corrido las que no
+# tienen dibujo y los de refs, en tramo
+func _gu_mismas_cajas(m: Maquetador, tramo: GuTramo, de: GuTramo, tapa: Bool, b: Int, px: Int, py: Int, qx: Int, qy: Int, rx: Int, ry: Int) -> Bool
+    g = de.g
+    k = 0
+    t = -1
+    if g.tramos != nil
+        t = g.tramos.length - 1
+    end
+    while true
+        hasta = g.cajas.length
+        if t >= 0
+            hasta = g.tramos[t].caja
+        end
+        while k < hasta
+            cc = g.cajas[k]
+            k = k + 1
+            if cc.nodo.blq.gu_marca == _gu_repaso
+                continue
+            end
+            c = _gu_caja_sig(m)
+            if c == nil or c.nodo != cc.nodo or c.w != cc.w or c.h != cc.h or c.mx != cc.mx or c.my != cc.my or c.tx != cc.tx or c.ty != cc.ty
+                return false
+            end
+            if not c.tapada
+                _gc_sin = true
+                if cc.tapada or tapa
+                    return false
+                end
+            elif not cc.tapada and not tapa
+                _gc_tapa = true
+            end
+            if c.nodo == g.nodo
+                # (la del bloque: si va en una línea, se lo pone la línea después)
+                if de == tramo
+                    tramo.en_linea = c.en_linea
+                    tramo.pie = c.pie
+                elif c.pie != de.pie or c.en_linea != de.en_linea
+                    return false
+                end
+            elif c.pie != cc.pie or c.en_linea != cc.en_linea
+                return false
+            end
+            nodo_blq(c.nodo).gu_marca = _gu_repaso
+            if cc.gi == 0
+                if c.ref != nil
+                    return false
+                end
+                if not _gc_q
+                    _gc_q = true
+                    tramo.qx = c.x - cc.x - qx
+                    tramo.qy = c.y - cc.y - qy
+                elif c.x != cc.x + qx + tramo.qx or c.y != cc.y + qy + tramo.qy
+                    return false
+                end
+                continue
+            end
+            if c.ref == nil or c.rx != cc.rx + px or c.ry != cc.ry + py or c.x != cc.x + px or c.y != cc.y + py
+                return false
+            end
+            if cc.gi > 0
+                if c.ref != m.pagina.dibujos[b + cc.gi - 1]
+                    return false
+                end
+                continue
+            end
+            ref = g.refs[-1 - cc.gi]
+            if c.ref.gi >= 0 and b + c.ref.gi < m.pagina.dibujos.length and m.pagina.dibujos[b + c.ref.gi] == c.ref or c.ref.raro.fijo != ref.raro.fijo or not _mov_mismo(c.ref.raro.mov, ref.raro.mov)
+                return false
+            end
+            if not _gc_r
+                _gc_r = true
+                tramo.rx = c.ref.x - ref.x - rx
+                tramo.ry = c.ref.y - ref.y - ry
+            elif c.ref.x != ref.x + rx + tramo.rx or c.ref.y != ref.y + ry + tramo.ry
+                return false
+            end
+        end
+        if t < 0
+            return true
+        end
+        tr = g.tramos[t]
+        t = t - 1
+        if not _gu_mismas_cajas(m, tramo, tr, tapa or tr.tapa, b + tr.dib, px + tr.px, py + tr.py, qx + tr.qx, qy + tr.qy, rx + tr.rx, ry + tr.ry)
+            return false
+        end
+    end
+    return true
+end
+
+# ¿Están en la página los límites de g? Cuántos son; -1 si alguno ha cambiado
+func _gu_mismos_limites(p: Pagina, g: Guardado, b: Int, px: Int, py: Int) -> Int
+    cuantos = 0
+    if g.limites != nil
+        for c in g.limites
+            l = _limite_en(p, c.nodo)
+            if l == nil or not _limite_mismo(l, c, px, py)
+                return -1
+            end
+            if c.gi == 0
+                if l.ref != nil
+                    return -1
+                end
+            elif p.dibujos[b + c.gi - 1] != l.ref
+                return -1
+            end
+            cuantos = cuantos + 1
+        end
+    end
+    if g.tramos != nil
+        for t in g.tramos
+            suyos = _gu_mismos_limites(p, t.g, b + t.dib, px + t.px, py + t.py)
+            if suyos < 0
+                return -1
+            end
+            cuantos = cuantos + suyos
+        end
+    end
+    return cuantos
+end
+
+# ¿Es l como sale de _limite_clon(c, px, py)?
+func _limite_mismo(l: Limite, c: Limite, px: Int, py: Int) -> Bool
+    if l.cx != c.cx + px or l.cy != c.cy + py or l.cw != c.cw or l.ch != c.ch or l.pl != c.pl or l.pt != c.pt or l.cat != c.cat or l.fondo != c.fondo or l.alto_def != c.alto_def or l.linea != c.linea or l.blanco != c.blanco or l.temporal != c.temporal
+        return false
+    end
+    if l.en_linea != c.en_linea or l.rx != c.rx + px or l.ry != c.ry + py or l.flujo != c.flujo or l.fx != c.fx + px or l.fy != c.fy + py or l.fancho != c.fancho or l.fcont != c.fcont or l.falto != c.falto or l.fmt != c.fmt or l.fmb != c.fmb or l.fvacio != c.fvacio
+        return false
+    end
+    return l.fflot == nil and c.fflot == nil
+end
+
+# Los dibujos de g en la página, con los de sus tramos en su sitio
+func _gu_poner_dibujos(p: Pagina, g: Guardado, dx: Int, dy: Int, orden: Int)
+    k = 0
+    if g.tramos != nil
+        for t in g.tramos
+            while k < g.dibujos.length and g.dibujos[k].gi < t.dib
+                _gu_poner_dibujo(p, g.dibujos[k], dx, dy, orden)
+                k = k + 1
+            end
+            entra = _gu_ropas_entra(t, p.dibujos.length, dx, dy, orden)
+            _gu_poner_dibujos(p, t.g, dx + t.dx, dy + t.dy, orden + t.orden)
+            if entra
+                var fuera: [GuRopa] = nil
+                _gv_ropas = fuera
+            end
+        end
+    end
+    while k < g.dibujos.length
+        _gu_poner_dibujo(p, g.dibujos[k], dx, dy, orden)
+        k = k + 1
+    end
+end
+
+func _gu_poner_dibujo(p: Pagina, c: Dibujo, dx: Int, dy: Int, orden: Int)
+    d = _dibujo_clon(c, dx, dy, orden)
+    if _gv_ropas != nil
+        v = _gu_ropa_de(p.dibujos.length)
+        d.capa = v.capa
+        d.pos = _pos_corrida(v.pos, _gv_orden)
+        d.lim = v.lim
+        d.en_ctx = _clave_corrida(v.en_ctx, _gv_orden)
+        d.recorte = v.recorte
+        if v.recorte
+            d.rx0 = v.rx0 + _gv_dx
+            d.ry0 = v.ry0 + _gv_dy
+            d.rx1 = v.rx1 + _gv_dx
+            d.ry1 = v.ry1 + _gv_dy
+            d.redondeo = v.redondeo
+        end
+    end
+    p.dibujos.push(d)
+end
+
+# Sus cajas (b: dónde están sus dibujos en la página), de la primera a la última
+func _gu_poner_cajas(m: Maquetador, g: Guardado, b: Int, px: Int, py: Int, qx: Int, qy: Int, rx: Int, ry: Int)
+    var refs: [Dibujo] = nil
+    if g.refs != nil
+        var rs: [Dibujo] = []
+        for d in g.refs
+            rs.push(_dibujo_clon(d, rx, ry, 0))
+        end
+        refs = rs
+    end
+    i = g.cajas.length - 1
+    if g.tramos != nil
+        for t in g.tramos
+            while i >= t.caja
+                _gu_poner_caja(m, g.cajas[i], refs, b, px, py, qx, qy)
+                i = i - 1
+            end
+            de_antes = m.cajas.length
+            _gu_poner_cajas(m, t.g, b + t.dib, px + t.px, py + t.py, qx + t.qx, qy + t.qy, rx + t.rx, ry + t.ry)
+            # (la suya es la última o casi)
+            j = m.cajas.length - 1
+            while j >= de_antes
+                if m.cajas[j].nodo == t.g.nodo
+                    m.cajas[j].en_linea = t.en_linea
+                    m.cajas[j].pie = t.pie
+                    break
+                end
+                j = j - 1
+            end
+            if t.tapa
+                j = de_antes
+                while j < m.cajas.length
+                    m.cajas[j].tapada = true
+                    j = j + 1
+                end
+            end
+        end
+    end
+    while i >= 0
+        _gu_poner_caja(m, g.cajas[i], refs, b, px, py, qx, qy)
+        i = i - 1
+    end
+end
+
+func _gu_poner_caja(m: Maquetador, c: CajaNodo, refs: [Dibujo], b: Int, px: Int, py: Int, qx: Int, qy: Int)
+    if c.gi == 0
+        var sin: Dibujo = nil
+        m.cajas.push(_caja_clon(c, sin, qx, qy))
+    elif c.gi > 0
+        m.cajas.push(_caja_clon(c, m.pagina.dibujos[b + c.gi - 1], px, py))
+    else
+        m.cajas.push(_caja_clon(c, refs[-1 - c.gi], px, py))
+    end
+end
+
+func _gu_poner_limites(m: Maquetador, g: Guardado, b: Int, px: Int, py: Int, n: Nodo, alto_c: Int)
+    p = m.pagina
+    k = 0
+    cuantos = 0
+    if g.limites != nil
+        cuantos = g.limites.length
+    end
+    t = 0
+    nt = 0
+    if g.tramos != nil
+        nt = g.tramos.length
+    end
+    while k < cuantos or t < nt
+        if t < nt and k >= g.tramos[t].lim
+            tr = g.tramos[t]
+            _gu_poner_limites(m, tr.g, b + tr.dib, px + tr.px, py + tr.py, n, alto_c)
+            t = t + 1
+            continue
+        end
+        l = g.limites[k]
+        k = k + 1
+        var ref: Dibujo = nil
+        if l.gi > 0
+            ref = p.dibujos[b + l.gi - 1]
+        end
+        nl = _limite_clon(l, ref, px, py)
+        if l.nodo == n
+            nl.alto_def = alto_c
+            nl.blanco = m.blanco
+        end
+        _limite_registrar(p, nl)
+    end
 end
 
 func _guardado_poner(m: Maquetador, g: Guardado, n: Nodo, x: Int, y: Int, alto_c: Int)
@@ -6327,6 +7018,8 @@ func _guardado_poner(m: Maquetador, g: Guardado, n: Nodo, x: Int, y: Int, alto_c
     dy = y - g.y
     dorden = n.orden - g.orden
     b = p.dibujos.length
+    cajas0 = m.cajas.length
+    lims0 = _gu_lims.length
     _cl_empezar()
     if g.rodillos != nil
         for ro in g.rodillos
@@ -6347,9 +7040,9 @@ func _guardado_poner(m: Maquetador, g: Guardado, n: Nodo, x: Int, y: Int, alto_c
             m.pegajosos.push(pg)
         end
     end
-    for d in g.dibujos
-        p.dibujos.push(_dibujo_clon(d, dx, dy, dorden))
-    end
+    var ninguna: [GuRopa] = nil
+    _gv_ropas = ninguna
+    _gu_poner_dibujos(p, g, dx, dy, dorden)
     if g.salvos
         i = 0
         while i < g.dibujos.length
@@ -6373,42 +7066,10 @@ func _guardado_poner(m: Maquetador, g: Guardado, n: Nodo, x: Int, y: Int, alto_c
             i = i + 1
         end
     end
-    var refs: [Dibujo] = nil
-    if g.refs != nil
-        var rs: [Dibujo] = []
-        for d in g.refs
-            rs.push(_dibujo_clon(d, dx, dy, 0))
-        end
-        refs = rs
-    end
-    var sin: Dibujo = nil
-    i = g.cajas.length - 1
-    while i >= 0
-        c = g.cajas[i]
-        ref = sin
-        if c.ref != nil
-            if c.ref.gi < 0
-                ref = refs[-1 - c.ref.gi]
-            else
-                ref = p.dibujos[b + c.ref.gi]
-            end
-        end
-        m.cajas.push(_caja_clon(c, ref, dx, dy))
-        i = i - 1
-    end
-    if g.limites != nil
-        for l in g.limites
-            ref = sin
-            if l.ref != nil
-                ref = p.dibujos[b + l.ref.gi]
-            end
-            nl = _limite_clon(l, ref, dx, dy)
-            if l.nodo == n
-                nl.alto_def = alto_c
-                nl.blanco = m.blanco
-            end
-            _limite_registrar(p, nl)
-        end
+    _gu_poner_cajas(m, g, b, dx, dy, dx, dy, dx, dy)
+    _gu_poner_limites(m, g, b, dx, dy, n, alto_c)
+    if _gu_compartible(g)
+        _gu_hechos.push(GuHecho(g, p.dibujos[b], cajas0, m.cajas.length, lims0, _gu_lims.length, dx, dy, dorden))
     end
     if g.apilados != nil
         if p.apilados == nil
@@ -6469,7 +7130,7 @@ func _guardado_poner(m: Maquetador, g: Guardado, n: Nodo, x: Int, y: Int, alto_c
     if g.alto_def != GU_LIBRE
         _alto_leido = true
     end
-    _gu_dentro = _gu_dentro + g.dibujos.length
+    _gu_dentro = _gu_dentro + g.total
     maqueta_puestos = maqueta_puestos + 1
 end
 
@@ -6649,6 +7310,19 @@ func _giro_clon(g: Giro, dx: Int, dy: Int) -> Giro
     return r
 end
 
+# (no cambian una vez hechas: la misma si no se corre el orden, y si se corre, una para todos los seguidos)
+func _clave_corrida(o: ClaveCtx, dorden: Int) -> ClaveCtx
+    if o == nil or dorden == 0 or o.pos == 0
+        return o
+    end
+    if o != _cl_clave or dorden != _cl_clave_mas
+        _cl_clave = o
+        _cl_clave_mas = dorden
+        _cl_clave2 = ClaveCtx(o.ctx, o.capa, o.pos + dorden, o.cat)
+    end
+    return _cl_clave2
+end
+
 # d corrido dx, dy, con el orden en el árbol de lo suyo dorden más
 func _dibujo_clon(d: Dibujo, dx: Int, dy: Int, dorden: Int) -> Dibujo
     r = Dibujo(d.tipo, d.x + dx, d.y + dy, d.ancho, d.alto, d.color, d.texto, d.fuente, d.estilo, d.enlace)
@@ -6673,18 +7347,7 @@ func _dibujo_clon(d: Dibujo, dx: Int, dy: Int, dorden: Int) -> Dibujo
     end
     r.velado = d.velado
     if d.en_ctx != nil
-        # (no cambian una vez hechas: la misma si no se corre el orden, y si se corre, una para todos los seguidos)
-        o = d.en_ctx
-        if dorden == 0 or o.pos == 0
-            r.en_ctx = o
-        else
-            if o != _cl_clave or dorden != _cl_clave_mas
-                _cl_clave = o
-                _cl_clave_mas = dorden
-                _cl_clave2 = ClaveCtx(o.ctx, o.capa, o.pos + dorden, o.cat)
-            end
-            r.en_ctx = _cl_clave2
-        end
+        r.en_ctx = _clave_corrida(d.en_ctx, dorden)
     end
     q = d.raro
     if q == dib_nada
@@ -11128,10 +11791,11 @@ func _transformar(m: Maquetador, n: Nodo, t: String, antes: Int)
     if _midiendo == 0 and m.cajas != nil
         # (las cajas sin dibujo que las lleve, las de un elemento vacío)
         i = m.cajas.length - 1
-        while i >= 0 and (m.cajas[i].nodo == n or _dentro_de(m.cajas[i].nodo, n))
+        # (las marcas de los absolutos no son de nadie: ni se mueven ni cortan)
+        while i >= 0 and (m.cajas[i].nodo == n or m.cajas[i].nodo.nombre == "#marca" or _dentro_de(m.cajas[i].nodo, n))
             cj = m.cajas[i]
             i = i - 1
-            if cj.ref == nil
+            if cj.ref == nil and cj.nodo.nombre != "#marca"
                 nx = ox + dx + (cj.x - ox) * sx / 1000
                 ny = oy + dy + (cj.y - oy) * sy / 1000
                 cj.tx = cj.tx + nx - cj.x
@@ -36196,6 +36860,8 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     p2.guardados = p.guardados
     var sin_lims: [Limite] = []
     _gu_lims = sin_lims
+    _gu_hechos.clear()
+    maqueta_compartidos = 0
     _gu_dentro = 0
     _gu_bloques = 0
     if not _numerar_nuevos(b)
