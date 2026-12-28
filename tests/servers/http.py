@@ -98,6 +98,7 @@ class Handler(socketserver.StreamRequestHandler):
         self.prueba = ""
         self.tipo = ""
         self.idiomas = "-"
+        self.referente = "-"
         self.condicion = "-"
         while True:
             header = self.rfile.readline()
@@ -117,6 +118,8 @@ class Handler(socketserver.StreamRequestHandler):
                 self.tipo = header.split(b":", 1)[1].strip().decode("latin-1")
             if header.lower().startswith(b"accept-language:"):
                 self.idiomas = header.split(b":", 1)[1].strip().decode("latin-1")
+            if header.lower().startswith(b"referer:"):
+                self.referente = header.split(b":", 1)[1].strip().decode("latin-1")
             if header.lower().startswith(b"accept-encoding:"):
                 self.acepta = header.split(b":", 1)[1].strip().decode("latin-1")
             if header.lower().replace(b" ", b"").startswith(b"connection:keep-alive"):
@@ -328,6 +331,13 @@ class Handler(socketserver.StreamRequestHandler):
         if path == "/eco_idioma":   # the Accept-Language it sent ("-" without one)
             data = self.idiomas.encode("latin-1")
             self.wfile.write(reply("200 OK", [("Content-Length", str(len(data)))], data))
+            return
+        if path == "/eco_referente":   # the Referer it sent ("-" without one)
+            data = self.referente.encode("latin-1")
+            self.wfile.write(reply("200 OK", [("Content-Length", str(len(data)))], data))
+            return
+        if path == "/salto_referente":   # a redirect to it
+            self.wfile.write(reply("302 Found", [("Location", "/eco_referente"), ("Content-Length", "0")]))
             return
         if path.split("?")[0] == "/eco":   # what the client sent, to check the request (and a POST's body)
             data = line.encode("latin-1") + body

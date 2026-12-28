@@ -1,0 +1,149 @@
+# De qué página viene una petición: la cabecera Referer, con las reglas de Referrer Policy (W3C).
+#
+#   ref = referente_de("https://a.org/x?y#z", "")            # "strict-origin-when-cross-origin https://a.org/x?y"
+#   referente_para(ref, url_parse("https://a.org/foto.png"))  # "https://a.org/x?y"
+#   referente_para(ref, url_parse("https://b.org/foto.png"))  # "https://a.org/"
+#   referente_para(ref, url_parse("http://a.org/foto.png"))   # "" (de https a http, nada)
+#
+# Hay webs que no sirven sus fotos sin ella (contestan 403). Un referente es la regla y la dirección de la página, juntas, y se
+# mira contra cada destino: también el de cada salto. "" es ninguno (un fichero, una página de Tachyon, lo que se escribe).
+# Las direcciones de Tachyon, los ficheros, el usuario y la clave de la dirección y lo que va tras # no salen nunca.
+
+import "url.dash"
+
+const REFERENTE_NORMAL = "strict-origin-when-cross-origin"
+const REFERENTE_REGLAS = " no-referrer no-referrer-when-downgrade same-origin origin strict-origin origin-when-cross-origin strict-origin-when-cross-origin unsafe-url "
+
+# La regla que dice ese texto (una cabecera Referrer-Policy puede llevar varias con comas: vale la última que se entiende); si
+# ninguna, la de antes
+func referente_regla(texto: String, antes: String) -> String
+    regla = antes
+    for t in str_split(str_lower(texto), ",")
+        p = str_trim(t)
+        if p != "" and str_find(p, " ") < 0 and str_find(REFERENTE_REGLAS, " " + p + " ") >= 0
+            regla = p
+        end
+    end
+    return regla
+end
+
+# La regla del <meta name="referrer"> del principio de ese HTML, o la de antes. (Del texto: las hojas y los scripts se piden
+# antes de tener el árbol)
+func referente_regla_html(html: String, antes: String) -> String
+    n = html.length
+    if n > 16384
+        n = 16384
+    end
+    t = str_lower(html[:n])
+    i = str_find(t, "referrer")
+    while i >= 0
+        c = ""
+        if i > 0
+            c = t[i - 1]
+        end
+        if c == "\"" or c == "'" or c == "="
+            ini = i
+            while ini > 0 and t[ini] != "<"
+                ini = ini - 1
+            end
+            fin = str_find_from(t, ">", i)
+            if fin > 0 and str_starts(t[ini:fin], "<meta")
+                return referente_regla(_referente_atributo(t[ini:fin], "content"), antes)
+            end
+        end
+        i = str_find_from(t, "referrer", i + 8)
+    end
+    return antes
+end
+
+# El valor de un atributo de esa etiqueta, en minúsculas y sin su >
+func _referente_atributo(t: String, nombre: String) -> String
+    i = str_find(t, nombre + "=")
+    if i < 0
+        return ""
+    end
+    v = t[i + nombre.length + 1:]
+    if v == ""
+        return ""
+    end
+    if v[0] == "\"" or v[0] == "'"
+        fin = str_find_from(v, v[0], 1)
+        if fin < 0
+            return ""
+        end
+        return v[1:fin]
+    end
+    fin = str_find(v, " ")
+    if fin >= 0
+        v = v[:fin]
+    end
+    if str_ends(v, "/")
+        v = v[:v.length - 1]
+    end
+    return v
+end
+
+# El referente de esa página, con su regla ("": la de siempre)
+func referente_de(direccion: String, regla: String) -> String
+    if not str_starts(direccion, "http://") and not str_starts(direccion, "https://")
+        return ""
+    end
+    u = url_parse(direccion)
+    if u.host == ""
+        return ""
+    end
+    u.usuario = ""
+    u.tiene_fragmento = false
+    if regla == ""
+        return REFERENTE_NORMAL + " " + url_text(u)
+    end
+    return regla + " " + url_text(u)
+end
+
+# El mismo, con otra regla si ese texto dice alguna (el referrerpolicy de un elemento)
+func referente_con(ref: String, texto: String) -> String
+    sp = str_find(ref, " ")
+    if sp < 0 or texto == ""
+        return ref
+    end
+    return referente_regla(texto, ref[:sp]) + ref[sp:]
+end
+
+# Solo su regla ("" si no hay)
+func referente_su_regla(ref: String) -> String
+    sp = str_find(ref, " ")
+    if sp < 0
+        return ""
+    end
+    return ref[:sp]
+end
+
+# Lo que va en Referer al pedir ese destino; "" si nada
+func referente_para(ref: String, destino: Url) -> String
+    sp = str_find(ref, " ")
+    if sp < 0
+        return ""
+    end
+    regla = ref[:sp]
+    if regla == "no-referrer"
+        return ""
+    end
+    entera = ref[sp + 1:]
+    u = url_parse(entera)
+    mismo = url_origen(u) == url_origen(destino)
+    baja = u.esquema == "https" and destino.esquema != "https"
+    if baja and (regla == "no-referrer-when-downgrade" or str_starts(regla, "strict-"))
+        return ""
+    end
+    if regla == "same-origin" and not mismo
+        return ""
+    end
+    entera = url_para_pedir(entera)
+    if regla == "origin" or regla == "strict-origin" or entera.length > 4096
+        return url_origen_cabecera(u) + "/"
+    end
+    if not mismo and str_ends(regla, "origin-when-cross-origin")
+        return url_origen_cabecera(u) + "/"
+    end
+    return entera
+end

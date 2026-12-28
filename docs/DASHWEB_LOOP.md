@@ -13259,3 +13259,19 @@ En CoffinOS con 256 MB: la primera pintada, de 1.583 a 99 ms; la segunda, de 1.1
 - `dash_shot` tarda varios fotogramas en leer la pantalla: un vídeo con fundidos sale con franjas. Para verlo, `import` sobre el
   Xvfb del emulador.
 - Prueba: `test_youtube_ligera`.
+
+### 2026-12-28 — La cabecera Referer
+
+- Tachyon no la mandaba nunca, y hay webs que sin ella no sirven sus fotos: Hall of Light (amiga.abime.net) contestaba 403 a las
+  14 de su portada; con ella, 200.
+- `lib/referente.dash`: las ocho reglas de Referrer Policy. La de siempre es la de los demás navegadores
+  (`strict-origin-when-cross-origin`): la dirección entera en la misma web, solo el origen hacia otra, nada de https a http.
+  Se mira contra cada destino, también tras un salto. No salen nunca el usuario y la clave, lo de tras `#`, los ficheros ni las
+  páginas de Tachyon.
+- La regla sale de la cabecera `Referrer-Policy`, de `<meta name="referrer">` (del texto: las hojas se piden antes de tener el
+  árbol), del `referrerpolicy` de `<img>`, `<a>`, `<area>` y `<form>`, de `rel="noreferrer"` y del `referrerPolicy` de `fetch`.
+- La llevan hojas, scripts, módulos, letras, imágenes, vídeos, `fetch`/XHR, enlaces, formularios y descargas (`http_desde`, tras
+  `http_de`). Un marco aparte, ninguna. Lo que se escribe o se elige de los menús, tampoco. `document.referrer` ya la dice.
+- Sin hacer: el `referrerpolicy` de `<script>`, `<link>` e `<iframe>`; las hojas pedidas a mano (`_estilo_hojas`); la dirección
+  puesta con `pushState`; reanudar una descarga.
+- Prueba: `test_referente`.
