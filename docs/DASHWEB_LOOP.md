@@ -13373,3 +13373,17 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 - AmigaOS 4: la rueda del ratón mueve las páginas (lo contó Javier de las Rivas). Es de Dash: el paquete se compila con 7a0a98d1 (PR 356)
   o posterior. Antes de publicar, probarla con Tachyon en una página (`input_key(0x7B, 0)` la gira): solo se ha visto en un programa
   pequeño, en el emulador.
+
+### 2026-12-28 — Animaciones entre unidades distintas, enteros y NaN
+
+- Una animación o una transición de `0px` a `100vw` (o de `1em` a `40px`) saltaba a la mitad en vez de moverse: `animacion_mezcla` solo
+  mezcla valores con las mismas unidades. `mezcla_casar` (lib/mezcla.dash) las iguala antes: un cero toma la unidad del otro y lo demás
+  pasa a px. Un % contra px sigue saltando (haría falta un `calc()`).
+- `estilo_vw`, `estilo_vh` y `estilo_rem` pasan a lib/cuentas.dash, para que los vea lib/mezcla.dash.
+- `order`, `z-index`, `orphans` y `widows` no aceptan `1e1` ni `10.1`. `image-set()` escribe sus cuentas como las demás, y un ángulo NaN
+  sale `NaN` y no `nan`.
+- WPT css-values: `viewport-units-keyframes` de 0 a 24 de 24, `calc-infinity-nan-serialize-resolution` de 0 a 29 de 29, `-angle` de 13 a
+  30 de 30, `acos-asin-atan-atan2-serialize` de 44 a 62 de 62, `calc-rounds-to-integer` de 87 a 95 de 104.
+- `properties-value-001` (css-transitions) depende del reloj: con el mismo programa da entre 444 y 464 de 580.
+- A propósito: `width: calc(infinity * 1px)` se queda en lo que cabe en la ventana.
+- Prueba: `test_animacion_unidades`.
