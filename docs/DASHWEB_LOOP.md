@@ -12747,3 +12747,34 @@ Comprobado con 6.000 páginas al azar (12 cambios en cada una) contra el estilo 
 ahora, una que solo sale tras miles de páginas seguidas y otra en el `<head>`, que no se pinta.
 
 Pruebas: `test_estilo_has_dentro`, y más reglas en `test_estilo_azar`.
+
+### 2026-12-28 — El freno de memoria: la página que no cabe se queda a medias, y el Amiga sigue
+
+Un struct o un texto que no caben no dan un error en Dash: devuelven 0, el programa escribe en la dirección 0 y se para la máquina entera
+(doce líneas bastan: una lista enlazada hasta agotar la memoria). Ya había tope para el JavaScript, la red y los vídeos; nada paraba el
+árbol, las hojas, los estilos, la maqueta ni las imágenes.
+
+- `lib/memoria.dash`: `memoria_frenar(mínimo)` al empezar cada paso; `ceder()`, que ya se llama en cada bloque y en cada elemento, mira lo que
+  queda cada 64 llamadas; `memoria_corta` dice que se deje por donde va, y `memoria_soltar()` acaba. Los mínimos son los de un Amiga con 64 MB o
+  más: 3 MB para el árbol y la maqueta, 6 para los estilos, 8 para las hojas y 9 para las imágenes; con menos, a la parte.
+- El árbol se corta también si no va a caber lo suyo de después: sus estilos y su maqueta piden cuatro quintas partes de lo que ocupa él.
+- Una hoja se salta si no cabe leída (siete veces su texto). Un elemento sin estilo, cuando se acaba el sitio, queda sin caja.
+- Una maqueta que no cabe, o que se queda a medias, deja la que había (`_documento_otra`), y no se prueba otra hasta que haya más sitio.
+- Lo que la maqueta guarda para la siguiente (15 MB en Amazon) se suelta por debajo de 12 MB, y siempre antes que el JavaScript.
+- Una imagen que no cabe espera tres segundos, mientras el navegador suelta otras cosas; si no, queda su hueco.
+- La barra de estado lo dice: "Low memory: part of the page is missing" (740, en los nueve idiomas).
+
+En el banco del Amiga, el alto de la página que se ve con menos memoria. La versión de `dev` paraba la máquina en las tres primeras, con 64 MB
+y con 32:
+
+| | entera (256 MB) | 64 MB | 32 MB |
+|---|---|---|---|
+| Wikipedia, "España" | 80.072 px | 74.331 | 26.830 |
+| docs.python.org, stdtypes | 94.885 | 72.496 | 30.233 |
+| Amazon, "teclado" | 18.889 | 10.704 | 1.760 |
+| BBC News | 8.617 | 8.617 | 8.995 |
+
+CoffinOS entero con 128 MB: Amazon sale con todas sus fotos (sin JavaScript, que pide 24 MB libres); con 64 MB, a medias y con el aviso.
+
+Las pruebas: `test_memoria_freno` hace como si se acabara la memoria en cada una de las miradas, una por una. Y el banco, con "f" y una
+semilla, a ratos al azar: 760 cargas de las 40 webs, ninguna caída. En condiciones normales cuesta un 0,1 % de instrucciones.
