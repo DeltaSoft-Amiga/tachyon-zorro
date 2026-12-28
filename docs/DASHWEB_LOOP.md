@@ -12551,3 +12551,15 @@ Prueba: `test_pintor_linea_cortada`.
   el fichero idéntico, guarda el de antes como Tachyon.old y reinicia. Si la versión no trae fichero para MorphOS, no baja nada.
 - El informe de fallos (tachyon:informe) dice "PowerPC" en AmigaOS 4 y MorphOS: contaba el 68k que emula el sistema.
 - "fallo al negociar TLS", que da la red de Dash, salía sin traducir: 732 en los nueve catálogos (`_http_error_red`).
+
+### 2026-12-28 — `column-span: all` dentro de otra caja, y `orphans` y `widows`
+
+- Un `column-span: all` que no es hijo directo de la caja de las columnas también las parte (`_col_a_todo_dentro`). La tira se
+  maqueta entera, con él al ancho de la caja, y `_col_tramo` la corta ahí: cada parte se reparte sola (`col_x`, `col_y`, `col_u` y
+  `col_todo`, de cada trozo). Dentro de algo con `transform`, `filter`, `contain`, `flow-root` u `overflow`, no.
+- Sus márgenes no se juntan con los de las columnas; los de dos seguidos, sí. La caja que lo lleva dentro abarca solo sus trozos.
+- `orphans` y `widows` no hacían nada desde que el segundo parámetro de `str_to_int` es la base (leía "2" en base 2: 0). Ahora,
+  como Chrome: juntos si caben; si empiezan la columna y no caben, se parten. Valen también puestos en el propio párrafo.
+- El borde y el relleno de abajo de una caja partida cuentan para igualar las columnas.
+- WPT css-multicol: 228 -> 239 de 413. Acid3, 100/100. Test: test_maqueta_columnas_dentro.
+- Queda: columnas dentro de columnas, `column-height`/`column-wrap`.
