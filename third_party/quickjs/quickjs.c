@@ -312,6 +312,7 @@ typedef struct {
     /* callbacks to the host malloc */
     JSMallocFunctions mf;
     JSMallocState malloc_state;
+    uint32_t fallos;    /* Tachyon: las peticiones que no cupieron (js_falto_memoria) */
 } JSMallocContext;
 
 /* end JS Malloc */
@@ -1556,8 +1557,10 @@ static no_inline JSMallocArena *js_malloc_new_arena(JSMallocContext *s, int bloc
     block_size = js_malloc_block_sizes[block_size_idx];
     n_blocks = (JS_MALLOC_ARENA_SIZE - sizeof(JSMallocArena)) / block_size;
     ar = s->mf.js_malloc(&s->malloc_state, sizeof(JSMallocArena) + n_blocks * block_size);
-    if (!ar)
+    if (!ar) {
+        s->fallos++;
         return NULL;
+    }
 
     ar->block_size_idx = block_size_idx;
     ar->n_blocks = n_blocks;
@@ -1589,8 +1592,10 @@ static no_inline void *js_malloc_large(JSMallocContext *s, size_t size)
 {
     JSMallocLargeBlockHeader *b;
     b = s->mf.js_malloc(&s->malloc_state, sizeof(JSMallocLargeBlockHeader) + size);
-    if (!b)
+    if (!b) {
+        s->fallos++;
         return NULL;
+    }
     b->header.u.block_idx = FREE_NIL;
     b->header.block_size_idx = 0xff; /* fail safe */
 #ifdef JS_MALLOC_USE_ITER
@@ -1707,6 +1712,7 @@ static void *__js_realloc(JSMallocContext *s, void *ptr, size_t size)
 #endif
             new_lb = s->mf.js_realloc(&s->malloc_state, lb, sizeof(JSMallocLargeBlockHeader) + size);
             if (!new_lb) {
+                s->fallos++;
 #ifdef JS_MALLOC_USE_ITER
                 /* add again in the list */
                 list_add_tail(&lb->link, &s->large_block_list);
@@ -5648,6 +5654,9 @@ static no_inline int resize_properties(JSContext *ctx, JSShape **psh,
     sh = js_malloc(ctx, get_shape_size(new_hash_size, new_size));
     if (!sh)
         return -1;
+    /* (Tachyon: hasta aquí, en la tabla de formas: sin sitio, el error que se lanza puede soltar un objeto con esta forma) */
+    if (old_sh->is_hashed)
+        js_shape_hash_unlink(ctx->rt, old_sh);
     remove_gc_object(&old_sh->header);
 
     js_rc(sh)->ref_count = 1;
@@ -5763,21 +5772,16 @@ static int add_shape_property(JSContext *ctx, JSShape **psh,
     uint32_t hash_mask, new_shape_hash = 0;
     intptr_t h;
 
-    /* update the shape hash */
-    if (sh->is_hashed) {
-        js_shape_hash_unlink(rt, sh);
+    if (sh->is_hashed)
         new_shape_hash = shape_hash(shape_hash(sh->hash, atom), prop_flags);
-    }
 
     if (unlikely(sh->prop_count >= sh->prop_size)) {
-        if (resize_properties(ctx, psh, p, sh->prop_count + 1)) {
-            /* in case of error, reinsert in the hash table.
-               sh is still valid if resize_properties() failed */
-            if (sh->is_hashed)
-                js_shape_hash_link(rt, sh);
+        /* (it takes the old shape out of the hash table; still there if it fails) */
+        if (resize_properties(ctx, psh, p, sh->prop_count + 1))
             return -1;
-        }
         sh = *psh;
+    } else if (sh->is_hashed) {
+        js_shape_hash_unlink(rt, sh);
     }
     if (sh->is_hashed) {
         sh->hash = new_shape_hash;
@@ -7871,9 +7875,9 @@ static const char *get_prop_string(JSContext *ctx, JSValueConst obj, JSAtom prop
 
 /* if filename != NULL, an additional level is added with the filename
    and line number information (used for parse error). */
-static void build_backtrace(JSContext *ctx, JSValueConst error_obj,
-                            const char *filename, int line_num, int col_num,
-                            int backtrace_flags)
+static void build_backtrace2(JSContext *ctx, JSValueConst error_obj,
+                             const char *filename, int line_num, int col_num,
+                             int backtrace_flags)
 {
     JSStackFrame *sf;
     JSValue str;
@@ -7950,6 +7954,17 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_obj,
     dbuf_free(&dbuf);
     JS_DefinePropertyValue(ctx, error_obj, JS_ATOM_stack, str,
                            JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+}
+
+/* Tachyon: con su propia referencia. Si al apuntar la pila no hay sitio, el error nuevo suelta el que estaba lanzado
+   (current_exception, que es error_obj casi siempre) y se seguía escribiendo en él ya liberado */
+static void build_backtrace(JSContext *ctx, JSValueConst error_obj,
+                            const char *filename, int line_num, int col_num,
+                            int backtrace_flags)
+{
+    JSValue e = JS_DupValue(ctx, error_obj);
+    build_backtrace2(ctx, e, filename, line_num, col_num, backtrace_flags);
+    JS_FreeValue(ctx, e);
 }
 
 /* Note: it is important that no exception is returned by this function */
@@ -22871,6 +22886,7 @@ typedef struct {
     struct JSPzAbierto *pila;
     JSTexto *texto;     /* el del script (NULL hasta que una función lo necesita) */
     char *texto_ini;    /* lo que en él es buf_start */
+    uint32_t fallos;    /* las peticiones de memoria sin sitio al empezar (js_falto_memoria) */
 } GetLineColCache;
 
 static JSTexto *js_texto_nuevo(JSContext *ctx, const char *p, size_t n)
@@ -23833,6 +23849,17 @@ static JSAtom parse_ident(JSParseState *s, const uint8_t **pp,
 }
 
 
+/* Tachyon: ¿ha faltado memoria desde que se empezó a compilar esto? El analizador no mira si cabe cada instrucción, cada
+   variable o cada constante que apunta, y seguía con la función a medias: un assert, o ejecutarla así y caerse. Se mira
+   en cada palabra que se lee y al montar cada función; el error queda puesto */
+static BOOL js_falto_memoria(JSContext *ctx, GetLineColCache *g)
+{
+    if (likely(ctx->rt->malloc_ctx.fallos == g->fallos))
+        return FALSE;
+    JS_ThrowOutOfMemory(ctx);
+    return TRUE;
+}
+
 static __exception int next_token(JSParseState *s)
 {
     const uint8_t *p;
@@ -23840,6 +23867,11 @@ static __exception int next_token(JSParseState *s)
     BOOL ident_has_escape;
     JSAtom atom;
 
+    if (js_falto_memoria(s->ctx, &s->get_line_col_cache)) {
+        free_token(s, &s->token);
+        s->token.val = TOK_ERROR;
+        return -1;
+    }
     if (js_check_stack_overflow(s->ctx->rt, 0)) {
         return js_parse_error(s, "stack overflow");
     }
@@ -24903,7 +24935,9 @@ static int update_label(JSFunctionDef *s, int label, int delta)
 {
     LabelSlot *ls;
 
-    assert(label >= 0 && label < s->label_count);
+    if (unlikely(label < 0))
+        return 0;   /* (Tachyon: new_label no tuvo sitio; quien compila lo deja en cuanto lo mira, js_falto_memoria) */
+    assert(label < s->label_count);
     ls = &s->label_slots[label];
     ls->ref_count += delta;
     assert(ls->ref_count >= 0);
@@ -24942,6 +24976,8 @@ static int new_label(JSParseState *s)
 /* don't update the last opcode and don't emit line number info */
 static void emit_label_raw(JSParseState *s, int label)
 {
+    if (label < 0)
+        return;
     emit_u8(s, OP_label);
     emit_u32(s, label);
     s->cur_func->label_slots[label].pos = s->cur_func->byte_code.size;
@@ -27899,7 +27935,8 @@ static int js_parse_destructuring_element(JSParseState *s, int tok, int is_arg,
         /* remove test and decrement label ref count */
         memset(s->cur_func->byte_code.buf + start_addr, OP_nop,
                assign_addr - start_addr);
-        s->cur_func->label_slots[label_parse].ref_count--;
+        if (label_parse >= 0)
+            s->cur_func->label_slots[label_parse].ref_count--;
         has_initializer = FALSE;
     }
     return has_initializer;
@@ -30476,7 +30513,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
             }
             if (js_parse_expect(s, '}'))
                 goto fail;
-            if (default_label_pos >= 0) {
+            if (default_label_pos >= 0 && label_case >= 0) {
                 /* Ugly patch for the `default` label, shameful and risky */
                 put_u32(s->cur_func->byte_code.buf + default_label_pos,
                         label_case);
@@ -36800,6 +36837,8 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
         }
     }
 
+    if (js_falto_memoria(ctx, s->get_line_col_cache))
+        goto fail;
     /* check that there were no missing labels */
     for(i = 0; i < s->label_count; i++) {
         assert(label_slots[i].first_reloc == NULL);
@@ -36899,8 +36938,9 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
     }
     return 0;
  fail:
-    /* XXX: not safe */
     dbuf_free(&bc_out);
+    /* (Tachyon: las instrucciones quitadas ya han soltado sus nombres, y js_free_function_def los soltaba otra vez) */
+    s->byte_code.size = 0;
     return -1;
 }
 
@@ -37252,6 +37292,8 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
     int closure_var_offset, vardefs_offset;
     BOOL strip_var_debug;
 
+    if (js_falto_memoria(ctx, fd->get_line_col_cache))
+        goto fail;
     if (fd->perezosa)
         return js_crear_perezosa(ctx, fd);
     
@@ -37321,7 +37363,7 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
     }
 #endif
 
-    if (resolve_variables(ctx, fd))
+    if (js_falto_memoria(ctx, fd->get_line_col_cache) || resolve_variables(ctx, fd))
         goto fail;
 
 #if defined(DUMP_BYTECODE) && (DUMP_BYTECODE & 2)
@@ -37336,10 +37378,10 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
     }
 #endif
 
-    if (resolve_labels(ctx, fd))
+    if (js_falto_memoria(ctx, fd->get_line_col_cache) || resolve_labels(ctx, fd))
         goto fail;
 
-    if (compute_stack_size(ctx, fd, &stack_size) < 0)
+    if (js_falto_memoria(ctx, fd->get_line_col_cache) || compute_stack_size(ctx, fd, &stack_size) < 0)
         goto fail;
 
     if (fd->strip_debug) {
@@ -38417,6 +38459,7 @@ static void js_parse_init(JSContext *ctx, JSParseState *s,
     s->get_line_col_cache.line_num = 0;
     s->get_line_col_cache.col_num = 0;
     s->get_line_col_cache.rt = ctx->rt;
+    s->get_line_col_cache.fallos = ctx->rt->malloc_ctx.fallos;
 }
 
 static JSValue JS_EvalFunctionInternal(JSContext *ctx, JSValue fun_obj,
@@ -39619,6 +39662,7 @@ static uint8_t *js_escribir(JSContext *ctx, size_t *psize, JSValueConst obj, JSV
                             int flags, uint8_t ***psab_tab, size_t *psab_tab_len)
 {
     BCWriterState ss, *s = &ss;
+    uint32_t fallos = ctx->rt->malloc_ctx.fallos;
 
     memset(s, 0, sizeof(*s));
     s->ctx = ctx;
@@ -39639,6 +39683,12 @@ static uint8_t *js_escribir(JSContext *ctx, size_t *psize, JSValueConst obj, JSV
         goto fail;
     if (JS_WriteObjectAtoms(s))
         goto fail;
+    if (fallos != ctx->rt->malloc_ctx.fallos) {
+        /* (Tachyon: un nombre que no cupo no se escribía y nadie lo miraba: el script guardado se leía mal, y ejecutarlo
+           cerraba el programa) */
+        JS_ThrowOutOfMemory(ctx);
+        goto fail;
+    }
     js_object_list_end(ctx, &s->object_list);
     js_free(ctx, s->atom_to_idx);
     js_free(ctx, s->idx_to_atom);
