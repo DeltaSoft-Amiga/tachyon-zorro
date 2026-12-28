@@ -13238,6 +13238,15 @@ de 61 millones.
 
 En CoffinOS con 256 MB: la primera pintada, de 1.583 a 99 ms; la segunda, de 1.100 a 118. La página se ve a los 1,65 segundos en vez de a los 3,0.
 
+### Lo que gira por un guion se ve girado también en el Amiga (2026-12-28)
+
+En el Amiga, un `rotate` o un `skew` que ponía el JavaScript o el `:hover` en algo con contenido no se veía nunca: la flecha de un menú, una tarjeta, una aguja. Era del
+tiempo en que solo se sabía girar una barra, y se dejó así por las páginas que giran cosas a cada fotograma, que pedían una maqueta cada vez.
+
+Ahora el primer giro se pinta al momento, y también el de un clic. Los que siguen esperan ocho veces lo que costaron la última maqueta y su pintada (un segundo como poco): así
+una página que gira sin parar gasta en eso, como mucho, una novena parte del tiempo. El último se pinta siempre, aunque ya no cambie nada (`_documento_giros`). Una escala entre
+0,9 y 1,1 se sigue dejando pasar. Las animaciones CSS que giran (`@keyframes` con `rotate`, como la rueda de "cargando") siguen quietas en el Amiga. Lo fija `test_documento_giro`.
+
 ### Los dibujos ya hechos, con un tope de memoria y no de cuántos (2026-12-28)
 
 El fondo de Indie Retro News es un degradado radial de toda la página. Se guarda ya pintado, en bandas de 256 filas, y en una ventana de 1280 cada banda son

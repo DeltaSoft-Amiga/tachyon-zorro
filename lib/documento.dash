@@ -153,6 +153,8 @@ struct Documento
     definidos: {String: Int} = nil # los elementos propios que ha definido su JavaScript (:defined, estilo_definidos)
     crudo: String = ""       # (el fichero del disco en UTF-8, hasta que se hace su árbol)
     vez: Int = 0             # la http_vez de su petición (lib/viva.dash: la de antes de borrar datos no se guarda)
+    giros: [EstiloCambio] = nil    # lo que giró y aún no se ha pintado girado (_documento_giros; en el Amiga)
+    giro_pintado: Int = -1000000   # y cuándo se pintó el último
 end
 
 # Pintar antes de los scripts: con las hojas ya llegadas, documento_avanzar deja la página lista sin esperar a los
@@ -3481,7 +3483,7 @@ end
 
 func _documento_al_dia(d: Documento) -> Bool
     if not d.raton_toques and (d.js == 0 or jsdom_cambios(d.js) == d.cambios)
-        return false
+        return _documento_giros(d)
     end
     # (lo del ratón, ya; lo del JavaScript, cuando le toque si la última maqueta fue cara: los cambios se juntan)
     t0 = time_ms()
@@ -3494,6 +3496,13 @@ func _documento_al_dia(d: Documento) -> Bool
         return false
     end
     d.aplazada = -1
+    toca_giro = false
+    if d.giros != nil
+        toca_giro = t0 >= _documento_giro_cuando(d)
+        if not toca_giro
+            d.aplazada = _documento_giro_cuando(d)
+        end
+    end
     d.raton_toques = false
     if d.medida_vieja
         d.medida_vieja = false
@@ -3542,7 +3551,7 @@ func _documento_al_dia(d: Documento) -> Bool
         end
     end
     # lo que cambia en el estilo, por si no mueve nada (tarea 37d)
-    ligero = not hojas_nuevas and _documento_puede_ligero(d, toques)
+    ligero = not hojas_nuevas and not toca_giro and _documento_puede_ligero(d, toques)
     # se apunta qué estilos cambian: dicen, con lo tocado, qué cajas hay que maquetar (tarea 48h)
     solas = not hojas_nuevas and d.pagina != nil and d.ancho > 0
     if ligero or solas
@@ -3604,6 +3613,14 @@ func _documento_al_dia(d: Documento) -> Bool
     if traza_activa
         traza("estilo en " + (t1 - t0) + " ms; buscar imágenes en " + (time_ms() - t1) + " ms")
     end
+    if d.giros != nil
+        pendientes = _documento_giros_sacar(d, t0)
+        if solas and parte
+            for g in pendientes
+                estilo_cambios.push(g)
+            end
+        end
+    end
     # lo tocado y lo que cambió de estilo, dentro de cajas que se pueden maquetar solas (tarea 48h)
     if solas and parte and _documento_maquetar_solas(d, toques, estilo_cambios, t0)
         if _documento_cajas(d)
@@ -3612,6 +3629,22 @@ func _documento_al_dia(d: Documento) -> Bool
         end
         return true
     end
+    _documento_maquetar_entera(d, parte, t0)
+    if traza_activa
+        cuantos = 0
+        if toques != nil
+            cuantos = toques.length
+        end
+        de = "entero"
+        if parte
+            de = "de lo cambiado"
+        end
+        traza("el JavaScript hizo " + cuantos + " cambios: estilo (" + de + ") y maqueta otra vez en " + (time_ms() - t0) + " ms (" + maqueta_bloques + " bloques, " + maqueta_medidas + " medidas y " + maqueta_guardadas + " guardadas)")
+    end
+    return true
+end
+
+func _documento_maquetar_entera(d: Documento, parte: Bool, t0: Int)
     if d.ancho > 0
         maqueta_conservar = parte
         maqueta_antes = d.pagina
@@ -3632,16 +3665,96 @@ func _documento_al_dia(d: Documento) -> Bool
     d.maqueta_ms = d.maqueta_fin - t0
     d.n_maquetas = d.n_maquetas + 1
     d.ms_maquetas = d.ms_maquetas + d.maqueta_ms
+end
+
+# === Lo que gira por el JavaScript o el ratón, en el Amiga ===
+# Algo con contenido que gira o se inclina pide maqueta, y GSAP y compañía lo giran a cada fotograma. El primer giro se
+# pinta al momento; los que siguen, cuando ha pasado ocho veces lo que costaron la última maqueta y su pintada (un segundo
+# como poco); y el último, siempre. Antes no se pintaba ninguno: ni la flecha de un menú que se abre
+const GIRO_CADA = 1000
+const GIRO_VECES = 8
+var documento_gesto: Int = -1000000    # cuándo fue el último clic (lo pone el navegador)
+var documento_ms_pintada: Int = 0      # y lo que tardó la última pintada (también)
+
+func _documento_giro_cuando(d: Documento) -> Int
+    espera = (d.maqueta_ms + documento_ms_pintada) * GIRO_VECES
+    if espera < GIRO_CADA
+        espera = GIRO_CADA
+    end
+    return d.giro_pintado + espera
+end
+
+# Lo que un transform tiene de giro o de inclinación, sin lo que desplaza ni lo que escala ("" si nada)
+func documento_giro_de(e: {String: String}) -> String
+    if not e.has("transform")
+        return ""
+    end
+    t = e["transform"]
+    if str_find(t, "rot") < 0 and str_find(t, "skew") < 0 and str_find(t, "matrix") < 0
+        return ""
+    end
+    r = ""
+    for f in css_partir(str_replace(str_lower(t), ")", ")\n"), 10)
+        p = str_find(f, "(")
+        if p > 0
+            nombre = str_trim(f[:p])
+            dentro = str_trim(str_replace(f[p + 1:], ")", ""))
+            if nombre == "matrix"
+                partes = css_partir(str_replace(dentro, " ", ""), 44)
+                if partes.length == 6 and (partes[1] != "0" or partes[2] != "0")
+                    r = r + "m" + partes[0] + "," + partes[1] + "," + partes[2] + "," + partes[3]
+                end
+            elif (str_starts(nombre, "rot") or str_starts(nombre, "skew")) and dentro != "0" and dentro != "0deg" and dentro != "0rad" and dentro != "0turn"
+                r = r + nombre + dentro + ";"
+            end
+        end
+    end
+    return r
+end
+
+# Los que esperaban, para maquetarlos ya: solo los que siguen en la página
+func _documento_giros_sacar(d: Documento, t0: Int) -> [EstiloCambio]
+    var r: [EstiloCambio] = []
+    for g in d.giros
+        if _dentro_de_nodo(g.nodo, d.doc)
+            dom_tocar(g.nodo)
+            r.push(g)
+        end
+    end
+    var ninguno: [EstiloCambio] = nil
+    d.giros = ninguno
+    d.giro_pintado = t0
+    d.aplazada = -1
+    return r
+end
+
+# Sin más cambios: lo que giró y no se pintó, cuando le toca. true si hay que pintar
+func _documento_giros(d: Documento) -> Bool
+    if d.giros == nil or d.pagina == nil
+        return false
+    end
+    t0 = time_ms()
+    if t0 < _documento_giro_cuando(d)
+        d.aplazada = _documento_giro_cuando(d)
+        return false
+    end
+    cambios = _documento_giros_sacar(d, t0)
+    if cambios.length == 0
+        return false
+    end
+    d.zona = false
+    _documento_zona_vacia(d)
+    var toques: [Toque] = []
+    if _documento_maquetar_solas(d, toques, cambios, t0)
+        if _documento_cajas(d)
+            d.zona = false
+            _documento_vistas(d)
+        end
+        return true
+    end
+    _documento_maquetar_entera(d, true, t0)
     if traza_activa
-        cuantos = 0
-        if toques != nil
-            cuantos = toques.length
-        end
-        de = "entero"
-        if parte
-            de = "de lo cambiado"
-        end
-        traza("el JavaScript hizo " + cuantos + " cambios: estilo (" + de + ") y maqueta otra vez en " + (time_ms() - t0) + " ms (" + maqueta_bloques + " bloques, " + maqueta_medidas + " medidas y " + maqueta_guardadas + " guardadas)")
+        traza("lo que giró, " + cambios.length + ": maqueta otra vez en " + (time_ms() - t0) + " ms (" + maqueta_bloques + " bloques)")
     end
     return true
 end
@@ -3968,6 +4081,7 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
         end
     end
     var dxs: [Int] = []
+    var giran: [EstiloCambio] = []
     var dys: [Int] = []
     var retoques: [Retoque] = []
     var quitar: Nodo = nil
@@ -4075,6 +4189,14 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
         if a == nil or b == nil
             return _lig_no("un transform que no es traslación", n)
         end
+        if documento_giro_de(c.viejo) != documento_giro_de(n.estilo)
+            # (sin JavaScript nadie vuelve a mirar; y lo que gira por un clic, al momento)
+            if d.js == 0 or time_ms() >= _documento_giro_cuando(d) or time_ms() - documento_gesto < 500
+                d.giro_pintado = time_ms()
+                return _lig_no("un giro", n)
+            end
+            giran.push(c)
+        end
         dxs.push(b[0] - a[0])
         dys.push(b[1] - a[1])
     end
@@ -4101,6 +4223,22 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
         end
     end
     # y aplicarlo
+    if giran.length > 0
+        if d.giros == nil
+            var pendientes: [EstiloCambio] = []
+            d.giros = pendientes
+        end
+        for g in giran
+            esta = false
+            for h in d.giros
+                esta = esta or h.nodo == g.nodo
+            end
+            if not esta
+                d.giros.push(g)
+            end
+        end
+        d.aplazada = _documento_giro_cuando(d)
+    end
     if quitar != nil
         for dib in maqueta_dibujos_de(d.pagina, quitar)
             _documento_zona(d, dib)
@@ -4665,7 +4803,8 @@ func _documento_invisible(k: String) -> Bool
     return k == "cursor" or k == "pointer-events" or k == "user-select" or k == "widows" or k == "print-color-adjust" or k == "forced-color-adjust" or k == "interpolate-size"
 end
 
-# (donde las animaciones van a cada fotograma, los giros y las escalas pequeñas cuentan siempre; en el Amiga se dejan pasar)
+# (donde las animaciones van a cada fotograma, los giros y las escalas pequeñas cuentan siempre; en el Amiga, las escalas se
+# dejan pasar y los giros, a su paso: _documento_giros)
 func _documento_con_hijos(n: Nodo) -> Bool
     if estilo_transiciones
         return false
