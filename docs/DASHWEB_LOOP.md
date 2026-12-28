@@ -13481,3 +13481,18 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   de un `<span>` de la primera línea sale con la letra del bloque).
 - `first-line-line-height-001` y `-002` fallan solo en el corredor, que pinta con una letra de tamaño fijo.
 - Prueba: `test_primera_linea`.
+
+### 2026-12-28 — Publicada la 0.17.0-beta
+
+- PR 64, main 6a1e96d8, release v0.17.0-beta con los 21 ficheros, bajados y comparados. Hecha en b6c89387 con Dash 7a0a98d1.
+- Actualización desde el GitHub de verdad, de la 0.16.0-beta: AmigaOS 3.2 (FS-UAE, MUI 3.8) y MorphOS (QEMU). El programa instalado es
+  idéntico al publicado y reinicia en la 0.17.0.
+- Medida contra la 0.16.0 en CoffinOS emulado, las dos a la vez, tres parejas de cada; ms de pedir la página a verla, de media, con las letras
+  vectoriales ya guardadas (`Tachyon.letras`): Wikipedia 1692 y 1348, Aminet 1314 y 1020, GitHub 3748 y 3553. Con el programa recién instalado
+  hay que hacer y guardar cada letra: Wikipedia 1574 y 1409, Aminet (dos parejas) 1248 y 1080, y GitHub (cuatro) 4166 y 4418, o sea, más lento.
+  Para medir como la segunda vez: `--semillas` con ese cajón.
+- amigaworld.net no sirve para comparar en general: su servidor deja sin contestar una de cada tres conexiones, y entonces se va un segundo.
+- YouTube con la 0.17.0 en CoffinOS emulado: de la búsqueda al vídeo con un clic, y otro en el triángulo; un minuto seguido a 29,6
+  imágenes por segundo (256 MB). Con muchos clics seguidos queda en pausa: cada uno alterna.
+- Pendiente: en la portada de google.com, el botón de las aplicaciones (los nueve puntos) se ve, pero al pulsarlo no abre su menú (lo contó
+  Miguel, de C= Amiga Factory).
