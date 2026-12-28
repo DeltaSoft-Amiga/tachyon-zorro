@@ -320,6 +320,12 @@ class Handler(socketserver.StreamRequestHandler):
                 kind = kinds.get(os.path.splitext(f)[1], "text/html; charset=utf-8")
                 self.wfile.write(reply("200 OK", [("Content-Type", kind), ("Content-Length", str(len(data)))], data))
                 return
+        if path == "/sin_signos.ttf":      # VeraMono without "-", ".", "," and the hard space, as the icon fonts
+            import os
+            f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pages", "VeraMono.ttf")
+            data = sin_letras(open(f, "rb").read(), (44, 45, 46, 160))
+            self.wfile.write(reply("200 OK", [("Content-Type", "font/ttf"), ("Content-Length", str(len(data)))], data))
+            return
         if path.startswith("/woff/"):      # the .ttf of tests/pages as WOFF 1.0, made now (not kept in the repo)
             import os
             f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pages",
@@ -483,6 +489,38 @@ class Handler(socketserver.StreamRequestHandler):
             self.wfile.write(reply("303 See Other", [("Location", "/eco?visto=1"), ("Content-Length", "0")]))
             return
         self.wfile.write(ROUTES.get(path, ROUTES["/no"]))
+
+
+def sin_letras(data, quitar):
+    """The TrueType with another cmap: a (3, 1) format 4 table, one segment per letter of Latin-1, without those."""
+    import struct
+    tabla = {}
+    n = struct.unpack(">H", data[4:6])[0]
+    for i in range(n):
+        tag, _, pos, _ = struct.unpack(">4sIII", data[12 + 16 * i:28 + 16 * i])
+        if tag == b"cmap":
+            entrada, cmap = 12 + 16 * i, pos
+    for i in range(struct.unpack(">H", data[cmap + 2:cmap + 4])[0]):
+        plat, enc, off = struct.unpack(">HHI", data[cmap + 4 + 8 * i:cmap + 12 + 8 * i])
+        if (plat, enc) == (3, 1):
+            s = cmap + off
+    x2 = struct.unpack(">H", data[s + 6:s + 8])[0]
+    w = lambda p: struct.unpack(">H", data[p:p + 2])[0]
+    for i in range(0, x2, 2):
+        fin, ini, suma, en = w(s + 14 + i), w(s + 16 + x2 + i), w(s + 16 + 2 * x2 + i), s + 16 + 3 * x2 + i
+        for c in range(ini, min(fin, 255) + 1):
+            g = (c + suma) % 65536 if w(en) == 0 else w(en + w(en) + 2 * (c - ini))
+            if g and w(en):
+                g = (g + suma) % 65536
+            if g and c not in quitar:
+                tabla[c] = g
+    cs = sorted(tabla) + [65535]
+    sub = struct.pack(">%dH" % len(cs), *cs) + b"\0\0" + struct.pack(">%dH" % len(cs), *cs)
+    sub += struct.pack(">%dH" % len(cs), *[(tabla.get(c, 0) - c) % 65536 for c in cs]) + b"\0\0" * len(cs)
+    sub = struct.pack(">7H", 4, 14 + len(sub), 0, 2 * len(cs), 0, 0, 0) + sub
+    nueva = struct.pack(">HHHHI", 0, 1, 3, 1, 12) + sub
+    data += b"\0" * (-len(data) % 4)
+    return data[:entrada + 8] + struct.pack(">II", len(data), len(nueva)) + data[entrada + 16:] + nueva
 
 
 def woff(ttf: bytes) -> bytes:

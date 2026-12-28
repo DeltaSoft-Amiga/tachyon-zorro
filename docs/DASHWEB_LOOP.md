@@ -13357,3 +13357,13 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 - `tools/medir_visor.py --maquina coffin` con `--segundos 115` tarda más de cinco minutos en total: un límite de 170 s lo corta sin datos.
 - Sin probar: ningún Amiga de verdad, ni el sonido.
 - Web: novedades y agradecimientos de la 0.16.0-beta (webs-freemem d4afcb8). Aminet sigue con la versión anterior.
+
+### 2026-12-28 — Lo que no tiene una letra de la página
+
+- sansilvestredonostiarra.com pone texto dentro de sus iconos (`<i class="fa">&nbsp;6.000</i>`) y Font Awesome no trae el guion, el
+  punto, la coma ni el espacio duro: salían recuadros con un aspa. En todos los sistemas (lo contó Javier de las Rivas).
+- `letras_que_faltan` (lib/letras.dash) lee la `cmap` de la letra de la página una vez por fichero y dice qué letras de Latin-1 no
+  tiene. La palabra que lleve alguna se parte (`_con_otra`, lib/maqueta.dash, como las versalitas) y esas van con la siguiente de
+  `font-family`, o con la del sistema.
+- Sin hacer: el texto de `<pre>`, los controles y las letras en WOFF 1 (su `cmap` va comprimida).
+- Prueba: `test_letras_que_faltan`.
