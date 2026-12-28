@@ -12550,3 +12550,4 @@ Prueba: `test_pintor_linea_cortada`.
 - MorphOS: la actualización entera, probada contra un servidor local que hace de GitHub: pide Tachyon-mos.gz y su firma, instala
   el fichero idéntico, guarda el de antes como Tachyon.old y reinicia. Si la versión no trae fichero para MorphOS, no baja nada.
 - El informe de fallos (tachyon:informe) dice "PowerPC" en AmigaOS 4 y MorphOS: contaba el 68k que emula el sistema.
+- "fallo al negociar TLS", que da la red de Dash, salía sin traducir: 732 en los nueve catálogos (`_http_error_red`).
