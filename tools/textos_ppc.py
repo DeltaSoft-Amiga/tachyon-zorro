@@ -29,6 +29,8 @@ def main():
                                 ("README", "en", "What it needs\n-------------\n", "Installing\n----------\n")):
         t = (RAIZ / "paquete" / f).read_text(encoding="utf-8")
         t = cambia(t, r"AmigaOS 3\.x", NOMBRE[sis], f)
+        if sis == "mos":        # (allí el HTTPS lo pone el OpenSSL del sistema)
+            t = cambia(t, r"HTTPS \(AmiSSL\)", "HTTPS (OpenSSL)", f)
         t = cambia(t, re.escape(ini) + ".*?" + "(?=" + re.escape(fin) + ")", ini + trozos[f"{idioma} {sis}"].strip("\n") + "\n\n", f)
         (caj / f).write_text(t, encoding="latin-1")
     t = (caj / "Tachyon.readme").read_text(encoding="utf-8")

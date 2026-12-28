@@ -287,7 +287,12 @@ void _js_aserto(const char *e, const char *fichero, int linea) {
    never less than JS_MEMORIA nor more than JS_MEMORIA_MAX (QuickJS needs ~60 MB just to parse YouTube's 10.8 MB
    script: with 48 it ran out of memory and said "unexpected end of comment"; tarea 38a) */
 #define JS_MEMORIA (48L * 1024 * 1024)
+#ifdef __amigaos__
 #define JS_MEMORIA_MAX (256L * 1024 * 1024)
+#else
+/* (Linux and Windows: a YouTube video page goes past 256 MB, and Tachyon said "low memory" on a PC with 62 GB) */
+#define JS_MEMORIA_MAX (1024L * 1024 * 1024)
+#endif
 static size_t _js_memoria_tope(void) {
     ULONG libre = AvailMem(MEMF_ANY), tope = libre / 3 * 2;
     if (tope < (ULONG)JS_MEMORIA) tope = JS_MEMORIA;
