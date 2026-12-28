@@ -13238,6 +13238,28 @@ de 61 millones.
 
 En CoffinOS con 256 MB: la primera pintada, de 1.583 a 99 ms; la segunda, de 1.100 a 118. La página se ve a los 1,65 segundos en vez de a los 3,0.
 
+### Los dibujos hechos punto a punto, entre dos y tres veces más baratos (2026-12-28)
+
+Reddit tenía en el Amiga una pintada de 0,9 a 1,3 s: el fondo borroso de las fotos y las capas con `transform` y esquinas redondas (`src_c/capas.c`).
+Cada punto preguntaba si lo cubre la caja y hacía de cuatro a diez divisiones. Ahora:
+
+- `_cap_tramo` da el trozo de cada fila que la caja cubre entero; solo las esquinas se miran punto a punto. El hueco de un borde y lo que tapa la caja de una sombra se saltan de una vez.
+- `_cap_sobre`, encima de algo opaco, no divide. `capa_imagen` avanza por la imagen sumando, y con un solo punto de origen lo copia.
+- `_cap_media` (el desenfoque) lleva dos canales en cada palabra.
+- `capa_plano`, sin perspectiva (`scale`, `skew`, `matrix`), calcula una vez lo que es igual en todos los puntos.
+
+Lo que se dibuja es igual, bit a bit: 14.000 casos al azar contra las funciones de antes, en 64 y en 32 bits, sin ninguno distinto. Esa pintada de Reddit, con las dos
+versiones a la vez en CoffinOS: de 901 a 393 ms. Lo fija `test_capas`, con las mismas sumas en Linux y en el Amiga.
+
+`test_capas` encontró además un fallo del gcc del Amiga: en `capa_plano` ponía a cero el registro que señalaba la matriz y leía de la dirección 8, sin avisar. La
+función trabaja ahora con una copia, y `tools/mira_cero.py`, que llama `tools/build_pegamento.sh`, busca eso mismo en cada compilación. En lo que ya había (QuickJS,
+imágenes, vídeo y pegamento) no hay ningún caso.
+
+Una letra de `font-size: 0` no se ve: ya no se le pide al sistema (84 ms en GitHub).
+
+Primera vista en CoffinOS, desde que arranca el programa y con sus letras ya guardadas: Wikipedia 2,1 s, Aminet 1,9, Indie Retro News 2,4, Reddit 3,1 y GitHub 5,1. Comprobado también
+en el Amiga que `img.onerror` salta con un certificado caducado, autofirmado o de otro nombre.
+
 ### Las letras vectoriales del Amiga, ya dibujadas, en disco (2026-12-28)
 
 Al abrir una letra vectorial (CGTriumvirate, CGTimes, LetterGothic) a un tamaño, el sistema dibuja sus 256 letras: entre 80 y 220 ms en el Amiga
@@ -13251,6 +13273,9 @@ guarda ninguna. "Borrar datos", con los scripts guardados, las quita. En OS4 y M
 
 Segunda sesión, misma página: la primera maqueta, de 1.094 a unos 280 ms (868 con el PC tres veces más cargado), y la pantalla sale igual. Lo guarda
 `test_letras_disco`: la letra leída mide lo mismo y, guardada otra vez, da los mismos bytes.
+
+Wikipedia (Amiga), CoffinOS con 128 MB, de llegar la página a verla: 1.265 ms haciendo las letras y 932 con ellas guardadas, a la misma carga del PC. La
+maqueta de lo que se ve, de 424 a 211 ms; la entera, de 1.318 a 892. Desde que arranca el programa, 2,1 s.
 
 Para probarlo, `--semillas` de `tools/medir_visor.py` admite también cajones, que van junto al programa.
 

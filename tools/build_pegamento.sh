@@ -32,6 +32,7 @@ CF="-noixemul -O2 -fno-branch-count-reg -fomit-frame-pointer -fbbb=abcfhilmnpz0 
     -I$H/libhubbub/include -I$H/libparserutils/include -I$R/third_party/brotli/include $DASH_CFLAGS"
 . "$R/tools/emu68_cf.sh"
 $GCC $CF -c "$R/src_c/tachyon.c" -o "$B/tachyon.o"
+python3 "$R/tools/mira_cero.py" "$B/tachyon.o"
 # (el preludio de JavaScript, ya compilado en este PC)
 python3 "$R/tools/preludio.py" be
 cp "$R/build/preludio/preludio_bc_be.h" "$B/preludio_bc.h"
