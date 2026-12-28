@@ -12594,3 +12594,12 @@ ventana el `overflow` de `<body>`.
 - `getComputedStyle` dice lo mismo. Comparado con Chrome en 195 combinaciones de abreviada, parte y palabra.
 
 Prueba: `test_estilo_abreviada_inicial`.
+
+### 2026-12-28 — Cajas flexibles, rejillas y absolutas anidadas con el mismo estilo
+
+- Dos elementos con las mismas reglas y la misma herencia comparten el estilo calculado (`_memo`, lib/estilo.dash). La maqueta le
+  pone a un elemento de flex o grid su ancho y su alto en ese estilo mientras lo coloca, así que otro igual de dentro los veía:
+  `<div class="d-flex"><div class="d-flex">` salía del doble de alto, y un `width: 50%` dentro de otro igual, tan ancho como él.
+  Ahora el de dentro lleva una copia (`_lo_lleva_uno_de_fuera`): solo si lo comparte con uno de fuera que es elemento de flex o
+  grid, o absoluto. Test: test_maqueta_flex_iguales.
+- WPT, dibujos: css-flexbox/auto-margins-001 pasa; catorce carpetas más, sin bajas. Sin medir en el Amiga lo que cuesta.
