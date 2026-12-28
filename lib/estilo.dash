@@ -11249,6 +11249,21 @@ var _calc_clave: String = nil
 var _calc_toca_her: Bool = true
 var _calc_lee_padre: Bool = true
 
+# ¿Va detrás de p su abreviada, que se guarda entera (overflow, transition, animation)? Entonces p no cuenta:
+# overflow-y: scroll; overflow: hidden no se desplaza
+func _tapada(ganadoras: {String: Candidata}, p: String, c: Candidata) -> Bool
+    entera = ""
+    x = str_code(p, 0)
+    if x == 111 and (p == "overflow-x" or p == "overflow-y")
+        entera = "overflow"
+    elif x == 116 and str_starts(p, "transition-")
+        entera = "transition"
+    elif x == 97 and str_starts(p, "animation-") and p != "animation-timeline" and p != "animation-range"
+        entera = "animation"
+    end
+    return entera != "" and ganadoras.has(entera) and not _gana_pos(c, ganadoras[entera])
+end
+
 func _prep_ganadoras(ganadoras: {String: Candidata}) -> PrepGan
     var propias: [String] = []
     var propias_c: [Candidata] = []
@@ -11278,6 +11293,8 @@ func _prep_ganadoras(ganadoras: {String: Candidata}) -> PrepGan
             atajos_c.push(c)
         elif p == "font-size"
             r.toca_her = true
+        elif _tapada(ganadoras, p, c)
+            continue
         else
             if p == "zoom"
                 _hay_zoom = true
@@ -11873,7 +11890,14 @@ func _poner_valor(e: {String: String}, padre: {String: String}, p: String, v: St
         if not _se_hereda(p)
             _calc_lee_padre = true
         end
-        if padre.has(p)
+        if p == "overflow-x" or p == "overflow-y"
+            # (el del padre puede ir en su overflow, y el del otro eje lo cambia; y el de <html>, visible)
+            eje = 0
+            if p == "overflow-y"
+                eje = 1
+            end
+            e[p] = estilo_overflow(padre, eje)
+        elif padre.has(p)
             e[p] = _del_padre(padre, p)
         elif e.has(p)
             if p == "display"
@@ -11881,12 +11905,96 @@ func _poner_valor(e: {String: String}, padre: {String: String}, p: String, v: St
             else
                 e.remove(p)
             end
+            _apuntar_inicial(p)
+        else
+            _apuntar_inicial(p)
         end
     elif p == "display"
         e[p] = "inline"
-    elif e.has(p)
-        e.remove(p)
+    else
+        if e.has(p)
+            e.remove(p)
+        end
+        _apuntar_inicial(p)
     end
+end
+
+# (las que se quedan en su valor inicial y son parte de una abreviada: se miran con todo puesto, que no van por orden)
+var _iniciales: [String] = []
+func _apuntar_inicial(p: String)
+    c = str_code(p, 0)
+    if (c == 111 and str_starts(p, "overflow-")) or (c == 116 and str_starts(p, "transition-")) or (c == 97 and str_starts(p, "animation-")) or (c == 98 and (str_starts(p, "background-position-") or str_starts(p, "border-") and str_ends(p, "-width")))
+        _iniciales.push(p)
+    end
+end
+
+# El valor inicial de una parte de una propiedad abreviada que se guarda entera (overflow, transition, animation): quitarla
+# no basta, que valdría lo de la abreviada. Con "html, body { overflow-y: inherit }" tras un overflow: hidden, los
+# resultados de html.duckduckgo.com se cortaban al final de la ventana
+func _poner_inicial(e: {String: String}, p: String)
+    if p == "overflow-x" or p == "overflow-y"
+        if e.has("overflow")
+            e[p] = "visible"
+        end
+    elif str_starts(p, "transition-")
+        if e.has("transition") or e.has("-webkit-transition")
+            if p == "transition-property"
+                e[p] = "all"
+            elif p == "transition-timing-function"
+                e[p] = "ease"
+            elif p == "transition-duration" or p == "transition-delay"
+                e[p] = "0s"
+            end
+        end
+    elif str_starts(p, "animation-")
+        if e.has("animation") or e.has("-webkit-animation")
+            if p == "animation-name" or p == "animation-fill-mode"
+                e[p] = "none"
+            elif p == "animation-timing-function"
+                e[p] = "ease"
+            elif p == "animation-duration" or p == "animation-delay"
+                e[p] = "0s"
+            elif p == "animation-iteration-count"
+                e[p] = "1"
+            elif p == "animation-direction"
+                e[p] = "normal"
+            elif p == "animation-play-state"
+                e[p] = "running"
+            end
+        end
+    elif p == "background-position-x" or p == "background-position-y"
+        if e.has("background-position")
+            e[p] = "0%"
+        end
+    elif str_starts(p, "border-") and str_ends(p, "-width") and (p == "border-top-width" or p == "border-right-width" or p == "border-bottom-width" or p == "border-left-width")
+        e[p] = "medium"
+    end
+end
+
+# El overflow de verdad de un eje (0, horizontal; 1, vertical), con su abreviada y lo que le hace el del otro (CSS Overflow 3, 3)
+func estilo_overflow(e: {String: String}, eje: Int) -> String
+    var v: [String] = ["", ""]
+    if e.has("overflow")
+        partes = str_split(str_trim(e["overflow"]), " ")
+        v[0] = partes[0]
+        v[1] = partes[partes.length - 1]
+    end
+    if e.has("overflow-x")
+        v[0] = e["overflow-x"]
+    end
+    if e.has("overflow-y")
+        v[1] = e["overflow-y"]
+    end
+    otro = v[1 - eje]
+    if v[eje] == "" or v[eje] == "visible"
+        if otro == "auto" or otro == "scroll" or otro == "hidden" or otro == "overlay"
+            return "auto"
+        end
+        return "visible"
+    elif v[eje] == "clip" and (otro == "auto" or otro == "scroll" or otro == "hidden" or otro == "overlay")
+        return "hidden"
+    end
+    return v[eje]
 end
 
 # El valor de la --x p, ya sin var(): las palabras de CSS y, si está registrada, su sintaxis
@@ -12142,6 +12250,14 @@ func _calcular_con(prep: PrepGan, clave: String, ganadoras: {String: Candidata},
             v = _cq_px(v)
         end
         _poner_valor(e, padre, p, v)
+    end
+    if _iniciales.length > 0
+        for p in _iniciales
+            if not e.has(p)
+                _poner_inicial(e, p)
+            end
+        end
+        _iniciales.clear()
     end
     # (lo que la letra de máquina mira de su tamaño: _letra_maquina)
     palabra = false

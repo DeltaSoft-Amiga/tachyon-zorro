@@ -12551,3 +12551,17 @@ Prueba: `test_pintor_linea_cortada`.
   el fichero idéntico, guarda el de antes como Tachyon.old y reinicia. Si la versión no trae fichero para MorphOS, no baja nada.
 - El informe de fallos (tachyon:informe) dice "PowerPC" en AmigaOS 4 y MorphOS: contaba el 68k que emula el sistema.
 - "fallo al negociar TLS", que da la red de Dash, salía sin traducir: 732 en los nueve catálogos (`_http_error_red`).
+
+### 2026-12-28 — `overflow-y: inherit` encima de `overflow: hidden`
+
+En html.duckduckgo.com (la búsqueda sin JavaScript) los resultados que caían por debajo de la ventana no se veían: su hoja pone
+`overflow: hidden` y luego `html, body { overflow-y: inherit }`. `overflow`, `transition` y `animation` se guardan sin partir, y una parte suya
+en `inherit`, `initial` o `unset` se quitaba sin más, con lo que volvía a valer lo de la abreviada. Se veía desde la 0.14.4, que aplica a la
+ventana el `overflow` de `<body>`.
+
+- Una parte que se queda en su valor inicial encima de su abreviada se escribe (`_poner_inicial`), y `overflow-x` y `overflow-y` heredan el
+  valor de verdad del padre, con su abreviada (`estilo_overflow`).
+- Al revés, con la abreviada detrás (`overflow-y: scroll; overflow: hidden`), gana la abreviada (`_tapada`): se quedaba el `scroll`.
+- `getComputedStyle` dice lo mismo. Comparado con Chrome en 195 combinaciones de abreviada, parte y palabra.
+
+Prueba: `test_estilo_abreviada_inicial`.
