@@ -338,6 +338,7 @@ struct JSRuntime {
     JSClass *class_array;
 
     struct list_head context_list; /* list of JSContext.link */
+    struct list_head textos;    /* Tachyon: JSTexto.link */
     /* list of JSGCObjectHeader.link. List of allocated GC objects (used
        by the garbage collector) */
     struct list_head gc_obj_list;
@@ -346,6 +347,7 @@ struct JSRuntime {
     struct list_head tmp_obj_list; /* used during GC */
     JSGCPhaseEnum gc_phase : 8;
     size_t malloc_gc_threshold;
+    size_t gc_margin;   /* Tachyon: see JS_SetGCMargin() */
     struct list_head weakref_list; /* list of JSWeakRefHeader.link */
 #ifdef DUMP_LEAKS
     struct list_head string_list; /* list of JSString.link */
@@ -715,7 +717,10 @@ typedef struct JSTexto {
     int ref_count;
     uint32_t len;
     uint32_t hechas;    /* lo que se ha compilado de él en la primera llamada de sus funciones (JS_LazyCompiled) */
-    char t[];
+    char *t;
+    uint8_t *z;         /* apretado (js_texto.h): t ya no se puede leer. sitios: dónde empieza cada bloque */
+    uint32_t *sitios;
+    struct list_head link; /* JSRuntime.textos */
 } JSTexto;
 
 typedef struct JSFunctionBytecode {
@@ -1851,8 +1856,10 @@ static void js_trigger_gc(JSRuntime *rt, size_t size)
                (uint64_t)rt->malloc_ctx.malloc_state.malloc_size);
 #endif
         JS_RunGC(rt);
-        rt->malloc_gc_threshold = rt->malloc_ctx.malloc_state.malloc_size +
-            (rt->malloc_ctx.malloc_state.malloc_size >> 1);
+        size = rt->malloc_ctx.malloc_state.malloc_size >> 1;
+        if (rt->gc_margin && size > rt->gc_margin)
+            size = rt->gc_margin;
+        rt->malloc_gc_threshold = rt->malloc_ctx.malloc_state.malloc_size + size;
     }
 }
 
@@ -2155,6 +2162,7 @@ JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque)
     rt->malloc_gc_threshold = 256 * 1024;
 
     init_list_head(&rt->context_list);
+    init_list_head(&rt->textos);
     init_list_head(&rt->gc_obj_list);
     init_list_head(&rt->gc_zero_ref_count_list);
     rt->gc_phase = JS_GC_PHASE_NONE;
@@ -2343,6 +2351,15 @@ void JS_GetMemoryLimit(JSRuntime *rt, size_t *limit, size_t *used)
 void JS_SetGCThreshold(JSRuntime *rt, size_t gc_threshold)
 {
     rt->malloc_gc_threshold = gc_threshold;
+}
+
+/* Tachyon: the heap grows at most this much between two automatic GCs, when half of its size is more (0: no limit) */
+void JS_SetGCMargin(JSRuntime *rt, size_t margin)
+{
+    size_t size = rt->malloc_ctx.malloc_state.malloc_size;
+    rt->gc_margin = margin;
+    if (margin && size + margin > size && rt->malloc_gc_threshold > size + margin)
+        rt->malloc_gc_threshold = size + margin;
 }
 
 #define malloc(s) malloc_is_forbidden(s)
@@ -22885,35 +22902,11 @@ typedef struct {
     JSPzNombres nombres;
     struct JSPzAbierto *pila;
     JSTexto *texto;     /* el del script (NULL hasta que una función lo necesita) */
-    char *texto_ini;    /* lo que en él es buf_start */
+    char *texto_ini;    /* lo que en él es buf_start (sin leerlo: puede estar apretado) */
     uint32_t fallos;    /* las peticiones de memoria sin sitio al empezar (js_falto_memoria) */
 } GetLineColCache;
 
-static JSTexto *js_texto_nuevo(JSContext *ctx, const char *p, size_t n)
-{
-    JSTexto *x = js_malloc(ctx, sizeof(*x) + n + 1);
-    if (x) {
-        x->ref_count = 1;
-        x->len = n;
-        x->hechas = 0;
-        memcpy(x->t, p, n);
-        x->t[n] = '\0';
-    }
-    return x;
-}
-
-static JSTexto *js_texto_dup(JSTexto *x)
-{
-    if (x)
-        x->ref_count++;
-    return x;
-}
-
-static void js_texto_soltar(JSRuntime *rt, JSTexto *x)
-{
-    if (x && --x->ref_count == 0)
-        js_free_rt(rt, x);
-}
+#include "js_texto.h"
 
 typedef enum JSParseFunctionEnum {
     JS_PARSE_FUNC_STATEMENT,
@@ -39245,7 +39238,15 @@ static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
             } else {
                 bc_put_leb128(s, 0);
                 bc_put_leb128(s, x->len);
-                dbuf_put(&s->dbuf, (uint8_t *)x->t, x->len);
+                if (x->z) {
+                    char *copia = js_texto_copia(s->ctx, x, x->t, x->len);
+                    if (!copia)
+                        goto fail;
+                    dbuf_put(&s->dbuf, (uint8_t *)copia, x->len);
+                    js_free(s->ctx, copia);
+                } else {
+                    dbuf_put(&s->dbuf, (uint8_t *)x->t, x->len);
+                }
             }
             s->texto = x;
             bc_put_leb128(s, b->debug.source - x->t);
@@ -42932,6 +42933,15 @@ static JSValue js_function_toString(JSContext *ctx, JSValueConst this_val,
         if (b->perezosa && JS_VALUE_GET_TAG(b->cpool[0]) == JS_TAG_FUNCTION_BYTECODE)
             b = JS_VALUE_GET_PTR(b->cpool[0]);
         if (b->has_debug && b->debug.source) {
+            if (b->debug.texto && b->debug.texto->z) {
+                char *copia = js_texto_copia(ctx, b->debug.texto, b->debug.source, b->debug.source_len);
+                JSValue r;
+                if (!copia)
+                    return JS_EXCEPTION;
+                r = JS_NewStringLen(ctx, copia, b->debug.source_len);
+                js_free(ctx, copia);
+                return r;
+            }
             return JS_NewStringLen(ctx, b->debug.source, b->debug.source_len);
         }
         func_kind = b->func_kind;

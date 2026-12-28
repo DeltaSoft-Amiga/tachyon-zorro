@@ -166,6 +166,19 @@ En `third_party/quickjs/quickjs.c` (segundo commit del repo, para ver el diff):
 24. La memoria llena (2026-12-27). `JS_ThrowOutOfMemory` tiene 16 KB de más para hacer su error (salía `null`), y una orden corta
     de `js_evaluar`, 64 KB (`JS_GetMemoryLimit`): sin ellos, con el tope pasado, no cabía ni la orden que vaciaba la memoria.
     Lo guarda `test_js`.
+25. Objetos y listas nuevos (`quickjs.c`; 2026-12-28):
+    - un objeto que se hace añadiendo sus campos (`{a, b, c}`, `this.x = ...`) copiaba la forma vacía, la crecía y la tiraba, y el siguiente
+      igual empezaba de cero (bbc.com, 258.000 al cargar). Desde la segunda vez, el paso de una forma a otra se recuerda (`js_paso_guardar`,
+      256 pasos, que se sueltan al pasar el recolector). Lo guarda `test_js_formas`;
+    - una lista que crece con `push` pide sitio para 4, 8 y 16, y no para 1, 2, 3, 4, 6, 9 y 13.
+26. El texto de los scripts, apretado (`js_texto.h`, `JS_PackSources`; 2026-12-28). El texto de un script se queda mientras viva alguna
+    función suya, para compilar las perezosas y para `toString()`: en github.com, 7 MB que casi no se vuelven a leer.
+    `JS_PackSources(rt, bytes)` los aprieta, los más grandes primero, hasta soltar esos bytes. Van en bloques de 32 KB con el formato de los de
+    LZ4, cada uno por su cuenta: para leer una función se abren solo los suyos. `debug.source` sigue contando desde la dirección que
+    tenía el texto, que ya no se puede leer: quien lo lee mira antes si está apretado (`js_texto_copia`). El navegador solo lo pide
+    cuando falta memoria. Lo guarda `test_js_apretar`.
+27. `JS_SetGCMargin(rt, bytes)` (2026-12-28). Entre dos recogidas de basura el motor crece la mitad de lo que lleva: con 30 MB, 15 más. Con este
+    tope, como mucho esos bytes. El navegador lo cambia sobre la marcha: un cuarto de la memoria libre, y nunca menos de 512 KB.
 
 ## Problemas encontrados
 
@@ -228,8 +241,3 @@ uno. `Array.join` calcula antes el largo total y pide la memoria una vez.
 - Variante con FPU de `libqjs.a` para los programas compilados con `--fpu`.
 - `fib(20)` tarda más enlazado en Dash (5,95 s) que en el lanzador de pruebas (4,3 s): mirar por qué.
 - Por qué cada instrucción del intérprete cuesta ~125 ciclos en el 020 (valores de 64 bits, caché de 256 bytes).
-25. Objetos y listas nuevos (`quickjs.c`; 2026-12-28):
-    - un objeto que se hace añadiendo sus campos (`{a, b, c}`, `this.x = ...`) copiaba la forma vacía, la crecía y la tiraba, y el siguiente
-      igual empezaba de cero (bbc.com, 258.000 al cargar). Desde la segunda vez, el paso de una forma a otra se recuerda (`js_paso_guardar`,
-      256 pasos, que se sueltan al pasar el recolector). Lo guarda `test_js_formas`;
-    - una lista que crece con `push` pide sitio para 4, 8 y 16, y no para 1, 2, 3, 4, 6, 9 y 13.

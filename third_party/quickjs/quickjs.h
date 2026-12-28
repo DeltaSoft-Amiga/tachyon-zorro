@@ -373,6 +373,8 @@ void JS_SetMemoryLimit(JSRuntime *rt, size_t limit);
 /* (Tachyon) el tope de ahora y lo que lleva gastado */
 void JS_GetMemoryLimit(JSRuntime *rt, size_t *limit, size_t *used);
 void JS_SetGCThreshold(JSRuntime *rt, size_t gc_threshold);
+/* (Tachyon) lo más que crece la memoria del motor entre dos recogidas, si la mitad de lo que lleva es más (0: sin tope) */
+void JS_SetGCMargin(JSRuntime *rt, size_t margin);
 /* use 0 to disable maximum stack size check */
 void JS_SetMaxStackSize(JSRuntime *rt, size_t stack_size);
 /* should be called when changing thread to update the stack top value
@@ -963,6 +965,8 @@ int JS_GetStripInfo(JSRuntime *rt);
 /* Tachyon: in scripts of at least 'min_size' bytes, long functions are compiled when they are first called (0, the
    default: never). A syntax error in one of them is thrown then */
 void JS_SetLazyFunctions(JSRuntime *rt, int min_size);
+/* (Tachyon) aprieta en memoria los textos de los scripts hasta soltar goal bytes: los que ha soltado (js_texto.h) */
+size_t JS_PackSources(JSRuntime *rt, size_t goal);
 
 /* set the [IsHTMLDDA] internal slot */
 void JS_SetIsHTMLDDA(JSContext *ctx, JSValueConst obj);

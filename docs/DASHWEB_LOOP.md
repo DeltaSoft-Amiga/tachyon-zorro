@@ -13162,3 +13162,19 @@ La prueba `test_maqueta_guardados_azar` (páginas al azar y cambios sueltos, con
   sin el `transform` (`_transformar` paraba en la marca del absoluto).
 
 Quedan cuatro casos de cada 5.000 páginas: una barra de desplazamiento dentro de cajas que se miden dos veces (tabla, absoluto o inline-block).
+
+### La memoria del JavaScript cuando falta (2026-12-28)
+
+Cuando quedaba poca memoria, el navegador soltaba el JavaScript de la página sin mirar antes si sobraba algo en él. github.com lo perdía a
+los 38 segundos en CoffinOS con 128 MB. Ahora `js_sin_memoria` hace antes dos cosas, y solo lo suelta si no bastan:
+
+- Recoge su basura (`js_recoger`, unos 80 ms). Lo que sale se queda casi todo en los charcos del motor, para él: `js_hueco` dice cuánto, y
+  con ese sitio puede seguir sin pedir más.
+- Aprieta el texto de sus scripts (`js_apretar`, `docs/quickjs_amiga.md`, 26): lo que falte y 2 MB más. En github.com, 2,3 MB en 87 ms.
+
+Además, la basura espera menos cuando queda poco (`JS_SetGCMargin`): antes el motor crecía la mitad de lo que llevara entre dos recogidas.
+
+github.com en CoffinOS con 128 MB, a los 110 segundos: el JavaScript sigue vivo y quedan 15 MB libres.
+
+Reparto de lo que usa allí el JavaScript (~39 MB en el Amiga): 22.868 funciones, 46.411 cierres, 61.269 objetos (React y sus esquemas), 64.074
+variables capturadas y 6,9 MB de texto de scripts. En la memoria de la página, 233.605 textos de los que solo 24.432 son distintos (11,5 MB).

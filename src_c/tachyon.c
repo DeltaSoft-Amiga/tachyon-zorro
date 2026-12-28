@@ -401,6 +401,8 @@ static ULONG _js_cedido = 0;
 static void (*_js_red_tic)(void) = 0;
 static int _js_red = 0;
 static ULONG _js_red_t = 0;
+static ULONG _js_margen_t = 0;
+static void _js_margen(JSRuntime *rt);
 #if defined(JS_PERFIL) && !defined(__amigaos__)
 static void _jp_mirar(JSRuntime *rt);
 #endif
@@ -423,9 +425,13 @@ static int _js_interrumpir(JSRuntime *rt, void *o) {
             _js_red_t = _js_ms();
         }
     }
+    t = _js_ms();
+    if (t - _js_margen_t >= 250UL) {
+        _js_margen_t = t;
+        _js_margen(rt);
+    }
     if (_js_tope <= 0 && !_js_pedido)
         return 0;
-    t = _js_ms();
     if (_js_avisado) {
         if (t - _js_corte <= 5000UL)
             return 0;
@@ -615,7 +621,18 @@ static int _jm_hay(size_t n) {
 #define _JM_CHARCO_CHICO (64UL * 1024)
 #define _JM_SOLO_CHICO (16UL * 1024)
 /* (estado: el JSMallocState de su motor, el último que pasó QuickJS; js_memoria lee de ahí lo que lleva) */
-typedef struct { APTR grande, chico; JSMallocState *estado; } _JmPools;
+typedef struct {
+    APTR grande, chico;
+    JSMallocState *estado;
+    size_t maximo;          /* lo más que ha llevado: lo que suelta QuickJS se queda casi todo en los charcos (js_hueco) */
+} _JmPools;
+/* La basura espera a que el motor crezca la mitad de lo que lleva. Con 30 MB eran 15 más, y con poca memoria se paraba el
+   JavaScript de la página sin haberla recogido: como mucho, un cuarto de lo que queda libre */
+static void _js_margen(JSRuntime *rt) {
+    ULONG libre = AvailMem(_jm_cual), m;
+    m = libre > _jm_reserva ? (libre - _jm_reserva) / 4 : 0;
+    JS_SetGCMargin(rt, m < 512UL * 1024 ? 512UL * 1024 : m);
+}
 static APTR _jm_pool_crear(void) {
     _JmPools *p = (_JmPools *)AllocVec(sizeof(_JmPools), MEMF_ANY | MEMF_CLEAR);
     if (!p) return NULL;
@@ -693,6 +710,7 @@ static void *_jm_malloc(JSMallocState *s, size_t n) {
     s->malloc_count++;
     s->malloc_size += n + _JM_CABECERA;
     ((_JmPools *)s->opaque)->estado = s;
+    if (s->malloc_size > ((_JmPools *)s->opaque)->maximo) ((_JmPools *)s->opaque)->maximo = s->malloc_size;
     return (char *)p + _JM_CABECERA;
 }
 static void _jm_free(JSMallocState *s, void *q) {
@@ -1839,6 +1857,58 @@ LONG js_memoria(LONG js)
 #endif
     JS_ComputeMemoryUsage(m->rt, &u);
     return (LONG)u.malloc_size;
+}
+/* js_recoger(js): la basura del motor, ya; los bytes que ha soltado */
+LONG js_recoger(LONG js)
+{
+    _JsMotor *m = (_JsMotor *)js;
+    size_t tope, antes, ahora;
+    ULONG libre;
+    if (!m) return 0;
+    libre = AvailMem(_jm_cual);
+    JS_GetMemoryLimit(m->rt, &tope, &antes);
+    JS_RunGC(m->rt);
+    JS_GetMemoryLimit(m->rt, &tope, &ahora);
+#ifndef _JS_GUARDAS
+    if (m->pool) {
+        /* (los charcos que han quedado vacíos ya son del sistema) */
+        _JmPools *p = (_JmPools *)m->pool;
+        ULONG mas = AvailMem(_jm_cual);
+        mas = mas > libre ? mas - libre : 0;
+        p->maximo = p->maximo > ahora + mas ? p->maximo - mas : ahora;
+    }
+#endif
+    _js_margen(m->rt);
+    return ahora < antes ? (LONG)(antes - ahora) : 0;
+}
+/* js_apretar(js, bytes): aprieta los textos de los scripts hasta soltar esos bytes; los que ha soltado, que casi todos vuelven
+   al sistema (son bloques grandes, sin charco) */
+LONG js_apretar(LONG js, LONG bytes)
+{
+    _JsMotor *m = (_JsMotor *)js;
+    LONG n;
+    if (!m || bytes <= 0) return 0;
+    n = (LONG)JS_PackSources(m->rt, (size_t)bytes);
+#ifndef _JS_GUARDAS
+    if (m->pool && n > 0) {
+        _JmPools *p = (_JmPools *)m->pool;
+        p->maximo = p->maximo > (size_t)n ? p->maximo - n : 0;
+        if (p->estado && p->maximo < p->estado->malloc_size) p->maximo = p->estado->malloc_size;
+    }
+#endif
+    return n;
+}
+/* js_hueco(js): los bytes que el motor puede volver a pedir sin quitárselos al sistema (más o menos) */
+LONG js_hueco(LONG js)
+{
+    _JsMotor *m = (_JsMotor *)js;
+#ifndef _JS_GUARDAS
+    if (m && m->pool && ((_JmPools *)m->pool)->estado) {
+        _JmPools *p = (_JmPools *)m->pool;
+        return p->maximo > p->estado->malloc_size ? (LONG)(p->maximo - p->estado->malloc_size) : 0;
+    }
+#endif
+    return 0;
 }
 void js_limite(LONG js, LONG bytes)
 {
