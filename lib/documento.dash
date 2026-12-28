@@ -79,6 +79,12 @@ struct Documento
     maqueta_fin: Int = 0
     aplazada: Int = -1
     pintar_luego: Bool = false # se maquetó porque el JavaScript pidió una medida: el próximo documento_al_dia dice true
+    zona_luego: Bool = false   # lo mismo, pero solo cambió este trozo de la ventana (con la página en luego_desde)
+    luego_x0: Int = 0
+    luego_y0: Int = 0
+    luego_x1: Int = 0
+    luego_y1: Int = 0
+    luego_desde: Int = 0
     # las imágenes por traer que sabe el JavaScript (__dashweb_imgs: load espera a 0). Al final: Documento(...) se
     # llama con los campos por orden, y en medio desplazaba los de después (lo vio freememlang-47 al compilar con --gcc)
     imgs_js: Int = -1
@@ -211,6 +217,7 @@ func _documento_al_dia_exacto(d: Documento) -> Bool
     t0 = time_ms()
     _exacto_dentro = true
     hecho = false
+    trozo = false
     if d.pagina == nil or d.ancho <= 0
         # (sus scripts aún se ejecutan: el estilo con las hojas que ya se trajeron, y la primera maqueta)
         d.cambios = jsdom_cambios(d.js)
@@ -232,6 +239,7 @@ func _documento_al_dia_exacto(d: Documento) -> Bool
         antes = documento_aplazar
         documento_aplazar = false
         hecho = _documento_al_dia(d)
+        trozo = d.zona
         documento_aplazar = antes
     end
     if d.sin_maquetar + d.im.cambiados > 0 and not d.im.letras and d.pagina != nil and d.ancho > 0
@@ -253,13 +261,71 @@ func _documento_al_dia_exacto(d: Documento) -> Bool
             d.im.tocados.clear()
         end
         hecho = true
+        trozo = false
     end
     _exacto_dentro = false
     _exacto_ms = _exacto_ms + time_ms() - t0
     if hecho
-        d.pintar_luego = true
+        _documento_pintar_luego(d, trozo)
     end
     return hecho
+end
+
+# Algo cambió porque el JavaScript pidió una medida o un estilo: que lo pinte el próximo documento_al_dia. Con trozo, solo la
+# zona de ahora (d.zx0...) junto con las de antes: la rueda de cargando de Reddit cambia un círculo y pregunta su estilo tres
+# veces por fotograma, y se pintaba la ventana entera cada vez, aunque la rueda no se viera
+func _documento_pintar_luego(d: Documento, trozo: Bool)
+    if d.pintar_luego
+        return
+    end
+    if not trozo or (d.zona_luego and d.luego_desde != d.desde)
+        d.pintar_luego = true
+        return
+    end
+    if not d.zona_luego
+        d.zona_luego = true
+        d.luego_desde = d.desde
+        d.luego_x0 = d.zx0
+        d.luego_y0 = d.zy0
+        d.luego_x1 = d.zx1
+        d.luego_y1 = d.zy1
+        return
+    end
+    d.luego_x0 = _doc_menor(d.luego_x0, d.zx0)
+    d.luego_y0 = _doc_menor(d.luego_y0, d.zy0)
+    d.luego_x1 = _doc_mayor(d.luego_x1, d.zx1)
+    d.luego_y1 = _doc_mayor(d.luego_y1, d.zy1)
+end
+
+func _doc_menor(a: Int, b: Int) -> Int
+    if a < b
+        return a
+    end
+    return b
+end
+
+func _doc_mayor(a: Int, b: Int) -> Int
+    if a > b
+        return a
+    end
+    return b
+end
+
+# Lo que quedó por pintar, junto con la zona de lo que se acaba de poner al día (hecho). false: hay que pintarlo todo
+func _documento_zona_luego(d: Documento, hecho: Bool) -> Bool
+    if (hecho and not d.zona) or d.luego_desde != d.desde
+        d.zona = false
+        return false
+    end
+    if not hecho
+        _documento_zona_vacia(d)
+    end
+    d.zx0 = _doc_menor(d.luego_x0, d.zx0)
+    d.zy0 = _doc_menor(d.luego_y0, d.zy0)
+    d.zx1 = _doc_mayor(d.luego_x1, d.zx1)
+    d.zy1 = _doc_mayor(d.luego_y1, d.zy1)
+    d.zona = true
+    return true
 end
 
 # Hasta dónde llega lo de dentro de n por la derecha (lado 0) o por abajo (1), en coordenadas de la página: para
@@ -807,7 +873,7 @@ end
                 _documento_por_js_ms = 1
             end
             if hecho
-                d.pintar_luego = true
+                _documento_pintar_luego(d, d.zona)
                 _documento_vista_alto(d)
                 if traza_activa
                     traza("maquetada ya: el JavaScript pidió una medida de " + n.nombre + "." + str_replace(str_trim(dom_atributo(n, "class")), " ", ".") + "#" + dom_id(n) + " (cambios " + d.cambios + ")")
@@ -2349,9 +2415,11 @@ end
 # Si el JavaScript cambió el documento desde la última maqueta: estilo, imágenes y maqueta otra vez
 func documento_al_dia(d: Documento) -> Bool
     luego = d.pintar_luego
+    trozo = d.zona_luego
     d.pintar_luego = false
+    d.zona_luego = false
     hecho = _documento_al_dia(d)
-    if hecho or luego
+    if hecho or luego or trozo
         documento_visitados(d)
     end
     if documento_marcos(d)
@@ -2365,6 +2433,10 @@ func documento_al_dia(d: Documento) -> Bool
     if luego
         # (lo maquetado al pedir una medida, entero: no se sabe qué zona cambió)
         d.zona = false
+        return true
+    end
+    if trozo
+        _documento_zona_luego(d, hecho)
         return true
     end
     return hecho

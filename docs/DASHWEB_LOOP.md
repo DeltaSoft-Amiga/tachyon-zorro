@@ -12524,3 +12524,19 @@ Y las líneas de texto que el borde de la ventana deja a medias se pintan, solo 
 y en una página sin márgenes con una letra más alta que su línea no se veía la primera. En una pantalla de pocos colores,
 donde no se componen imágenes, su tinta va a tramos con el lápiz (`_capa_a_tramos`): ahí tampoco salían las que corta una caja con barra.
 Prueba: `test_pintor_linea_cortada`.
+
+### 2026-12-28 — Un color cambiado y preguntado, sin pintar la ventana entera
+
+Reddit no se quedaba quieto nunca en el escritorio: 0,35 s de CPU por segundo. Su rueda de cargando (`element.animate()` sobre el trazo
+de un `<circle>`) sigue corriendo escondida, y en cada fotograma se cambiaba su estilo, se preguntaba con `getComputedStyle` y se pintaba
+la ventana entera. Dos cosas:
+
+- Lo que cambia sin maquetar porque el JavaScript pregunta un estilo o una medida perdía qué trozo era, y el siguiente
+  `documento_al_dia` pedía pintarlo todo. Ahora los trozos se juntan (`_documento_pintar_luego`) y se pinta solo eso, o nada si no se ve.
+  Todo, si algo se maquetó o si se rodó en medio. Vale también para el Amiga. Prueba: `test_documento_zona_pedida`.
+- Un `element.animate()` que solo cambia colores, opacidad o trazos no se calcula mientras su elemento no tiene caja o está lejos de la
+  ventana (`fueraDeVista`, lib/jsdom_preludio.js); se mira cinco veces por segundo si ya se ve. En el Amiga esas animaciones no se
+  pintan, solo su final. Prueba: `test_jsdom_animate_escondida`.
+
+Reddit en reposo, en Linux: de 0,35 a 0,02 s de CPU por segundo. En CoffinOS, ya acabadas, Wikipedia gasta un 2 % del procesador, la BBC
+un 3 % y Amazon un 10-12 % (temporizadores de sus medidas); Reddit, nada.
