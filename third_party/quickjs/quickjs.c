@@ -22964,6 +22964,7 @@ typedef struct JSFunctionDef {
     int parent_scope_level; /* scope level in parent at point of definition */
     struct list_head child_list; /* list of JSFunctionDef.link */
     struct list_head link;
+    int packed; /* Tachyon: only the fields up to here are there, and after them the others, packed (js_fd_pack) */
 
     BOOL is_eval; /* TRUE if eval code */
     int eval_type; /* only valid if is_eval = TRUE */
@@ -33355,6 +33356,98 @@ static JSFunctionDef *js_new_function_def(JSContext *ctx,
 
 static void free_bytecode_atoms(JSRuntime *rt,
                                 const uint8_t *bc_buf, int bc_len,
+                                BOOL use_short_opcodes);
+
+/* Tachyon: a function already parsed waits for the end of the one around it, that has the variables it may use. A YouTube script
+   has 22,500 of them, and each one was a whole JSFunctionDef, most of it zeros and -1: 10 MB on the Amiga. Meanwhile: the fields up to 'packed', two bits for each word of the others (0: it is 0; 1: it is -1;
+   2: it is one of those that follow) and the words */
+#define FD_FIRST ((int)(offsetof(JSFunctionDef, is_eval) / 4))
+#define FD_WORDS ((int)(sizeof(JSFunctionDef) / 4) - FD_FIRST)
+#define FD_CODES ((FD_WORDS + 15) / 16)
+
+static void js_fd_move(JSFunctionDef *to, JSFunctionDef *from)
+{
+    struct list_head *el;
+    memcpy(to, from, FD_FIRST * 4);
+    if (list_empty(&from->child_list)) {
+        init_list_head(&to->child_list);
+    } else {
+        to->child_list.prev->next = &to->child_list;
+        to->child_list.next->prev = &to->child_list;
+        list_for_each(el, &to->child_list)
+            list_entry(el, JSFunctionDef, link)->parent = to;
+    }
+    if (to->parent) {
+        to->link.prev->next = &to->link;
+        to->link.next->prev = &to->link;
+    }
+}
+
+static void js_fd_pack(JSContext *ctx, JSFunctionDef *fd)
+{
+    uint32_t w[FD_WORDS], codes[FD_CODES], *q;
+    JSFunctionDef *fd1;
+    int i, n = 0;
+
+    if (!fd->parent)
+        return;
+    if (fd->perezosa) {
+        /* (what its parameters gave is not used) */
+        free_bytecode_atoms(ctx->rt, fd->byte_code.buf, fd->byte_code.size, fd->use_short_opcodes);
+        dbuf_free(&fd->byte_code);
+        js_dbuf_bytecode_init(ctx, &fd->byte_code);
+    }
+    if (fd->scopes == fd->def_scope_array)
+        fd->scopes = NULL;
+    memcpy(w, (uint32_t *)fd + FD_FIRST, sizeof(w));
+    memset(codes, 0, sizeof(codes));
+    for(i = 0; i < FD_WORDS; i++) {
+        if (w[i] == 0)
+            continue;
+        if (w[i] == 0xffffffff) {
+            codes[i >> 4] |= (uint32_t)1 << ((i & 15) * 2);
+        } else {
+            codes[i >> 4] |= (uint32_t)2 << ((i & 15) * 2);
+            w[n++] = w[i];
+        }
+    }
+    /* (not in an arena: what lives on would stay in there, among their holes) */
+    fd1 = js_malloc_large(&ctx->rt->malloc_ctx, (FD_FIRST + FD_CODES + n) * 4);
+    if (!fd1) {
+        if (!fd->scopes)
+            fd->scopes = fd->def_scope_array;
+        return;
+    }
+    js_fd_move(fd1, fd);
+    fd1->packed = 1;
+    q = (uint32_t *)fd1 + FD_FIRST;
+    memcpy(q, codes, sizeof(codes));
+    memcpy(q + FD_CODES, w, n * 4);
+    js_free(ctx, fd);
+}
+
+/* fd: where it goes; fd1, the packed one, is freed */
+static void js_fd_unpack(JSContext *ctx, JSFunctionDef *fd, JSFunctionDef *fd1)
+{
+    uint32_t w[FD_WORDS], codes[FD_CODES], c, *q = (uint32_t *)fd1 + FD_FIRST;
+    int i;
+
+    memcpy(codes, q, sizeof(codes));
+    q += FD_CODES;
+    for(i = 0; i < FD_WORDS; i++) {
+        c = (codes[i >> 4] >> ((i & 15) * 2)) & 3;
+        w[i] = c == 0 ? 0 : c == 1 ? 0xffffffff : *q++;
+    }
+    js_fd_move(fd, fd1);
+    fd->packed = 0;
+    memcpy((uint32_t *)fd + FD_FIRST, w, sizeof(w));
+    if (!fd->scopes)
+        fd->scopes = fd->def_scope_array;
+    js_free(ctx, fd1);
+}
+
+static void free_bytecode_atoms(JSRuntime *rt,
+                                const uint8_t *bc_buf, int bc_len,
                                 BOOL use_short_opcodes)
 {
     int pos, len, op;
@@ -33388,7 +33481,10 @@ static void free_bytecode_atoms(JSRuntime *rt,
     }
 }
 
-static void js_free_function_def(JSContext *ctx, JSFunctionDef *fd)
+static void js_free_function_def(JSContext *ctx, JSFunctionDef *fd);
+
+/* all but the memory of fd itself */
+static void js_free_function_def_fields(JSContext *ctx, JSFunctionDef *fd)
 {
     int i;
     struct list_head *el, *el1;
@@ -33446,7 +33542,24 @@ static void js_free_function_def(JSContext *ctx, JSFunctionDef *fd)
         /* remove in parent list */
         list_del(&fd->link);
     }
-    js_free(ctx, fd);
+}
+
+static no_inline void js_free_function_def_packed(JSContext *ctx, JSFunctionDef *fd)
+{
+    /* (without asking for memory) */
+    JSFunctionDef fd_s;
+    js_fd_unpack(ctx, &fd_s, fd);
+    js_free_function_def_fields(ctx, &fd_s);
+}
+
+static void js_free_function_def(JSContext *ctx, JSFunctionDef *fd)
+{
+    if (fd->packed) {
+        js_free_function_def_packed(ctx, fd);
+    } else {
+        js_free_function_def_fields(ctx, fd);
+        js_free(ctx, fd);
+    }
 }
 
 #ifdef DUMP_BYTECODE
@@ -36939,19 +37052,44 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
 
 /* compute the maximum stack size needed by the function */
 
+/* Tachyon: the level and the enclosing catch are only kept where a run of instructions starts: the targets of the jumps and the
+   catch instructions (a bit for each byte of the code in 'marks' and, in 'rank', how many there are before each word). There was
+   an entry for every byte: 8.5 MB for the 1.4 MB of code of a YouTube script, more than an Amiga had left */
+typedef struct StackSizeRun {
+    uint16_t level;         /* 0xffff: not explored yet */
+    uint16_t is_iterator;   /* its catch is that of for_of_start or for_await_of_start */
+    int catch_run;          /* -1: none */
+} StackSizeRun;
+
 typedef struct StackSizeState {
     int bc_len;
     int stack_len_max;
-    uint16_t *stack_level_tab;
-    int32_t *catch_pos_tab;
+    uint32_t *marks;
+    int *rank;
+    StackSizeRun *runs;
     int *pc_stack;
     int pc_stack_len;
-    int pc_stack_size;
 } StackSizeState;
 
+static inline BOOL ss_marked(StackSizeState *s, int pos)
+{
+    return (s->marks[pos >> 5] >> (pos & 31)) & 1;
+}
+
+static int ss_run(StackSizeState *s, int pos)
+{
+    uint32_t v = s->marks[pos >> 5] & (((uint32_t)1 << (pos & 31)) - 1);
+    v = v - ((v >> 1) & 0x55555555);
+    v = (v & 0x33333333) + ((v >> 2) & 0x33333333);
+    v = (v + (v >> 4)) & 0x0f0f0f0f;
+    v += v >> 8;
+    v += v >> 16;
+    return s->rank[pos >> 5] + (v & 63);
+}
+
 /* 'op' is only used for error indication */
-static __exception int ss_check(JSContext *ctx, StackSizeState *s,
-                                int pos, int op, int stack_len, int catch_pos)
+static __exception int ss_check_level(JSContext *ctx, StackSizeState *s,
+                                      int pos, int op, int stack_len)
 {
     if ((unsigned)pos >= s->bc_len) {
         JS_ThrowInternalError(ctx, "bytecode buffer overflow (op=%d, pc=%d)", op, pos);
@@ -36964,15 +37102,26 @@ static __exception int ss_check(JSContext *ctx, StackSizeState *s,
             return -1;
         }
     }
-    if (s->stack_level_tab[pos] != 0xffff) {
+    return 0;
+}
+
+/* pos: a marked one */
+static __exception int ss_check(JSContext *ctx, StackSizeState *s,
+                                int pos, int op, int stack_len, int catch_run)
+{
+    StackSizeRun *r;
+    if (ss_check_level(ctx, s, pos, op, stack_len))
+        return -1;
+    r = &s->runs[ss_run(s, pos)];
+    if (r->level != 0xffff) {
         /* already explored: check that the stack size is consistent */
-        if (s->stack_level_tab[pos] != stack_len) {
+        if (r->level != stack_len) {
             JS_ThrowInternalError(ctx, "inconsistent stack size: %d %d (pc=%d)",
-                                  s->stack_level_tab[pos], stack_len, pos);
+                                  r->level, stack_len, pos);
             return -1;
-        } else if (s->catch_pos_tab[pos] != catch_pos) {
+        } else if (r->catch_run != catch_run) {
             JS_ThrowInternalError(ctx, "inconsistent catch position: %d %d (pc=%d)",
-                                  s->catch_pos_tab[pos], catch_pos, pos);
+                                  r->catch_run, catch_run, pos);
             return -1;
         } else {
             return 0;
@@ -36980,44 +37129,115 @@ static __exception int ss_check(JSContext *ctx, StackSizeState *s,
     }
 
     /* mark as explored and store the stack size */
-    s->stack_level_tab[pos] = stack_len;
-    s->catch_pos_tab[pos] = catch_pos;
+    r->level = stack_len;
+    r->catch_run = catch_run;
 
-    /* queue the new PC to explore */
-    if (js_resize_array(ctx, (void **)&s->pc_stack, sizeof(s->pc_stack[0]),
-                        &s->pc_stack_size, s->pc_stack_len + 1))
-        return -1;
+    /* queue the new PC to explore (each one, only once: there is room) */
     s->pc_stack[s->pc_stack_len++] = pos;
     return 0;
 }
+
+/* where the instruction at pos may jump to; -1: nowhere */
+static int ss_target(const uint8_t *bc_buf, int pos)
+{
+    switch(bc_buf[pos]) {
+#if SHORT_OPCODES
+    case OP_goto16:
+        return pos + 1 + (int16_t)get_u16(bc_buf + pos + 1);
+    case OP_goto8:
+    case OP_if_true8:
+    case OP_if_false8:
+        return pos + 1 + (int8_t)bc_buf[pos + 1];
+#endif
+    case OP_goto:
+    case OP_if_true:
+    case OP_if_false:
+    case OP_gosub:
+    case OP_catch:
+        return pos + 1 + (int)get_u32(bc_buf + pos + 1);
+    case OP_with_get_var:
+    case OP_with_delete_var:
+    case OP_with_make_ref:
+    case OP_with_get_ref:
+    case OP_with_put_var:
+        return pos + 5 + (int)get_u32(bc_buf + pos + 5);
+    default:
+        return -1;
+    }
+}
+
+#define SS_LOCAL_WORDS 24   /* (up to 768 bytes of code, and 32 runs, without asking for memory) */
+#define SS_LOCAL_RUNS  32
 
 static __exception int compute_stack_size(JSContext *ctx,
                                           JSFunctionDef *fd,
                                           int *pstack_size)
 {
     StackSizeState s_s, *s = &s_s;
-    int i, diff, n_pop, pos_next, stack_len, pos, op, catch_pos, catch_level;
+    uint32_t marks_local[SS_LOCAL_WORDS];
+    int rank_local[SS_LOCAL_WORDS], pc_local[SS_LOCAL_RUNS];
+    StackSizeRun runs_local[SS_LOCAL_RUNS];
+    int i, n, words, diff, n_pop, pos_next, stack_len, pos, op, catch_run, catch_level, run;
     const JSOpCode *oi;
     const uint8_t *bc_buf;
 
     bc_buf = fd->byte_code.buf;
     s->bc_len = fd->byte_code.size;
+    words = (s->bc_len + 31) >> 5;
+    s->marks = marks_local;
+    s->rank = rank_local;
+    s->runs = runs_local;
+    s->pc_stack = pc_local;
     /* bc_len > 0 */
-    s->stack_level_tab = js_malloc(ctx, sizeof(s->stack_level_tab[0]) *
-                                   s->bc_len);
-    if (!s->stack_level_tab)
-        return -1;
-    for(i = 0; i < s->bc_len; i++)
-        s->stack_level_tab[i] = 0xffff;
-    s->pc_stack = NULL;
-    s->catch_pos_tab = js_malloc(ctx, sizeof(s->catch_pos_tab[0]) *
-                                   s->bc_len);
-    if (!s->catch_pos_tab)
-        goto fail;
+    if (words > SS_LOCAL_WORDS) {
+        s->marks = js_malloc(ctx, words * (sizeof(s->marks[0]) + sizeof(s->rank[0])));
+        if (!s->marks) {
+            *pstack_size = 0;
+            return -1;
+        }
+        s->rank = (int *)(s->marks + words);
+    }
+    memset(s->marks, 0, words * sizeof(s->marks[0]));
+    s->marks[0] = 1;
+    for(pos = 0; pos < s->bc_len; pos += short_opcode_info(op).size) {
+        op = bc_buf[pos];
+        if (op == 0 || op >= OP_COUNT) {
+            JS_ThrowInternalError(ctx, "invalid opcode (op=%d, pc=%d)", op, pos);
+            goto fail;
+        }
+        if (pos + short_opcode_info(op).size > s->bc_len) {
+            JS_ThrowInternalError(ctx, "bytecode buffer overflow (op=%d, pc=%d)", op, pos);
+            goto fail;
+        }
+        i = ss_target(bc_buf, pos);
+        /* (one outside of the code is found when it is explored) */
+        if ((unsigned)i < s->bc_len)
+            s->marks[i >> 5] |= (uint32_t)1 << (i & 31);
+        if (op == OP_catch || op == OP_for_of_start || op == OP_for_await_of_start)
+            s->marks[pos >> 5] |= (uint32_t)1 << (pos & 31);
+    }
+    n = 0;
+    for(i = 0; i < words; i++) {
+        uint32_t v = s->marks[i];
+        s->rank[i] = n;
+        while (v) {
+            v &= v - 1;
+            n++;
+        }
+    }
+    if (n > SS_LOCAL_RUNS) {
+        s->runs = js_malloc(ctx, n * (sizeof(s->runs[0]) + sizeof(s->pc_stack[0])));
+        if (!s->runs)
+            goto fail;
+        s->pc_stack = (int *)(s->runs + n);
+    }
+    for(i = 0; i < n; i++) {
+        s->runs[i].level = 0xffff;
+        s->runs[i].is_iterator = 0;
+    }
 
     s->stack_len_max = 0;
     s->pc_stack_len = 0;
-    s->pc_stack_size = 0;
 
     /* breadth-first graph exploration */
     if (ss_check(ctx, s, 0, OP_invalid, 0, -1))
@@ -37025,22 +37245,16 @@ static __exception int compute_stack_size(JSContext *ctx,
 
     while (s->pc_stack_len > 0) {
         pos = s->pc_stack[--s->pc_stack_len];
-        stack_len = s->stack_level_tab[pos];
-        catch_pos = s->catch_pos_tab[pos];
+        run = ss_run(s, pos);
+        stack_len = s->runs[run].level;
+        catch_run = s->runs[run].catch_run;
+    next_insn:
         op = bc_buf[pos];
-        if (op == 0 || op >= OP_COUNT) {
-            JS_ThrowInternalError(ctx, "invalid opcode (op=%d, pc=%d)", op, pos);
-            goto fail;
-        }
         oi = &short_opcode_info(op);
 #if defined(DUMP_BYTECODE) && (DUMP_BYTECODE & 64)
-        printf("%5d: %10s %5d %5d\n", pos, oi->name, stack_len, catch_pos);
+        printf("%5d: %10s %5d %5d\n", pos, oi->name, stack_len, catch_run);
 #endif
         pos_next = pos + oi->size;
-        if (pos_next > s->bc_len) {
-            JS_ThrowInternalError(ctx, "bytecode buffer overflow (op=%d, pc=%d)", op, pos);
-            goto fail;
-        }
         n_pop = oi->n_pop;
         /* call pops a variable number of arguments */
         if (oi->fmt == OP_FMT_npop || oi->fmt == OP_FMT_npop_u16) {
@@ -37091,47 +37305,48 @@ static __exception int compute_stack_size(JSContext *ctx,
         case OP_if_true8:
         case OP_if_false8:
             diff = (int8_t)bc_buf[pos + 1];
-            if (ss_check(ctx, s, pos + 1 + diff, op, stack_len, catch_pos))
+            if (ss_check(ctx, s, pos + 1 + diff, op, stack_len, catch_run))
                 goto fail;
             break;
 #endif
         case OP_if_true:
         case OP_if_false:
             diff = get_u32(bc_buf + pos + 1);
-            if (ss_check(ctx, s, pos + 1 + diff, op, stack_len, catch_pos))
+            if (ss_check(ctx, s, pos + 1 + diff, op, stack_len, catch_run))
                 goto fail;
             break;
         case OP_gosub:
             diff = get_u32(bc_buf + pos + 1);
-            if (ss_check(ctx, s, pos + 1 + diff, op, stack_len + 1, catch_pos))
+            if (ss_check(ctx, s, pos + 1 + diff, op, stack_len + 1, catch_run))
                 goto fail;
             break;
         case OP_with_get_var:
         case OP_with_delete_var:
             diff = get_u32(bc_buf + pos + 5);
-            if (ss_check(ctx, s, pos + 5 + diff, op, stack_len + 1, catch_pos))
+            if (ss_check(ctx, s, pos + 5 + diff, op, stack_len + 1, catch_run))
                 goto fail;
             break;
         case OP_with_make_ref:
         case OP_with_get_ref:
             diff = get_u32(bc_buf + pos + 5);
-            if (ss_check(ctx, s, pos + 5 + diff, op, stack_len + 2, catch_pos))
+            if (ss_check(ctx, s, pos + 5 + diff, op, stack_len + 2, catch_run))
                 goto fail;
             break;
         case OP_with_put_var:
             diff = get_u32(bc_buf + pos + 5);
-            if (ss_check(ctx, s, pos + 5 + diff, op, stack_len - 1, catch_pos))
+            if (ss_check(ctx, s, pos + 5 + diff, op, stack_len - 1, catch_run))
                 goto fail;
             break;
         case OP_catch:
             diff = get_u32(bc_buf + pos + 1);
-            if (ss_check(ctx, s, pos + 1 + diff, op, stack_len, catch_pos))
+            if (ss_check(ctx, s, pos + 1 + diff, op, stack_len, catch_run))
                 goto fail;
-            catch_pos = pos;
+            catch_run = run;    /* (it is a marked one: 'run' is its own) */
             break;
         case OP_for_of_start:
         case OP_for_await_of_start:
-            catch_pos = pos;
+            s->runs[run].is_iterator = 1;
+            catch_run = run;
             break;
             /* we assume the catch offset entry is only removed with
                some op codes */
@@ -37150,44 +37365,49 @@ static __exception int compute_stack_size(JSContext *ctx,
             /* Note: for for_of_start/for_await_of_start we consider
                the catch offset is on the first stack entry instead of
                the thirst */
-            if (catch_pos >= 0) {
+            if (catch_run >= 0) {
                 int level;
-                level = s->stack_level_tab[catch_pos];
-                if (bc_buf[catch_pos] != OP_catch)
-                    level++; /* for_of_start, for_wait_of_start */
+                level = s->runs[catch_run].level + s->runs[catch_run].is_iterator;
                 /* catch_level = stack_level before op_catch is executed ? */
                 if (catch_level == level) {
-                    catch_pos = s->catch_pos_tab[catch_pos];
+                    catch_run = s->runs[catch_run].catch_run;
                 }
             }
             break;
         case OP_nip_catch:
-            if (catch_pos < 0) {
+            if (catch_run < 0) {
                 JS_ThrowInternalError(ctx, "nip_catch: no catch op (pc=%d)", pos);
                 goto fail;
             }
-            stack_len = s->stack_level_tab[catch_pos];
-            if (bc_buf[catch_pos] != OP_catch)
-                stack_len++; /* for_of_start, for_wait_of_start */
+            stack_len = s->runs[catch_run].level + s->runs[catch_run].is_iterator;
             stack_len++; /* no stack overflow is possible by construction */
-            catch_pos = s->catch_pos_tab[catch_pos];
+            catch_run = s->runs[catch_run].catch_run;
             break;
         default:
             break;
         }
-        if (ss_check(ctx, s, pos_next, op, stack_len, catch_pos))
+        if ((unsigned)pos_next < s->bc_len && !ss_marked(s, pos_next)) {
+            /* only this instruction gets there */
+            if (stack_len > s->stack_len_max && ss_check_level(ctx, s, pos_next, op, stack_len))
+                goto fail;
+            pos = pos_next;
+            goto next_insn;
+        }
+        if (ss_check(ctx, s, pos_next, op, stack_len, catch_run))
             goto fail;
     done_insn: ;
     }
-    js_free(ctx, s->pc_stack);
-    js_free(ctx, s->catch_pos_tab);
-    js_free(ctx, s->stack_level_tab);
+    if (s->runs != runs_local)
+        js_free(ctx, s->runs);
+    if (s->marks != marks_local)
+        js_free(ctx, s->marks);
     *pstack_size = s->stack_len_max;
     return 0;
  fail:
-    js_free(ctx, s->pc_stack);
-    js_free(ctx, s->catch_pos_tab);
-    js_free(ctx, s->stack_level_tab);
+    if (s->runs != runs_local)
+        js_free(ctx, s->runs);
+    if (s->marks != marks_local)
+        js_free(ctx, s->marks);
     *pstack_size = 0;
     return -1;
 }
@@ -37285,6 +37505,13 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
     int closure_var_offset, vardefs_offset;
     BOOL strip_var_debug;
 
+    if (fd->packed) {
+        JSFunctionDef *fd1 = js_malloc(ctx, sizeof(*fd1));
+        if (!fd1)
+            goto fail;
+        js_fd_unpack(ctx, fd1, fd);
+        fd = fd1;
+    }
     if (js_falto_memoria(ctx, fd->get_line_col_cache))
         goto fail;
     if (fd->perezosa)
@@ -38350,6 +38577,8 @@ static __exception int js_parse_function_decl2(JSParseState *s,
             }
         }
     }
+    if (!pfd)
+        js_fd_pack(ctx, fd);
     return 0;
  fail:
     s->cur_func = fd->parent;

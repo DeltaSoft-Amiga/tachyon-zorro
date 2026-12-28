@@ -179,6 +179,15 @@ En `third_party/quickjs/quickjs.c` (segundo commit del repo, para ver el diff):
     cuando falta memoria. Lo guarda `test_js_apretar`.
 27. `JS_SetGCMargin(rt, bytes)` (2026-12-28). Entre dos recogidas de basura el motor crece la mitad de lo que lleva: con 30 MB, 15 más. Con este
     tope, como mucho esos bytes. El navegador lo cambia sobre la marcha: un cuarto de la memoria libre, y nunca menos de 512 KB.
+28. `compute_stack_size` (`quickjs.c`; 2026-12-28). Al acabar cada función se calcula cuánta pila necesita, y para eso había una tabla con 6
+    bytes por cada byte de sus instrucciones. Un script de YouTube es una sola función con 1,4 MB de instrucciones: 8,5 MB de golpe, y un Amiga
+    con 128 MB se quedaba ahí sin memoria después de haberlo compilado todo. Ahora solo se apunta lo que hace falta donde empieza un tramo (los
+    destinos de los saltos y los `catch`): 0,6 MB para ese script. Las funciones de hasta 768 bytes no piden memoria.
+29. `js_fd_pack` y `js_fd_unpack` (`quickjs.c`; 2026-12-28). Una función ya leída espera a que acabe la que la rodea, que es la que sabe de qué
+    variables habla, y mientras tanto guardaba su `JSFunctionDef` entera: 640 bytes en Linux y casi todo ceros y -1. Ese script de YouTube tiene
+    22.500 esperando a la vez. Ahora esperan apretadas (dos bits por casilla y las que no son ni 0 ni -1) y se abren una a una al compilarlas.
+    No van en los bloques de 4 KB de `js_malloc`: allí dejaban huecos entre lo que se queda para siempre. El pico de memoria al compilar ese
+    script en el Amiga pasa, con el punto anterior, de 33.416 a 26.748 KB, y el del reproductor (`base.js`, 1,2 MB), de 6.556 a 5.036.
 
 ## Problemas encontrados
 
