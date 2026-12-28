@@ -12695,6 +12695,8 @@ una en una, y cada `insertRule` volvía a escribir el texto de todas, lo juntaba
   El texto de cada regla se guarda hasta que alguien la toque (`__ct`). Ya no lo ve un `MutationObserver`, como en los navegadores.
 - Para saber si el texto de un `<style>` cambió por otro lado, `dom_version_de_hojas`: antes se leía entero tras cualquier cambio de la página.
 - El `style` de cada regla se hace cuando alguien lo pide.
+- Una hoja de `replaceSync` vale tal como llega si acaba con todo cerrado (`cerrada`); sus reglas se leen cuando alguien las pide. MDN y
+  archive.org ponen así la de cada componente y no las miran: un 7 y un 23 % menos de instrucciones.
 
 bbc.com, instrucciones de la carga entera en el PC: un 58 % menos la primera visita y un 64 % la segunda. En CoffinOS, entera de 12,2 a 7,5 s, y
 tranquila de 16,3 a 11,2.
