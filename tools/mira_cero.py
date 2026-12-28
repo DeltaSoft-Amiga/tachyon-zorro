@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""tools/mira_cero.py FICHERO.o|LIB.a... : busca un fallo del gcc del Amiga (6.5, con -fbbb). A veces pone a cero un registro de
-direcciones y en el mismo tramo lee o escribe con él, o sea, en la dirección 8 o cerca: no avisa y el resultado sale mal.
+"""tools/mira_cero.py FICHERO.o|LIB.a... : busca un fallo del gcc del Amiga (6.5): la pasada "b" de -fbbb, con -m68881, a veces pone a
+cero un registro de direcciones y en el mismo tramo lee o escribe con él, o sea, en la dirección 8 o cerca. No avisa y sale mal.
 Sale con 1 si encuentra alguno. Los accesos con reubicación son tablas de dirección fija y no cuentan. Lo llama
-tools/build_pegamento.sh. En libqjs.a da falsas alarmas en ryu.o y libunicode.o: son sus tablas, que van entre el código."""
+tools/build_pegamento.sh."""
 import os
 import re
 import subprocess
@@ -38,7 +38,7 @@ def mira(donde, funcion, lineas, destinos):
 
 
 def fichero(f):
-    p = subprocess.Popen([OBJDUMP, "-dr", "--no-show-raw-insn", f], stdout=subprocess.PIPE, text=True, errors="replace")
+    p = subprocess.Popen([OBJDUMP, "-m", "m68k:68040", "-dr", "--no-show-raw-insn", f], stdout=subprocess.PIPE, text=True, errors="replace")
     donde = funcion = os.path.basename(f)
     lineas, destinos, malos = [], set(), 0
     for linea in p.stdout:

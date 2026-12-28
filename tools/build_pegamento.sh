@@ -27,7 +27,9 @@ else
     "$DASH/dashc/dashc" --cabecera "$R/build/dash_tipos.h" "$R/src/dashweb.dash"
 fi
 H=$R/third_party/hubbub
-CF="-noixemul -O2 -fno-branch-count-reg -fomit-frame-pointer -fbbb=abcfhilmnpz0 -fno-delete-null-pointer-checks -m68020 -m68881
+# (-fbbb sin su "b": con -m68881 a veces pone a cero un registro de direcciones y lee con él de la dirección 8. Lo averiguó
+# jefe-dash. Aquí no cuesta nada: 64 bytes de 212.000, y QuickJS sale igual)
+CF="-noixemul -O2 -fno-branch-count-reg -fomit-frame-pointer -fbbb=acfhilmnpz0 -fno-delete-null-pointer-checks -m68020 -m68881
     -ffunction-sections -fdata-sections -I$R/build -I$R/third_party/quickjs -I$R/third_party/quickjs/amiga
     -I$H/libhubbub/include -I$H/libparserutils/include -I$R/third_party/brotli/include $DASH_CFLAGS"
 . "$R/tools/emu68_cf.sh"

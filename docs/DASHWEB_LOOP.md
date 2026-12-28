@@ -13253,7 +13253,8 @@ versiones a la vez en CoffinOS: de 901 a 393 ms. Lo fija `test_capas`, con las m
 
 `test_capas` encontró además un fallo del gcc del Amiga: en `capa_plano` ponía a cero el registro que señalaba la matriz y leía de la dirección 8, sin avisar. La
 función trabaja ahora con una copia, y `tools/mira_cero.py`, que llama `tools/build_pegamento.sh`, busca eso mismo en cada compilación. En lo que ya había (QuickJS,
-imágenes, vídeo y pegamento) no hay ningún caso.
+imágenes, vídeo y pegamento) no hay ningún caso. La causa, encontrada en Dash: la pasada "b" de `-fbbb`, solo con `-m68881`. Quitada en `build_pegamento.sh`,
+`build_img.sh` y `build_qjs.sh`; no cuesta nada (64 bytes de 212.000 en el pegamento; QuickJS sale igual).
 
 Una letra de `font-size: 0` no se ve: ya no se le pide al sistema (84 ms en GitHub).
 
