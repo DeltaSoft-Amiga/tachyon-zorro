@@ -13238,6 +13238,43 @@ de 61 millones.
 
 En CoffinOS con 256 MB: la primera pintada, de 1.583 a 99 ms; la segunda, de 1.100 a 118. La página se ve a los 1,65 segundos en vez de a los 3,0.
 
+### Las letras vectoriales del Amiga, ya dibujadas, en disco (2026-12-28)
+
+Al abrir una letra vectorial (CGTriumvirate, CGTimes, LetterGothic) a un tamaño, el sistema dibuja sus 256 letras: entre 80 y 220 ms en el Amiga
+emulado. En la biblioteca de Python eran seis tamaños, 780 de los 1.094 ms de la primera maqueta (138 bloques). En Linux esa maqueta cuesta 8 ms, y por
+esa desproporción apareció.
+
+`letra_vectorial` (`lib/letras.dash`) guarda cada una tal como queda en memoria en `PROGDIR:Tachyon.letras` (de 4 a 11 KB por fichero), con
+`src_c/letras_disco.c`. La vez siguiente se lee y no se le pide al sistema. El fichero apunta el tamaño y la fecha del `.otag` del que salió: con otra
+letra instalada con ese nombre se vuelve a hacer. Se guardan las que tardan más de 15 ms; las de mapa de bits, no. La ventana privada lee las que haya y no
+guarda ninguna. "Borrar datos", con los scripts guardados, las quita. En OS4 y MorphOS no se usa: sus letras llevan grises.
+
+Segunda sesión, misma página: la primera maqueta, de 1.094 a unos 280 ms (868 con el PC tres veces más cargado), y la pantalla sale igual. Lo guarda
+`test_letras_disco`: la letra leída mide lo mismo y, guardada otra vez, da los mismos bytes.
+
+Para probarlo, `--semillas` de `tools/medir_visor.py` admite también cajones, que van junto al programa.
+
+### Una página larga se ve antes: primero, solo su principio (2026-12-28)
+
+La primera maqueta ya se paraba un poco por debajo de la ventana, pero antes se daba estilo a la página entera, y una tabla medía todas sus celdas para
+saber el ancho de sus columnas: la portada de Aminet (14.000 nodos) daba estilo y medía 425 filas para enseñar 30.
+
+`documento_podar` deja el árbol un momento con sus primeros 2.400 nodos y, de lo que va detrás de cada caja abierta ahí, con hasta ocho cajas y su
+principio (300 nodos de cada una): la columna del otro lado, el pie. Es la página como si el resto aún estuviera llegando. Con eso se da estilo, se maqueta
+hasta la ventana y se pinta. El resto vuelve en cuanto se acaba de pintar (`documento_completar`, con la maqueta entera), o antes de los scripts, que ven
+siempre la página completa.
+
+- Solo si la página tiene más de 7.200 nodos y leerla costó más de 100 ms. En Linux casi nunca hace falta; se prueba con `CORTA=1`.
+- Si lo primero no llena la ventana (un menú escondido muy largo), se completa y se maqueta como antes, sin pintar a medias.
+- No con poca memoria, ni con `#algo` en la dirección, ni con sombras.
+
+De llegar la página a verla, en Linux con `CORTA=1`: Wikipedia "España" de 290 a 140 ms, Amazon de 378 a 219, la biblioteca de Python de 189 a 103,
+la portada de Aminet de 122 a 50. En el Amiga (CoffinOS), Aminet de 1.136 a 817 ms y Wikipedia "España" de 4,4 a unos 3 segundos (con el PC cargado:
+proporción a lo que tardó en leer el HTML). Las fotos finales de 16 webs son iguales con y sin recorte. Lo guarda `test_documento_poda`.
+
+De paso, en Linux, leer una página cuesta casi la mitad: miraba la memoria libre cada 64 nodos, y allí eso es abrir y leer un fichero. Con más de dos
+gigas libres ya no se pregunta.
+
 ### Una conexión que no se abre (2026-12-28)
 
 El servidor de amigaworld.net deja sin contestar el primer paquete de una de cada tres conexiones, y el sistema no lo repite hasta pasado un

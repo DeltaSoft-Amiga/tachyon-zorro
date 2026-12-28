@@ -2007,6 +2007,7 @@ void js_liberar(LONG js)
 #include "amiga/amiga_gui.h"
 #endif
 #include "capas.c"
+#include "letras_disco.c"
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
