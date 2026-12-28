@@ -64,6 +64,96 @@ LONG temporal_marca(void) {
 #endif
 }
 
+/* is a program with that number (temporal_marca) still running? In doubt, yes: its files stay */
+#ifdef _WIN32
+__declspec(dllimport) void *__stdcall OpenProcess(unsigned long, int, unsigned long);
+__declspec(dllimport) int __stdcall GetExitCodeProcess(void *, unsigned long *);
+__declspec(dllimport) int __stdcall CloseHandle(void *);
+__declspec(dllimport) unsigned long __stdcall GetLastError(void);
+#elif !defined(__amigaos__)
+#include <errno.h>
+#include <signal.h>
+#endif
+#ifdef __amigaos4__
+/* (its exec has no TaskReady and TaskWait to walk: dos.library tells its processes) */
+static LONG temporal_es(struct Hook *h, APTR marca, struct Process *p) {
+    return (LONG)(((ULONG)p >> 3) % 100000) == (LONG)marca;
+}
+#endif
+LONG temporal_vivo(LONG marca) {
+#ifdef __amigaos4__
+    struct Hook h;
+    memset(&h, 0, sizeof h);
+    h.h_Entry = (HOOKFUNC)temporal_es;
+    return marca == temporal_marca() || ProcessScan(&h, (APTR)marca, 0) != 0;
+#elif defined(__amigaos__)
+    struct List *l[2];
+    struct Node *n;
+    LONG hay = marca == temporal_marca(), i;
+    l[0] = &SysBase->TaskReady;
+    l[1] = &SysBase->TaskWait;
+    Disable();
+    for (i = 0; i < 2 && !hay; i++)
+        for (n = l[i]->lh_Head; n->ln_Succ && !hay; n = n->ln_Succ) hay = (LONG)(((ULONG)n >> 3) % 100000) == marca;
+    Enable();
+    return hay;
+#elif defined(_WIN32)
+    unsigned long k;
+    for (k = 0; k < 12; k++) {
+        unsigned long que = 0;
+        void *p = OpenProcess(0x1000, 0, ((unsigned long)marca + k * 100000) * 4);   /* QUERY_LIMITED_INFORMATION */
+        if (!p) {
+            if (GetLastError() == 5) return 1;   /* (de otro usuario) */
+            continue;
+        }
+        if (!GetExitCodeProcess(p, &que)) que = 259;
+        CloseHandle(p);
+        if (que == 259) return 1;                /* STILL_ACTIVE */
+    }
+    return 0;
+#else
+    long k;
+    for (k = 0; k < 42; k++) {                   /* (el mayor n˙mero de proceso de Linux: 4194304) */
+        long p = marca + k * 100000L;
+        if (p > 0 && (kill((pid_t)p, 0) == 0 || errno == EPERM)) return 1;
+    }
+    return 0;
+#endif
+}
+
+/* ==== lib/privado.dash ==== */
+/* a file (crear 1) or a drawer (2) of the program that only its owner can read or change; made empty if it is not there
+   (0: only if it is). Only Linux and macOS have other users in the permissions of a file; elsewhere, nothing to do */
+#if !defined(__amigaos__) && !defined(_WIN32)
+#include <sys/stat.h>
+#endif
+LONG privado_poner(const char *nombre, LONG crear) {
+#if defined(__amigaos__) || defined(_WIN32)
+    return 1;
+#else
+    char real[1024];
+    struct stat st;
+    BPTR l = Lock((CONST_STRPTR)nombre, ACCESS_READ), f;
+    LONG bien;
+    if (!l) {
+        mode_t antes;
+        if (!crear) return 0;
+        antes = umask(077);
+        if (crear == 2) l = CreateDir((CONST_STRPTR)nombre);
+        else if ((f = Open((CONST_STRPTR)nombre, MODE_NEWFILE))) {
+            Close(f);
+            l = Lock((CONST_STRPTR)nombre, ACCESS_READ);
+        }
+        umask(antes);
+        if (!l) return 0;
+    }
+    bien = NameFromLock(l, (STRPTR)real, sizeof real) && stat(real, &st) == 0;
+    UnLock(l);
+    if (!bien) return 0;
+    return !(st.st_mode & 077) || chmod(real, st.st_mode & 0700) == 0;
+#endif
+}
+
 #include "fuente_var.c"
 #include "letras.c"
 
@@ -112,7 +202,7 @@ void tachyon_traza_c(const char *fichero) {
 static void _js_decir(const char *t) { BPTR o = Output(); if (o) Write(o, (APTR)t, strlen(t)); _registro(t); _traza_c_linea(t); }
 /* a la salida y al registro */
 static void _js_poner(const char *t) { PutStr((CONST_STRPTR)t); _registro(t); }
-#ifndef __amigaos__
+#if !defined(__amigaos__) || defined(__PPC__)
 #define __stdargs                   /* (en el escritorio, Dash 3.0: no hay convenciones de llamada del Amiga) */
 #endif
 __stdargs void __assert_func(const char *f, int l, const char *fn, const char *e) {
@@ -169,7 +259,11 @@ typedef struct _JsMotorS {
     APTR pool;                                    /* where its memory comes from (_jm_malloc) */
     JSContext *reinos[8];                         /* los contextos de sus Worker (__dashweb_reino; tarea 76) */
     int n_reinos;
+    struct _JsMotorS *otro;                       /* los dem·s motores vivos (_js_vivos) */
 } _JsMotor;
+static _JsMotor *_js_vivos = NULL;
+static STRPTR (*_js_blob_de)(STRPTR) = NULL;
+static STRPTR _js_blob_datos(STRPTR direccion);
 
 /* js_gc_siempre: the cycle collector after every script, call and job (to find reference-count bugs) */
 static int _js_gc_siempre = 0;
@@ -216,7 +310,28 @@ static void _js_fpu_en_uso(void)
     (void)x;
 #endif
 }
-static void _js_empieza(void) { _js_desde = _js_ms(); _js_avisado = 0; _js_extra = 0; _jm_marca = _jm_sin_memoria; }
+/* The limit counts from the last change the script made to the page (_js_obra, _jsdom_cambio): a long job that is building
+   the page goes on (YouTube's took more than 120 s on a PiStorm; cut half way, only its empty boxes were left) and a loop
+   that does nothing is cut as before. In all, no more than JS_VECES times the limit. js_parar: the user asked for it */
+#define JS_VECES 8
+static ULONG _js_obra = 0, _js_obra_vista = 0, _js_avance = 0, _js_corte = 0;
+static int _js_pedido = 0;
+static void _js_empieza(void) { _js_desde = _js_avance = _js_ms(); _js_obra_vista = _js_obra; _js_pedido = 0; _js_avisado = 0; _js_extra = 0; _jm_marca = _jm_sin_memoria; }
+/* El tiempo que la p√°gina ha tenido el JavaScript ocupado de un tir√≥n (vueltas de JS_ATASCO ms o m√°s: un script de
+   900 KB en un PiStorm son 15 s; la prueba de trabajo de un reCAPTCHA, 50): mientras, no entran ni sus mensajes, ni
+   sus respuestas, ni sus otros temporizadores. Los l√≠mites de espera de la p√°gina (setTimeout largos) no lo cuentan:
+   __dashweb_atasco(), en lib/jsdom_preludio.js. Cada entrada desde fuera va entre _js_entra y _js_sale */
+#define JS_ATASCO 500
+static ULONG _js_atasco = 0, _js_entro = 0;
+static int _js_hondo = 0;
+static void _js_entra(void) { if (_js_hondo++ == 0) _js_entro = _js_ms(); }
+static void _js_sale(void)
+{
+    if (--_js_hondo == 0) {
+        ULONG t = _js_ms() - _js_entro;
+        if (t >= JS_ATASCO) _js_atasco += t;
+    }
+}
 /* lo que tard√≥ en compilarse el √∫ltimo script de js_evaluar */
 static LONG _js_compilado_ms = 0;
 /* el c√≥digo de js_evaluar ya est√° en UTF-8 (js_evaluar_utf8): va a QuickJS tal cual */
@@ -286,22 +401,27 @@ static int _js_interrumpir(JSRuntime *rt, void *o) {
             _js_red_t = _js_ms();
         }
     }
-    if (_js_tope <= 0)
+    if (_js_tope <= 0 && !_js_pedido)
         return 0;
-    t = _js_ms() - _js_desde;
-    if (t <= (ULONG)(_js_tope + _js_extra) * 1000UL)
-        return 0;
-    _js_cortado = 1;
-    if (!_js_avisado) {
-        _js_avisado = 1;
-        JS_SetInterruptCatchable(rt, 1);
-        return 1;
-    }
-    if (t > (ULONG)(_js_tope + _js_extra) * 1000UL + 5000UL) {
+    t = _js_ms();
+    if (_js_avisado) {
+        if (t - _js_corte <= 5000UL)
+            return 0;
         JS_SetInterruptCatchable(rt, 0);
         return 1;
     }
-    return 0;
+    if (_js_obra != _js_obra_vista) {
+        _js_obra_vista = _js_obra;
+        _js_avance = t;
+    }
+    if (!_js_pedido && t - _js_avance <= (ULONG)(_js_tope + _js_extra) * 1000UL &&
+        t - _js_desde <= (ULONG)(_js_tope * JS_VECES + _js_extra) * 1000UL)
+        return 0;
+    _js_cortado = 1;
+    _js_avisado = 1;
+    _js_corte = t;
+    JS_SetInterruptCatchable(rt, 1);
+    return 1;
 }
 
 #ifdef _JS_GUARDAS
@@ -440,7 +560,10 @@ static void _jm_sano(APTR pool) {
     (void)pool;                     /* (en el escritorio, Dash 3.0, los charcos no son los de exec) */
 }
 #else
-    struct Node *h = (struct Node *)((struct MinList *)pool)->mlh_Head;
+    struct Node *h;
+    /* (AmigaOS 4 y MorphOS, exec 50 o m·s: sus charcos son de otra forma, y mirarlos por dentro tumba el programa) */
+    if (((struct Library *)SysBase)->lib_Version >= 50) return;
+    h = (struct Node *)((struct MinList *)pool)->mlh_Head;
     if (h->ln_Succ && h->ln_Type == NT_MEMORY
         && (UBYTE *)((struct MemHeader *)h)->mh_Lower == (UBYTE *)h + sizeof(struct MemHeader) + 4)
         *(ULONG *)((UBYTE *)h + sizeof(struct MemHeader)) = 0;
@@ -716,10 +839,25 @@ static void _js_latin1(char *s) {
     *q = 0;
 }
 
+/* El texto de v si ya es Latin-1 (casi siempre), copiado de una vez (malloc); NULL si no lo es */
+static char *_js_texto_ya(JSContext *ctx, JSValueConst v) {
+    const char *s = JS_ToLatin1(ctx, v);
+    size_t n;
+    char *r;
+    if (!s) return NULL;
+    n = strlen(s) + 1;
+    r = (char *)malloc(n);
+    if (r) memcpy(r, s, n);
+    JS_FreeCString(ctx, s);
+    return r;
+}
+
 /* A JS value as a Latin-1 C string (malloc; free it) */
 static char *_js_texto(JSContext *ctx, JSValueConst v) {
-    const char *s = JS_ToCString(ctx, v);
-    char *r;
+    const char *s;
+    char *r = _js_texto_ya(ctx, v);
+    if (r) return r;
+    s = JS_ToCString(ctx, v);
     if (!s) return NULL;
     r = (char *)malloc(strlen(s) + 1);
     if (r) { strcpy(r, s); _js_latin1(r); }
@@ -731,10 +869,12 @@ static char *_js_texto(JSContext *ctx, JSValueConst v) {
    (malloc; si no, NULL), para el DOM (Nodo.unicode: lo lee as√≠ el JavaScript; WPT xhr responsedocument-decoding).
    Con un surrogate suelto (0xED 0xA0...), no: se queda como siempre (Acid3 68) */
 static char *_js_texto_u(JSContext *ctx, JSValueConst v, char **u) {
-    const char *s = JS_ToCString(ctx, v);
+    const char *s;
     const unsigned char *p;
-    char *r;
+    char *r = _js_texto_ya(ctx, v);
     *u = NULL;
+    if (r) return r;
+    s = JS_ToCString(ctx, v);
     if (!s) return NULL;
     for (p = (const unsigned char *)s; *p && *p < 0xC4; p++) ;
     if (*p) {
@@ -936,7 +1076,72 @@ LONG js_nuevo(void)
     JS_SetPropertyStr(m->ctx, console, "error", JS_NewCFunction(m->ctx, _js_console_log, "error", 1));
     JS_SetPropertyStr(m->ctx, global, "console", console);
     JS_FreeValue(m->ctx, global);
+    _js_blob_de = _js_blob_datos;
+    m->otro = _js_vivos;
+    _js_vivos = m;
     return (LONG)m;
+}
+/* lib/temporal.dash: lo de una direcciÛn blob: (URL.createObjectURL) como direcciÛn data: en base64, para lo que no pide el
+   JavaScript (una <img>, un fondo, una hoja, un import); "" si no existe. La tiene uno de los motores vivos: cada una
+   lleva un n˙mero al azar, y las de otra pestaÒa no se confunden */
+static const char _js_b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+static size_t _js_a_base64(char *t, const uint8_t *d, size_t len)
+{
+    size_t i, k = 0;
+    for (i = 0; i < len; i += 3) {
+        ULONG x = (ULONG)d[i] << 16 | (i + 1 < len ? (ULONG)d[i + 1] << 8 : 0) | (i + 2 < len ? d[i + 2] : 0);
+        t[k++] = _js_b64[x >> 18];
+        t[k++] = _js_b64[x >> 12 & 63];
+        t[k++] = i + 1 < len ? _js_b64[x >> 6 & 63] : '=';
+        t[k++] = i + 2 < len ? _js_b64[x & 63] : '=';
+    }
+    t[k] = 0;
+    return k;
+}
+static STRPTR _js_blob_datos(STRPTR direccion)
+{
+    _JsMotor *m;
+    STRPTR r = NULL;
+    for (m = _js_vivos; m && !r; m = m->otro) {
+        JSContext *ctx = m->ctx;
+        JSValue g = JS_GetGlobalObject(ctx), f = JS_GetPropertyStr(ctx, g, "__dashweb_blob_datos"), a, v;
+        if (JS_IsFunction(ctx, f)) {
+            a = JS_NewString(ctx, (const char *)direccion);
+            v = JS_Call(ctx, f, g, 1, &a);
+            JS_FreeValue(ctx, a);
+            if (JS_IsException(v)) JS_FreeValue(ctx, JS_GetException(ctx));
+            else if (JS_IsObject(v)) {
+                JSValue tv = JS_GetPropertyUint32(ctx, v, 0), bv = JS_GetPropertyUint32(ctx, v, 1), ab;
+                const char *tipo = JS_ToCString(ctx, tv);
+                size_t off = 0, len = 0, por = 0, tam = 0;
+                uint8_t *d = NULL;
+                ab = JS_GetTypedArrayBuffer(ctx, bv, &off, &len, &por);
+                if (JS_IsException(ab)) JS_FreeValue(ctx, JS_GetException(ctx));
+                else { d = JS_GetArrayBuffer(ctx, &tam, ab); JS_FreeValue(ctx, ab); }
+                if (tipo && (d || !len)) {
+                    char *t = (char *)malloc(strlen(tipo) + 16 + (len + 2) / 3 * 4);
+                    if (t) {
+                        sprintf(t, "data:%s;base64,", tipo);
+                        _js_a_base64(t + strlen(t), d ? d + off : (uint8_t *)"", len);
+                        r = _dash_str_dup((STRPTR)t, TRUE);
+                        free(t);
+                    }
+                }
+                if (tipo) JS_FreeCString(ctx, tipo);
+                JS_FreeValue(ctx, tv);
+                JS_FreeValue(ctx, bv);
+            }
+            JS_FreeValue(ctx, v);
+        }
+        JS_FreeValue(ctx, f);
+        JS_FreeValue(ctx, g);
+    }
+    return r ? r : _dash_str_dup((STRPTR)"", TRUE);
+}
+/* (por un puntero que pone js_nuevo: asÌ un programa sin JavaScript, con lib/temporal.dash, no pide QuickJS al enlazar) */
+STRPTR js_blob_datos(STRPTR direccion)
+{
+    return _js_blob_de ? _js_blob_de(direccion) : _dash_str_dup((STRPTR)"", TRUE);
 }
 /* ==== M√≥dulos de JavaScript (<script type="module">, import, import()) ====
    Cada m√≥dulo se llama por su direcci√≥n entera: un import se resuelve contra la del que lo pide (jsdom_modulo_url,
@@ -982,11 +1187,19 @@ static char *_js_mod_normalizar(JSContext *ctx, const char *base, const char *no
     if (!r || !*r) { JS_ThrowTypeError(ctx, "Failed to resolve module specifier \"%s\"", nombre); return NULL; }
     return js_strdup(ctx, (const char *)r);
 }
+/* El motor de quien importa, tambi√©n desde un Worker (otro contexto, el mismo runtime): el m√≥dulo se pide con el origen
+   de su p√°gina. 0 si no se sabe */
+static LONG _js_mod_motor(JSContext *ctx)
+{
+    _JsMotor *m;
+    for (m = _js_vivos; m; m = m->otro)
+        if (m->rt == JS_GetRuntime(ctx)) return (LONG)m;
+    return 0;
+}
 /* (los que se van a cargar en seguida, ya: llegan todos a la vez) */
 static void _js_mod_pedir(JSContext *ctx, const char *nombre)
 {
-    (void)ctx;
-    if (jsdom_modulo_pedir) jsdom_modulo_pedir((STRPTR)nombre);
+    if (jsdom_modulo_pedir) jsdom_modulo_pedir(_js_mod_motor(ctx), (STRPTR)nombre);
 }
 static JSModuleDef *_js_mod_cargar(JSContext *ctx, const char *nombre, void *opaque)
 {
@@ -995,7 +1208,7 @@ static JSModuleDef *_js_mod_cargar(JSContext *ctx, const char *nombre, void *opa
     JSValue v;
     JSModuleDef *md;
     if (!jsdom_modulo_traer) { JS_ThrowReferenceError(ctx, "import sin documento: %s", nombre); return NULL; }
-    t = jsdom_modulo_traer((STRPTR)nombre);
+    t = jsdom_modulo_traer(_js_mod_motor(ctx), (STRPTR)nombre);
     if (!t || !*t) { JS_ThrowReferenceError(ctx, "could not load module '%s'", nombre); return NULL; }
     fuente = _js_utf8((const char *)t);
     if (!fuente) { JS_ThrowOutOfMemory(ctx); return NULL; }
@@ -1035,10 +1248,12 @@ STRPTR js_evaluar_modulo(LONG js, STRPTR codigo, STRPTR nombre)
     m->error = NULL;
     fuente = _js_utf8(codigo ? (const char *)codigo : "");
     if (!fuente) { m->error = strdup("sin memoria"); return (STRPTR)""; }
+    _js_entra();
     _js_empieza();
     v = _js_modulo(m->ctx, fuente, strlen(fuente), nombre ? (const char *)nombre : "<module>", 1);
     free(fuente);
     _js_trabajos(m->rt);
+    _js_sale();
     if (JS_IsException(v)) {
         m->error = _js_excepcion(m->ctx);
         if (!m->error) m->error = strdup("error");
@@ -1047,21 +1262,39 @@ STRPTR js_evaluar_modulo(LONG js, STRPTR codigo, STRPTR nombre)
     return _dash_str_dup((STRPTR)"", TRUE);
 }
 /* CachÈ en disco de los scripts ya compilados (JIT_PLAN.md, J0a: compilar es lo que m·s pesa en el Amiga; el
-   reproductor de YouTube, 41 s de compilar en cada visita en el emulado como 68040). En PROGDIR:Tachyon.js/, 256 huecos
-   (el fichero de cada script, por su direcciÛn y su suma: uno nuevo pisa al que caÌa en su hueco) y 32 MB como mucho
-   (TACHYON_CACHE_JS_MB, variable de entorno): al pasarse, fuera los m·s viejos. Con 48 huecos GitHub, con ~50 scripts
-   grandes, se pisaba la mitad en cada visita; sus 29 primeros ocupan 10 MB (el bytecode lleva el texto, para toString). Cabecera "TJS1", largo del texto, su suma, la compilaciÛn de Tachyon, largo de la direcciÛn y del
-   bytecode; luego la direcciÛn y el bytecode. Solo vale si coinciden la direcciÛn entera (otra web no puede dejar un
-   script para la de otro sitio aunque su suma coincida), el largo y la suma. Solo scripts de 16 KB o m·s con
-   direcciÛn http(s); TACHYON_SIN_CACHE_JS (variable de entorno) la apaga. */
-#define _JSC_HUECOS 256
+   reproductor de YouTube, 41 s de compilar en cada visita en el emulado como 68040). En PROGDIR:Tachyon.js/, un fichero
+   por script, con su direcciÛn y su suma por nombre: 512 como mucho y 32 MB (TACHYON_CACHE_JS_MB, variable de entorno);
+   al pasarse, fuera los m·s viejos. Cabecera "TJS2", largo del texto, su suma, la compilaciÛn de Tachyon, largo de la
+   direcciÛn y del bytecode; luego la direcciÛn y el bytecode. Solo vale si coinciden la direcciÛn entera (otra web no
+   puede dejar un script para la de otro sitio aunque su suma coincida), el largo y la suma. Solo scripts de
+   _JSC_MINIMO o m·s con direcciÛn http(s); TACHYON_SIN_CACHE_JS (variable de entorno) la apaga.
+   El bytecode va sin el texto del script (se tiene ya al leerlo: JS_ReadObjectText) y se guarda despuÈs, con la p·gina
+   quieta (js_cache_guardar, desde jsdom_temporizadores): asÌ lleva tambiÈn las funciones a las que se ha llamado, que
+   se compilan en su primera llamada (js_perezosa.h), y no se escribe en el disco mientras carga la p·gina. */
+#define _JSC_FICHEROS 512
 #define _JSC_MINIMO 16384
 static ULONG _js_bc_compilacion(void);
 static int _jsc_estado = -1;   /* -1: sin mirar; 0: apagada o sin carpeta; 1: lista */
 static LONG _js_cache_js_leidos = 0;   /* scripts leÌdos de la cachÈ (para las pruebas) */
 static LONG _js_aparte_leidos = 0;     /* y los compilados aparte (js_aparte_empezar) */
 LONG js_aparte_leidos(void) { return _js_aparte_leidos; }
+/* Lo que est· por guardar: cada script o mÛdulo compilado (o leÌdo, por si luego se compilan muchas m·s de sus
+   funciones), con su funciÛn de antes de ejecutarlo */
+typedef struct _JscPendiente {
+    struct _JscPendiente *sig;
+    JSRuntime *rt;
+    JSContext *ctx;
+    JSValue obj, func;
+    ULONG n, suma;
+    int leido;
+    char url[1];
+} _JscPendiente;
+static _JscPendiente *_jsc_pend = NULL;
+static ULONG _jsc_ultimo = 0;          /* la hora de lo ˙ltimo compilado o leÌdo */
+static int _jsc_escritos = 0;          /* desde el ˙ltimo repaso de la carpeta */
 LONG js_cache_leidos(void) { return _js_cache_js_leidos; }
+/* Ni leerla ni escribirla (la ventana privada, tarea 82i: sus ficheros dicen quÈ webs se vieron) */
+void js_cache_apagar(void) { _jsc_estado = 0; }
 /* (por palabras de 32 bits, no por bytes: el texto de YouTube son 1,8 MB y en un 68020 cada vuelta cuenta) */
 static ULONG _jsc_suma(const char *t, size_t n)
 {
@@ -1091,15 +1324,10 @@ static void _jsc_fichero(char *f, const char *url, ULONG suma)
     ULONG h = suma;
     const char *p;
     for (p = url; *p; p++) h = h * 33 + (unsigned char)*p;
-    /* (a mano: tambi√©n lo llama el proceso que compila aparte, que no puede usar la libc) */
-    strcpy(f, "PROGDIR:Tachyon.js/000.bc");
-    h %= _JSC_HUECOS;
-    f[19] = (char)('0' + h / 100);
-    f[20] = (char)('0' + h / 10 % 10);
-    f[21] = (char)('0' + h % 10);
+    sprintf(f, "PROGDIR:Tachyon.js/%08lx.bc", (unsigned long)h);
 }
 /* El script de esa direcciÛn, ya compilado (una funciÛn para JS_EvalFunction), o JS_UNDEFINED */
-static JSValue _jsc_leer(JSContext *ctx, const char *url, size_t n, ULONG suma)
+static JSValue _jsc_leer(JSContext *ctx, const char *url, const char *fuente, size_t n, ULONG suma)
 {
     char f[64];
     BPTR fh;
@@ -1109,7 +1337,7 @@ static JSValue _jsc_leer(JSContext *ctx, const char *url, size_t n, ULONG suma)
     _jsc_fichero(f, url, suma);
     fh = Open((STRPTR)f, MODE_OLDFILE);
     if (!fh) return v;
-    if (Read(fh, cab, sizeof(cab)) == sizeof(cab) && cab[0] == 0x544a5331UL && cab[1] == (ULONG)n && cab[2] == suma
+    if (Read(fh, cab, sizeof(cab)) == sizeof(cab) && cab[0] == 0x544a5332UL && cab[1] == (ULONG)n && cab[2] == suma
         && cab[3] == _js_bc_compilacion() && cab[4] == (ULONG)lu && cab[5] > 0 && cab[5] < 64000000UL) {
         char *u = (char *)malloc(lu + 1);
         uint8_t *bc = NULL;
@@ -1118,7 +1346,7 @@ static JSValue _jsc_leer(JSContext *ctx, const char *url, size_t n, ULONG suma)
             if (strcmp(u, url) == 0) {
                 bc = (uint8_t *)malloc(cab[5]);
                 if (bc && Read(fh, bc, (LONG)cab[5]) == (LONG)cab[5]) {
-                    v = JS_ReadObject(ctx, bc, cab[5], JS_READ_OBJ_BYTECODE);
+                    v = JS_ReadObjectText(ctx, bc, cab[5], JS_READ_OBJ_BYTECODE, fuente, n);
                     if (JS_IsException(v)) {
                         JSValue x = JS_GetException(ctx);
                         JS_FreeValue(ctx, x);
@@ -1141,17 +1369,17 @@ static void _jsc_recortar(void)
     const char *v = getenv("TACHYON_CACHE_JS_MB");
     long mb = 32;
     ULONG tope, total = 0;
-    int k = 0, i;
+    int k = 0, i, quedan;
     BPTR l;
     if (v && *v >= '0' && *v <= '9')
         for (mb = 0; *v >= '0' && *v <= '9' && mb < 100000; v++) mb = mb * 10 + (*v - '0');
     if (mb < 1) mb = 1;
     tope = (ULONG)mb * 1048576UL;
-    e = (struct Fichero *)malloc(sizeof(*e) * (_JSC_HUECOS + 16));
+    e = (struct Fichero *)malloc(sizeof(*e) * (_JSC_FICHEROS * 2));
     fib = (struct FileInfoBlock *)AllocDosObject(DOS_FIB, NULL);
     l = Lock((STRPTR)"PROGDIR:Tachyon.js", ACCESS_READ);
     if (e && fib && l && Examine(l, fib)) {
-        while (k < _JSC_HUECOS + 16 && ExNext(l, fib)) {
+        while (k < _JSC_FICHEROS * 2 && ExNext(l, fib)) {
             size_t n = strlen((const char *)fib->fib_FileName);
             if (fib->fib_DirEntryType >= 0 || n < 4 || n > 15 || strcmp((const char *)fib->fib_FileName + n - 3, ".bc") != 0)
                 continue;
@@ -1164,7 +1392,8 @@ static void _jsc_recortar(void)
         }
     }
     if (l) UnLock(l);
-    while (e && total > tope) {
+    quedan = k;
+    while (e && (total > tope || quedan > _JSC_FICHEROS)) {
         int viejo = -1;
         char nom[48];
         for (i = 0; i < k; i++) {
@@ -1176,6 +1405,7 @@ static void _jsc_recortar(void)
         if (viejo < 0) break;
         e[viejo].fuera = 1;
         total -= e[viejo].tam;
+        quedan--;
         strcpy(nom, "PROGDIR:Tachyon.js/");
         strcat(nom, e[viejo].n);
         DeleteFile((STRPTR)nom);
@@ -1183,53 +1413,46 @@ static void _jsc_recortar(void)
     if (fib) FreeDosObject(DOS_FIB, fib);
     free(e);
 }
-/* Lo compilado (sin ejecutar a˙n) a su hueco, por un nombre aparte y luego al de verdad (dos Tachyon a la vez) */
-static int _ja_estado_2(void);
-static void _jsc_escribir(const uint8_t *b, size_t largo, const char *url, size_t n, ULONG suma)
+/* Uno de los pendientes a su fichero, por un nombre aparte y luego al de verdad (dos Tachyon a la vez) */
+static void _jsc_guardar(_JscPendiente *p)
 {
+    JSContext *ctx = p->ctx;
     char nom[64], nuevo[72];
-    size_t lu = strlen(url);
+    size_t largo = 0, lu = strlen(p->url);
+    uint8_t *b;
     BPTR fh;
     ULONG cab[6];
     LONG bien;
-    _jsc_fichero(nom, url, suma);
+    b = JS_WriteCompiled(ctx, &largo, p->obj, p->func, JS_WRITE_OBJ_NO_TEXT);
+    if (!b) {
+        JSValue x = JS_GetException(ctx);
+        JS_FreeValue(ctx, x);
+        return;
+    }
+    _jsc_fichero(nom, p->url, p->suma);
     strcpy(nuevo, nom);
     strcat(nuevo, ".nuevo");
     fh = Open((STRPTR)nuevo, MODE_NEWFILE);
     if (fh) {
-        cab[0] = 0x544a5331UL; cab[1] = (ULONG)n; cab[2] = suma; cab[3] = _js_bc_compilacion(); cab[4] = (ULONG)lu;
+        cab[0] = 0x544a5332UL; cab[1] = p->n; cab[2] = p->suma; cab[3] = _js_bc_compilacion(); cab[4] = (ULONG)lu;
         cab[5] = (ULONG)largo;
-        bien = Write(fh, cab, sizeof(cab)) == sizeof(cab) && Write(fh, (APTR)url, (LONG)lu) == (LONG)lu
-            && Write(fh, (APTR)b, (LONG)largo) == (LONG)largo;
+        bien = Write(fh, cab, sizeof(cab)) == sizeof(cab) && Write(fh, (APTR)p->url, (LONG)lu) == (LONG)lu
+            && Write(fh, b, (LONG)largo) == (LONG)largo;
         Close(fh);
         if (bien) {
             DeleteFile((STRPTR)nom);
             bien = Rename((STRPTR)nuevo, (STRPTR)nom);
         }
         if (!bien) DeleteFile((STRPTR)nuevo);
-        else if (_ja_estado_2()) ;     /* (desde el otro proceso no: _ja_soltar, en el del programa) */
-        else _jsc_recortar();
+        else _jsc_escritos++;
     }
-}
-static void _jsc_guardar(JSContext *ctx, JSValue f, const char *url, size_t n, ULONG suma)
-{
-    size_t largo = 0;
-    uint8_t *b = JS_WriteObject(ctx, &largo, f, JS_WRITE_OBJ_BYTECODE);
-    if (!b) {
-        JSValue x = JS_GetException(ctx);
-        JS_FreeValue(ctx, x);
-        return;
-    }
-    _jsc_escribir(b, largo, url, n, suma);
-    js_free(ctx, b);
 }
 /* Un script grande que a√±ade la p√°gina, compilado en otro proceso (lib/jsdom.dash, _jsdom_aparte): con el de YouTube, de
    9,8 MB, la ventana no respond√≠a en 8 s (68040 emulado). El proceso tiene su propio motor de QuickJS, y lo que da es el
-   bytecode: _jsc_compilar lo coge de aqu√≠ como si fuera de la cach√© en disco, donde tambi√©n lo deja escrito. Uno a la vez.
-   estado: 0 nada; 1 compilando; 2 acab√≥ de compilar y escribe el fichero; 3 el proceso ya no est√°. bc a NULL: no pudo, y se compila como siempre. */
+   bytecode: _jsc_compilar lo coge de aqu√≠ como si fuera de la cach√© en disco (a la que va luego, con los pendientes). Uno a la vez.
+   estado: 0 nada; 1 compilando; 2 acab√≥ de compilar; 3 el proceso ya no est√°. bc a NULL: no pudo, y se compila como siempre. */
 static struct { volatile int estado, cancelar; char *texto; size_t n; char *url; uint8_t *bc; size_t largo; ULONG suma; int disco; char error[80]; ULONG desde, vuelta; } _ja;
 #define _JA_MINIMO 1000000UL
-static int _ja_estado_2(void) { return _ja.estado == 2; }
 #define _JA_PILA 512000UL
 #ifdef __amigaos__
 #include <dos/dostags.h>
@@ -1258,7 +1481,11 @@ static void _ja_proceso(void)
         f = JS_Eval(ctx, _ja.texto, _ja.n, _ja.url, JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
         FreeVec(_ja.texto);
         _ja.texto = NULL;
-        if (!JS_IsException(f)) b = JS_WriteObject(ctx, &largo, f, JS_WRITE_OBJ_BYTECODE);
+        if (!JS_IsException(f)) {
+            JSValue func = JS_CompiledFunction(ctx, f);
+            b = JS_WriteCompiled(ctx, &largo, f, func, JS_WRITE_OBJ_NO_TEXT);
+            JS_FreeValue(ctx, func);
+        }
         JS_FreeValue(ctx, f);
         if (b && !_ja.cancelar) {
             uint8_t *c = (uint8_t *)AllocVec(largo, MEMF_ANY);
@@ -1277,7 +1504,6 @@ static void _ja_proceso(void)
     if (pool) _jm_pool_borrar(pool);
     if (_ja.texto) { FreeVec(_ja.texto); _ja.texto = NULL; }
     _ja.estado = 2;
-    if (_ja.bc && _ja.disco && !_ja.cancelar) _jsc_escribir(_ja.bc, _ja.largo, _ja.url, _ja.n, _ja.suma);
     /* (sin soltar el Forbid: lo suelta el sistema al acabar el proceso, cuando ya no corre nada de este programa) */
     Forbid();
     _ja.estado = 3;
@@ -1286,7 +1512,6 @@ static void _ja_proceso(void)
 static int _ja_soltar(void)
 {
     if (_ja.estado == 1 || _ja.estado == 2) return 0;
-    if (_ja.estado == 3 && _ja.bc && _ja.disco) _jsc_recortar();
     if (_ja.bc) FreeVec(_ja.bc);
     if (_ja.url) FreeVec(_ja.url);
     if (_ja.texto) FreeVec(_ja.texto);
@@ -1304,7 +1529,7 @@ static int _jsc_esta(const char *url, size_t n, ULONG suma)
     int si = 0;
     _jsc_fichero(f, url, suma);
     if ((fh = Open((STRPTR)f, MODE_OLDFILE)) != 0) {
-        si = Read(fh, cab, sizeof(cab)) == sizeof(cab) && cab[0] == 0x544a5331UL && cab[1] == (ULONG)n && cab[2] == suma
+        si = Read(fh, cab, sizeof(cab)) == sizeof(cab) && cab[0] == 0x544a5332UL && cab[1] == (ULONG)n && cab[2] == suma
             && cab[3] == _js_bc_compilacion();
         Close(fh);
     }
@@ -1380,27 +1605,94 @@ STRPTR js_aparte_error(void) { return (STRPTR)""; }
 void js_aparte_dejar(void) {}
 void js_aparte_fin(void) {}
 #endif
+/* Apunta un script reciÈn compilado (o leÌdo) para guardarlo luego */
+static void _jsc_apuntar(JSContext *ctx, JSValueConst v, const char *url, size_t n, ULONG suma, int leido)
+{
+    size_t lu = strlen(url);
+    _JscPendiente *p = (_JscPendiente *)malloc(sizeof(*p) + lu), **q;
+    _jsc_ultimo = _js_ms();
+    if (!p) return;
+    p->func = JS_CompiledFunction(ctx, v);
+    if (JS_IsUndefined(p->func)) { free(p); return; }
+    p->sig = NULL;
+    p->rt = JS_GetRuntime(ctx);
+    p->ctx = JS_DupContext(ctx);
+    p->obj = JS_DupValue(ctx, v);
+    p->n = (ULONG)n;
+    p->suma = suma;
+    p->leido = leido;
+    strcpy(p->url, url);
+    for (q = &_jsc_pend; *q; q = &(*q)->sig) ;
+    *q = p;
+}
+/* El primero de los pendientes de rt, guardado y fuera de la lista: FALSE si no habÌa. El que saliÛ de la cachÈ, solo si
+   desde entonces se ha compilado un buen trozo m·s de sus funciones; con memoria de sobra para el bytecode */
+static int _jsc_siguiente(JSRuntime *rt, int guardar)
+{
+    _JscPendiente *p, **q;
+    for (q = &_jsc_pend; *q && (*q)->rt != rt; q = &(*q)->sig) ;
+    p = *q;
+    if (!p) return FALSE;
+    *q = p->sig;
+    if (guardar && _jsc_lista() && (!p->leido || JS_LazyCompiled(p->func) > p->n / 32 + 2048)
+        && AvailMem(MEMF_ANY | MEMF_LARGEST) > 2 * p->n + 4UL * 1024 * 1024)
+        _jsc_guardar(p);
+    JS_FreeValue(p->ctx, p->func);
+    JS_FreeValue(p->ctx, p->obj);
+    JS_FreeContext(p->ctx);
+    free(p);
+    if (_jsc_escritos) {
+        for (p = _jsc_pend; p && p->rt != rt; p = p->sig) ;
+        if (!p) { _jsc_escritos = 0; _jsc_recortar(); }
+    }
+    return TRUE;
+}
+/* Con la p·gina quieta (2 s sin compilar nada), uno de los que faltan por guardar en cada vuelta de los temporizadores.
+   ms, lo que falta para el siguiente temporizador; devuelve lo que hay que esperar */
+static LONG _jsc_reposo(JSRuntime *rt, LONG ms)
+{
+    _JscPendiente *p;
+    LONG falta;
+    for (p = _jsc_pend; p && p->rt != rt; p = p->sig) ;
+    if (!p) return ms;
+    falta = 2000 - (LONG)(_js_ms() - _jsc_ultimo);
+    if (falta <= 0) {
+        _jsc_siguiente(rt, TRUE);
+        falta = 40;
+    }
+    return ms < 0 || falta < ms ? falta : ms;
+}
+/* Al irse la p·gina: los que faltan, mientras no pase de un segundo */
+static void _jsc_acabar(JSRuntime *rt)
+{
+    ULONG t0 = _js_ms();
+    while (_jsc_siguiente(rt, _js_ms() - t0 < 1000)) ;
+}
 /* Compilar (sin ejecutar) un script o un mÛdulo (tipo: JS_EVAL_TYPE_GLOBAL o _MODULE) pasando por la cachÈ: lo de la
-   cachÈ si est·; si no, lo compila y lo guarda (con memoria para el bytecode) */
+   cachÈ si est·; si no, lo compila y lo apunta para guardarlo */
 static JSValue _jsc_compilar(JSContext *ctx, const char *fuente, size_t n, const char *nombre, int tipo)
 {
     int cache = n >= _JSC_MINIMO && (strncmp(nombre, "http:", 5) == 0 || strncmp(nombre, "https:", 6) == 0) && _jsc_lista();
     ULONG suma = 0;
     JSValue v;
     if (cache) {
+        _JscPendiente *p;
+        int aparte = 0;
         /* (un mÛdulo y un script del mismo texto se compilan distinto: otra suma) */
         suma = _jsc_suma(fuente, n) ^ (tipo == JS_EVAL_TYPE_MODULE ? 0x4d4f4455UL : 0);
-        v = JS_UNDEFINED;
-        if (_ja.estado >= 2 && _ja.bc && _ja.n == n && _ja.suma == suma && strcmp(_ja.url, nombre) == 0) {
-            v = JS_ReadObject(ctx, _ja.bc, _ja.largo, JS_READ_OBJ_BYTECODE);
-            if (JS_IsException(v)) {
-                JS_FreeValue(ctx, JS_GetException(ctx));
-                v = JS_UNDEFINED;
-            }
-            else _js_aparte_leidos++;
+        /* (el mismo, ya compilado en esta p·gina para otro de sus contextos: un marco, un Worker) */
+        for (p = _jsc_pend; p && !(p->rt == JS_GetRuntime(ctx) && p->suma == suma && p->n == (ULONG)n && strcmp(p->url, nombre) == 0); p = p->sig) ;
+        if (!p && _ja.estado >= 2 && _ja.bc && _ja.n == n && _ja.suma == suma && strcmp(_ja.url, nombre) == 0) {
+            /* (compiled in the other process, _ja_proceso; it goes to the disk later, with the ones read) */
+            v = JS_ReadObjectText(ctx, _ja.bc, _ja.largo, JS_READ_OBJ_BYTECODE, fuente, n);
+            if (JS_IsException(v)) { JS_FreeValue(ctx, JS_GetException(ctx)); v = JS_UNDEFINED; }
+            else { _js_aparte_leidos++; aparte = 1; }
         }
-        if (JS_IsUndefined(v)) v = _jsc_leer(ctx, nombre, n, suma);
+        else v = JS_UNDEFINED;
+        if (JS_IsUndefined(v)) v = p ? JS_CloneCompiled(ctx, p->ctx, p->obj, p->func) : _jsc_leer(ctx, nombre, fuente, n, suma);
+        if (JS_IsException(v)) { JS_FreeValue(ctx, JS_GetException(ctx)); v = JS_UNDEFINED; }
         if (!JS_IsUndefined(v)) {
+            if (!p) _jsc_apuntar(ctx, v, nombre, n, suma, !aparte);
             if (tipo == JS_EVAL_TYPE_MODULE && JS_ResolveModule(ctx, v) < 0) {
                 JS_FreeValue(ctx, v);
                 return JS_EXCEPTION;
@@ -1410,8 +1702,7 @@ static JSValue _jsc_compilar(JSContext *ctx, const char *fuente, size_t n, const
         }
     }
     v = JS_Eval(ctx, fuente, n, nombre, tipo | JS_EVAL_FLAG_COMPILE_ONLY);
-    if (cache && !JS_IsException(v) && AvailMem(MEMF_ANY | MEMF_LARGEST) > 4 * n + 4UL * 1024 * 1024)
-        _jsc_guardar(ctx, v, nombre, n, suma);
+    if (cache && !JS_IsException(v)) _jsc_apuntar(ctx, v, nombre, n, suma, FALSE);
     return v;
 }
 
@@ -1421,24 +1712,25 @@ static JSValue _jsc_compilar(JSContext *ctx, const char *fuente, size_t n, const
    errores de sintaxis que no son, como "unexpected end of comment"). Compilar y ejecutar por separado, para
    js_ms_compilar (como JS_Eval sin COMPILE_ONLY). Lo usan js_evaluar y los scripts que a√±ade la p√°gina
    (_jsdom_responder). */
-static JSValue _js_compilar_correr(_JsMotor *m, const char *fuente, size_t n, const char *nombre)
+static JSValue _js_compilar_correr(JSContext *ctx, const char *fuente, size_t n, const char *nombre)
 {
+    JSRuntime *rt = JS_GetRuntime(ctx);
     int grande = n > 1048576, quitar = 0;
     ULONG t0;
     JSValue v;
     if (grande) {
         _js_extra = (LONG)(n / 1048576) * 20;
-        quitar = JS_GetStripInfo(m->rt);
-        JS_SetStripInfo(m->rt, quitar | JS_STRIP_SOURCE);
+        quitar = JS_GetStripInfo(rt);
+        JS_SetStripInfo(rt, quitar | JS_STRIP_SOURCE);
     }
     t0 = _js_ms();
     /* (de la cachÈ en disco si ya se compilÛ otra vez; si no, se compila y se guarda) */
-    v = _jsc_compilar(m->ctx, fuente, n, nombre, JS_EVAL_TYPE_GLOBAL);
+    v = _jsc_compilar(ctx, fuente, n, nombre, JS_EVAL_TYPE_GLOBAL);
     _js_compilado_ms = (LONG)(_js_ms() - t0);
     if (grande)
-        JS_SetStripInfo(m->rt, quitar);
+        JS_SetStripInfo(rt, quitar);
     if (!JS_IsException(v))
-        v = JS_EvalFunction(m->ctx, v);
+        v = JS_EvalFunction(ctx, v);
     return v;
 }
 /* Una pagina que dice ser UTF-8 y lleva bytes sueltos que no lo son (amigaworld.net: 0xBB en el menu) es casi siempre
@@ -1506,10 +1798,12 @@ STRPTR js_evaluar(LONG js, STRPTR codigo, STRPTR nombre)
         }
     }
     if (!fuente) { m->error = strdup("sin memoria"); return (STRPTR)""; }
+    _js_entra();
     _js_empieza();
-    v = _js_compilar_correr(m, fuente, strlen(fuente), nombre ? (const char *)nombre : "<js>");
+    v = _js_compilar_correr(m->ctx, fuente, strlen(fuente), nombre ? (const char *)nombre : "<js>");
     if (copia) free(fuente);
     _js_trabajos(m->rt);
+    _js_sale();
     if (JS_IsException(v)) {
         m->error = _js_excepcion(m->ctx);
         if (!m->error) m->error = strdup("error");
@@ -1647,6 +1941,15 @@ void js_red(LONG si)
 {
     _js_red = si != 0;
 }
+/* The script that is running is cut at its next look (from the function of js_red: nothing else runs meanwhile) */
+void js_parar(void)
+{
+    _js_pedido = 1;
+}
+LONG js_faltas_memoria(void)
+{
+    return (LONG)_jm_sin_memoria;
+}
 STRPTR js_error(LONG js)
 {
     _JsMotor *m = (_JsMotor *)js;
@@ -1655,8 +1958,25 @@ STRPTR js_error(LONG js)
 void js_liberar(LONG js)
 {
     _JsMotor *m = (_JsMotor *)js;
+    _JsMotor **q;
     if (!m) return;
+    for (q = &_js_vivos; *q; q = &(*q)->otro) if (*q == m) { *q = m->otro; break; }
+    _jsc_acabar(m->rt);
+#ifndef JS_PERFIL
+    /* (con todo en su pool, nada de ir soltando objeto a objeto: el recolector entero y miles de FreePooled, que con
+       GitHub pesaban un 4 % de la visita; solo los finalizadores de aquÌ, que sueltan los nodos y los lienzos) */
+    if (m->pool) JS_AbandonRuntime(m->rt);
+#endif
     if (m->liberar_extra) m->liberar_extra(m);
+#ifndef JS_PERFIL
+    if (m->pool) {
+        JS_AbandonRuntime(m->rt);
+        _jm_pool_borrar(m->pool);
+        free(m->error);
+        _BAJO_FREE(m);
+        return;
+    }
+#endif
 #ifdef JS_PERFIL
     _jp_parar(m->rt);
 #endif
@@ -2402,6 +2722,7 @@ static _JsDom *_jsdom_de(JSContext *ctx) { return (_JsDom *)JS_GetContextOpaque(
 /* A change to the DOM: counted (jsdom_cambios); what changed is noted by the Dash functions (dom_apuntar) */
 static void _jsdom_tocado(JSContext *ctx, _Dash_Nodo *n) {
     _jsdom_de(ctx)->cambios++;
+    _js_obra++;
 }
 
 static void _jsdom_crecer(_JsDom *d);
@@ -2482,7 +2803,7 @@ static void _jsdom_liberar(_JsMotor *m) {
     if (d->doc) _dash_release(d->doc);
     free(d);
     m->extra = NULL;
-    JS_SetContextOpaque(m->ctx, NULL);
+    JS_ReplaceContextOpaque(m->rt, d, NULL);
 }
 
 static _Dash_Nodo *_jsdom_nodo(JSContext *ctx, JSValueConst v) {
@@ -2491,10 +2812,7 @@ static _Dash_Nodo *_jsdom_nodo(JSContext *ctx, JSValueConst v) {
 
 /* A JS string from a Latin-1 text */
 static JSValue _jsdom_cadena(JSContext *ctx, STRPTR s) {
-    char *u = _js_utf8(s ? (const char *)s : "");
-    JSValue v = u ? JS_NewString(ctx, u) : JS_EXCEPTION;
-    _jsdom_soltar(u);
-    return v;
+    return JS_NewStringLatin1(ctx, s ? (const char *)s : "", s ? strlen((const char *)s) : 0);
 }
 
 /* argument i as a Latin-1 text (malloc; free it) */
@@ -2661,6 +2979,13 @@ static JSValue _jsdom_set_checked(JSContext *ctx, JSValueConst this_val, JSValue
 static JSValue _jsdom_parentNode(JSContext *ctx, JSValueConst this_val) {
     _JSDOM_ESTE;
     return _jsdom_objeto(ctx, jsdom_padre(n));
+}
+
+/* isConnected: por dentro se sale tambiÈn de las sombras (el padre de su raÌz es el anfitriÛn) */
+static JSValue _jsdom_conectado(JSContext *ctx, JSValueConst this_val) {
+    _JSDOM_ESTE;
+    while (n->padre) n = n->padre;
+    return JS_NewBool(ctx, n->tipo == DOM_DOCUMENTO);
 }
 
 /* magic 0: children (elements), 1: childNodes */
@@ -2867,140 +3192,7 @@ static JSValue _jsdom_matches(JSContext *ctx, JSValueConst this_val, int argc, J
     return JS_NewBool(ctx, r > 0);
 }
 
-/* Does n match the selector? 0 no, 1 yes, 2 cannot say (pseudo-classes, attributes, siblings, shadow trees, a node whose
-   signature is not made yet): then lib/estilo.dash estilo_cumple looks at it with care. A big page asks hundreds of
-   thousands of times, and nearly always the answer is no (cnn.com: half of the time of its styles) */
-#ifdef DASH_POR_C
-/* (through ./dash --gcc a list is { data, length, capacity }: read in place, this is asked millions of times) */
-#define SEL_N(l) ((l) ? ((LONG *)(l))[1] : 0)
-#define SEL_EN(l, i) ((*(DL_P **)(l))[i])
-#else
-#define SEL_N(l) DashArray_length(l)
-#define SEL_EN(l, i) DashArray_get(l, i)
-#endif
-enum { SEL_HOVER = 1, SEL_LINK = 4, SEL_ROOT = 5, SEL_NOT = 6, SEL_IS = 7 };       /* PSEUDO_... of lib/estilo.dash */
-static int _sel_desde(_Dash_Nodo *n, DashArray *partes, LONG i, int con_pe);
-/* the pseudo-classes of a simple selector (PseudoPrep, lib/estilo.dash) */
-static int _sel_pseudos(_Dash_Nodo *n, DashArray *prep, int con_pe) {
-    LONG i, j, k = SEL_N(prep), m;
-    int r = 1, q, uno;
-    for (i = 0; i < k; i++) {
-        _Dash_PseudoPrep *pp = (_Dash_PseudoPrep *)SEL_EN(prep, i);
-        switch (pp->cod) {
-        case SEL_HOVER: if (!n->raton) return 0; break;
-        case SEL_LINK: if (strcmp((char *)n->nombre, "a")) return 0; r = 2; break;
-        case SEL_ROOT: if (!n->padre || n->padre->tipo != 9) return 0; break;
-        case SEL_NOT: case SEL_IS:
-            m = SEL_N(pp->sels);
-            uno = 0;
-            for (j = 0; j < m && uno != 1; j++) {
-                DashArray *partes = ((_Dash_Selector *)SEL_EN(pp->sels, j))->partes;
-                q = _sel_desde(n, partes, SEL_N(partes) - 1, con_pe);
-                if (q) uno = q;
-            }
-            if (uno == (pp->cod == SEL_NOT)) return 0;
-            if (uno == 2) r = 2;
-            break;
-        default: r = 2;
-        }
-    }
-    return r;
-}
-static int _sel_simple(_Dash_Nodo *n, _Dash_SelSimple *s, int con_pe) {
-    LONG i, k, j, m;
-    int r;
-    if (n->tipo != 1) return 0;                     /* DOM_ELEMENTO */
-    if (!n->firma || !s->firma) return 2;
-    if ((n->firma & s->firma) != s->firma) return 0;
-    if (!con_pe && s->pseudo_elemento[0]) return 0;
-    if (s->etiqueta[0] && strcmp((char *)s->etiqueta, (char *)n->nombre)) return 0;
-    if (!n->id_cache || !n->clases_cache) return 2;
-    if (s->id[0] && strcmp((char *)s->id, (char *)n->id_cache)) return 0;
-    k = SEL_N(s->clases);
-    if (k) {
-        m = SEL_N(n->clases_cache);
-        for (i = 0; i < k; i++) {
-            const char *c = (const char *)SEL_EN(s->clases, i);
-            for (j = 0; j < m; j++) if (!strcmp(c, (const char *)SEL_EN(n->clases_cache, j))) break;
-            if (j == m) return 0;
-        }
-    }
-    r = s->espacio[0] ? 2 : 1;
-    k = SEL_N(s->atributos);
-    for (i = 0; i < k; i++) {
-        _Dash_SelAtributo *a = (_Dash_SelAtributo *)SEL_EN(s->atributos, i);
-        const char *c = (const char *)a->nombre;
-        m = SEL_N(n->atributos);
-        for (j = 0; j < m; j++) if (!strcmp(c, (const char *)((_Dash_Atributo *)SEL_EN(n->atributos, j))->nombre)) break;
-        if (j < m) { if (a->op[0]) r = 2; }
-        else if (!strcmp(c, "href") || !strcmp(c, "lang")) r = 2;       /* (xlink:href, xml:lang) */
-        else return 0;
-    }
-    if (!SEL_N(s->pseudo)) return r;
-    if (!s->pprep) return 2;
-    k = _sel_pseudos(n, s->pprep, con_pe);
-    return k && r == 2 ? 2 : k;
-}
-static int _sel_desde(_Dash_Nodo *n, DashArray *partes, LONG i, int con_pe) {
-    _Dash_SelParte *parte = (_Dash_SelParte *)SEL_EN(partes, i);
-    int r = _sel_simple(n, parte->simple, con_pe), mejor = 0, q;
-    _Dash_Nodo *p;
-    if (!r || !i) return r;
-    if (parte->combinador != 1 && parte->combinador != 2) return 2;       /* CSS_DESCENDIENTE, CSS_HIJO */
-    for (p = n->padre; p; p = p->padre) {
-        if (p->tipo != 1 && p->padre) return 2;     /* (the root of a shadow tree) */
-        q = _sel_desde(p, partes, i - 1, con_pe);
-        if (q == 1) return r;
-        if (q) mejor = 2;
-        if (parte->combinador == 2) break;
-    }
-    return mejor;
-}
-LONG estilo_c_cumple(struct _Dash_Nodo *n, struct _Dash_Selector *sel, LONG con_pe)
-{
-    return _sel_desde(n, sel->partes, SEL_N(sel->partes) - 1, con_pe);
-}
-
 /* === lib/css.dash: the walks over the text of a stylesheet (cnn.com brings 3 MB of them) === */
-/* where the first c out of quotes, brackets and escapes is, from desde on; -1: nowhere */
-LONG css_c_buscar(STRPTR texto, LONG n, LONG c, LONG desde)
-{
-    const unsigned char *s = (const unsigned char *)texto;
-    LONG i, nivel = 0;
-    unsigned x, comilla = 0;
-    for (i = desde; i < n; i++) {
-        x = s[i];
-        if (comilla) {
-            if (x == '\\') i++;
-            else if (x == comilla || x == 10 || x == 12 || x == 13) comilla = 0;    /* (an open string ends with the line) */
-        } else if (x == '\\') i++;
-        else if (x == '"' || x == '\'') comilla = x;
-        else if (x == (unsigned)c && !nivel) return i;
-        else if (x == '(' || x == '[') nivel++;
-        else if ((x == ')' || x == ']') && nivel) nivel--;
-    }
-    return -1;
-}
-/* the } that closes the { at i (n: none); as -1 - place if there are more { inside */
-LONG css_c_cierre(STRPTR texto, LONG n, LONG i)
-{
-    const unsigned char *s = (const unsigned char *)texto;
-    LONG nivel = 0;
-    unsigned x, comilla = 0;
-    int dentro = 0;
-    for (; i < n; i++) {
-        x = s[i];
-        if (comilla) {
-            if (x == '\\') i++;
-            else if (x == comilla || x == 10 || x == 12 || x == 13) comilla = 0;
-        } else if (x == '\\') i++;
-        else if (x == '"' || x == '\'') comilla = x;
-        else if (x == '{') { if (++nivel > 1) dentro = 1; }
-        else if (x == '}' && --nivel == 0) break;
-    }
-    if (i > n) i = n;
-    return dentro ? -1 - i : i;
-}
 /* the classes and ids of a page that will not change: one bit each (two with the same bit only keep a rule too many) */
 static UBYTE _css_nombres[8192];
 static ULONG _css_cifra(const unsigned char *p, LONG n, ULONG h) {
@@ -3110,6 +3302,7 @@ typedef struct {
     char *sel;
     JSValue filtro;
     LONG version;        /* -1: sin lista */
+    LONG version_uno;    /* la versi√≥n en que se ha buscado solo el primero (_col_leer) */
     int arbol;           /* 1: solo depende de los hijos que entran o salen (dom_version_arbol; tarea 76a) */
     _Dash_Nodo **nodos;
     JSValue *objs;       /* el objeto de JS de cada uno, al pedirlo (JS_UNDEFINED hasta entonces) */
@@ -3370,6 +3563,16 @@ static JSValue _col_leer(JSContext *ctx, JSValueConst obj, JSAtom prop, JSValueC
     }
     if (c && (prop & 0x80000000u)) {
         i = prop & 0x7fffffffu;
+        /* getElementsByTagName('script')[0], lo que hacen todos los scripts que meten otro: solo se busca el primero, y no
+           la lista entera otra vez por cada script metido (la segunda vez sin cambios, s√≠) */
+        if (i == 0 && c->tipo == 1 && c->sel && c->sel[0]) {
+            LONG v = _col_version(c);
+            if (c->version != v && c->version_uno != v) {
+                DashArray *l = jsdom_selector(c->raiz, (STRPTR)c->sel, FALSE);
+                c->version_uno = v;
+                return l && DashArray_length(l) ? _jsdom_objeto(ctx, (_Dash_Nodo *)DashArray_get(l, 0)) : JS_UNDEFINED;
+            }
+        }
         if (_col_al_dia(ctx, c) < 0) return JS_EXCEPTION;
         if (i < c->n) return _col_obj(ctx, c, i);
         return JS_UNDEFINED;   /* (un √≠ndice que no hay: ni el prototipo lo tiene) */
@@ -3517,7 +3720,7 @@ static JSValue _col_nueva(JSContext *ctx, _Dash_Nodo *raiz, int tipo, char *sel,
     c->tipo = tipo;
     c->sel = sel;
     c->filtro = JS_DupValue(ctx, filtro);
-    c->version = -1;
+    c->version = c->version_uno = -1;
     /* los hijos, o un nombre de etiqueta (o "*"): solo cambian si entra o sale alguno */
     c->arbol = tipo == 0 || tipo == 3;
     if (tipo == 1 && sel && sel[0]) {
@@ -4161,6 +4364,7 @@ static const JSCFunctionListEntry _jsdom_metodos[] = {
     JS_CGETSET_MAGIC_DEF("id", _jsdom_atr, _jsdom_set_atr, 0),
     JS_CGETSET_MAGIC_DEF("className", _jsdom_atr, _jsdom_set_atr, 1),
     JS_CGETSET_DEF("parentNode", _jsdom_parentNode, NULL),
+    JS_CGETSET_DEF("isConnected", _jsdom_conectado, NULL),
     JS_CGETSET_DEF("value", _jsdom_value, _jsdom_set_value),
     JS_CGETSET_DEF("checked", _jsdom_checked, _jsdom_set_checked),
     JS_CGETSET_DEF("parentElement", _jsdom_parentNode, NULL),
@@ -4283,6 +4487,105 @@ static JSValue _jsdom_calculado(JSContext *ctx, JSValueConst this_val, int argc,
     return v;
 }
 
+/* __dashweb_base64(bytes): un Uint8Array en base64 */
+static JSValue _jsdom_base64(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    size_t off = 0, len = 0, por = 0, tam = 0;
+    uint8_t *d;
+    char *t;
+    JSValue ab, v;
+    if (argc < 1) return JS_UNDEFINED;
+    ab = JS_GetTypedArrayBuffer(ctx, argv[0], &off, &len, &por);
+    if (JS_IsException(ab)) return ab;
+    d = JS_GetArrayBuffer(ctx, &tam, ab);
+    JS_FreeValue(ctx, ab);
+    t = (char *)malloc((len + 2) / 3 * 4 + 1);
+    if (!t) return JS_ThrowOutOfMemory(ctx);
+    v = JS_NewStringLen(ctx, t, _js_a_base64(t, d && len ? d + off : (uint8_t *)"", d ? len : 0));
+    free(t);
+    return v;
+}
+/* __dashweb_png(rgba, ancho, alto): el PNG de esos puntos (canvas.toDataURL y toBlob), en un ArrayBuffer; sin comprimir
+   (los trozos "tal cual" de zlib), que se hace para d·rselo al JavaScript, no para guardarlo */
+static ULONG _png_crc(ULONG c, const uint8_t *p, size_t n) {
+    static ULONG tabla[256];
+    size_t i;
+    if (!tabla[1]) { ULONG k, x; int j; for (k = 0; k < 256; k++) { for (x = k, j = 0; j < 8; j++) x = x & 1 ? 0xEDB88320UL ^ (x >> 1) : x >> 1; tabla[k] = x; } }
+    for (i = 0; i < n; i++) c = tabla[(c ^ p[i]) & 255] ^ ((c >> 8) & 0xFFFFFFUL);
+    return c;
+}
+static uint8_t *_png_u32(uint8_t *q, ULONG v) { q[0] = v >> 24; q[1] = v >> 16; q[2] = v >> 8; q[3] = v; return q + 4; }
+/* (el trozo que empieza en ini, con su largo ya en su sitio, acaba en q) */
+static uint8_t *_png_fin(uint8_t *ini, uint8_t *q) { _png_u32(ini, (ULONG)(q - ini - 8)); return _png_u32(q, ~_png_crc(0xFFFFFFFFUL, ini + 4, q - ini - 4) & 0xFFFFFFFFUL); }
+static JSValue _jsdom_png(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    size_t off = 0, len = 0, por = 0, tam = 0, linea, total, i, en = 0, x;
+    int32_t w = 0, h = 0, y;
+    uint8_t *d, *b, *q, *ini;
+    ULONG s1 = 1, s2 = 0;
+    JSValue ab, v;
+    if (argc < 3 || JS_ToInt32(ctx, &w, argv[1]) || JS_ToInt32(ctx, &h, argv[2])) return JS_UNDEFINED;
+    ab = JS_GetTypedArrayBuffer(ctx, argv[0], &off, &len, &por);
+    if (JS_IsException(ab)) return ab;
+    d = JS_GetArrayBuffer(ctx, &tam, ab);
+    JS_FreeValue(ctx, ab);
+    if (!d || w <= 0 || h <= 0 || len / 4 / w < (size_t)h) return JS_NULL;
+    d += off;
+    linea = (size_t)w * 4 + 1;
+    total = linea * h;
+    b = (uint8_t *)malloc(total + (total / 65535 + 1) * 5 + 80);
+    if (!b) return JS_ThrowOutOfMemory(ctx);
+    memcpy(b, "\x89PNG\r\n\x1a\n", 8);
+    ini = b + 8;
+    memcpy(ini + 4, "IHDR", 4);
+    q = _png_u32(_png_u32(ini + 8, w), h);
+    memcpy(q, "\x08\x06\0\0\0", 5);
+    q = _png_fin(ini, q + 5);
+    ini = q;
+    memcpy(ini + 4, "IDAT\x78\x01", 6);
+    q = ini + 10;
+    for (y = 0; y < h; y++) {
+        const uint8_t *f = d + (size_t)y * w * 4;
+        for (i = 0; i < linea; i++, en++) {
+            if (en % 65535 == 0) {
+                x = total - en > 65535 ? 65535 : total - en;
+                *q++ = x == total - en;
+                *q++ = x; *q++ = x >> 8; *q++ = ~x; *q++ = ~x >> 8;
+            }
+            *q = i ? f[i - 1] : 0;
+            s1 += *q++;
+            if (s1 >= 65521) s1 -= 65521;
+            s2 += s1;
+            if (s2 >= 65521) s2 -= 65521;
+        }
+    }
+    q = _png_fin(ini, _png_u32(q, s2 << 16 | s1));
+    ini = q;
+    memcpy(ini + 4, "IEND", 4);
+    q = _png_fin(ini, ini + 8);
+    v = JS_NewArrayBufferCopy(ctx, b, q - b);
+    free(b);
+    return v;
+}
+
+/* __dashweb_oculto(elemento, hondo): Èl o uno de fuera tiene display: none (hondo: tambiÈn por fuera de su sombra) */
+static JSValue _jsdom_oculto_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL;
+    if (!n) return JS_FALSE;
+    if (jsdom_al_pedir_estilo) {
+        _JsDom *d = _jsdom_de(ctx);
+        if (d && d->doc) jsdom_al_pedir_estilo(jsdom_doc_de_caja(n, d->doc), n);
+    }
+    return JS_NewBool(ctx, jsdom_oculto(n, argc > 1 && JS_ToBool(ctx, argv[1])));
+}
+
+/* __dashweb_pide_modulo(direcciÛn): el de un <link rel=modulepreload> que mete la p·gina, por adelantado */
+static JSValue _jsdom_pide_modulo(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    char *a = _jsdom_arg(ctx, argc, argv, 0);
+    if (!a) return JS_EXCEPTION;
+    if (jsdom_modulo_pedir && !JS_IsModuleLoaded(ctx, a)) jsdom_modulo_pedir(_js_mod_motor(ctx), (STRPTR)a);
+    free(a);
+    return JS_UNDEFINED;
+}
+
 /* __dashweb_color(text): alpha * 2^24 + 0xRRGGBB, or -1; a String with its space and components if it is not an rgb() */
 static JSValue _jsdom_color(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     char *a = _jsdom_arg(ctx, argc, argv, 0);
@@ -4309,6 +4612,24 @@ static JSValue _jsdom_en_punto(JSContext *ctx, JSValueConst this_val, int argc, 
     if (!d || !d->doc || !_doc_en_punto || argc < 2 || JS_ToInt32(ctx, &x, argv[0]) || JS_ToInt32(ctx, &y, argv[1])) return JS_NULL;
     _jsdom_caja_al_dia(ctx, d->doc);
     return _jsdom_objeto(ctx, _doc_en_punto(d->doc, x, y, d->vista[2]));
+}
+
+/* __dashweb_cerca(raÌz, x, y): los elementos desde ella que pueden estar en ese punto de la ventana (jsdom_punto), en el
+   orden del ·rbol; null sin maqueta */
+static JSValue _jsdom_cerca_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    _JsDom *d = _jsdom_de(ctx);
+    _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL;
+    double x = 0, y = 0;
+    LONG c, i;
+    JSValue a;
+    if (!d || !d->doc || !n || argc < 3 || JS_ToFloat64(ctx, &x, argv[1]) || JS_ToFloat64(ctx, &y, argv[2])) return JS_NULL;
+    _jsdom_caja_al_dia(ctx, d->doc);
+    c = jsdom_punto(n, d->doc, (LONG)x, (LONG)y, d->vista[2]);
+    if (c < 0) return JS_NULL;
+    a = JS_NewArray(ctx);
+    for (i = 0; i < c; i++) JS_SetPropertyUint32(ctx, a, (uint32_t)i, _jsdom_objeto(ctx, jsdom_punto_n(i)));
+    jsdom_punto_n(-1);
+    return a;
 }
 
 static JSValue _jsdom_selector_vale(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -4407,10 +4728,11 @@ static JSValue _jsdom_almacen(JSContext *ctx, JSValueConst this_val, int argc, J
 
 static JSValue _jsdom_almacen_poner(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     char *o = _jsdom_arg(ctx, argc, argv, 0), *t = _jsdom_arg(ctx, argc, argv, 1);
-    if (o && t && _jsdom_de(ctx)) jsdom_almacen_poner(_jsdom_de(ctx)->motor, (STRPTR)o, (STRPTR)t, argc > 2 && JS_ToBool(ctx, argv[2]));
+    int cabe = 0;
+    if (o && t && _jsdom_de(ctx)) cabe = jsdom_almacen_poner(_jsdom_de(ctx)->motor, (STRPTR)o, (STRPTR)t, argc > 2 && JS_ToBool(ctx, argv[2])) != 0;
     _jsdom_soltar(o);
     _jsdom_soltar(t);
-    return JS_UNDEFINED;
+    return JS_NewBool(ctx, cabe);
 }
 
 /* __dashweb_navegar(url, sustituir): location.assign/replace/href = (jsdom_navegar) */
@@ -4439,6 +4761,12 @@ static JSValue _jsdom_historia(JSContext *ctx, JSValueConst this_val, int argc, 
    mientras no cambie el DOM (document.baseURI; tarea 41d) */
 static JSValue _jsdom_version(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     return JS_NewInt32(ctx, dom_version_actual());
+}
+
+/* __dashweb_calc_num(): sube con todo lo que puede cambiar un estilo o una caja mientras corre un script (un cambio del DOM, una maqueta, o algo
+   que se apunta como cambio sin tocarlo: el foco, lo marcado). getComputedStyle recuerda con el lo que ya calculo */
+static JSValue _jsdom_calc_num(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    return JS_NewInt32(ctx, (jsdom_calc_num() + _jsdom_de(ctx)->cambios) & 0x3fffffff);
 }
 
 /* __dashweb_url_facil(v, origen, carpeta, pagina): la direcci√≥n completa de v (un href, un src) cuando es de las de
@@ -4543,6 +4871,29 @@ static JSValue _jsdom_sombra_js(JSContext *ctx, JSValueConst this_val, int argc,
 static JSValue _jsdom_reloj(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     return JS_NewInt32(ctx, _dash_time_ms());
 }
+/* alert(texto): se guarda para la barra de estado (js_aviso, src/dashweb.dash); el primero, hasta que se lee */
+static char *_js_alerta = NULL;
+static JSValue _jsdom_alerta(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    char *t = _js_alerta ? NULL : _jsdom_arg(ctx, argc, argv, 0), *p;
+    if (t) {
+        for (p = t; *p; p++) if ((unsigned char)*p < 32) *p = ' ';
+        _js_alerta = t;
+    }
+    return JS_UNDEFINED;
+}
+STRPTR js_aviso(void)
+{
+    STRPTR r;
+    if (!_js_alerta) return (STRPTR)"";
+    r = _dash_str_dup((STRPTR)_js_alerta, TRUE);
+    free(_js_alerta);
+    _js_alerta = NULL;
+    return r;
+}
+/* __dashweb_atasco(): los ms de _js_atasco, con lo que lleva la vuelta de ahora */
+static JSValue _jsdom_atasco(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    return JS_NewInt64(ctx, (int64_t)(_js_atasco + (_js_hondo > 0 ? _js_ms() - _js_entro : 0)));
+}
 
 /* __dashweb_traza(texto): a line in Tachyon's trace (lib/jsdom.dash jsdom_traza), if it is on */
 static JSValue _jsdom_traza_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -4551,15 +4902,35 @@ static JSValue _jsdom_traza_js(JSContext *ctx, JSValueConst this_val, int argc, 
     return JS_UNDEFINED;
 }
 
+/* __dashweb_marcar(x0, y0, x1, y1): the script's selection, to be marked in the window (-1, none) */
+static JSValue _jsdom_marcar(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    int32_t v[4] = {-1, -1, -1, -1};
+    int i;
+    for (i = 0; i < 4 && i < argc; i++) if (JS_ToInt32(ctx, &v[i], argv[i])) return JS_EXCEPTION;
+    jsdom_seleccionar((LONG)v[0], (LONG)v[1], (LONG)v[2], (LONG)v[3]);
+    return JS_UNDEFINED;
+}
+
+/* __dashweb_copiar(text): text for the clipboard (UTF-8); the window puts it there */
+static JSValue _jsdom_copiar(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    const char *t = argc > 0 ? JS_ToCString(ctx, argv[0]) : NULL;
+    if (!t) return JS_EXCEPTION;
+    jsdom_copiar((STRPTR)t);
+    JS_FreeCString(ctx, t);
+    return JS_UNDEFINED;
+}
+
 /* Calls the global function name with the arguments; the result, or undefined after
    writing the exception in one line */
 static JSValue _jsdom_llamar(JSContext *ctx, const char *name, int argc, JSValueConst *argv) {
     JSValue global = JS_GetGlobalObject(ctx), f = JS_GetPropertyStr(ctx, global, name), r;
+    _js_entra();
     _js_empieza();
     r = JS_Call(ctx, f, global, argc, argv);
     JS_FreeValue(ctx, f);
     JS_FreeValue(ctx, global);
     _js_trabajos(JS_GetRuntime(ctx));
+    _js_sale();
     if (JS_IsException(r)) {
         char *e = _js_excepcion(ctx), *p;
         for (p = e; p && *p; p++) if (*p == '\n') *p = ' ';
@@ -4925,17 +5296,22 @@ static _Reino *_reino_de(JSContext *ctx, JSValueConst v) {
     if (!r || !r->ctx) { JS_ThrowTypeError(ctx, "worker closed"); return NULL; }
     return r;
 }
+static void _reino_traza(const char *que, const char *nombre, size_t largo, ULONG t0, LONG leidos);
 static JSValue _reino_evaluar(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     _Reino *r = _reino_de(ctx, this_val);
     const char *codigo, *nombre;
     size_t largo;
+    ULONG t0;
+    LONG leidos = _js_cache_js_leidos;
     JSValue v;
     if (!r) return JS_EXCEPTION;
+    t0 = _js_ms();
     codigo = argc > 0 ? JS_ToCStringLen(ctx, &largo, argv[0]) : NULL;
     if (!codigo) return JS_EXCEPTION;
     nombre = argc > 1 ? JS_ToCString(ctx, argv[1]) : NULL;
     _js_empieza();
-    v = JS_Eval(r->ctx, codigo, largo, nombre ? nombre : "<worker>", JS_EVAL_TYPE_GLOBAL);
+    v = _js_compilar_correr(r->ctx, codigo, largo, nombre ? nombre : "<worker>");
+    _reino_traza("un Worker", nombre, largo, t0, leidos);
     JS_FreeCString(ctx, codigo);
     if (nombre) JS_FreeCString(ctx, nombre);
     if (JS_IsException(v)) {
@@ -4946,6 +5322,44 @@ static JSValue _reino_evaluar(JSContext *ctx, JSValueConst this_val, int argc, J
     }
     JS_FreeValue(r->ctx, v);
     return JS_NewString(ctx, "");
+}
+/* A la traza, lo que ha costado un script grande de un marco o de un Worker (los de la p·gina los apunta lib/jsdom.dash) */
+static void _reino_traza(const char *que, const char *nombre, size_t largo, ULONG t0, LONG leidos) {
+    char b[320];
+    if (largo < _JSC_MINIMO) return;
+    sprintf(b, "script de %s de %lu bytes en %lu ms (compilar %ld%s): %.160s", que, (unsigned long)largo, (unsigned long)(_js_ms() - t0),
+        (long)_js_compilado_ms, _js_cache_js_leidos != leidos ? ", ya compilado" : "", nombre ? nombre : "");
+    jsdom_traza((STRPTR)b);
+}
+/* La ventana de un marco (lib/jsdom_preludio.js marcoNuevo): un contexto con su propio global, que hereda del de la
+   p·gina, y el resto de los objetos de ella (JS_NewContextShared). __dashweb_ventana() da una funciÛn: sin argumentos,
+   ese global; con (cÛdigo, nombre), ejecuta un script en Èl, por la cachÈ de compilados. El contexto vive mientras viva
+   ella o alguna funciÛn del marco */
+static JSValue _marco_evaluar(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    const char *codigo, *nombre;
+    size_t largo;
+    ULONG t0;
+    LONG leidos = _js_cache_js_leidos;
+    JSValue v;
+    if (argc < 1) return JS_GetGlobalObject(ctx);
+    codigo = JS_ToCStringLen(ctx, &largo, argv[0]);
+    if (!codigo) return JS_EXCEPTION;
+    nombre = argc > 1 ? JS_ToCString(ctx, argv[1]) : NULL;
+    _js_empieza();
+    t0 = _js_ms();
+    v = _js_compilar_correr(ctx, codigo, largo, nombre ? nombre : "<marco>");
+    _reino_traza("un marco", nombre, largo, t0, leidos);
+    JS_FreeCString(ctx, codigo);
+    if (nombre) JS_FreeCString(ctx, nombre);
+    return v;
+}
+static JSValue _marco_ventana(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    JSContext *c = JS_NewContextShared(ctx);
+    JSValue f;
+    if (!c) return JS_ThrowOutOfMemory(ctx);
+    f = JS_NewCFunction(c, _marco_evaluar, "", 2);
+    JS_FreeContext(c);
+    return f;
 }
 /* de un contexto al otro: escrito con JS_WriteObject y le√≠do en el de destino (objetos, arrays, ArrayBuffer, arrays
    con tipo, Date, RegExp; con referencias, como structuredClone; una funci√≥n da error) */
@@ -5048,6 +5462,7 @@ static void _jsdom_reino_clase(JSContext *ctx) {
     JS_SetPropertyFunctionList(ctx, proto, _reino_metodos, sizeof(_reino_metodos) / sizeof(_reino_metodos[0]));
     JS_SetClassProto(ctx, _reino_clase, proto);
     global = JS_GetGlobalObject(ctx);
+    JS_SetPropertyStr(ctx, global, "__dashweb_ventana", JS_NewCFunction(ctx, _marco_ventana, "__dashweb_ventana", 0));
     JS_SetPropertyStr(ctx, global, "__dashweb_reino", JS_NewCFunction(ctx, _reino_nuevo, "__dashweb_reino", 0));
     JS_FreeValue(ctx, global);
 }
@@ -5110,8 +5525,11 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_sin_opcion", JS_NewCFunctionMagic(m->ctx, _forma_js, "__dashweb_sin_opcion", 1, JS_CFUNC_generic_magic, 2));
     JS_SetPropertyStr(m->ctx, global, "window", JS_DupValue(m->ctx, global));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_reloj", JS_NewCFunction(m->ctx, _jsdom_reloj, "__dashweb_reloj", 0));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_alerta", JS_NewCFunction(m->ctx, _jsdom_alerta, "__dashweb_alerta", 1));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_atasco", JS_NewCFunction(m->ctx, _jsdom_atasco, "__dashweb_atasco", 0));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_traza", JS_NewCFunction(m->ctx, _jsdom_traza_js, "__dashweb_traza", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_version", JS_NewCFunction(m->ctx, _jsdom_version, "__dashweb_version", 0));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_calc_num", JS_NewCFunction(m->ctx, _jsdom_calc_num, "__dashweb_calc_num", 0));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_url_facil", JS_NewCFunction(m->ctx, _jsdom_url_facil, "__dashweb_url_facil", 4));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_galletas", JS_NewCFunction(m->ctx, _jsdom_galletas, "__dashweb_galletas", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_desborde", JS_NewCFunction(m->ctx, _jsdom_desborde, "__dashweb_desborde", 2));
@@ -5139,12 +5557,19 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_navegar", JS_NewCFunction(m->ctx, _jsdom_navegar, "__dashweb_navegar", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_historia", JS_NewCFunction(m->ctx, _jsdom_historia, "__dashweb_historia", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_es_nodo", JS_NewCFunction(m->ctx, _jsdom_es_nodo, "__dashweb_es_nodo", 1));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_base64", JS_NewCFunction(m->ctx, _jsdom_base64, "__dashweb_base64", 1));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_png", JS_NewCFunction(m->ctx, _jsdom_png, "__dashweb_png", 3));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_oculto", JS_NewCFunction(m->ctx, _jsdom_oculto_js, "__dashweb_oculto", 2));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_pide_modulo", JS_NewCFunction(m->ctx, _jsdom_pide_modulo, "__dashweb_pide_modulo", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_calculado", JS_NewCFunction(m->ctx, _jsdom_calculado, "__dashweb_calculado", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_color", JS_NewCFunction(m->ctx, _jsdom_color, "__dashweb_color", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_en_punto", JS_NewCFunction(m->ctx, _jsdom_en_punto, "__dashweb_en_punto", 2));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_cerca", JS_NewCFunction(m->ctx, _jsdom_cerca_js, "__dashweb_cerca", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_selector_vale", JS_NewCFunction(m->ctx, _jsdom_selector_vale, "__dashweb_selector_vale", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_marco_desde", JS_NewCFunction(m->ctx, _jsdom_marco_desde, "__dashweb_marco_desde", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_alta", JS_NewCFunction(m->ctx, _jsdom_alta, "__dashweb_alta", 2));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_marcar", JS_NewCFunction(m->ctx, _jsdom_marcar, "__dashweb_marcar", 4));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_copiar", JS_NewCFunction(m->ctx, _jsdom_copiar, "__dashweb_copiar", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_foco", JS_NewCFunction(m->ctx, _jsdom_foco, "__dashweb_foco", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_soporta", JS_NewCFunctionMagic(m->ctx, _jsdom_soporta, "__dashweb_soporta", 1, JS_CFUNC_generic_magic, 0));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_css_vale", JS_NewCFunctionMagic(m->ctx, _jsdom_soporta, "__dashweb_css_vale", 2, JS_CFUNC_generic_magic, 1));
@@ -5221,7 +5646,10 @@ void _jsdom_responder(LONG js, LONG id, LONG estado, STRPTR razon, STRPTR cabece
     const char *d = cuerpo ? (const char *)cuerpo : "";
     char *des = NULL;
     int i;
+    /* (un script de otro origen sin su permiso: su texto y sus errores no llegan al JavaScript) */
+    int ciega = cabeceras && !strncmp((const char *)cabeceras, "x-tachyon-ciega:", 16);
     if (!m || !m->extra) return;
+    _js_entra();
     /* (el cuerpo llega escapado, lib/red.dash red_texto_escapado: el 0 es 1 2 y el 1, 1 1; aqu√≠, sus bytes) */
     if (n > 0 && memchr(d, 1, n) && (des = (char *)malloc(n + 1)) != NULL) {
         for (j = 0, k = 0; j < n; j++) {
@@ -5240,27 +5668,45 @@ void _jsdom_responder(LONG js, LONG id, LONG estado, STRPTR razon, STRPTR cabece
        MB libres pero troceados: "out of memory" (lo vio el usuario con la 0.13.6). Luego la respuesta va sin cuerpo:
        nadie m√°s la lee. */
     if (n > 0 && !(error && *error) && estado >= 200 && estado < 300) {
-        JSValue b[3], si;
+        JSValue b[4], si;
+        LONG leidos = _js_cache_js_leidos;
         int corre;
         b[0] = JS_NewInt32(m->ctx, id);
-        b[1] = JS_NewInt32(m->ctx, n);
+        b[1] = JS_NewInt32(m->ctx, ciega ? 0 : n);
         b[2] = _jsdom_cadena(m->ctx, cabeceras);
+        if (ciega) {
+            char t[320];
+            snprintf(t, sizeof t, "script de otro origen %.200s: %ld bytes", url ? (const char *)url : "", (long)n);
+            jsdom_traza((STRPTR)t);
+        }
         si = _jsdom_llamar(m->ctx, "__dashweb_script_antes", 3, b);
         JS_FreeValue(m->ctx, b[2]);
         corre = JS_ToBool(m->ctx, si);
         JS_FreeValue(m->ctx, si);
         if (corre) {
-            JSValue v = _js_compilar_correr(m, d, (size_t)n, url ? (const char *)url : "<script>");
+            JSValue v = _js_compilar_correr(m->ctx, d, (size_t)n, url ? (const char *)url : "<script>");
             if (des) { free(des); des = NULL; }
             d = "";
             n = 0;
             b[2] = JS_IsException(v) ? JS_TRUE : JS_FALSE;
             b[1] = JS_IsException(v) ? JS_GetException(m->ctx) : JS_UNDEFINED;
             JS_FreeValue(m->ctx, v);
-            JS_FreeValue(m->ctx, _jsdom_llamar(m->ctx, "__dashweb_script_despues", 3, b));
+            if (ciega && JS_ToBool(m->ctx, b[2])) {
+                const char *e = JS_ToCString(m->ctx, b[1]);
+                char t[600];
+                snprintf(t, sizeof t, "script de otro origen %.200s: %.300s", url ? (const char *)url : "", e ? e : "?");
+                jsdom_traza((STRPTR)t);
+                if (e) JS_FreeCString(m->ctx, e);
+                else JS_FreeValue(m->ctx, JS_GetException(m->ctx));
+                JS_FreeValue(m->ctx, b[1]);
+                b[1] = JS_NewString(m->ctx, "Script error.");
+            }
+            b[3] = JS_NewInt32(m->ctx, _js_cache_js_leidos != leidos ? -1 - _js_compilado_ms : _js_compilado_ms);
+            JS_FreeValue(m->ctx, _jsdom_llamar(m->ctx, "__dashweb_script_despues", 4, b));
             JS_FreeValue(m->ctx, b[1]);
         }
     }
+    if (ciega) { d = ""; n = 0; }      /* (haya corrido o no) */
     a[0] = JS_NewInt32(m->ctx, id);
     a[1] = JS_NewInt32(m->ctx, estado);
     a[2] = _jsdom_cadena(m->ctx, razon);
@@ -5272,6 +5718,7 @@ void _jsdom_responder(LONG js, LONG id, LONG estado, STRPTR razon, STRPTR cabece
     if (des) free(des);
     JS_FreeValue(m->ctx, _jsdom_llamar(m->ctx, "__dashweb_respuesta", 8, a));
     for (i = 0; i < 8; i++) JS_FreeValue(m->ctx, a[i]);
+    _js_sale();
 }
 /* Lo que llega de un WebSocket (lib/jsdom.dash): __dashweb_ws(id, tipo, bytes, texto); tipo "cabeceras" (texto, la
    respuesta al Upgrade), "datos" (los n bytes de buf, copiados antes de llamar), "error" (texto) o "cerrado" */
@@ -5348,6 +5795,7 @@ LONG js_json(LONG js, STRPTR nombre, STRPTR t, LONG desde, LONG fin)
 #ifndef JS_LOTE_MS
 #define JS_LOTE_MS 1000UL
 #endif
+#define JS_TURNO 250UL
 LONG jsdom_temporizadores(LONG js)
 {
     _JsMotor *m = (_JsMotor *)js;
@@ -5358,8 +5806,10 @@ LONG jsdom_temporizadores(LONG js)
     ULONG t0 = _js_ms();
     if (!m || !m->extra) return -1;
     /* one timer per call, and the promises (run by _jsdom_llamar) between them, as between two HTML tasks; -2: more
-       timers of this round are due */
-    for (vueltas = 0; vueltas < 1000; vueltas++) {
+       timers of this round are due. Past JS_TURNO ms the rest wait for the next call: in between, the window answers
+       and what came from the network gets in (a round of a reCAPTCHA in a PiStorm took 54 s) */
+    t0 = _js_ms();
+    for (vueltas = 0; vueltas < 1000 && _js_ms() - t0 < JS_TURNO; vueltas++) {
         ms = -1;
         r = _jsdom_llamar(m->ctx, "__dashweb_tick", 1, &uno);
         if (JS_IsNumber(r)) JS_ToInt32(m->ctx, &ms, r);
@@ -5368,7 +5818,7 @@ LONG jsdom_temporizadores(LONG js)
         /* (a long round goes on in the next call: what the network brought is delivered in between, and the page drawn) */
         if (_js_ms() - t0 >= JS_LOTE_MS) break;
     }
-    return ms == -2 ? 0 : ms;
+    return _jsc_reposo(m->rt, ms == -2 ? 0 : ms);
 }
 LONG jsdom_evento(LONG js, struct _Dash_Nodo * n, STRPTR tipo)
 {
@@ -5775,6 +6225,8 @@ STRPTR _ag_procesador(void)
     return (STRPTR)"x86_64";
 #elif defined(__aarch64__)
     return (STRPTR)"aarch64";
+#elif defined(__powerpc__) || defined(__PPC__)
+    return (STRPTR)"ppc";
 #else
     return (STRPTR)"68k";
 #endif

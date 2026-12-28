@@ -514,7 +514,4 @@ static void js_pz_fin(JSParseState *s)
     s->pz_pila = NULL;
     s->pz_n = s->pz_cabe = 0;
     s->pz_hasta = 0;
-    js_free_rt(s->ctx->rt, s->skip_cache);
-    s->skip_cache = NULL;
-    s->skip_count = 0;
 }

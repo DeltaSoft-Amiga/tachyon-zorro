@@ -82,6 +82,8 @@ static void js_pz_soltar(GetLineColCache *g)
     js_free_rt(g->rt, g->nombres.t);
     js_free_rt(g->rt, g->nombres.idx);
     js_free_rt(g->rt, g->pila);
+    js_texto_soltar(g->rt, g->texto);
+    g->texto = NULL;
 }
 
 /* ¿Se va a llamar en cuanto se lea? "(function(){...})()", "!function(){...}()": entera. Un argumento, "f(function(){",
@@ -444,7 +446,7 @@ static JSValue js_crear_perezosa(JSContext *ctx, JSFunctionDef *fd)
     fd->pc2line.size = fd->pc2line.allocated_size = 0;
     b->debug.source = fd->source;
     b->debug.source_len = fd->source_len;
-    fd->source = NULL;
+    b->debug.texto = js_texto_dup(fd->get_line_col_cache->texto);
     b->has_prototype = fd->has_prototype;
     b->has_simple_parameter_list = fd->has_simple_parameter_list;
     b->js_mode = fd->js_mode;
@@ -474,6 +476,7 @@ static int js_perezosa_compilar(JSFunctionBytecode *b)
     const char *nombre;
     uint32_t linea = 0, columna = 0;
     int d = JS_VALUE_GET_INT(b->cpool[1]), i, n, quitar = ctx->rt->strip_flags;
+    char *fin_texto, era;
     JSParseFunctionEnum tipo = PZ_D_TIPO(d);
 
     if (!b->debug.source) {
@@ -483,7 +486,12 @@ static int js_perezosa_compilar(JSFunctionBytecode *b)
     nombre = JS_AtomToCString(ctx, b->debug.filename);
     if (!nombre)
         return -1;
+    fin_texto = b->debug.source + b->debug.source_len;
+    era = *fin_texto;
+    *fin_texto = '\0';    /* (el analizador para en un 0; detrás sigue el resto del script) */
     js_parse_init(ctx, s, b->debug.source, b->debug.source_len, nombre);
+    s->get_line_col_cache.texto = js_texto_dup(b->debug.texto);
+    s->get_line_col_cache.texto_ini = b->debug.source;
     n = get_leb128(&linea, b->debug.pc2line_buf, b->debug.pc2line_buf + b->debug.pc2line_len);
     if (n > 0)
         get_leb128(&columna, b->debug.pc2line_buf + n, b->debug.pc2line_buf + b->debug.pc2line_len);
@@ -543,17 +551,21 @@ static int js_perezosa_compilar(JSFunctionBytecode *b)
  fin:
     free_token(s, &s->token);
     ctx->rt->strip_flags = quitar;
+    *fin_texto = era;
+    b->debug.texto->hechas += b->debug.source_len;
     js_pz_soltar(&s->get_line_col_cache);
     JS_FreeCString(ctx, nombre);
     if (JS_IsException(f))
         return -1;
     r = JS_VALUE_GET_PTR(f);
     if (d & PZ_D_SIN_TEXTO) {
-        js_free(ctx, b->debug.source);
+        js_texto_soltar(ctx->rt, b->debug.texto);
     } else {
         r->debug.source = b->debug.source;
         r->debug.source_len = b->debug.source_len;
+        r->debug.texto = b->debug.texto;
     }
+    b->debug.texto = NULL;
     b->debug.source = NULL;
     b->debug.source_len = 0;
     b->cpool[0] = f;

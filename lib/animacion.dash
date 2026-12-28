@@ -22,7 +22,7 @@ func animaciones_de(n: Nodo, hojas: Hojas) -> [Animacion]
         if not a.pausa
             cuadros = estilo_cuadros(n, hojas, a.nombre)
             if cuadros != nil
-                a.cuadros = cuadros
+                a.cuadros = _cuadros_suyos(n, cuadros)
                 r.push(a)
             end
         end
@@ -30,36 +30,429 @@ func animaciones_de(n: Nodo, hojas: Hojas) -> [Animacion]
     return r
 end
 
+# Los fotogramas con las --x de n y los calc() de sus transform en px (lo que dependa de su caja, un %, se queda como
+# está). Sin esto, las barras de la portada de Tachyon, translateY(calc(var(--i) * 1.1rem - 9rem)), se quedaban quietas:
+# var() no daba nada, y "- 9rem" y "+ 6rem" no se pueden mezclar número a número
+func _cuadros_suyos(n: Nodo, cuadros: [Fotograma]) -> [Fotograma]
+    hace_falta = false
+    for f in cuadros
+        for d in f.decl
+            if str_find(d.valor, "var(") >= 0 or (d.propiedad == "transform" and str_find(str_lower(d.valor), "calc(") >= 0)
+                hace_falta = true
+            end
+        end
+    end
+    if not hace_falta
+        return cuadros
+    end
+    quien = n
+    while quien != nil and quien.vars == nil
+        quien = quien.padre
+    end
+    em = estilo_px(mezcla_val_de(n.estilo, "font-size", "16px"), 0, 0)
+    var r: [Fotograma] = []
+    for f in cuadros
+        var decl: [Declaracion] = []
+        for d in f.decl
+            v = d.valor
+            if quien != nil and str_find(v, "var(") >= 0
+                v = estilo_resolver_var(v, quien)
+                if v == VAR_INVALIDA
+                    continue
+                end
+            end
+            if d.propiedad == "transform"
+                v = _calc_a_px(v, em)
+            end
+            if v == d.valor
+                decl.push(d)
+            else
+                decl.push(Declaracion(d.propiedad, v, d.importante))
+            end
+        end
+        r.push(Fotograma(f.pos, decl))
+    end
+    return r
+end
+
+# Cada calc(...) de un transform sin %, en px (los de rotate o scale, que no son medidas, tal cual)
+func _calc_a_px(v: String, em: Int) -> String
+    r = ""
+    i = 0
+    bajo = str_lower(v)
+    while i < v.length
+        p = str_find_from(bajo, "calc(", i)
+        if p < 0
+            break
+        end
+        hondo = 0
+        fin = -1
+        k = p + 4
+        while k < v.length and fin < 0
+            c = str_code(v, k)
+            if c == 40
+                hondo = hondo + 1
+            elif c == 41
+                hondo = hondo - 1
+                if hondo == 0
+                    fin = k
+                end
+            end
+            k = k + 1
+        end
+        if fin < 0
+            break
+        end
+        dentro = bajo[p:fin + 1]
+        # (en qué función está: lo que hay entre su paréntesis y el cierre de la anterior)
+        q = _ultimo_en(bajo[:p], "translate")
+        z = _ultimo_en(bajo[:p], ")")
+        if q >= 0 and q > z and str_find(dentro, "%") < 0
+            r = r + v[i:p] + estilo_px(dentro, em, 0) + "px"
+        else
+            r = r + v[i:fin + 1]
+        end
+        i = fin + 1
+    end
+    return r + v[i:]
+end
+
+func _ultimo_en(v: String, que: String) -> Int
+    r = -1
+    i = str_find(v, que)
+    while i >= 0
+        r = i
+        i = str_find_from(v, que, i + 1)
+    end
+    return r
+end
+
 # === En la página ===
 
+# Un elemento animado de la página: sus animaciones y sus dibujos
+struct Animado
+    nodo: Nodo
+    anims: [Animacion]
+    dibs: [Dibujo]
+    alcance: [Int] = nil     # lo más que sus transform lo sacan de su sitio (izquierda, arriba, derecha, abajo, en px, de una
+                             # caja de alcance_w por alcance_h)
+    alcance_w: Int = -1
+    alcance_h: Int = -1
+    puesto: Bool = false     # sus dibujos ya están en algún fotograma
+    hace: String = ""        # (para la traza) lo que se decidió de él en el último fotograma
+    tenue: Bool = false      # casi no se ve (el brillo de los esqueletos de GitHub, 8 de 255): solo el primer fotograma
+end
+
 # Las animaciones de los elementos animados de la página (los que marcó la maqueta en Dibujo.anim)
-func animaciones_pagina(p: Pagina, hojas: Hojas) -> [Animacion]
-    var r: [Animacion] = []
-    var vistos: [Nodo] = []
+func animaciones_pagina(p: Pagina, hojas: Hojas) -> [Animado]
+    var r: [Animado] = []
+    # (los dibujos de un elemento van casi siempre seguidos)
+    var ultimo: Animado = nil
+    var sin_nada: [Nodo] = []
     for d in p.dibujos
-        if d.anim != nil
-            nuevo = true
-            for v in vistos
-                if v == d.anim
-                    nuevo = false
+        if d.anim == nil
+            continue
+        end
+        if ultimo == nil or ultimo.nodo != d.anim
+            ultimo = nil
+            for g in r
+                if g.nodo == d.anim
+                    ultimo = g
                     break
                 end
             end
-            if nuevo
-                vistos.push(d.anim)
-                for a in animaciones_de(d.anim, hojas)
-                    r.push(a)
+            if ultimo == nil
+                visto = false
+                for n in sin_nada
+                    if n == d.anim
+                        visto = true
+                        break
+                    end
+                end
+                if visto
+                    continue
+                end
+                anims = animaciones_de(d.anim, hojas)
+                if anims.length == 0
+                    sin_nada.push(d.anim)
+                    continue
+                end
+                var ds: [Dibujo] = []
+                ultimo = Animado(d.anim, anims, ds)
+                # (solo si no hacen más que moverlo: lo que está invisible y aparece con opacity, como el punto de Wikipedia
+                # que late, o cambia de color o de sombra, se nota)
+                ultimo.tenue = true
+                for a in anims
+                    if animacion_toca(a) & (ANIMA_OPACA | ANIMA_COLOR | ANIMA_FONDO | ANIMA_SOMBRA) != 0
+                        ultimo.tenue = false
+                    end
+                end
+                r.push(ultimo)
+            end
+        end
+        ultimo.dibs.push(d)
+        ultimo.tenue = ultimo.tenue and _apenas_se_ve(d)
+    end
+    return r
+end
+
+# Un degradado o un fondo de color casi transparente: moverlo no se nota
+const ALFA_TENUE = 8
+func _apenas_se_ve(d: Dibujo) -> Bool
+    if d.velado or d.ancho <= 0 or d.alto <= 0
+        return true
+    end
+    if d.tipo == D_DEGRADADO and d.paradas != nil
+        k = 3
+        while k < d.paradas.length
+            if d.paradas[k] > ALFA_TENUE
+                return false
+            end
+            k = k + 4
+        end
+        return true
+    end
+    return (d.tipo == D_RECT or d.tipo == D_REDONDO or d.tipo == D_ELIPSE) and not d.sombra and d.espaciado > 0 and d.espaciado <= ALFA_TENUE
+end
+
+# === La zona de la ventana que cambia: unos pocos rectángulos ===
+# En lo que se ve (desde, ancho por alto): [x0, y0, x1, y1] de cada uno, sin el último píxel. Dos se juntan si pintar la
+# caja de los dos no cuesta mucho más que cada uno por su lado
+struct ZonaAnim
+    desde: Int
+    ancho: Int
+    alto: Int
+    rs: [Int]
+end
+
+const ZONA_SOBRA = 30000     # (px de más que se pintan antes que ir por separado)
+const ZONA_CUANTOS = 6
+
+func zona_meter(z: ZonaAnim, x0: Int, y0: Int, x1: Int, y1: Int)
+    if x0 < 0
+        x0 = 0
+    end
+    if y0 < 0
+        y0 = 0
+    end
+    if x1 > z.ancho
+        x1 = z.ancho
+    end
+    if y1 > z.alto
+        y1 = z.alto
+    end
+    if x1 <= x0 or y1 <= y0
+        return
+    end
+    mejor = -1
+    mejor_sobra = 2000000000
+    k = 0
+    while k < z.rs.length
+        ux0 = mini_de(z.rs[k], x0)
+        uy0 = mini_de(z.rs[k + 1], y0)
+        ux1 = maxi_de(z.rs[k + 2], x1)
+        uy1 = maxi_de(z.rs[k + 3], y1)
+        sobra = (ux1 - ux0) * (uy1 - uy0) - (z.rs[k + 2] - z.rs[k]) * (z.rs[k + 3] - z.rs[k + 1]) - (x1 - x0) * (y1 - y0)
+        if sobra < mejor_sobra
+            mejor = k
+            mejor_sobra = sobra
+        end
+        k = k + 4
+    end
+    if mejor >= 0 and (mejor_sobra <= ZONA_SOBRA or z.rs.length >= ZONA_CUANTOS * 4)
+        z.rs[mejor] = mini_de(z.rs[mejor], x0)
+        z.rs[mejor + 1] = mini_de(z.rs[mejor + 1], y0)
+        z.rs[mejor + 2] = maxi_de(z.rs[mejor + 2], x1)
+        z.rs[mejor + 3] = maxi_de(z.rs[mejor + 3], y1)
+        return
+    end
+    z.rs.push(x0)
+    z.rs.push(y0)
+    z.rs.push(x1)
+    z.rs.push(y1)
+end
+
+func mini_de(a: Int, b: Int) -> Int
+    if a < b
+        return a
+    end
+    return b
+end
+
+func maxi_de(a: Int, b: Int) -> Int
+    if a > b
+        return a
+    end
+    return b
+end
+
+# Lo que se ve de un dibujo, a la zona
+func zona_dibujo(z: ZonaAnim, d: Dibujo)
+    if d.velado or d.ancho <= 0 or d.alto <= 0
+        return
+    end
+    dd = z.desde
+    if d.fijo
+        dd = 0
+    elif d.pega != nil
+        dd = z.desde - maqueta_pega_dy(d.pega, z.desde)
+    end
+    m = 2 + d.difuso * 3 / 2
+    x0 = d.x - m
+    y0 = d.y - m
+    x1 = d.x + d.ancho + m
+    y1 = d.y + d.alto + m
+    if d.recorte
+        x0 = maxi_de(x0, d.rx0)
+        y0 = maxi_de(y0, d.ry0)
+        x1 = mini_de(x1, d.rx1 + 1)
+        y1 = mini_de(y1, d.ry1 + 1)
+    end
+    zona_meter(z, x0, y0 - dd, x1, y1 - dd)
+end
+
+# Lo más que los transform de sus fotogramas sacan de su sitio una caja de w por h (con una curva que se pasa, como un
+# cubic-bezier, medio recorrido más)
+func _alcance(g: Animado, w: Int, h: Int)
+    if g.alcance != nil and g.alcance_w == w and g.alcance_h == h
+        return
+    end
+    var r: [Int] = [0, 0, 0, 0]
+    em = estilo_px(mezcla_val_de(g.nodo.estilo, "font-size", "16px"), 0, 0)
+    for a in g.anims
+        if animacion_toca(a) & (ANIMA_MUEVE | ANIMA_SOMBRA) == 0
+            continue
+        end
+        se_pasa = str_find(a.curva, "cubic") >= 0
+        var suyo: [Int] = [0, 0, 0, 0]
+        for f in a.cuadros
+            for dc in f.decl
+                if dc.propiedad == "transform"
+                    mv = maqueta_desplazamiento(dc.valor, w, h, em)
+                    es = maqueta_escala(dc.valor)
+                    # (lo que crece, a cada lado)
+                    gx = maxi_de(w * (es[0] - 1000) / 2000, 0)
+                    gy = maxi_de(h * (es[1] - 1000) / 2000, 0)
+                    suyo[0] = maxi_de(suyo[0], gx - mv[0])
+                    suyo[1] = maxi_de(suyo[1], gy - mv[1])
+                    suyo[2] = maxi_de(suyo[2], gx + mv[0])
+                    suyo[3] = maxi_de(suyo[3], gy + mv[1])
+                elif dc.propiedad == "box-shadow"
+                    for q in (0..3)
+                        suyo[q] = maxi_de(suyo[q], 100)
+                    end
                 end
             end
+        end
+        for q in (0..3)
+            if se_pasa
+                suyo[q] = suyo[q] + (suyo[q] + suyo[(q + 2) % 4]) / 2
+            end
+            r[q] = r[q] + suyo[q]
+        end
+    end
+    g.alcance = r
+    g.alcance_w = w
+    g.alcance_h = h
+end
+
+# ¿Puede verse g en algún fotograma? (su caja con todo lo que se mueve, y lo que la recorta desde fuera)
+func _a_la_vista(g: Animado, z: ZonaAnim) -> Bool
+    x0 = 1000000000
+    y0 = 1000000000
+    x1 = -1000000000
+    y1 = -1000000000
+    fijo = false
+    for d in g.dibs
+        if d.pega != nil or d.pega_r != nil
+            return true
+        end
+        if d.fijo
+            fijo = true
+        end
+        bx = d.x
+        by = d.y
+        bw = d.ancho
+        bh = d.alto
+        if d.base
+            bx = d.bx
+            by = d.by
+            bw = maxi_de(d.bw, bw)
+            bh = maxi_de(d.bh, bh)
+        end
+        x0 = mini_de(x0, bx - d.difuso * 2)
+        y0 = mini_de(y0, by - d.difuso * 2)
+        x1 = maxi_de(x1, bx + bw + d.difuso * 2)
+        y1 = maxi_de(y1, by + bh + d.difuso * 2)
+    end
+    if x1 < x0
+        return false
+    end
+    _alcance(g, x1 - x0, y1 - y0)
+    dd = z.desde
+    if fijo
+        dd = 0
+    end
+    x0 = x0 - g.alcance[0]
+    y0 = y0 - g.alcance[1] - dd
+    x1 = x1 + g.alcance[2]
+    y1 = y1 + g.alcance[3] - dd
+    if y1 <= 0 or y0 >= z.alto or x1 <= 0 or x0 >= z.ancho
+        return false
+    end
+    # (el recorte de los de fuera, que no se mueve: si lo llevan todos y queda fuera de la vista, tampoco)
+    for d in g.dibs
+        if d.corte == nil or d.corte[5] == 0 or d.rueda != nil or d.fijo
+            return true
+        end
+        c = d.corte
+        if c[9] + 1 - dd > 0 and c[7] - dd < z.alto and c[8] + 1 > 0 and c[6] < z.ancho and c[8] >= c[6] and c[9] >= c[7]
+            return true
+        end
+    end
+    return false
+end
+
+# Los ms que pueden pasar hasta que g cambie otra vez; -1 si ya no cambia más
+const ANIMA_PASO = 66
+func _anima_espera(g: Animado, ms: Int) -> Int
+    r = -1
+    for a in g.anims
+        if animacion_toca(a) == 0 or not animacion_viva(a, ms)
+            continue
+        end
+        espera = ANIMA_PASO
+        if ms < a.retardo
+            espera = maxi_de(a.retardo - ms, 1)
+        elif str_starts(a.curva, "step")
+            # (a saltos: hasta el siguiente. El cursor que parpadea se miraba 15 veces por segundo)
+            ahora = animacion_punto(a, animacion_progreso(a, ms))
+            k = 1
+            while k < 15 and animacion_punto(a, animacion_progreso(a, ms + k * ANIMA_PASO)) == ahora
+                k = k + 1
+            end
+            espera = k * ANIMA_PASO
+        elif animacion_toca(a) == ANIMA_OPACA
+            # (solo aparece o desaparece: sin mezclas, no hace falta mirarlo en cada fotograma)
+            espera = ANIMA_PASO * 2
+        end
+        if a.vueltas >= 0
+            anima_con_fin = true
+        end
+        if r < 0 or espera < r
+            r = espera
         end
     end
     return r
 end
 
-# Un fotograma: a los ms dados (desde que empezó la página) mueve lo dibujado de cada elemento animado (translate),
-# lo escala alrededor del centro de su caja (scale: cajas e imágenes de tamaño, el texto solo de sitio y velado por
-# debajo de 0,3), lo recolorea (color, background-color), rehace su sombra (box-shadow) y lo esconde si su opacity
-# baja de 0,5 (el pintor no mezcla texto); true si alguna sigue viva (hace falta otro fotograma)
+# (en el último fotograma, alguna que se ve y que acaba: un aviso que entra no se frena aunque cueste)
+var anima_con_fin: Bool = false
+
+func animacion_viva(a: Animacion, ms: Int) -> Bool
+    return a.vueltas < 0 or ms < a.retardo + a.vueltas / 100 * a.duracion / 10
+end
+
 # ¿Ninguna está en otro punto que en el último fotograma pintado? Con steps() (el cursor que parpadea en el logo de
 # dash.freemem.space: steps(1) en 1 s) cambian dos veces por segundo y se repintaban en cada fotograma, con la CPU
 # al 96 % para siempre (tarea 68; lo contó David Martínez)
@@ -75,23 +468,65 @@ end
 # ¿Alguna sigue viva a los ms dados? (lo mismo que dice animar)
 func animaciones_vivas(anims: [Animacion], ms: Int) -> Bool
     for a in anims
-        if a.vueltas < 0 or ms < a.retardo + a.vueltas / 100 * a.duracion / 10
+        if animacion_viva(a, ms)
             return true
         end
     end
     return false
 end
 
-func animar(p: Pagina, anims: [Animacion], ms: Int) -> Bool
-    viva = false
-    # cómo estaba cada dibujo antes de animarse
-    # (the ones that move, once: a page of 5000 drawings with 40 animations looked at them all 40 times a frame)
-    var suyos: [Dibujo] = []
-    for d in p.dibujos
-        if d.anim != nil
-            suyos.push(d)
+# Un fotograma: a los ms dados (desde que empezó la página) mueve lo dibujado de cada elemento animado (translate),
+# lo escala alrededor del centro de su caja (scale: cajas e imágenes de tamaño, el texto solo de sitio y velado por
+# debajo de 0,3), lo recolorea (color, background-color), rehace su sombra (box-shadow) y lo esconde si su opacity
+# baja de 0,5 (el pintor no mezcla texto); true si alguna sigue viva (hace falta otro fotograma)
+func animar(p: Pagina, grupos: [Animado], ms: Int) -> Bool
+    var todo: ZonaAnim = nil
+    animar_en(p, grupos, ms, todo)
+    for g in grupos
+        if animaciones_vivas(g.anims, ms)
+            return true
         end
-        if d.anim != nil and not d.base
+    end
+    return false
+end
+
+# Lo mismo, para lo que se ve en z (nil: todo): los que quedan fuera de la vista no se mueven, los que están en el mismo
+# punto que en el último fotograma tampoco, y a la zona van solo los dibujos que cambian. Da los ms hasta que haga falta
+# otro fotograma (-1: ninguno, con lo que se ve). Antes, con una animación en cualquier sitio de la página, se repintaba
+# entera la caja de todas en cada fotograma: la página de un repositorio de GitHub se comía el Amiga estando quieta
+func animar_en(p: Pagina, grupos: [Animado], ms: Int, z: ZonaAnim) -> Int
+    r = -1
+    for g in grupos
+        g.hace = "fuera de la vista"
+        if z != nil and not _a_la_vista(g, z)
+            continue
+        end
+        if not g.puesto or not animaciones_quietas(g.anims, ms)
+            if z == nil or not g.puesto or not g.tenue
+                _animar_uno(g, ms, z)
+            end
+            g.puesto = true
+        end
+        if z != nil and g.tenue
+            g.hace = "casi no se ve"
+            continue
+        end
+        espera = _anima_espera(g, ms)
+        g.hace = "acabada"
+        if espera >= 0
+            g.hace = "se mueve"
+        end
+        if espera >= 0 and (r < 0 or espera < r)
+            r = espera
+        end
+    end
+    return r
+end
+
+func _animar_uno(g: Animado, ms: Int, z: ZonaAnim)
+    # cómo estaba cada dibujo antes de animarse
+    for d in g.dibs
+        if not d.base
             d.base = true
             d.bx = d.x
             d.by = d.y
@@ -102,171 +537,175 @@ func animar(p: Pagina, anims: [Animacion], ms: Int) -> Bool
             d.bvelado = d.velado
             d.bcx = d.cx
             d.bcy = d.cy
+            maqueta_corte_mirar(d)
         end
     end
-    for a in anims
-        a.dx = 0
-        a.dy = 0
-        a.velado = false
-        a.con_opacidad = false
-        a.sx = 1000
-        a.sy = 1000
-        a.color = -1
-        a.fondo = -1
-        a.sombra = ""
+    # la caja de lo dibujado del elemento (para los % y el centro de la escala)
+    x0 = 1000000
+    x1 = -1000000
+    y0 = 1000000
+    y1 = -1000000
+    for d in g.dibs
+        if not d.sombra
+            x0 = mini_de(x0, d.bx)
+            x1 = maxi_de(x1, d.bx + d.bw)
+            y0 = mini_de(y0, d.by)
+            y1 = maxi_de(y1, d.by + d.bh)
+        end
+    end
+    cx = 0
+    cy = 0
+    dx = 0
+    dy = 0
+    velado = false
+    con_opacidad = false
+    sx = 1000
+    sy = 1000
+    color = -1
+    fondo = -1
+    sombra = ""
+    em = estilo_px(mezcla_val_de(g.nodo.estilo, "font-size", "16px"), 0, 0)
+    for a in g.anims
         prog = animacion_progreso(a, ms)
         a.prog_ultimo = animacion_punto(a, prog)
-        if a.vueltas < 0 or ms < a.retardo + a.vueltas / 100 * a.duracion / 10
-            viva = true
-        end
-        if prog < 0
+        toca = animacion_toca(a)
+        if prog < 0 or toca == 0
             continue
         end
-        # la caja de lo dibujado del elemento (para los % y el centro de la escala)
-        x0 = 1000000
-        x1 = -1000000
-        y0 = 1000000
-        y1 = -1000000
-        for d in suyos
-            if d.anim == a.nodo and not d.sombra
-                if d.bx < x0
-                    x0 = d.bx
-                end
-                if d.bx + d.bw > x1
-                    x1 = d.bx + d.bw
-                end
-                if d.by < y0
-                    y0 = d.by
-                end
-                if d.by + d.bh > y1
-                    y1 = d.by + d.bh
+        if toca & ANIMA_MUEVE != 0
+            t = animacion_valor(a, "transform", prog)
+            if t != ""
+                mueve = maqueta_desplazamiento(t, x1 - x0, y1 - y0, em)
+                dx = dx + mueve[0]
+                dy = dy + mueve[1]
+                escala = maqueta_escala(t)
+                if escala[0] != 1000 or escala[1] != 1000
+                    sx = escala[0]
+                    sy = escala[1]
+                    cx = (x0 + x1) / 2
+                    cy = (y0 + y1) / 2
                 end
             end
         end
-        a.centro_x = (x0 + x1) / 2
-        a.centro_y = (y0 + y1) / 2
-        a.em = estilo_px(mezcla_val_de(a.nodo.estilo, "font-size", "16px"), 0, 0)
-        t = animacion_valor(a, "transform", prog)
-        if t != ""
-            mueve = maqueta_desplazamiento(t, x1 - x0, y1 - y0, a.em)
-            a.dx = mueve[0]
-            a.dy = mueve[1]
-            escala = maqueta_escala(t)
-            a.sx = escala[0]
-            a.sy = escala[1]
+        if toca & ANIMA_OPACA != 0
+            o = animacion_valor(a, "opacity", prog)
+            if o != ""
+                con_opacidad = true
+                velado = velado or mezcla_milesimas(o) < 500
+            end
         end
-        o = animacion_valor(a, "opacity", prog)
-        if o != ""
-            a.velado = mezcla_milesimas(o) < 500
-            a.con_opacidad = true
+        if toca & ANIMA_COLOR != 0
+            c = animacion_valor(a, "color", prog)
+            if c != "" and css_color_opaco(c) >= 0
+                color = css_color_opaco(c)
+            end
         end
-        c = animacion_valor(a, "color", prog)
-        if c != ""
-            a.color = css_color_opaco(c)
+        if toca & ANIMA_FONDO != 0
+            f = animacion_valor(a, "background-color", prog)
+            if f != "" and css_color_opaco(f) >= 0
+                fondo = css_color_opaco(f)
+            end
         end
-        f = animacion_valor(a, "background-color", prog)
-        if f != ""
-            a.fondo = css_color_opaco(f)
+        if toca & ANIMA_SOMBRA != 0
+            s = animacion_valor(a, "box-shadow", prog)
+            if s != ""
+                sombra = s
+            end
         end
-        a.sombra = animacion_valor(a, "box-shadow", prog)
     end
-    for d in suyos
-        if d.anim != nil
-            dx = 0
-            dy = 0
-            velado = false
-            con_opacidad = false
-            sx = 1000
-            sy = 1000
-            cx = 0
-            cy = 0
-            color = -1
-            fondo = -1
-            sombra = ""
-            em = 16
-            for a in anims
-                if a.nodo == d.anim
-                    dx = dx + a.dx
-                    dy = dy + a.dy
-                    if a.con_opacidad
-                        con_opacidad = true
-                        velado = velado or a.velado
-                    end
-                    if a.sx != 1000 or a.sy != 1000
-                        sx = a.sx
-                        sy = a.sy
-                        cx = a.centro_x
-                        cy = a.centro_y
-                    end
-                    if a.color >= 0
-                        color = a.color
-                    end
-                    if a.fondo >= 0
-                        fondo = a.fondo
-                    end
-                    if a.sombra != ""
-                        sombra = a.sombra
-                        em = a.em
-                    end
+    for d in g.dibs
+        nvelado = velado
+        if not con_opacidad
+            nvelado = d.bvelado
+        end
+        nx = d.bx + dx
+        ny = d.by + dy
+        nw = d.ancho
+        nh = d.alto
+        texto = d.tipo == D_TEXTO or d.tipo == D_ICONO
+        if sx != 1000 or sy != 1000
+            nx = cx + (d.bx - cx) * sx / 1000 + dx
+            ny = cy + (d.by - cy) * sy / 1000 + dy
+            if texto
+                if sx < 300 or sy < 300
+                    nvelado = true
                 end
-            end
-            if not con_opacidad
-                velado = d.bvelado
-            end
-            nx = d.bx
-            ny = d.by
-            texto = d.tipo == D_TEXTO or d.tipo == D_ICONO
-            if sx != 1000 or sy != 1000
-                nx = cx + (d.bx - cx) * sx / 1000
-                ny = cy + (d.by - cy) * sy / 1000
-                if texto
-                    if sx < 300 or sy < 300
-                        velado = true
-                    end
-                else
-                    d.ancho = d.bw * sx / 1000
-                    d.alto = d.bh * sy / 1000
-                end
-            elif not texto
-                d.ancho = d.bw
-                d.alto = d.bh
-            end
-            if d.sombra
-                # (la sombra se coloca desde su caja de antes de animarse, sin _mover, que también mueve cx, cy)
-                d.cx = d.bcx + dx
-                d.cy = d.bcy + dy
-                d.x = nx + dx
-                d.y = ny + dy
             else
-                maqueta_mover(d, nx + dx - d.x, ny + dy - d.y)
+                nw = d.bw * sx / 1000
+                nh = d.bh * sy / 1000
             end
-            d.color = d.bcolor
-            d.espaciado = d.bespaciado
-            if color >= 0 and texto
-                d.color = color
+        elif not texto
+            nw = d.bw
+            nh = d.bh
+        end
+        ncolor = d.bcolor
+        if color >= 0 and texto
+            ncolor = color
+        end
+        if fondo >= 0 and d.nodo == d.anim and not d.sombra and (d.tipo == D_RECT or d.tipo == D_REDONDO or d.tipo == D_ELIPSE)
+            ncolor = fondo
+        end
+        con_sombra = d.sombra and sombra != "" and d.nodo == d.anim
+        if not con_sombra and d.x == nx and d.y == ny and d.ancho == nw and d.alto == nh and d.color == ncolor and d.velado == nvelado and d.espaciado == d.bespaciado
+            continue
+        end
+        if z != nil
+            zona_dibujo(z, d)
+        end
+        d.ancho = nw
+        d.alto = nh
+        if d.sombra
+            # (la sombra se coloca desde su caja de antes de animarse, sin _mover, que también mueve cx, cy)
+            d.cx = d.bcx + dx
+            d.cy = d.bcy + dy
+            d.x = nx
+            d.y = ny
+        else
+            maqueta_mover_animado(d, nx - d.x, ny - d.y)
+        end
+        d.color = ncolor
+        d.espaciado = d.bespaciado
+        d.velado = nvelado
+        if con_sombra
+            # (cada una, la suya de la lista; en negativo, que cambia en cada fotograma: el pintor no la guarda hecha)
+            cual = d.borde
+            if cual < 0
+                cual = 0 - cual
             end
-            if fondo >= 0 and d.nodo == d.anim and not d.sombra and (d.tipo == D_RECT or d.tipo == D_REDONDO or d.tipo == D_ELIPSE)
-                d.color = fondo
+            d.borde = 0 - cual
+            partes = css_partir(sombra, 44)
+            una = "none"
+            if cual >= 1 and cual <= partes.length
+                una = partes[cual - 1]
             end
-            d.velado = velado
-            if d.sombra and sombra != "" and d.nodo == d.anim
-                # (cada una, la suya de la lista; en negativo, que cambia en cada fotograma: el pintor no la guarda hecha)
-                cual = d.borde
-                if cual < 0
-                    cual = 0 - cual
-                end
-                d.borde = 0 - cual
-                partes = css_partir(sombra, 44)
-                una = "none"
-                if cual >= 1 and cual <= partes.length
-                    una = partes[cual - 1]
-                end
-                maqueta_sombra(d, una, em, 0, 0)
-                if con_opacidad and velado
-                    d.velado = true
+            maqueta_sombra(d, una, em, 0, 0)
+            if con_opacidad and velado
+                d.velado = true
+            end
+        end
+        if z != nil
+            zona_dibujo(z, d)
+        end
+    end
+end
+
+# (para la traza) cuántos se mueven, y los demás por qué no, con el nombre de los primeros
+func animaciones_dice(grupos: [Animado]) -> String
+    r = ""
+    for que in ["se mueve", "fuera de la vista", "casi no se ve", "acabada"]
+        n = 0
+        cuales = ""
+        for g in grupos
+            if g.hace == que
+                n = n + 1
+                if n <= 3
+                    cuales = cuales + " " + g.nodo.nombre + "." + dom_atributo(g.nodo, "class") + ":" + g.anims[0].nombre
                 end
             end
         end
+        if n > 0
+            r = r + que + " " + n + " (" + str_trim(cuales) + ") "
+        end
     end
-    return viva
+    return str_trim(r)
 end

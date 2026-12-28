@@ -20,6 +20,10 @@
 #
 # Las cabeceras se guardan con el nombre en minúsculas. En http_get el cuerpo es texto: los
 # bytes 0 pasan a espacios.
+#
+# Con la caché (lib/http_cache.dash), si está abierta y se dice para qué página es, justo antes de empezar:
+#   http_para_cache(cache_sitio(pagina), CACHE_NORMAL, "")
+#   c = http_empezar(...)
 
 import "url.dash"
 import "idioma.dash"
@@ -27,6 +31,7 @@ import "red.dash"
 import "texto.dash"
 import "traza.dash"
 import "cookies.dash"
+import "http_cache.dash"
 
 const HTTP_MAX_REDIRECCIONES = 5
 # El User-Agent; src/dashweb.dash pone el de verdad al arrancar, con la versión y el sistema (lib/agente.dash)
@@ -41,7 +46,10 @@ var http_idiomas: String = ""
 var http_seguir: Bool = false
 var _http_libres: [Conexion] = nil
 const HTTP_LIBRES_MAX = 8
-const HTTP_LIBRE_MS = 10000     # una conexión libre más vieja se cierra (el servidor ya la habrá cerrado)
+# Una conexión libre más vieja se cierra. Los servidores las guardan entre 5 s y varios minutos; si la cerró antes, se ve
+# al ir a usarla (la tarea de la red lo sabe) y se abre otra. Con 10 s, leer un rato y pulsar un enlace del mismo sitio
+# era siempre una conexión nueva: el nombre, la conexión y el saludo TLS, unos 120-250 ms
+const HTTP_LIBRE_MS = 60000
 
 struct Respuesta
     estado: Int
@@ -60,6 +68,10 @@ struct Respuesta
     cert_host: String = ""
     # el cuerpo, escapado (red_texto_escapado): con bytes 0 y todo (las del JavaScript; http_con_escapada)
     escapada: Bool = false
+    vez: Int = 0           # la http_vez de cuando salió su petición
+    # pedida como un módulo de JavaScript, con los filtros de fetch, y la página que la pidió la puede leer
+    # (lib/recursos.dash, recursos_pedir_modulo)
+    permitida: Bool = false
 end
 
 func respuesta_vacia(url: String) -> Respuesta
@@ -78,9 +90,16 @@ func http_a_fichero(direccion: String, fichero: String, espera_ms: Int) -> Respu
 end
 
 func _http_get(direccion: String, espera_ms: Int, fichero: String) -> Respuesta
+    de = _http_de
+    como = _http_como
+    _http_de = ""
+    _http_como = COOKIES_IR
     actual = url_parse(direccion)
     for vuelta in (0..HTTP_MAX_REDIRECCIONES)
+        _http_pide_de = de
+        _http_pide_como = como
         r = _http_una(actual, espera_ms, fichero)
+        _http_pide_de = ""
         if r.error != ""
             return r
         end
@@ -102,17 +121,17 @@ func _http_una(u: Url, espera_ms: Int, fichero: String) -> Respuesta
         return r
     end
     _http_leer(c, r, fichero)
-    _http_cookies(u, r)
+    _http_cookies(u, r, _http_pide_como == COOKIES_RECURSO and cookies_ajena(u, _http_pide_de))
     return r
 end
 
-# Las Set-Cookie de la respuesta, al tarro (lib/cookies.dash)
-func _http_cookies(u: Url, r: Respuesta)
+# Las Set-Cookie de la respuesta, al tarro (lib/cookies.dash). ajena: la pidió la página de otra web
+func _http_cookies(u: Url, r: Respuesta, ajena: Bool)
     if r.set_cookies == nil
         return
     end
     for v in r.set_cookies
-        cookies_recibir(u, v)
+        cookies_recibir_a(u, v, r.cabeceras.get("date", ""), ajena)
     end
     var nada: [String] = nil
     r.set_cookies = nada
@@ -121,14 +140,33 @@ end
 # El error de una conexión en el idioma de Tachyon: los de lib/red.dash (en inglés: corre en la tarea de la red, que
 # no abre el catálogo) y los de la red de Dash (en castellano); otro, tal cual
 func _http_error_red(e: String) -> String
-    claves = ["timed out", "too many connections", "connection closed", "out of memory", "can't send", "network closed", "conexión rechazada", "demasiadas conexiones a la vez", "demasiadas conexiones TLS", "error al enviar", "error al recibir", "error de red", "error de TLS", "la red es de otra tarea", "no hay AmiSSL (amisslmaster.library)", "no hay bsdsocket.library (falta una pila TCP/IP)", "no se encuentra el servidor", "no se puede abrir AmiSSL (hace falta AmiSSL 5.1 o posterior)", "no se puede abrir un socket", "no se puede buscar el servidor", "tiempo agotado al conectar", "tiempo agotado al negociar TLS", "tiempo agotado buscando el servidor", "can't write"]
-    textos = [tr(407, "timed out"), tr(420, "too many connections"), tr(421, "connection closed"), tr(422, "out of memory"), tr(423, "can't send"), tr(424, "network closed"), tr(425, "connection refused"), tr(426, "too many connections at once"), tr(427, "too many TLS connections"), tr(428, "error sending"), tr(429, "error receiving"), tr(430, "network error"), tr(431, "TLS error"), tr(432, "the network belongs to another task"), tr(433, "AmiSSL is missing (amisslmaster.library)"), tr(434, "no bsdsocket.library (a TCP/IP stack is missing)"), tr(435, "server not found"), tr(436, "can't open AmiSSL (5.1 or later is needed)"), tr(437, "can't open a socket"), tr(438, "can't look up the server"), tr(439, "timed out connecting"), tr(440, "timed out negotiating TLS"), tr(441, "timed out looking up the server"), tr(442, "can't write the file")]
+    claves = ["timed out", "too many connections", "connection closed", "out of memory", "can't send", "network closed", "conexión rechazada", "demasiadas conexiones a la vez", "demasiadas conexiones TLS", "error al enviar", "error al recibir", "error de red", "error de TLS", "la red es de otra tarea", "no hay AmiSSL (amisslmaster.library)", "no hay bsdsocket.library (falta una pila TCP/IP)", "no se encuentra el servidor", "no se puede abrir un socket", "no se puede buscar el servidor", "tiempo agotado al conectar", "tiempo agotado al negociar TLS", "tiempo agotado buscando el servidor", "can't write"]
+    textos = [tr(407, "timed out"), tr(420, "too many connections"), tr(421, "connection closed"), tr(422, "out of memory"), tr(423, "can't send"), tr(424, "network closed"), tr(425, "connection refused"), tr(426, "too many connections at once"), tr(427, "too many TLS connections"), tr(428, "error sending"), tr(429, "error receiving"), tr(430, "network error"), tr(431, "TLS error"), tr(432, "the network belongs to another task"), tr(433, "AmiSSL is missing (amisslmaster.library)"), tr(434, "no bsdsocket.library (a TCP/IP stack is missing)"), tr(435, "server not found"), tr(437, "can't open a socket"), tr(438, "can't look up the server"), tr(439, "timed out connecting"), tr(440, "timed out negotiating TLS"), tr(441, "timed out looking up the server"), tr(442, "can't write the file")]
+    if str_find(e, "AmiSSL") >= 0
+        if http_amissl_url != ""
+            return tr(643, "HTTPS needs AmiSSL 6.2 or later")
+        elif str_starts(e, "no se puede abrir AmiSSL")
+            return tr(436, "can't open AmiSSL (5.1 or later is needed)")
+        end
+    end
     for i in (0..claves.length - 1)
         if e == claves[i]
             return textos[i]
         end
     end
     return e
+end
+
+# Dónde se baja la AmiSSL que hace falta, cuando no vale cualquiera (el programa de PowerPC en AmigaOS 4: lo pone
+# src/dashweb.dash); la página de error la enseña como un enlace, sin HTTPS, para bajarla con Tachyon mismo
+var http_amissl_url: String = ""
+
+func http_error_html(e: String) -> String
+    h = "<title>Error</title><h1>" + tr(412, "Couldn't load the page") + "</h1><p>" + e + "</p>"
+    if http_amissl_url != "" and str_find(e, "AmiSSL") >= 0
+        h = h + "<p><a href=\"" + http_amissl_url + "\">" + http_amissl_url + "</a></p>"
+    end
+    return h
 end
 
 # Las cargas que fallaron por el certificado del servidor, para el registro del programa: "dirección\tservidor\tmotivo"
@@ -260,7 +298,7 @@ func _http_peticion_con(u: Url, metodo: String, cuerpo: String, largo: Int, tipo
     end
     galletas = ""
     if not _http_sin_galletas
-        galletas = cookies_para(u)
+        galletas = cookies_para_de(u, _http_pide_de, _http_pide_como)
     end
     if galletas != ""
         peticion = peticion + "\r\nCookie: " + galletas
@@ -329,22 +367,89 @@ func http_con_galletas_de(c: Carga, origen: String) -> Carga
     return c
 end
 
+# ¿Puede leer esa respuesta el JavaScript de una página de ese origen (url_origen)? La de su propio origen, sí; la de
+# otro, si el servidor lo permite (Access-Control-Allow-Origin: * o el de la página). Se mira dónde acabó, tras saltar
+func http_permitida(r: Respuesta, origen: String) -> Bool
+    u = url_parse(r.url)
+    if (u.esquema != "http" and u.esquema != "https") or url_origen(u) == origen
+        return true
+    end
+    if not r.cabeceras.has("access-control-allow-origin")
+        return false
+    end
+    permite = str_trim(r.cabeceras["access-control-allow-origin"])
+    return permite == "*" or (permite != "" and url_origen(url_parse(permite)) == origen)
+end
+
+# La petición, a la cola de la conexión sin esperar a que acabe de abrirse: la tarea de la red la manda en cuanto se
+# abre (con el certificado ya comprobado), aunque el programa esté leyendo el HTML o maquetando. Antes la conexión
+# quedaba abierta sin usarse hasta que el programa volvía a mirar. No las del JavaScript de una página de internet:
+# antes de mandar nada hay que mirar a qué dirección se conectó (DNS rebinding, en http_avanzar)
+func _carga_adelantar(c: Carga)
+    if c.enviada or c.conexion.encolado or c.conexion.cerrada or c.conexion.fase == 0 or c.conexion.fase == 3
+        return
+    end
+    if c.galletas_de != "" and not url_red_local(url_parse(c.galletas_de))
+        return
+    end
+    if not _carga_enviar(c)
+        # (sin memoria a mitad: que no salga media petición)
+        if c.conexion.encolado
+            c.respuesta.error = _http_error_red("out of memory")
+            red_cerrar(c.conexion)
+            c.hecha = true
+        end
+        return
+    end
+    if traza_activa
+        traza("en cola " + url_text(c.actual) + " a los " + (time_ms() - c.t0) + " ms")
+    end
+end
+
 var _http_sin_galletas: Bool = false
+# Quién hace la petición que se escribe ahora (Carga.de y su como)
+var _http_pide_de: String = ""
+var _http_pide_como: Int = 1
+
+# Yendo a una página (y no pidiendo algo de ella), si es con un POST: tras un 302 ya va con GET
+func _carga_como(c: Carga) -> Int
+    if c.como == COOKIES_IR and c.metodo != "GET" and c.metodo != "HEAD"
+        return COOKIES_IR_POST
+    end
+    return c.como
+end
+
+# Las cookies que lleva esa carga; "" si ninguna
+func _carga_cookies(c: Carga) -> String
+    if not _carga_galletas(c)
+        return ""
+    end
+    return cookies_para_de(c.actual, c.de, _carga_como(c))
+end
+
+# ¿Es de otra web la página que lo pide como parte suya? (solo puede poner cookies SameSite=None)
+func _carga_ajena(c: Carga) -> Bool
+    return c.como == COOKIES_RECURSO and cookies_ajena(c.actual, c.de)
+end
 
 # La petición entera de una carga: con un cuerpo binario, la cabecera como texto y el cuerpo desde un búfer
 func _carga_enviar(c: Carga) -> Bool
     _http_sin_galletas = not _carga_galletas(c)
+    _http_pide_de = c.de
+    _http_pide_como = _carga_como(c)
     ok = _carga_enviar_ya(c)
     _http_sin_galletas = false
+    _http_pide_de = ""
+    _http_pide_como = COOKIES_IR
     return ok
 end
 
 func _carga_enviar_ya(c: Carga) -> Bool
     if not c.binario or c.cuerpo == ""
-        return red_enviar(c.conexion, _http_peticion(c.actual, c.metodo, c.cuerpo, c.tipo, c.agente, http_seguir, c.fichero == "", c.extra))
+        return red_enviar(c.conexion, _http_peticion(c.actual, c.metodo, c.cuerpo, c.tipo, c.agente, http_seguir, c.fichero == "", _carga_extra(c)))
     end
     n = http_binario_largo(c.cuerpo)
-    if not red_enviar(c.conexion, _http_peticion_con(c.actual, c.metodo, c.cuerpo, n, c.tipo, c.agente, http_seguir, c.fichero == "", c.extra))
+    if not red_enviar(c.conexion, _http_peticion_con(c.actual, c.metodo, c.cuerpo, n, c.tipo, c.agente, http_seguir, c.fichero == "", _carga_extra(c)))
         return false
     end
     b = http_binario_bufer(c.cuerpo)
@@ -780,6 +885,10 @@ struct Carga
     escapada: Bool = false # la respuesta, con su cuerpo escapado (http_con_escapada)
     # cookies solo con este origen (url_origen; las peticiones del JavaScript: el de su página). "" = siempre
     galletas_de: String = ""
+    # quién la pide: el sitio de la página (cache_sitio; "": quien usa el navegador) y cómo (COOKIES_RECURSO, algo de
+    # ella; COOKIES_IR, ir a esa dirección). Lo dicen http_para_cache y http_de
+    de: String = ""
+    como: Int = 1
     cabecera: Int = -1     # bytes de la línea de estado y las cabeceras, cuando ya llegaron (http_parcial)
     enviada: Bool = false  # la petición ya salió por la conexión
     reusada: Bool = false  # la conexión venía de otra respuesta (si resulta cerrada, se abre otra)
@@ -801,6 +910,14 @@ struct Carga
     en_trozos: Bool = false
     trozos: [Int] = nil
     trozo_lleno: Int = 0
+    # la caché: el sitio de la página que la pide ("": sin caché), cómo la usa (CACHE_...) y la forma del cuerpo; y lo
+    # guardado de esa dirección: por mirar (sin conexión aún) o por validar (se ha preguntado al servidor)
+    sitio: String = ""
+    uso_cache: Int = 0
+    forma: String = ""
+    por_mirar: EnCache = nil
+    por_validar: EnCache = nil
+    vez: Int = 0           # la http_vez de cuando empezó
 end
 
 const HTTP_TROZO = 1048576
@@ -937,6 +1054,321 @@ func _carga_empezar_volcado(c: Carga)
     c.volcando = true
 end
 
+# La caché de la carga que se empiece ahora: el sitio de su página, cómo usarla (CACHE_NORMAL...) y la forma de su cuerpo
+# ("d" una página, "e" escapado; "": según vaya a texto o a un fichero)
+var _http_cache_sitio: String = ""
+var _http_cache_uso: Int = 0
+var _http_cache_forma: String = ""
+
+func http_para_cache(sitio: String, uso: Int, forma: String)
+    _http_cache_sitio = sitio
+    _http_cache_uso = uso
+    _http_cache_forma = forma
+    if forma == "d"
+        http_de("", COOKIES_IR)
+    else
+        http_de(sitio, COOKIES_RECURSO)
+    end
+end
+
+# Quién hace la petición que se empiece ahora (http_empezar..., http_get): el sitio de su página y si es para ir a ella
+# (COOKIES_IR) o algo de la página (COOKIES_RECURSO). De eso dependen las cookies SameSite. Tras http_para_cache, si va
+var _http_de: String = ""
+var _http_como: Int = 1
+
+func http_de(sitio: String, como: Int)
+    _http_de = sitio
+    _http_como = como
+end
+
+# El sitio de una página, para http_de: el suyo, "" si es una de Tachyon (sus marcadores, su historial: lo elige quien lo
+# usa) y uno que no es el de nadie si es otra cosa (un fichero, data:)
+func http_sitio_de(direccion: String) -> String
+    if direccion == "" or str_starts(direccion, "tachyon:")
+        return ""
+    end
+    s = cache_sitio(direccion)
+    if s == ""
+        return "x"
+    end
+    return s
+end
+
+# Cuántas veces se han borrado cookies, historial o caché. Lo que se pidió antes de la última puede llevar la sesión que
+# se acaba de borrar: ni entra en la caché ni su página se guarda para volver a ella
+var http_vez: Int = 0
+
+# (al empezar la carga) lo dicho por http_para_cache, si vale para ella
+func _carga_cache_de(c: Carga)
+    c.vez = http_vez
+    c.de = _http_de
+    c.como = _http_como
+    _http_de = ""
+    _http_como = COOKIES_IR
+    c.sitio = _http_cache_sitio
+    c.uso_cache = _http_cache_uso
+    c.forma = _http_cache_forma
+    _http_cache_sitio = ""
+    _http_cache_uso = CACHE_NORMAL
+    _http_cache_forma = ""
+    if c.sitio == "" or not cache_encendida()
+        c.sitio = ""
+        return
+    end
+    if c.forma == ""
+        c.forma = "t"
+        if c.fichero != ""
+            c.forma = "f"
+        end
+    end
+    # las cabeceras de la página mandan (Fetch, "HTTP-network-or-cache fetch")
+    if c.extra != ""
+        e = "\n" + str_lower(c.extra)
+        if str_find(e, "\nif-") >= 0 or str_find(e, "\nrange:") >= 0 or str_find(e, "\nauthorization:") >= 0
+            c.uso_cache = CACHE_NADA
+        elif c.uso_cache == CACHE_NORMAL
+            cc = cache_control(_carga_cabecera_propia(c, "cache-control"))
+            if cc.has("no-store")
+                c.uso_cache = CACHE_NADA
+            elif cc.has("no-cache") or (cc.length == 0 and str_find(_carga_cabecera_propia(c, "pragma"), "no-cache") >= 0)
+                c.uso_cache = CACHE_A_FONDO
+            elif cc.has("only-if-cached")
+                c.uso_cache = CACHE_SOLO
+            end
+        end
+    end
+end
+
+# El valor de una cabecera de la petición puesta por la página (el nombre, en minúsculas); "" si no la puso
+func _carga_cabecera_propia(c: Carga, nombre: String) -> String
+    r = ""
+    for l in str_split(c.extra, "\r\n")
+        p = str_find(l, ":")
+        if p > 0 and str_lower(l[:p]) == nombre
+            if r != ""
+                r = r + ", "
+            end
+            r = r + str_trim(l[p + 1:])
+        end
+    end
+    return r
+end
+
+# Lo que vale en esta petición cada cabecera que nombra Vary
+func _carga_vary(c: Carga, vary: String) -> String
+    r = ""
+    for v in str_split(vary, ",")
+        v = str_trim(v)
+        if v == "accept-encoding"
+            # (la de la forma del cuerpo, que ya está en la clave)
+            continue
+        elif v == "accept-language" and _carga_cabecera_propia(c, v) == ""
+            r = r + v + "=" + http_idiomas + "\n"
+        elif v == "user-agent"
+            r = r + v + "=" + c.agente + "\n"
+        elif v == "cookie"
+            if _carga_galletas(c)
+                r = r + v + "=" + _carga_cookies(c) + "\n"
+            end
+        else
+            r = r + v + "=" + _carga_cabecera_propia(c, v) + "\n"
+        end
+    end
+    return r
+end
+
+func _carga_clave(c: Carga) -> String
+    return cache_clave(c.forma, c.sitio, url_text(c.actual))
+end
+
+# Lo que hay guardado de esa dirección que valga para esta petición, o nil
+func _carga_en_cache(c: Carga) -> EnCache
+    var nada: EnCache = nil
+    if c.sitio == "" or c.metodo != "GET" or c.volcar or c.uso_cache == CACHE_A_FONDO or c.uso_cache == CACHE_NADA
+        return nada
+    end
+    e = cache_buscar(_carga_clave(c))
+    otra = cache_otra_forma(c.forma)
+    if e == nil and otra != ""
+        e = cache_buscar(cache_clave(otra, c.sitio, url_text(c.actual)))
+        if e != nil and e.marcas & CACHE_LIMPIA == 0
+            return nada
+        end
+    end
+    return e
+end
+
+# ¿Está guardado y fresco ese fichero para esa página? (http_empezar_a_fichero lo sacará de ahí, sin red)
+func http_fichero_guardado(sitio: String, direccion: String) -> Bool
+    if sitio == "" or not cache_encendida()
+        return false
+    end
+    e = cache_buscar(cache_clave("f", sitio, url_text(url_parse(direccion))))
+    return e != nil and cache_fresca(e, -1)
+end
+
+# Hay algo guardado y aún no se ha mirado (se espera al primer http_avanzar, con la carga ya entera: sus cookies, su
+# agente): true si de ahí sale la respuesta; si no, sale a la red, a preguntar o a pedirlo
+func _carga_mirar_cache(c: Carga) -> Bool
+    e = c.por_mirar
+    var nada: EnCache = nil
+    c.por_mirar = nada
+    if e.vary != "" and not cache_vary_vale(e, _carga_vary(c, e.vary))
+        e = nada
+    end
+    if e != nil
+        edad_max = -1
+        if c.extra != ""
+            edad_max = cache_segundos(cache_control(_carga_cabecera_propia(c, "cache-control")), "max-age")
+        end
+        vale = c.uso_cache == CACHE_AUNQUE_VIEJA or c.uso_cache == CACHE_SOLO
+        if not vale and c.uso_cache == CACHE_NORMAL
+            vale = cache_fresca(e, edad_max)
+        end
+        if vale
+            l = cache_leer(e, c.fichero)
+            if l != nil
+                _carga_de_cache(c, l)
+                cache_aciertos = cache_aciertos + 1
+                return true
+            end
+        elif cache_validable(e)
+            c.por_validar = e
+        end
+    end
+    if c.uso_cache == CACHE_SOLO
+        c.respuesta.error = "not in cache"
+        c.hecha = true
+        return true
+    end
+    _carga_conectar_red(c)
+    return false
+end
+
+func _carga_de_cache(c: Carga, l: DeCache)
+    r = respuesta_vacia(url_text(c.actual))
+    r.estado = l.estado
+    r.razon = l.razon
+    r.cabeceras = l.cabeceras
+    r.cuerpo = l.cuerpo
+    r.bytes = l.bytes
+    r.version_11 = true
+    r.escapada = c.escapada
+    if r.cabeceras.has("content-type")
+        _tipo_y_juego(r, r.cabeceras["content-type"])
+    end
+    c.respuesta = r
+end
+
+# Las cabeceras de más de la petición: las de la página y, para preguntar por lo guardado, las suyas
+func _carga_extra(c: Carga) -> String
+    x = c.extra
+    if c.sitio == "" or c.metodo != "GET"
+        return x
+    end
+    mas = ""
+    if c.por_validar != nil
+        g = cache_cabeceras(c.por_validar)
+        if g.get("etag", "") != ""
+            mas = "If-None-Match: " + g["etag"]
+        end
+        if g.get("last-modified", "") != ""
+            if mas != ""
+                mas = mas + "\r\n"
+            end
+            mas = mas + "If-Modified-Since: " + g["last-modified"]
+        end
+        if mas == ""
+            var nada: EnCache = nil
+            c.por_validar = nada
+        end
+    end
+    pide = ""
+    if c.uso_cache == CACHE_VALIDAR
+        pide = "Cache-Control: max-age=0"
+    elif c.uso_cache == CACHE_A_FONDO or c.uso_cache == CACHE_NADA
+        pide = "Pragma: no-cache\r\nCache-Control: no-cache"
+    end
+    if pide != "" and _carga_cabecera_propia(c, "cache-control") == "" and _carga_cabecera_propia(c, "pragma") == ""
+        if mas != ""
+            mas = mas + "\r\n"
+        end
+        mas = mas + pide
+    end
+    if x != "" and mas != ""
+        return x + "\r\n" + mas
+    end
+    return x + mas
+end
+
+# Ha llegado una respuesta de la red: a la caché, o lo guardado si el servidor dice que sigue igual. true: hay que
+# pedirla otra vez (lo guardado ya no se puede leer)
+func _carga_cache_tras(c: Carga) -> Bool
+    r = c.respuesta
+    if c.sitio == "" or r.error != ""
+        return false
+    end
+    if c.metodo != "GET"
+        # (un POST, un PUT, un DELETE: lo guardado de esa dirección ya no vale)
+        if c.metodo != "HEAD" and c.metodo != "OPTIONS" and r.estado >= 200 and r.estado < 400
+            cache_olvidar(c.sitio, url_text(c.actual))
+            for k in ["location", "content-location"]
+                if r.cabeceras.has(k)
+                    otra = url_resolve(c.actual, r.cabeceras[k])
+                    if url_origen(otra) == url_origen(c.actual)
+                        cache_olvidar(c.sitio, url_text(otra))
+                    end
+                end
+            end
+        end
+        return false
+    end
+    e = c.por_validar
+    if e != nil
+        var nada: EnCache = nil
+        c.por_validar = nada
+        if r.estado == 304
+            l = cache_leer(e, c.fichero)
+            if l == nil
+                c.uso_cache = CACHE_A_FONDO
+                _carga_conectar(c)
+                return true
+            end
+            cache_renovar(e, l, r.cabeceras)
+            _carga_de_cache(c, l)
+            return false
+        end
+    end
+    if c.uso_cache == CACHE_NADA or c.volcar or c.vez != http_vez
+        return false
+    end
+    n = cache_apta(r.estado, r.cabeceras, c.forma == "d")
+    otra = cache_otra_forma(c.forma)
+    if otra != "" and (n != nil or r.estado < 500)
+        cache_quitar(cache_clave(otra, c.sitio, url_text(c.actual)))
+    end
+    if n == nil
+        if r.estado < 500
+            cache_quitar(_carga_clave(c))
+        end
+        return false
+    end
+    if otra != "" and str_find(r.cuerpo, str_char(1)) < 0
+        # (sin escapar, un byte 0 ya es un espacio y no se ve: en un script o una hoja no los hay)
+        n.marcas = n.marcas | CACHE_LIMPIA
+    end
+    if r.cabeceras.has("set-cookie") or _carga_cookies(c) != ""
+        n.marcas = n.marcas | CACHE_PERSONAL
+    end
+    cache_vary_poner(n, _carga_vary(c, n.vary))
+    if c.fichero != "" and r.estado >= 200 and r.estado < 300
+        cache_guardar(n, _carga_clave(c), r.estado, r.razon, r.cabeceras, "", c.fichero, r.bytes)
+    else
+        cache_guardar(n, _carga_clave(c), r.estado, r.razon, r.cabeceras, r.cuerpo, "", 0)
+    end
+    return false
+end
+
 func http_empezar(direccion: String, espera_ms: Int) -> Carga
     var sin: Conexion = nil
     c = Carga(url_parse(direccion), sin, espera_ms, 0, false, respuesta_vacia(direccion), -1, time_ms())
@@ -944,6 +1376,7 @@ func http_empezar(direccion: String, espera_ms: Int) -> Carga
     if traza_activa
         traza("pide " + direccion)
     end
+    _carga_cache_de(c)
     _carga_conectar(c)
     return c
 end
@@ -957,6 +1390,7 @@ func http_empezar_a_fichero(direccion: String, fichero: String, espera_ms: Int) 
     if traza_activa
         traza("pide " + direccion)
     end
+    _carga_cache_de(c)
     _carga_conectar(c)
     return c
 end
@@ -971,6 +1405,7 @@ func http_empezar_nueva(direccion: String, espera_ms: Int) -> Carga
     if traza_activa
         traza("pide " + direccion + " (otra vez, con una conexión nueva)")
     end
+    _carga_cache_de(c)
     _carga_conectar(c)
     return c
 end
@@ -985,6 +1420,7 @@ func http_empezar_post(direccion: String, cuerpo: String, tipo: String, espera_m
     if tipo == ""
         c.tipo = "application/x-www-form-urlencoded"
     end
+    _carga_cache_de(c)
     _carga_conectar(c)
     return c
 end
@@ -1002,6 +1438,7 @@ func http_empezar_metodo(direccion: String, metodo: String, cuerpo: String, tipo
     if traza_activa
         traza("pide " + metodo + " " + direccion + " (JavaScript)")
     end
+    _carga_cache_de(c)
     _carga_conectar(c)
     return c
 end
@@ -1105,11 +1542,28 @@ func _carga_conectar(c: Carga)
         c.hecha = true
         return
     end
+    c.por_mirar = _carga_en_cache(c)
+    if c.por_mirar != nil
+        # (aún no se conecta: puede que no haga falta)
+        var ninguna: Conexion = nil
+        c.conexion = ninguna
+        return
+    end
+    if c.uso_cache == CACHE_SOLO and c.sitio != ""
+        c.respuesta.error = "not in cache"
+        c.hecha = true
+        return
+    end
+    _carga_conectar_red(c)
+end
+
+func _carga_conectar_red(c: Carga)
+    u = c.actual
     if http_seguir and not c.nueva
         libre = _http_libre(u.host, url_port(u), u.esquema == "https")
         if libre != nil
             c.conexion = libre
-            c.reusada = true
+            c.reusada = libre.fase == 0
             return
         end
     end
@@ -1128,6 +1582,9 @@ func http_fase(c: Carga) -> String
     if c.hecha
         return ""
     end
+    if c.conexion == nil
+        return "recibiendo"
+    end
     f = red_fase(c.conexion)
     if f == ""
         return "recibiendo"
@@ -1140,6 +1597,15 @@ func http_avanzar(c: Carga) -> Bool
     if c.hecha
         return true
     end
+    if c.por_mirar != nil
+        if _carga_mirar_cache(c)
+            if not c.hecha
+                return _carga_acabar(c, true)
+            end
+            return true
+        end
+        return c.hecha
+    end
     if c.conexion.fase != 0
         if red_sin_sitio(c.conexion)
             # (sin sitio para otra conexión: una libre de ese servidor, si ya la hay; si no, sobra la libre más antigua)
@@ -1148,7 +1614,7 @@ func http_avanzar(c: Carga) -> Bool
             if libre != nil
                 red_cerrar(c.conexion)
                 c.conexion = libre
-                c.reusada = true
+                c.reusada = libre.fase == 0
                 return false
             end
             _http_cerrar_una_libre()
@@ -1171,7 +1637,8 @@ func http_avanzar(c: Carga) -> Bool
                 end
                 return true
             end
-            return false
+            _carga_adelantar(c)
+            return c.hecha
         end
         if abierta < 0
             _http_error_de(c.respuesta, c.conexion, url_text(c.actual))
@@ -1182,6 +1649,22 @@ func http_avanzar(c: Carga) -> Bool
             c.hecha = true
             return true
         end
+    end
+    if not c.enviada and not c.reusada and c.conexion.t_dns >= 0 and c.conexion.t_tls > c.conexion.t_tcp
+        # (lo que cuesta un saludo TLS aquí; solo si se fue mirando mientras se abría: si no, sale de menos)
+        ms = c.conexion.t_tls - c.conexion.t_tcp
+        if http_tls_ms >= 0
+            ms = (http_tls_ms + ms) / 2
+        end
+        http_tls_ms = ms
+    end
+    if not c.enviada and c.conexion.encolado
+        # (salió sola al abrirse: _carga_adelantar; la siguiente por esta conexión se manda como siempre)
+        c.conexion.encolado = false
+        c.enviada = true
+        c.ultimo = time_ms()
+        c.t_enviada = c.ultimo
+        c.t_primer = 0
     end
     if not c.enviada
         # DNS rebinding: un nombre de internet que al buscarlo da una dirección de la red de casa. Para el JavaScript
@@ -1275,10 +1758,18 @@ func http_avanzar(c: Carga) -> Bool
     c.respuesta.escapada = c.escapada
     _http_leer_respuesta(c.conexion, c.respuesta, c.fichero, c.metodo == "HEAD")
     if _carga_galletas(c)
-        _http_cookies(c.actual, c.respuesta)
+        _http_cookies(c.actual, c.respuesta, _carga_ajena(c))
     end
+    _http_soltar(c.conexion, c.respuesta, n < 0)
+    if _carga_cache_tras(c)
+        return c.hecha
+    end
+    return _carga_acabar(c, false)
+end
+
+# Con la respuesta entera (de la red o de la caché): acaba, o sigue a la dirección a la que mande
+func _carga_acabar(c: Carga, de_cache: Bool) -> Bool
     r = c.respuesta
-    _http_soltar(c.conexion, r, n < 0)
     redireccion = r.estado == 301 or r.estado == 302 or r.estado == 303 or r.estado == 307 or r.estado == 308
     if r.error == "" and redireccion and r.cabeceras.has("location")
         if c.redirecciones >= HTTP_MAX_REDIRECCIONES
@@ -1304,8 +1795,11 @@ func http_avanzar(c: Carga) -> Bool
         end
     end
     c.hecha = true
+    r.vez = c.vez
     http_apuntar(c, r.cuerpo.length + r.bytes)
-    if traza_activa
+    if traza_activa and de_cache
+        traza("de la caché " + url_text(c.actual) + ": " + r.estado + ", " + (r.cuerpo.length + r.bytes) + " bytes")
+    elif traza_activa
         traza("llega " + url_text(c.actual) + ": " + r.estado + " " + r.error + ", " + (r.cuerpo.length + r.bytes) + " bytes en " + (time_ms() - c.t0) + " ms" + http_fases(c))
     end
     return true
@@ -1397,7 +1891,7 @@ func _carga_volcar(c: Carga, cerrada: Bool) -> Bool
         r.error = tr(405, "cut body")
     end
     if _carga_galletas(c)
-        _http_cookies(c.actual, r)
+        _http_cookies(c.actual, r, _carga_ajena(c))
     end
     if r.error == "" and c.restan == 0
         _http_soltar(c.conexion, r, cerrada)
@@ -1472,7 +1966,9 @@ func http_cancelar(c: Carga)
             file_close(c.f)
             c.f = 0
         end
-        red_cerrar(c.conexion)     # también si aún se estaba abriendo
+        if c.conexion != nil
+            red_cerrar(c.conexion)     # también si aún se estaba abriendo
+        end
         c.respuesta.error = tr(408, "cancelled")
         c.hecha = true
     end
@@ -1655,6 +2151,10 @@ func _http_libre(host: String, puerto: Int, con_tls: Bool) -> Conexion
         end
         if x.host == host and x.puerto == puerto and x.con_tls == con_tls
             _http_libres.remove(i)
+            # (una adelantada que aún se abre, http_preconectar: vale, y quien la toma la termina de abrir)
+            if x.fase != 0 and red_abrir_avanzar(x) >= 0
+                return x
+            end
             # si el servidor ya la cerró (o mandó algo sin pedirlo), no vale
             if red_recibir_ya(x) != 0
                 red_cerrar(x)
@@ -1711,6 +2211,48 @@ func http_aplazada(direccion: String) -> Bool
             return false
         end
     end
+    return true
+end
+
+# Abrir por adelantado la conexión cifrada con el servidor de esa dirección, para lo que la página va a pedirle luego
+# (sus scripts, sus imágenes): el nombre, la conexión y el saludo TLS, de 100 a 300 ms, se van mientras la página espera
+# sus hojas, que el procesador está parado. No se manda nada; queda entre las libres y la primera petición a ese
+# servidor la usa aunque aún se esté abriendo. No si ya hay una, si sobran abiertas ni en un procesador en el que el saludo
+# cuesta caro (HTTP_TLS_CARO; se mira lo que tardó el último). true si la abrió
+const HTTP_TLS_CARO = 600
+const HTTP_ADELANTAR_MAX = 4
+var http_tls_ms: Int = -1
+
+func http_preconectar(direccion: String) -> Bool
+    if not http_seguir or not str_starts(direccion, "https:") or http_tls_ms < 0 or http_tls_ms > HTTP_TLS_CARO
+        return false
+    end
+    if _http_libres == nil
+        var nuevas: [Conexion] = []
+        _http_libres = nuevas
+    end
+    u = url_parse(direccion)
+    abriendo = 0
+    for x in _http_libres
+        if x.host == u.host and x.puerto == url_port(u) and x.con_tls
+            return false
+        end
+        if x.fase != 0
+            abriendo = abriendo + 1
+        end
+    end
+    if abriendo >= HTTP_ADELANTAR_MAX or _http_libres.length >= HTTP_LIBRES_MAX
+        return false
+    end
+    c = red_abrir_empezar(u.host, url_port(u), true, 15000)
+    if c.cerrada or c.fase == 3
+        red_cerrar(c)
+        return false
+    end
+    if traza_activa
+        traza("conexión adelantada con " + u.host)
+    end
+    _http_libres.push(c)
     return true
 end
 

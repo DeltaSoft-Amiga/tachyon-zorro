@@ -1,10 +1,171 @@
 # Banco: una página entera como en el navegador, sin ventana: hojas, scripts, estilo, maqueta, temporizadores e
 # imágenes, hasta que lleva un rato quieta. Va por el camino del Amiga (sin medidas exactas) también en Linux, para
 # comparar los dos. Uso: carga URL [SEGUNDOS [opciones]]: "t", la línea de tiempo; "x", medidas exactas (el de Linux);
-# "s", sin JavaScript de después de la carga. Con dash --profile da el reparto por funciones, también en el Amiga.
+# "s", sin JavaScript de después de la carga; "c", tras cada cambio compara lo maquetado con la maqueta entera; "e", los SEGUNDOS enteros aunque esté quieta;
+# "g", tras cada cambio compara la página (dibujos y cajas) con la de maquetar sin los bloques guardados, y sigue con ellos;
+# "b", como el navegador en el Amiga: la página se ve antes de sus scripts, las letras de una en una y todas en una maqueta. Con dash --profile da el reparto por funciones, también en el Amiga.
 import "../../lib/documento.dash"
+import "comparar.dash"
 
 const QUIETA_MS = 1500
+
+# Tras un cambio: la página como ha quedado contra la maqueta entera de ahora
+# El estilo de cada elemento tras un cambio, contra el de calcular la página entera: cuántos salen distintos
+func carga_estilos(n: Nodo, l: [Nodo], e: [{String: String}])
+    if n.tipo == DOM_ELEMENTO and n.estilo != nil
+        l.push(n)
+        e.push(n.estilo)
+    end
+    for h in n.hijos
+        carga_estilos(h, l, e)
+    end
+end
+
+func carga_comparar_estilos(d: Documento) -> Int
+    var l: [Nodo] = []
+    var antes: [{String: String}] = []
+    carga_estilos(d.doc, l, antes)
+    # (con el índice de reglas hecho de nuevo: el de ahora puede venir de ir añadiendo hojas)
+    suyas = d.hojas
+    var ninguna: Hojas = nil
+    otras = estilo_hojas_otra_vez(d.doc, documento_base(d), suyas)
+    otras.de = ninguna
+    estilo_aplicar(d.doc, otras)
+    mal = 0
+    for i in (0..l.length - 1)
+        a = antes[i]
+        b = l[i].estilo
+        dif = ""
+        for k in b.keys()
+            if not str_starts(k, "-dw-") and a.get(k, "(nada)") != b[k] and str_find(b[k], "url(") < 0 and not a.has("-dw-o-" + k)
+                dif = dif + " " + k + ": " + a.get(k, "(nada)") + " / " + b[k]
+            end
+        end
+        for k in a.keys()
+            if not str_starts(k, "-dw-") and not b.has(k) and not a.has("-dw-o-" + k)
+                dif = dif + " " + k + ": " + a[k] + " / (nada)"
+            end
+        end
+        if dif != ""
+            mal = mal + 1
+            if mal < 6
+                Print "  DISTINTO estilo de " + l[i].nombre + "." + dom_atributo(l[i], "class") + ":" + dif[0:300]
+            end
+        end
+    end
+    return mal
+end
+
+# Las imágenes que se conocen: tras un cambio, buscarlas por toda la página no debe dar ninguna más
+func carga_imagenes(d: Documento) -> Int
+    n = d.im.por_src.length
+    if d.im.svg_textos != nil
+        n = n + d.im.svg_textos.length
+    end
+    return n
+end
+
+func carga_comparar(d: Documento) -> Int
+    habia = carga_imagenes(d)
+    imagenes_pedir(d.im, d.doc, documento_base(d))
+    if d.im.cambiados > 0
+        # (acaban de llegar: la entera las tendría en cuenta y la de ahora no)
+        return 0
+    end
+    if carga_imagenes(d) != habia
+        Print "  DISTINTO imágenes " + habia + ", en toda la página " + carga_imagenes(d)
+    end
+    var a: [String] = []
+    for dib in d.pagina.dibujos
+        a.push(cmp_firma(dib))
+    end
+    alto = d.pagina.alto
+    d.aparte = nil
+    maqueta_conservar = false
+    d.pagina = maquetar(d.doc, d.ancho)
+    mal = 0
+    if alto != d.pagina.alto
+        Print "  DISTINTO alto " + alto + ", entera " + d.pagina.alto
+        mal = 1
+    end
+    if a.length != d.pagina.dibujos.length
+        Print "  DISTINTO dibujos " + a.length + ", entera " + d.pagina.dibujos.length
+        mal = mal + 1
+    end
+    i = 0
+    for dib in d.pagina.dibujos
+        if i < a.length and mal < 6 and a[i] != cmp_firma(dib)
+            Print "  DISTINTO " + i + " parcial " + a[i]
+            Print "             entera  " + cmp_firma(dib)
+            mal = mal + 1
+        end
+        i = i + 1
+    end
+    return mal
+end
+
+func carga_guardados(d: Documento) -> Int
+    if d.sin_maquetar + d.im.cambiados > 0 or d.im.letras
+        # (con imágenes o letras llegadas y sin maquetar, la otra sale distinta con razón)
+        return 0
+    end
+    var a: [String] = []
+    var a2: [String] = []
+    var ca: [String] = []
+    cmp_orden = d.pagina != cmp_pagina
+    cmp_a_su_sitio(d.pagina)
+    con_orden = cmp_orden
+    for dib in d.pagina.dibujos
+        cmp_orden = con_orden
+        a.push(cmp_firma_toda(dib))
+        cmp_orden = false
+        a2.push(cmp_firma_toda(dib))
+    end
+    cmp_cajas(d.doc, d.doc, ca)
+    var con: Pagina = d.pagina
+    alto = con.alto
+    if con_orden
+        Print "  (página entera)"
+    end
+    maqueta_con_guardados = false
+    # (sin nada de lo medido antes tampoco; luego sigue con su época)
+    epoca = d.doc.maq_epoca
+    maqueta_conservar = false
+    traza_activa_antes = traza_activa
+    traza_activa = false
+    d.pagina = maquetar(d.doc, d.ancho)
+    traza_activa = traza_activa_antes
+    maqueta_con_guardados = true
+    d.doc.maq_epoca = epoca
+    cmp_pagina = d.pagina
+    d.pagina.guardados = con.guardados
+    d.pagina.gu_alto = con.gu_alto
+    var b: [String] = []
+    var cb: [String] = []
+    var b2: [String] = []
+    numeros = 0
+    for dib in d.pagina.dibujos
+        cmp_orden = con_orden
+        b.push(cmp_firma_toda(dib))
+        cmp_orden = false
+        b2.push(cmp_firma_toda(dib))
+        i = b.length - 1
+        if i < a.length and a[i] != b[i] and a2[i] == b2[i]
+            numeros = numeros + 1
+        end
+    end
+    cmp_cajas(d.doc, d.doc, cb)
+    mal = cmp_dos_listas("dibujo", a2, b2) + cmp_dos_listas("caja", ca, cb)
+    if numeros > 0
+        # (lo que se maquetó solo, con elementos nuevos, sigue con los números de orden de antes: el mismo orden con otros números)
+        Print "  " + numeros + " dibujos en el mismo orden con otro número"
+    end
+    if alto != d.pagina.alto
+        Print "  DISTINTO alto " + alto + ", sin guardados " + d.pagina.alto
+        mal = mal + 1
+    end
+    return mal
+end
 
 Main
     tope = 60000
@@ -17,6 +178,13 @@ Main
     end
     traza_activa = str_find(que, "t") >= 0
     documento_exacto = str_find(que, "x") >= 0
+    if str_find(que, "b") >= 0
+        documento_pintar_antes = true
+        documento_imagenes_antes_ms = 6000
+        http_aplazar = true
+        imagenes_a_la_vez = 3
+        fuentes_a_la_vez = 1
+    end
     t0 = time_ms()
     # (el tamaño de la ventana, antes de nada: si no, el estilo se hace dos veces)
     css_vista(943 + DOC_BARRA, 600)
@@ -31,6 +199,12 @@ Main
     d.alto_vista = 600
     documento_maquetar(d, 943)
     t2 = time_ms()
+    if str_find(que, "g") >= 0
+        Print "guardados (primera): " + maqueta_puestos + " puestos, " + carga_guardados(d) + " diferencias"
+    end
+    # (como el navegador al pintarla: las imágenes y las letras ya pueden bajar)
+    http_soltar_freno()
+    imagenes_hasta(d.im, 0, 600)
     Print "recursos " + d.t_recursos + " ms, scripts " + d.t_js + ", hojas y estilo " + d.t_estilo + ", maqueta " + (t2 - t1) + "; primera vista a los " + (t2 - t0) + " ms"
     # lo de después: temporizadores, imágenes y lo que cambien
     cuando = t2
@@ -39,9 +213,17 @@ Main
     en_dia = 0
     en_im = 0
     veces = 0
-    while str_find(que, "s") < 0 and time_ms() - t0 < tope and time_ms() - movida < QUIETA_MS
+    while str_find(que, "s") < 0 and time_ms() - t0 < tope and (time_ms() - movida < QUIETA_MS or str_find(que, "e") >= 0)
         cambia = false
         a = time_ms()
+        if d.scripts_luego
+            if documento_scripts(d)
+                Print "scripts " + d.t_js + " ms, hechos a los " + (time_ms() - t0) + " ms"
+                a = time_ms()
+                cuando = a
+            end
+            movida = time_ms()
+        end
         if d.js != 0 and cuando >= 0 and a >= cuando
             faltan = imagenes_pendientes(d.im)
             if faltan != d.imgs_js
@@ -62,15 +244,29 @@ Main
         en_js = en_js + b - a
         if documento_al_dia(d)
             cambia = true
+            if str_find(que, "g") >= 0
+                Print "guardados a los " + (time_ms() - t0) + " ms: " + maqueta_puestos + " puestos, " + carga_guardados(d) + " diferencias"
+            end
+            if str_find(que, "h") >= 0
+                Print "comparado el estilo: " + carga_comparar_estilos(d) + " distintos"
+            end
+            # (con imágenes llegadas y sin poner en la maqueta, la entera sale distinta con razón)
+            if str_find(que, "c") >= 0 and d.sin_maquetar + d.im.cambiados == 0
+                Print "comparada a los " + (time_ms() - t0) + " ms: " + carga_comparar(d) + " diferencias"
+            end
         end
         c = time_ms()
         en_dia = en_dia + c - b
         if documento_imagenes(d) or documento_img_recoger(d)
             cambia = true
+            if str_find(que, "g") >= 0
+                Print "guardados (imágenes) a los " + (time_ms() - t0) + " ms: " + maqueta_puestos + " puestos, " + carga_guardados(d) + " diferencias"
+            end
         end
         en_im = en_im + time_ms() - c
         if cambia
             veces = veces + 1
+            imagenes_hasta(d.im, 0, 600)
         end
         if cambia or b - a > 20 or imagenes_pendientes(d.im) > 0
             movida = time_ms()

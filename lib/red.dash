@@ -54,6 +54,8 @@ struct Conexion
     t_tls: Int = -1
     espera_sitio: Int = 0
     desde_sitio: Int = 0   # fase 3: hasta cuándo no se vuelve a probar (time_ms; 0: ya)
+    # se mandó algo antes de que acabara de abrirse: la tarea lo tiene en su cola y sale en cuanto se abre
+    encolado: Bool = false
 end
 
 # Las conexiones TLS abiertas a la vez que admite el runtime de Dash (_DASH_TLS_MAX). Una más daba error y la imagen que la
@@ -63,6 +65,45 @@ const RED_TLS_MAX = 16
 const RED_TLS_RESERVA = 2
 var _red_tls: Int = 0
 var red_prisa: Bool = false
+
+# La tarea de la red, un punto por encima del programa en un Amiga rápido. A la misma prioridad, Exec le da el procesador
+# cuando el programa lo suelta o cada varios tics, y cada trozo de 4 KB le cuesta varias esperas: con el programa ocupado
+# maquetando llegaban unos 11 KB/s, y con un punto más, cerca de 1 MB/s. La tarea casi siempre espera, así que no le quita
+# nada; pero un saludo TLS o descifrar van también por encima, y en un procesador lento la ventana se pararía segundos: ahí
+# se queda como estaba. La prioridad de una tarea sale de la que tiene el programa al empezarla
+const RED_VUELTAS = 20000
+const RED_VUELTAS_MS = 8        # un 68040 de verdad, unos 30 ms; Emu68 o UAE con JIT, menos de 1
+var _red_rapido: Int = -1
+
+func _red_subir() -> Int
+    if _red_rapido < 0
+        _red_rapido = 0
+        if cpu_model() >= 68040
+            x = 1
+            t0 = time_ms()
+            for i in (1..RED_VUELTAS)
+                x = (x * 1103515245 + i) & 0x7fffffff
+            end
+            if time_ms() - t0 <= RED_VUELTAS_MS and x >= 0
+                _red_rapido = 1
+            end
+        end
+    end
+    p = 0
+    if _red_rapido == 1
+        p = task_priority(1)
+        if p != 0
+            task_priority(p + 1)
+        end
+    end
+    return p
+end
+
+func _red_bajar(p: Int)
+    if _red_rapido == 1
+        task_priority(p)
+    end
+end
 
 # Pide el hueco de c a la tarea de la red; false si no lo hay
 func _red_pedir(c: Conexion) -> Bool
@@ -74,17 +115,22 @@ func _red_pedir(c: Conexion) -> Bool
         if _red_tls >= tope
             return false
         end
+        p = _red_subir()
         c.sock = net_bg_open_tls(c.host, c.puerto, c.espera)
+        _red_bajar(p)
         if c.sock >= 0
             _red_tls = _red_tls + 1
         end
     else
+        p = _red_subir()
         c.sock = net_bg_open(c.host, c.puerto, c.espera)
+        _red_bajar(p)
     end
     return c.sock >= 0
 end
 
 func _red_devolver(c: Conexion)
+    c.encolado = false         # (con el sitio se va su cola)
     if c.sock >= 0
         net_bg_close(c.sock)
         c.sock = -1
@@ -126,6 +172,28 @@ func _rt_asegurar()
     net_bg_idle(red_ociosa_ms)
 end
 
+# Que la tarea de la red abra AmiSSL ya (en el Amiga, unos 400 ms de disco y procesador), para que no lo pague la primera
+# página. Dash la abre al ir a conectar con el puerto 443, aunque sea sin TLS: basta con pedir uno de esta máquina, que
+# no contesta nadie. No se manda nada
+var _red_caliente: Int = -1
+
+func red_calentar()
+    if _red_caliente < 0
+        _rt_asegurar()
+        p = _red_subir()
+        _red_caliente = net_bg_open("127.0.0.1", 443, 1000)
+        _red_bajar(p)
+    end
+end
+
+# (su sitio en la tabla, libre en cuanto acaba)
+func _red_enfriar()
+    if _red_caliente >= 0 and net_bg_state(_red_caliente) >= 4
+        net_bg_close(_red_caliente)
+        _red_caliente = -1
+    end
+end
+
 # Para la tarea de la red (cierra lo que quede); el programa espera a sus tareas al acabar: llamarla antes de salir
 func red_terminar()
     net_bg_stop()
@@ -133,9 +201,11 @@ end
 
 # === Conexiones ===
 
-# Un momento parado, a que la tarea de la red mueva algo: quien espera una respuesta sin poder hacer otra cosa
+# Un momento parado, a que la tarea de la red mueva algo: quien espera una respuesta sin poder hacer otra cosa. En
+# Linux y Windows vuelve en cuanto llega algo; en el Amiga mira cada tic. 20 ms como mucho: una ventana no atiende
+# sus eventos mientras (net_bg_wait)
 func red_siesta()
-    time_delay(1)
+    net_bg_wait(20)
 end
 
 func red_abrir(host: String, puerto: Int, espera_ms: Int) -> Conexion
@@ -177,6 +247,7 @@ func red_abrir_empezar(host: String, puerto: Int, con_tls: Bool, espera_ms: Int)
     end
     c.puerto = puerto
     c.empezada = time_ms()
+    _red_enfriar()
     _rt_asegurar()
     c.fase = 1
     if not _red_pedir(c)
@@ -210,6 +281,11 @@ func red_abrir_avanzar(c: Conexion) -> Int
         return 0
     end
     e = net_bg_state(c.sock)
+    if e == 5 and c.encolado
+        # (se abrió, salió lo de la cola y el servidor ya la cerró, quizá con la respuesta dada: lo dice red_recibir_ya)
+        c.fase = 0
+        return 1
+    end
     if e == 6 or e == 5
         c.error = net_bg_error(c.sock)
         if str_find(c.error, "conexiones TLS") >= 0 and time_ms() - c.empezada <= c.espera
@@ -289,6 +365,8 @@ func red_enviar(c: Conexion, texto: String) -> Bool
     ok = net_bg_send(c.sock, texto)
     if not ok
         c.error = "out of memory"
+    elif c.fase != 0
+        c.encolado = true
     end
     return ok
 end

@@ -29,7 +29,8 @@ In `third_party/quickjs/quickjs.c` (second commit of the repo, to see the diff):
    second from a VBlank interrupt, and `JS_PerfilVolcar(ctx, n)` writes out the heaviest ones (self and total,
    file:line:column of the start of the function). Usage:
    `tools/build_qjs.sh lib -DJS_PERFIL` and `DASH_CFLAGS=-DJS_PERFIL tools/medir_visor.py ...` (dashweb writes it
-   out when the page's scripts finish); then `tools/build_qjs.sh lib` to go back to the normal build. Without the
+   out when the page's scripts finish; also the seconds by how often each function repeats, and what is
+   interpreting, properties and memory: docs/JIT_PLAN.md, J0b); then `tools/build_qjs.sh lib` to go back to the normal build. Without the
    macro, the code isn't even compiled.
 
 5. `JS_SetInterruptCatchable(rt, 1)` (task 42e): the next "interrupted" from the interrupt handler can be
@@ -69,6 +70,66 @@ In `third_party/quickjs/quickjs.c` (second commit of the repo, to see the diff):
    about half of all days came out 49 days late (when turning `Date.now()` into text, for instance). `f64_a_i64`
    converts in 16-bit pieces. The bug is in the runtime (reported to Dash on 2026-11-18); any other
    `(int64_t)double` in C linked by dashc has it too.
+11. `JS_SetModuleAskFunc` (`quickjs.h`, `quickjs.c`; 2026-12-26): before loading the first of the modules another one imports,
+    QuickJS gives the name of every one still missing (`js_module_ask`), and also when `import()` is called. That way they are
+    requested at the same time (`jsdom_modulo_pedir`, lib/jsdom.dash); the loader is the same as before, one by one, each
+    waiting for its own. Without the function set, nothing changes.
+12. Faster compilation (`js_salto.h`, `quickjs.c`; 2026-12-27). The resulting bytecode is the same, byte for byte.
+    - To know whether a `(` starts an arrow function, the parser read up to its `)` and went back, so nested parentheses were
+      read many times over. `js_pz_buscar` goes through the text once, remembers where each one closes and what it holds, and
+      leaves anything unclear to the original code.
+    - `get_line_col_cached` keeps a mark every 512 bytes instead of counting from the last position.
+    - Short integers are read without `js_atof`.
+13. Functions compiled on their first call (`js_perezosa.h`; 2026-12-27), with `JS_SetLazyFunctions(rt, bytes)` in scripts of
+    that size or more (0, off, is the default; Tachyon asks for 4096). Of a long function, the parameters are read, the body is
+    skipped, and its text and the outer variables it names are kept; when called, it is compiled and takes its place. One
+    visible difference: a syntax error inside a function is thrown when it is called, not when the script is read.
+    - Compiled at once: those under 200 bytes, those called right away, and those with `eval`, a `with` around them, `super` or
+      private names from outside, or characters the scanner does not know.
+    - `TACHYON_JS_ENTERO` (environment variable) turns it off, to compare.
+14. Regular expressions (`libregexp.c`, `libregexp-opcode.h`, `quickjs.c`; 2026-12-27). A test of our own compared the new
+    engine with the previous one on 2.8 million random expressions (13.7 million matches): the answers are the same.
+    - The compiler works out how a match can start: a fixed text, a character from a bit table, or the start of the input.
+      `exec` then jumps to the first possible place instead of trying every position (`/^x/` on 5 KB: 190 times less on the
+      Amiga).
+    - Classes (`\w`, `[a-z-]`) on 8-bit strings use a bit table, and a loop over one class (`\s+`) advances in one go, without
+      saving a backtrack point per character. Lazy loops (`.*?;`) look for what follows first.
+    - The backtrack stack is fixed for ordinary cases and the captures live on the C stack: running one allocates nothing.
+    - `new RegExp` with a source and flags seen before comes from a 32-entry cache.
+    - `test`, `exec`, `match`, `replace`, `search` and `split` loop in C, without building the intermediate results, as long as
+      nobody has touched `RegExp.prototype` or the expression (`js_re_normal`). Otherwise, the path of the standard.
+15. Strings (`quickjs.c`; 2026-12-27):
+    - those of one Latin-1 character are ready-made (`rt->una_letra`): `s[i]`, `charAt`, `split('')` and iterating create nothing;
+    - `s += x` grows in place, with a quarter to spare, if nobody else holds the string; templates measure and copy once;
+    - `indexOf`, `includes`, `split` and `replace` with a string search by its first two letters (`string_indexof`);
+    - `toLowerCase` and `toUpperCase` do not copy when nothing changes; neither does `replace`;
+    - `JSON.stringify` copies runs with nothing to escape in one go, and `JSON.parse` adds properties without looking them up;
+    - comparing strings (`js_string_eq`) looks at the first and last characters first, and two different interned names (atoms) are
+      not compared character by character; `===` and `== null` between strings, objects and `undefined` neither copy the values nor
+      go through the general comparison. 10 to 15 % less in loops that compare;
+    - calling a C function does not go through `JS_CallInternal`, and the methods and `length` of a string are read without
+      leaving the interpreter.
+
+    Measured with `tests/bench/textos.js`; kept by `test_js_regex` and `test_js_textos`.
+16. The text of a script, once (`JSTexto`; 2026-12-27). Each function kept a copy of its piece for `toString()` and to be
+    compiled when called, and the ones inside it, another. Now they all point into the same reference-counted text.
+    - When compiled code is written the text goes apart: `JS_WRITE_OBJ_NO_TEXT` leaves it out and the reader supplies it
+      (`JS_ReadObjectText`). The 57 scripts of five pages take 2.3 MB instead of 16.3.
+    - `JS_WriteCompiled` also writes the lazy functions already compiled; `JS_LazyCompiled` tells how many bytes that is.
+      `BC_VERSION` is 7.
+    - The disk cache (`src_c/tachyon.c`, `_jsc_*`) saves that: one file per script (`xxxxxxxx.bc`, the hash of its text; at most
+      512 files and 32 MB), after 2 s without compiling or when the page goes. If the page then compiles quite a lot more, it is
+      saved again. Kept by `test_js_cache`.
+17. Contexts for frames, and copies between contexts (2026-12-27).
+    - `JS_NewContextShared(ctx)`: a context with its own global object, which inherits from the one of `ctx`, and its own `eval`;
+      `Object`, `Array` and the prototypes are the same ones. An `<iframe>` runs its scripts there, and its `var`s and functions
+      stay in its window. They used to run inside `new Function` with a `with` and a Proxy: no cache, no lazy functions.
+    - `JS_CloneCompiled(ctx, from, obj, func)`: what one context compiled, for another one of the same runtime. A script loaded by
+      the page, two frames and a Worker is compiled once.
+    - Kept by `test_jsdom_marco_contexto`.
+18. `JS_AbandonRuntime` (2026-12-27): for whoever keeps all the memory of the runtime in a pool. From the first call on no value is
+    freed; the second one runs the finalizers of the embedder's classes, and the pool can go. With `_JS_GUARDAS` or `JS_PERFIL`
+    everything is freed as before.
 
 11. Compiling scripts faster (`quickjs.c`, `cutils.c`, 2026-12-26). YouTube's 9.8 MB one: from 7.5 to 4.5 s on the emulated
     68040; the bytecode is identical, also for 6000 other `.js` files. Test: `test_js_compilar`.

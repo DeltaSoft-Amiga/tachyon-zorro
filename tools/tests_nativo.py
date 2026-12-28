@@ -9,6 +9,8 @@ Compara la salida con las líneas "# expect-out:" (sin la de memcheck, que solo 
 "# emu-server:" como run.py. Los que piden algo del Amiga ("# emu-needs:", "# emu-config:" o "# solo-amiga") se
 saltan. Lo que falla aquí puede ser propio de Linux: se mira en el Amiga antes de darlo por roto.
 
+Los tests/test_*.py prueban el navegador entero, sin pantalla: lo compilan ellos y dicen con su código si pasan.
+
 Los ejecutables van a ~/.cache/tachyon/tests_nativo_* (no a /tmp, que va en RAM: cada pasada son ~700 MB) y se borran
 al acabar; con --guardar se quedan y se dice dónde."""
 import argparse
@@ -42,7 +44,7 @@ def main():
     ap.add_argument("--guardar", action="store_true", help="no borrar los ejecutables al acabar")
     args = ap.parse_args()
     t0 = time.time()
-    tests = sorted((ROOT / "tests").glob("test_*.dash"))
+    tests = sorted((ROOT / "tests").glob("test_*.dash")) + sorted((ROOT / "tests").glob("test_*.py"))
     if args.filtros:
         tests = [t for t in tests if any(f in t.stem for f in args.filtros)]
     cache = Path.home() / ".cache" / "tachyon"
@@ -60,7 +62,10 @@ def main():
 def _correr(args, t0, tests, salida):
     resultados = {}
     pendientes = []
+    enteros = [t for t in tests if t.suffix == ".py"]
     for t in tests:
+        if t in enteros:
+            continue
         texto = t.read_text()
         esperado = [e for e in directives(t, "expect-out") if not e.startswith("memcheck:")]
         if not esperado:
@@ -123,6 +128,14 @@ def _correr(args, t0, tests, salida):
         for s in servidores:
             s.kill()
             s.wait()
+    # (después, sin las demás a la vez: sus clics van por tiempo)
+    for t in enteros:
+        try:
+            r = subprocess.run([sys.executable, str(t)], capture_output=True, text=True, errors="replace", timeout=args.timeout * 5,
+                               env=dict(os.environ, DASH_NATIVO=args.dash, TMPDIR=str(salida)))
+            resultados[t.stem] = ("PASS", "") if r.returncode == 0 else ("FAIL", f"RC={r.returncode}\n" + (r.stdout + r.stderr)[-1500:])
+        except subprocess.TimeoutExpired:
+            resultados[t.stem] = ("FAIL", "TIMEOUT")
     n_pass = n_fail = 0
     for nombre in sorted(resultados):
         estado, msg = resultados[nombre]

@@ -1,9 +1,9 @@
 # Marcadores y preferencias del navegador en ficheros de texto (Latin-1, una entrada por línea):
-#   marcadores:   direccion<TAB>título
+#   marcadores:   direccion<TAB>título, y otro <TAB>carpeta en los que están en una (tarea 82g)
 #   preferencias: clave=valor
 #
 #   marcadores_agregar("PROGDIR:dashweb.marcadores", url, titulo)
-#   html = marcadores_html("PROGDIR:dashweb.marcadores")   # una página con un enlace por marcador
+#   lista = marcadores_leer("PROGDIR:dashweb.marcadores")   # (su página, en lib/marcadores_pagina.dash)
 #   preferencia_poner("PROGDIR:dashweb.prefs", "inicio", url)
 #   inicio = preferencia("PROGDIR:dashweb.prefs", "inicio")   # "" si no está
 
@@ -32,38 +32,128 @@ func _lineas_de(fichero: String) -> [String]
 end
 
 func _escribir_lineas(fichero: String, lineas: [String]) -> Bool
-    t = ""
-    for l in lineas
-        t = t + l + "\n"
+    if lineas.length == 0
+        return file_write_text(fichero, "")
     end
-    return file_write_text(fichero, t)
+    return file_write_text(fichero, str_join(lineas, "\n") + "\n")
+end
+
+struct Marcador
+    direccion: String
+    titulo: String
+    carpeta: String = ""
+end
+
+func marcadores_leer(fichero: String) -> [Marcador]
+    var r: [Marcador] = []
+    for l in _lineas_de(fichero)
+        c = str_split(l, "\t")
+        m = Marcador(c[0], c[0])
+        if c.length > 1
+            m.titulo = c[1]
+        end
+        if c.length > 2
+            m.carpeta = c[2]
+        end
+        r.push(m)
+    end
+    return r
+end
+
+func _sin_tabuladores(t: String) -> String
+    return str_trim(str_replace(str_replace(str_replace(t, "\t", " "), "\n", " "), "\r", " "))
+end
+
+func _marcador_linea(m: Marcador) -> String
+    l = m.direccion + "\t" + _sin_tabuladores(m.titulo)
+    if m.carpeta != ""
+        l = l + "\t" + _sin_tabuladores(m.carpeta)
+    end
+    return l
+end
+
+func marcadores_escribir(fichero: String, lista: [Marcador]) -> Bool
+    var lineas: [String] = []
+    for m in lista
+        lineas.push(_marcador_linea(m))
+    end
+    return _escribir_lineas(fichero, lineas)
 end
 
 # Las direcciones y títulos guardados (dos listas del mismo largo)
 func marcadores_direcciones(fichero: String) -> [String]
     var r: [String] = []
-    for l in _lineas_de(fichero)
-        p = str_find(l, "\t")
-        if p < 0
-            r.push(l)
-        else
-            r.push(l[:p])
-        end
+    for m in marcadores_leer(fichero)
+        r.push(m.direccion)
     end
     return r
 end
 
 func marcadores_titulos(fichero: String) -> [String]
     var r: [String] = []
-    for l in _lineas_de(fichero)
-        p = str_find(l, "\t")
-        if p < 0
-            r.push(l)
-        else
-            r.push(l[p + 1:])
+    for m in marcadores_leer(fichero)
+        r.push(m.titulo)
+    end
+    return r
+end
+
+# Las carpetas que hay, según aparecen (una carpeta existe mientras tenga algo dentro)
+func marcadores_carpetas(lista: [Marcador]) -> [String]
+    var r: [String] = []
+    var vistas: {String: Bool} = {}
+    for m in lista
+        if m.carpeta != "" and not vistas.has(m.carpeta)
+            vistas[m.carpeta] = true
+            r.push(m.carpeta)
         end
     end
     return r
+end
+
+# Cambia el de la dirección antes (su dirección, su título o su carpeta), en su sitio; si la nueva ya la tenía otro, el
+# otro se va. false si no se pudo escribir
+func marcadores_cambiar(fichero: String, antes: String, nuevo: Marcador) -> Bool
+    var quedan: [Marcador] = []
+    for m in marcadores_leer(fichero)
+        if m.direccion == antes
+            quedan.push(nuevo)
+        elif m.direccion != nuevo.direccion
+            quedan.push(m)
+        end
+    end
+    return marcadores_escribir(fichero, quedan)
+end
+
+# Una carpeta con otro nombre; con "", lo que tiene queda fuera de carpetas
+func marcadores_renombrar(fichero: String, carpeta: String, nombre: String) -> Bool
+    lista = marcadores_leer(fichero)
+    for m in lista
+        if m.carpeta == carpeta
+            m.carpeta = nombre
+        end
+    end
+    return marcadores_escribir(fichero, lista)
+end
+
+# Añade los que no estaban ya, por su dirección; cuántos
+func marcadores_sumar(fichero: String, nuevos: [Marcador]) -> Int
+    lista = marcadores_leer(fichero)
+    var hay: {String: Bool} = {}
+    for m in lista
+        hay[m.direccion] = true
+    end
+    cuantos = 0
+    for m in nuevos
+        if not hay.has(m.direccion)
+            hay[m.direccion] = true
+            lista.push(m)
+            cuantos = cuantos + 1
+        end
+    end
+    if cuantos > 0 and not marcadores_escribir(fichero, lista)
+        return -1
+    end
+    return cuantos
 end
 
 # Añade la dirección si no estaba; false si no se pudo escribir
@@ -79,33 +169,8 @@ func marcadores_agregar(fichero: String, direccion: String, titulo: String) -> B
     return _escribir_lineas(fichero, lineas)
 end
 
-func _html_escapar(t: String) -> String
+func marcadores_escapar(t: String) -> String
     return str_replace(str_replace(str_replace(t, "&", "&amp;"), "<", "&lt;"), "\"", "&quot;")
-end
-
-# Una página con los marcadores como enlaces, cada uno con su dirección y un enlace para quitarlo
-# (tachyon:marcadores?quitar=dirección)
-func marcadores_html(fichero: String) -> String
-    h = "<html><head><title>" + tr(340, "Bookmarks") + "</title><style>body { font-family: sans-serif; margin: 16px 24px; color: #222 } "
-    h = h + "h1 { color: #1d3557 } .e { margin: 8px 0; padding: 6px 10px; background: #f3f5f9; border-radius: 6px } "
-    h = h + ".dir { color: #2a7a3a; font-size: 12px } a { color: #1a4fa0 } .quitar { float: right; font-size: 12px; "
-    h = h + "color: #a33 }</style></head><body><h1>" + tr(340, "Bookmarks") + "</h1>"
-    direcciones = marcadores_direcciones(fichero)
-    titulos = marcadores_titulos(fichero)
-    if direcciones.length == 0
-        h = h + "<p>" + tr(341, "No bookmarks yet: the star next to the address, or menu Bookmarks, Add.") + "</p>"
-    else
-        for i in (0..direcciones.length - 1)
-            d = _html_escapar(direcciones[i])
-            t = _html_escapar(titulos[i])
-            if t == ""
-                t = d
-            end
-            h = h + "<div class=e><a class=quitar href=\"tachyon:marcadores?quitar=" + d + "\">" + tr(331, "remove") + "</a>"
-            h = h + "<a href=\"" + d + "\">" + t + "</a><div class=dir>" + d + "</div></div>"
-        end
-    end
-    return h + "</body></html>"
 end
 
 func preferencia(fichero: String, clave: String) -> String
@@ -175,6 +240,26 @@ func historial_agregar(fichero: String, direccion: String, titulo: String, minut
         lineas.remove(0)
     end
     return _escribir_lineas(fichero, lineas)
+end
+
+# Las direcciones que hay en el historial (los enlaces visitados)
+func historial_direcciones(fichero: String) -> [String]
+    var r: [String] = []
+    for l in _lineas_de(fichero)
+        p = str_find(l, "\t")
+        if p >= 0
+            q = str_find_from(l, "\t", p + 1)
+            if q < 0
+                q = l.length
+            end
+            r.push(l[p + 1:q])
+        end
+    end
+    return r
+end
+
+func historial_cuantas(fichero: String) -> Int
+    return _lineas_de(fichero).length
 end
 
 func historial_borrar(fichero: String) -> Bool
@@ -262,7 +347,7 @@ func historial_html(fichero: String, ahora: Int, buscar: String) -> String
     if lineas.length == 0
         return h + "<p>" + tr(343, "You haven't seen any page yet.") + "</p></body></html>"
     end
-    h = h + "<form action=\"tachyon:historial\"><input name=buscar size=30 value=\"" + _html_escapar(buscar) + "\"> "
+    h = h + "<form action=\"tachyon:historial\"><input name=buscar size=30 value=\"" + marcadores_escapar(buscar) + "\"> "
     h = h + "<input type=submit value=\"" + tr(347, "Search") + "\"></form>"
     if buscar != ""
         return h + _historial_buscado(lineas, ahora, buscar) + "</body></html>"
@@ -289,10 +374,10 @@ func historial_html(fichero: String, ahora: Int, buscar: String) -> String
                 h = h + "<h2>" + _fecha(dia) + "</h2>"
             end
         end
-        d = _html_escapar(partes[1])
+        d = marcadores_escapar(partes[1])
         t = d
         if partes.length > 2 and partes[2] != ""
-            t = _html_escapar(partes[2])
+            t = marcadores_escapar(partes[2])
         end
         h = h + "<div class=e><a class=quitar href=\"tachyon:historial?quitar=" + d + "\">" + tr(331, "remove") + "</a>"
         h = h + "<span class=hora>" + _dos_cifras((minuto % 1440) / 60) + ":" + _dos_cifras(minuto % 60) + "</span>"
@@ -335,15 +420,15 @@ func _historial_buscado(lineas: [String], ahora: Int, buscar: String) -> String
         veces.push(1)
     end
     if dirs.length == 0
-        return "<p>" + hueco(tr(348, "Nothing in the history matches: %1"), _html_escapar(buscar)) + "</p>"
+        return "<p>" + hueco(tr(348, "Nothing in the history matches: %1"), marcadores_escapar(buscar)) + "</p>"
     end
     h = ""
-    q = _html_escapar(_hist_codificar(buscar))
+    q = marcadores_escapar(_hist_codificar(buscar))
     for k in (0..dirs.length - 1)
-        d = _html_escapar(dirs[k])
+        d = marcadores_escapar(dirs[k])
         t = d
         if titulos[k] != ""
-            t = _html_escapar(titulos[k])
+            t = marcadores_escapar(titulos[k])
         end
         h = h + "<div class=e><a class=quitar href=\"tachyon:historial?buscar=" + q + "&amp;quitar=" + d + "\">" + tr(331, "remove") + "</a>"
         h = h + "<a href=\"" + d + "\">" + t + "</a><div class=dir>" + d + "</div>"

@@ -1,0 +1,581 @@
+# Marcar texto de la página con el ratón y copiarlo (tarea 82e). Va sobre los dibujos de texto de la maqueta, como la
+# búsqueda (lib/buscar.dash). No marca dentro de los <iframe> ni lo escrito en los formularios.
+#
+#   s = seleccion_nueva()
+#   seleccion_empezar(s, p, doc, x, y, desde) # donde se pulsa (x, y en lo que se ve; desde, lo desplazado)
+#   if seleccion_hasta(s, p, doc, x, y, desde)    # donde va el ratón: true si ha cambiado, y entonces s.y0..s.y1, lo que hay
+#                                             # que repintar (en lo que se ve)
+#   seleccion_palabra(s)                      # la palabra donde se pulsó (doble clic)
+#   seleccion_todo(s, p)
+#   seleccion_marcar(s, p, desde, x, y, ancho, alto)    # encima de la página ya pintada
+#   clip_write_text(latin1_to_utf8(seleccion_texto(s, p)))
+
+import "maqueta.dash"
+import "buscar.dash"
+
+struct Seleccion
+    pagina: Pagina = nil          # la página marcada, y cuántos dibujos tenía
+    cuantos: Int = -1
+    dibujos: [Dibujo] = nil       # los suyos con texto, en el orden de la página
+    a: Int = -1                   # donde se empezó: el dibujo y la letra; -1, nada
+    a_letra: Int = 0
+    b: Int = -1                   # y hasta dónde llega (puede ir antes)
+    b_letra: Int = 0
+    a_nodo: Nodo = nil            # con otra maqueta de la misma página, para encontrarlos otra vez
+    b_nodo: Nodo = nil
+    a_texto: String = ""
+    b_texto: String = ""
+    y0: Int = 0
+    y1: Int = 0
+    caja: Nodo = nil              # la caja sobre la que va el ratón, y los textos que tiene dentro (vacía: todos)
+    suyos: [Int] = nil
+end
+
+func seleccion_nueva() -> Seleccion
+    s = Seleccion()
+    var ninguno: [Dibujo] = []
+    s.dibujos = ninguno
+    var nada: [Int] = []
+    s.suyos = nada
+    return s
+end
+
+# Nada marcado, y suelta la página (al cargar otra, no se queda en memoria por esto)
+func seleccion_soltar(s: Seleccion)
+    var sin_pagina: Pagina = nil
+    var ninguno: [Dibujo] = []
+    var nadie: Nodo = nil
+    s.pagina = sin_pagina
+    s.cuantos = -1
+    s.dibujos = ninguno
+    s.a = -1
+    s.b = -1
+    s.a_nodo = nadie
+    s.b_nodo = nadie
+    s.caja = nadie
+    s.a_texto = ""
+    s.b_texto = ""
+end
+
+func seleccion_hay(s: Seleccion) -> Bool
+    return s.a >= 0 and s.b >= 0 and (s.a != s.b or s.a_letra != s.b_letra)
+end
+
+# Dónde se ven las dos puntas de lo marcado, [x, y, x, y], de donde se empezó a donde llega; nil, nada marcado
+func seleccion_puntas(s: Seleccion, p: Pagina, desde: Int) -> [Int]
+    var r: [Int] = nil
+    _sel_al_dia(s, p)
+    if not seleccion_hay(s)
+        return r
+    end
+    r = []
+    al_reves = s.b < s.a or (s.b == s.a and s.b_letra < s.a_letra)
+    for k in [0, 1]
+        i = s.a
+        letra_n = s.a_letra
+        if k == 1
+            i = s.b
+            letra_n = s.b_letra
+        end
+        d = s.dibujos[i]
+        font_use(d.fuente)
+        font_style(d.estilo)
+        x = d.x + buscar_ancho(d, letra_n)
+        # (un punto hacia dentro)
+        if (k == 0) == al_reves
+            x = x - 1
+        else
+            x = x + 1
+        end
+        r.push(x)
+        r.push(d.y - _sel_dy(d, desde) + d.alto / 2)
+    end
+    font_style(0)
+    return r
+end
+
+func _sel_lista(s: Seleccion, p: Pagina)
+    var dibujos: [Dibujo] = []
+    for d in p.dibujos
+        if d.tipo == D_TEXTO and not d.velado and not d.sombra and d.nodo != nil and d.texto != ""
+            dibujos.push(d)
+        end
+    end
+    s.dibujos = dibujos
+    s.pagina = p
+    s.cuantos = p.dibujos.length
+    var nadie: Nodo = nil
+    s.caja = nadie
+    var nada: [Int] = []
+    s.suyos = nada
+end
+
+func _sel_apuntar(s: Seleccion)
+    s.a_nodo = s.dibujos[s.a].nodo
+    s.a_texto = s.dibujos[s.a].texto
+    s.b_nodo = s.dibujos[s.b].nodo
+    s.b_texto = s.dibujos[s.b].texto
+end
+
+# El dibujo de ese nodo con ese texto más cercano al sitio que tenía; -1 si ya no está
+func _sel_otra_vez(s: Seleccion, i: Int, n: Nodo, t: String) -> Int
+    k = 0
+    total = s.dibujos.length
+    while k < total
+        for j in [i - k, i + k]
+            if j >= 0 and j < total and s.dibujos[j].nodo == n and s.dibujos[j].texto == t
+                return j
+            end
+        end
+        k = k + 1
+    end
+    return -1
+end
+
+# La página se ha maquetado otra vez (el JavaScript, otro ancho): lo marcado se busca en la nueva; si ya no está, nada
+func _sel_al_dia(s: Seleccion, p: Pagina)
+    if s.a < 0 or p == nil or (s.pagina == p and s.cuantos == p.dibujos.length)
+        return
+    end
+    a = s.a
+    b = s.b
+    _sel_lista(s, p)
+    a = _sel_otra_vez(s, a, s.a_nodo, s.a_texto)
+    b = _sel_otra_vez(s, b, s.b_nodo, s.b_texto)
+    if a < 0 or b < 0
+        seleccion_soltar(s)
+        return
+    end
+    s.a = a
+    s.b = b
+end
+
+# Lo que hay que restar a la altura de un dibujo para saber dónde se ve
+func _sel_dy(d: Dibujo, desde: Int) -> Int
+    if d.fijo
+        return 0
+    end
+    if d.pega != nil
+        return desde - maqueta_pega_dy(d.pega, desde)
+    end
+    return desde
+end
+
+# La letra de un dibujo más cercana a x (x desde su principio): entre dos, la que quede antes de la mitad
+func _sel_letra(d: Dibujo, x: Int) -> Int
+    if x <= 0
+        return 0
+    end
+    if x >= d.ancho
+        return d.texto.length
+    end
+    font_use(d.fuente)
+    font_style(d.estilo)
+    a = 0
+    b = d.texto.length
+    while a < b
+        m = (a + b) / 2
+        if (buscar_ancho(d, m) + buscar_ancho(d, m + 1)) / 2 <= x
+            a = m + 1
+        else
+            b = m
+        end
+    end
+    font_style(0)
+    return a
+end
+
+var _sel_i: Int = -1
+var _sel_l: Int = 0
+
+# Los textos de la caja sobre la que va el ratón o, si no tiene, los de la primera de fuera que tenga: entre dos párrafos
+# no se salta a la columna de al lado
+func _sel_caja(s: Seleccion, n: Nodo)
+    if n != nil and s.caja == n
+        return
+    end
+    var suyos: [Int] = []
+    c = n
+    while c != nil and c.padre != nil and suyos.length == 0
+        i = 0
+        for d in s.dibujos
+            p = d.nodo
+            while p != nil and p != c
+                p = p.padre
+            end
+            if p != nil
+                suyos.push(i)
+            end
+            i = i + 1
+        end
+        c = c.padre
+    end
+    s.caja = n
+    s.suyos = suyos
+end
+
+# El texto más cercano a un punto, y su letra (_sel_i, _sel_l). Lo de otra línea cuenta más lejos que lo de la misma, y lo
+# que no está en su columna, más todavía
+func _sel_punto(s: Seleccion, p: Pagina, doc: Nodo, x: Int, y: Int, desde: Int) -> Bool
+    _sel_caja(s, maqueta_nodo_bajo(doc, p, x, y, desde))
+    _sel_i = -1
+    mejor = 0
+    cuantos = s.suyos.length
+    if cuantos == 0
+        cuantos = s.dibujos.length
+    end
+    k = 0
+    while k < cuantos
+        i = k
+        if s.suyos.length > 0
+            i = s.suyos[k]
+        end
+        k = k + 1
+        d = s.dibujos[i]
+        arriba = d.y - _sel_dy(d, desde)
+        lejos = 0
+        if y < arriba
+            lejos = (arriba - y) * 40
+        elif y >= arriba + d.alto
+            lejos = (y - arriba - d.alto + 1) * 40
+        end
+        fuera = 0
+        if x < d.x
+            fuera = d.x - x
+        elif x >= d.x + d.ancho
+            fuera = x - d.x - d.ancho + 1
+        end
+        lejos = lejos + fuera
+        if fuera > 0 and (_sel_i < 0 or lejos < mejor)
+            b = _sel_bloque(d.nodo)
+            if x < b.caja_x or x >= b.caja_x + b.caja_w
+                lejos = lejos + 3000
+            end
+        end
+        if _sel_i < 0 or lejos < mejor
+            _sel_i = i
+            mejor = lejos
+        end
+    end
+    if _sel_i < 0
+        return false
+    end
+    _sel_l = _sel_letra(s.dibujos[_sel_i], x - s.dibujos[_sel_i].x)
+    return true
+end
+
+func seleccion_empezar(s: Seleccion, p: Pagina, doc: Nodo, x: Int, y: Int, desde: Int)
+    seleccion_soltar(s)
+    _sel_lista(s, p)
+    if not _sel_punto(s, p, doc, x, y, desde)
+        return
+    end
+    s.a = _sel_i
+    s.a_letra = _sel_l
+    s.b = _sel_i
+    s.b_letra = _sel_l
+    _sel_apuntar(s)
+end
+
+func seleccion_hasta(s: Seleccion, p: Pagina, doc: Nodo, x: Int, y: Int, desde: Int) -> Bool
+    _sel_al_dia(s, p)
+    if s.a < 0 or not _sel_punto(s, p, doc, x, y, desde) or (_sel_i == s.b and _sel_l == s.b_letra)
+        return false
+    end
+    i = s.b
+    j = _sel_i
+    if i > j
+        i = _sel_i
+        j = s.b
+    end
+    s.b = _sel_i
+    s.b_letra = _sel_l
+    _sel_apuntar(s)
+    _sel_franja(s, i, j, desde)
+    return true
+end
+
+# De qué altura a qué altura se ven los dibujos i a j (s.y0, s.y1)
+func _sel_franja(s: Seleccion, i: Int, j: Int, desde: Int)
+    primero = true
+    for k in (i..j)
+        d = s.dibujos[k]
+        y0 = d.y - _sel_dy(d, desde)
+        if primero or y0 < s.y0
+            s.y0 = y0
+        end
+        if primero or y0 + d.alto > s.y1
+            s.y1 = y0 + d.alto
+        end
+        primero = false
+    end
+end
+
+func _sel_de_palabra(c: Int) -> Bool
+    c = c & 255
+    return (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95 or c >= 192
+end
+
+func seleccion_palabra(s: Seleccion) -> Bool
+    if s.a < 0
+        return false
+    end
+    t = s.dibujos[s.a].texto
+    i = s.a_letra
+    if i >= t.length
+        i = t.length - 1
+    end
+    if not _sel_de_palabra(str_code(t, i)) and i > 0
+        i = i - 1
+    end
+    if not _sel_de_palabra(str_code(t, i))
+        return false
+    end
+    j = i + 1
+    while i > 0 and _sel_de_palabra(str_code(t, i - 1))
+        i = i - 1
+    end
+    while j < t.length and _sel_de_palabra(str_code(t, j))
+        j = j + 1
+    end
+    s.b = s.a
+    s.a_letra = i
+    s.b_letra = j
+    _sel_apuntar(s)
+    return true
+end
+
+func seleccion_todo(s: Seleccion, p: Pagina) -> Bool
+    seleccion_soltar(s)
+    _sel_lista(s, p)
+    if s.dibujos.length == 0
+        return false
+    end
+    s.a = 0
+    s.a_letra = 0
+    s.b = s.dibujos.length - 1
+    s.b_letra = s.dibujos[s.b].texto.length
+    _sel_apuntar(s)
+    return true
+end
+
+# === El texto marcado ===
+
+# El bloque donde está un texto: el primero de sus padres que no va dentro de la línea
+func _sel_bloque(n: Nodo) -> Nodo
+    p = n
+    while p.padre != nil and p.padre.tipo == DOM_ELEMENTO
+        if p.tipo == DOM_ELEMENTO and p.estilo != nil and p.estilo.get("display", "inline") != "inline" and p.estilo.get("display", "inline") != "contents"
+            return p
+        end
+        p = p.padre
+    end
+    return p
+end
+
+func _sel_liso(t: String) -> String
+    return str_replace(str_replace(str_replace(str_replace(str_lower(t), "\n", " "), "\r", " "), "\t", " "), str_char(160), " ")
+end
+
+# Lo que dice un bloque en la página, en minúsculas: con un salto en cada <br> (y en los de un <pre>). Los bloques de
+# dentro van aparte
+func _sel_fuente(n: Nodo, trozos: [String])
+    guarda = n.estilo != nil and str_starts(n.estilo.get("white-space", "normal"), "pre")
+    for h in n.hijos
+        if h.tipo == DOM_TEXTO
+            if guarda
+                trozos.push(str_replace(str_lower(h.texto), str_char(160), " "))
+            else
+                trozos.push(_sel_liso(h.texto))
+            end
+        elif h.tipo == DOM_ELEMENTO
+            d = "inline"
+            if h.estilo != nil
+                d = h.estilo.get("display", "inline")
+            end
+            if h.nombre == "br"
+                trozos.push("\n")
+            elif d == "inline" or d == "contents"
+                _sel_fuente(h, trozos)
+            else
+                trozos.push(" ")
+            end
+        end
+    end
+end
+
+func _sel_celda(b: Nodo) -> Bool
+    return b.estilo != nil and b.estilo.get("display", "") == "table-cell"
+end
+
+func _sel_parrafo(b: Nodo) -> Bool
+    return b.nombre == "p" or (b.nombre.length == 2 and str_starts(b.nombre, "h") and b.nombre != "hr")
+end
+
+# Lo que va entre dos dibujos de bloques distintos
+func _sel_entre(a: Dibujo, d: Dibujo, ba: Nodo, bd: Nodo) -> String
+    if d.y < a.y + a.alto and a.y < d.y + d.alto
+        if _sel_celda(ba) and _sel_celda(bd)
+            return "\t"
+        end
+        return " "
+    end
+    if _sel_parrafo(ba) or _sel_parrafo(bd)
+        return "\n\n"
+    end
+    return "\n"
+end
+
+# Lo marcado, en Latin-1: cada línea de la página cortada por su ancho sigue siendo una
+func seleccion_texto(s: Seleccion, p: Pagina) -> String
+    _sel_al_dia(s, p)
+    if not seleccion_hay(s)
+        return ""
+    end
+    i0 = s.a
+    l0 = s.a_letra
+    i1 = s.b
+    l1 = s.b_letra
+    if i1 < i0 or (i1 == i0 and l1 < l0)
+        i0 = s.b
+        l0 = s.b_letra
+        i1 = s.a
+        l1 = s.a_letra
+    end
+    # (desde el principio de su bloque: así se sabe por dónde va lo dibujado en lo que dice la página)
+    bloque = _sel_bloque(s.dibujos[i0].nodo)
+    i = i0
+    while i > 0 and _sel_bloque(s.dibujos[i - 1].nodo) == bloque
+        i = i - 1
+    end
+    var salida: [String] = []
+    var trozos: [String] = []
+    _sel_fuente(bloque, trozos)
+    dice = str_join(trozos, "")
+    va = 0
+    var antes: Dibujo = nil
+    while i <= i1
+        d = s.dibujos[i]
+        b = _sel_bloque(d.nodo)
+        entre = ""
+        if b != bloque
+            entre = _sel_entre(antes, d, bloque, b)
+            bloque = b
+            var otros: [String] = []
+            _sel_fuente(b, otros)
+            dice = str_join(otros, "")
+            va = 0
+        end
+        # dónde está en lo que dice la página: solo si no se salta nada (lo de un ::before no está)
+        busca = str_trim(_sel_liso(d.texto))
+        sitio = -1
+        if busca != ""
+            # (en la página puede haber varios blancos donde se dibuja uno: con la primera palabra basta para situarse)
+            corte = str_find(busca, " ")
+            primera = busca
+            if corte > 0
+                primera = busca[:corte]
+            end
+            sitio = str_find_from(dice, primera, va)
+            if sitio >= 0 and str_trim(dice[va:sitio]) != ""
+                sitio = -1
+            end
+        end
+        if entre == "" and antes != nil and va >= 0
+            if sitio >= 0 and va > 0
+                hueco = dice[va:sitio]
+                if str_find(hueco, "\n") >= 0
+                    entre = "\n"
+                elif hueco != ""
+                    entre = " "
+                end
+            elif not buscar_pegados(antes, d)
+                entre = " "
+            end
+        end
+        if sitio >= 0
+            # hasta el final de lo dibujado, palabra a palabra
+            va = sitio
+            for palabra in str_split(busca, " ")
+                if palabra != ""
+                    k = str_find_from(dice, palabra, va)
+                    if k >= 0 and str_trim(dice[va:k]) == ""
+                        va = k + palabra.length
+                    end
+                end
+            end
+        end
+        if i >= i0
+            a = 0
+            hasta = d.texto.length
+            if i == i0
+                a = l0
+            end
+            if i == i1
+                hasta = l1
+            end
+            if i > i0
+                t = str_starts(d.texto, " ")
+                if entre == " " and (t or str_ends(antes.texto, " "))
+                    entre = ""
+                end
+                salida.push(entre)
+            end
+            if a < hasta
+                salida.push(str_replace(d.texto[a:hasta], str_char(160), " "))
+            end
+        end
+        antes = d
+        i = i + 1
+    end
+    return str_join(salida, "")
+end
+
+# Marca lo que se ve, encima de la página ya pintada en x, y
+func seleccion_marcar(s: Seleccion, p: Pagina, desde: Int, x: Int, y: Int, ancho: Int, alto: Int)
+    _sel_al_dia(s, p)
+    if not seleccion_hay(s)
+        return
+    end
+    i0 = s.a
+    l0 = s.a_letra
+    i1 = s.b
+    l1 = s.b_letra
+    if i1 < i0 or (i1 == i0 and l1 < l0)
+        i0 = s.b
+        l0 = s.b_letra
+        i1 = s.a
+        l1 = s.a_letra
+    end
+    fondo = color_pen(40, 100, 200)
+    letra = color_pen(255, 255, 255)
+    vista = buscar_a_la_vista(p, desde, alto)
+    var antes: Dibujo = nil
+    var nada: Dibujo = nil
+    for i in (i0..i1)
+        d = s.dibujos[i]
+        a = 0
+        hasta = d.texto.length
+        if i == i0
+            a = l0
+        end
+        if i == i1
+            hasta = l1
+        end
+        if a < hasta and buscar_trozo(vista, d, a, hasta, fondo, letra, desde, x, y, ancho, alto)
+            # (el blanco entre dos trozos de una línea no es de ninguno: "<b>dos</b> tres")
+            if antes != nil and antes.y < d.y + d.alto and d.y < antes.y + antes.alto
+                x0 = antes.x + antes.ancho
+                if x0 < d.x and d.x - x0 < d.alto and _sel_bloque(antes.nodo) == _sel_bloque(d.nodo)
+                    gfx_pen(fondo)
+                    y0 = y + d.y - _sel_dy(d, desde)
+                    gfx_rect(x + x0, y0, x + d.x - 1, y0 + d.alto - 1)
+                end
+            end
+            antes = d
+        else
+            antes = nada
+        end
+    end
+    font_style(0)
+end

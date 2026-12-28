@@ -51,9 +51,15 @@ import "letras.dash"
 # dentro de <style> y <script>, sin <![CDATA[ ]]> y con &lt; &gt; &amp; &quot; &apos; ya puestos (en HTML ese texto
 # va tal cual), y los elementos con el prefijo de un xmlns:p de SVG o de XHTML, sin él (<svg:svg> es un <svg>; WPT
 # css/CSS2/normal-flow inline-replaced-width-002 y los suyos). Lo usan lib/documento.dash y tools/wpt_reftest.dash
+# También los elementos vacíos: en HTML, <div/> abre un <div> que nadie cierra
 func xhtml_a_html(texto: String) -> String
-    texto = _xhtml_sin_prefijos(texto)
+    # (sin doctype, uno: el XML nunca se lee en modo antiguo)
+    con_tipo = str_find(str_lower(texto[:2000]), "<!doctype") >= 0
+    texto = _xhtml_cerrados(_xhtml_sin_prefijos(texto))
     r = ""
+    if not con_tipo
+        r = "<!DOCTYPE html>"
+    end
     i = 0
     while i < texto.length
         a = str_find_from(texto, "<style", i)
@@ -77,6 +83,17 @@ func xhtml_a_html(texto: String) -> String
             break
         end
         cuerpo = texto[dentro + 1:fin]
+        # (los <!-- --> de un <style> de XML son comentarios; en HTML, su texto se lee como CSS)
+        if str_find(cuerpo, "<![CDATA[") < 0
+            while str_find(cuerpo, "<!--") >= 0
+                k = str_find(cuerpo, "<!--")
+                k2 = str_find_from(cuerpo, "-->", k)
+                if k2 < 0
+                    break
+                end
+                cuerpo = cuerpo[:k] + cuerpo[k2 + 3:]
+            end
+        end
         cuerpo = str_replace(str_replace(cuerpo, "<![CDATA[", ""), "]]>", "")
         cuerpo = str_replace(str_replace(str_replace(cuerpo, "&lt;", "<"), "&gt;", ">"), "&quot;", "\"")
         cuerpo = str_replace(str_replace(cuerpo, "&apos;", "'"), "&amp;", "&")
@@ -84,6 +101,68 @@ func xhtml_a_html(texto: String) -> String
         i = fin
     end
     return r
+end
+
+const XHTML_VACIOS = " br hr img input meta link area base col embed param source track wbr "
+
+# <x a="b"/> pasa a <x a="b"></x>, menos los que en HTML no se cierran nunca
+func _xhtml_cerrados(texto: String) -> String
+    if str_find(texto, "/>") < 0
+        return texto
+    end
+    r = ""
+    puesto = 0
+    i = 0
+    while true
+        a = str_find_from(texto, "<", i)
+        if a < 0 or a + 1 >= texto.length
+            break
+        end
+        cab = texto[a:a + 9]
+        if str_starts(cab, "<!--") or cab == "<![CDATA["
+            hasta = "]]>"
+            if str_starts(cab, "<!--")
+                hasta = "-->"
+            end
+            b = str_find_from(texto, hasta, a + 4)
+            if b < 0
+                break
+            end
+            i = b + 3
+            continue
+        end
+        # (el final de la etiqueta, saltando lo que va entre comillas)
+        k = a + 1
+        nombre_a = -1
+        comilla = 0
+        while k < texto.length
+            c = str_code(texto, k)
+            if comilla != 0
+                if c == comilla
+                    comilla = 0
+                end
+            elif c == 34 or c == 39
+                comilla = c
+            elif c == 62
+                break
+            elif nombre_a < 0 and (c <= 32 or c == 47)
+                nombre_a = k
+            end
+            k = k + 1
+        end
+        if k >= texto.length
+            break
+        end
+        if k > a + 2 and str_code(texto, k - 1) == 47 and nombre_a > a + 1
+            nombre = texto[a + 1:nombre_a]
+            if str_find(XHTML_VACIOS, " " + nombre + " ") < 0
+                r = r + texto[puesto:k - 1] + "></" + nombre + ">"
+                puesto = k + 1
+            end
+        end
+        i = k + 1
+    end
+    return r + texto[puesto:]
 end
 
 func _xhtml_sin_prefijos(texto: String) -> String
