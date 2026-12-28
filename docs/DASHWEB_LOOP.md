@@ -13065,3 +13065,20 @@ Fallos encontrados con la prueba (`test_video_ventana`):
 - Pulsar un vídeo que había fallado a medias podía cerrar Tachyon: se soltaban sus trozos con el vídeo aún abierto.
 - Tras saltar a algo que no había llegado, pintar la página leía una imagen que no existe. Ahora sale el recuadro con los puntos, y en pausa
   también se trae.
+
+### Un `<svg>` que cambia se dibuja al pintarlo (2026-12-28)
+
+github.com gastaba un procesador entero en Linux durante 12 segundos tras cargar, y luego un cuarto sin parar. La mitad era rasterizar
+SVG: su JavaScript mueve la mascota y pide estilos entre cambio y cambio, y en cada petición se redibujaban ella y todos los `<svg>` con
+animaciones de CSS, se fueran a pintar o no.
+
+- `imagenes_svg_dejar` (`lib/imagenes.dash`): lo tocado queda apuntado en `svg_viejos` y se rehace en `_svg_al_verlo`, cuando lo pide el
+  pintor. Los que se salen de su caja siguen haciéndose ya: la maqueta necesita saber cuánto.
+- Los valores de la animación (`svg_sobre`) se quedan puestos hasta el fotograma siguiente, para que el dibujo tardío los encuentre.
+- Fallo encontrado: un `<svg>` cambiado seguía apuntado con su texto de antes, y otro igual al original salía con el dibujo cambiado.
+
+En 20 segundos de github.com, de 11,3 a 8,9 s de procesador. Prueba: `test_svg_al_pintarlo`. Comprobado también en esa web: el campo del
+correo sale bien, y con la ventana a 480 la página no se corre.
+
+Por hacer: el cuarto de procesador que queda es la cuadrícula del fondo, un SVG de 1184x825 en el que solo cambian ocho cuadraditos de 10
+puntos. Se podría dibujar solo la zona que cambia (con `_svg_sale` se recorta) y pintarla encima.

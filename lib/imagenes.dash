@@ -59,6 +59,7 @@ struct Imagenes
     solo_vistas: Bool = false
     svg_ficheros: {String: String} = nil # src de una imagen SVG -> su fichero: se rasteriza otra vez si se ve mayor
     svg_luego: {String: Int} = nil # los <svg> de la página por rasterizar: al pintarlos (_svg_al_verlo)
+    svg_viejos: {String: Nodo} = nil # los que han cambiado por dentro desde que se rasterizaron: otra vez al pintarlos
     y0: Int = 0                 # lo que se ve de la página (imagenes_hasta)
     y1: Int = 0
     tocados: [Nodo] = nil       # esos <img>
@@ -2730,6 +2731,9 @@ func imagenes_liberar(im: Imagenes)
         image_free(im.por_src[src])
     end
     im.por_src.clear()
+    if im.svg_viejos != nil
+        im.svg_viejos.clear()
+    end
     for f in im.ficheros
         letras_fuente_borrar(f)
         file_delete(f)
@@ -2807,14 +2811,57 @@ func _imagenes_svg(im: Imagenes, n: Nodo)
     end
 end
 
-# La imagen de un <svg> de la página que aún no se ha pintado nunca: ahora
+# La imagen de un <svg> de la página que aún no se ha pintado nunca, o que ha cambiado: ahora
 func _svg_al_verlo(im: Imagenes, src: String)
+    if im.svg_viejos != nil and im.svg_viejos.has(src)
+        n = im.svg_viejos[src]
+        im.svg_viejos.remove(src)
+        if n.estilo != nil and n.raro.svg_fichero == src
+            imagenes_svg_rehacer(im, n)
+        end
+    end
     if im.svg_luego == nil or not im.svg_luego.has(src)
         return
     end
     im.svg_luego.remove(src)
     im.por_src[src] = imagen_cargar_a(src, IMAGEN_MAX_ANCHO, IMAGEN_MAX_ALTO)
 end
+
+# Algo de dentro de un <svg> ya puesto ha cambiado: su imagen se rehace al pintarlo. Una animación de JavaScript que pide
+# medidas o estilos entre cambio y cambio lo rasterizaba en cada uno, aunque no se pintara (la mascota de github.com: medio
+# procesador en Linux). Con algo fuera de su caja, ya: la maqueta necesita saber cuánto
+func imagenes_svg_dejar(im: Imagenes, n: Nodo)
+    fichero = n.raro.svg_fichero
+    if fichero == "" or not im.por_src.has(fichero)
+        return
+    end
+    if n.estilo == nil or n.raro.svg_fuera != "" or (im.svg_usos != nil and im.svg_usos.has(fichero) and im.svg_usos[fichero] > 1) or (svg_grupos and str_find(_svg_valor(n, "overflow", "hidden"), "visible") >= 0)
+        imagenes_svg_rehacer(im, n)
+        return
+    end
+    if im.svg_viejos == nil
+        var viejos: {String: Nodo} = {}
+        im.svg_viejos = viejos
+    end
+    im.svg_viejos[fichero] = n
+    _svg_ya_no_es(im, fichero)
+end
+
+# Ese fichero ya no lleva el dibujo con el que se apuntó: otro <svg> como aquel no puede compartirlo
+func _svg_ya_no_es(im: Imagenes, fichero: String)
+    if im.svg_usos == nil or not im.svg_usos.has(fichero) or im.svg_usos[fichero] != 1
+        return
+    end
+    im.svg_usos[fichero] = 0
+    for t in im.svg_textos.keys()
+        if im.svg_textos[t] == fichero
+            im.svg_textos.remove(t)
+            break
+        end
+    end
+end
+
+var imagenes_svg_rehechos: Int = 0        # (para las pruebas)
 
 # Vuelve a escribir y rasterizar un <svg> ya puesto (un fotograma de las animaciones de lo de dentro, con sus
 # svg_sobre: tarea 37d4) y cambia su imagen por la nueva; false si no se pudo (se queda la que había)
@@ -2823,6 +2870,7 @@ func imagenes_svg_rehacer(im: Imagenes, n: Nodo) -> Bool
     if fichero == "" or not im.por_src.has(fichero)
         return false
     end
+    imagenes_svg_rehechos = imagenes_svg_rehechos + 1
     # (uno compartido con otros <svg> iguales: antes, el suyo, para no cambiar la imagen de los demás)
     if im.svg_usos != nil and im.svg_usos.has(fichero) and im.svg_usos[fichero] > 1
         suyo = temporal_nuevo("svg", ".svg" + _svg_fin(fichero))
@@ -2836,6 +2884,10 @@ func imagenes_svg_rehacer(im: Imagenes, n: Nodo) -> Bool
         dom_tocar(n)
         raro_svg_fichero(n, suyo)
         fichero = suyo
+    end
+    _svg_ya_no_es(im, fichero)
+    if im.svg_viejos != nil and im.svg_viejos.has(fichero)
+        im.svg_viejos.remove(fichero)
     end
     raiz = n
     while raiz.padre != nil
