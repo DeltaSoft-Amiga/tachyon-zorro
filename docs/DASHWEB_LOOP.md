@@ -12702,3 +12702,21 @@ bbc.com, instrucciones de la carga entera en el PC: un 58 % menos la primera vis
 tranquila de 16,3 a 11,2.
 
 Prueba: `test_jsdom_cssom_trozos` (y 54.000 cambios al azar en el PC: lo escrito y las reglas dicen siempre lo mismo).
+
+### 2026-12-28 — Las hojas de iconos: openstreetmap.org, de 2,4 s a 0,9
+
+Las 40 webs, una a una en el banco del Amiga (Amiberry con JIT) y sumadas por fases. OpenStreetMap gastaba 1,5 s en "recursos", antes de
+leer ninguna hoja.
+
+- `texto_css` pasa a escapes de CSS los signos que no caben en Latin-1. Sumaba cada trozo al texto de antes, y con los 2.000 iconos de
+  Bootstrap Icons copiaba la hoja entera 2.000 veces. Ahora junta los trozos al final: la primera vista, de 2,36 s a 0,90.
+- De las hojas grandes con dos o tres signos solo mira lo de cerca de cada uno (`CSS_CERCA`), y no todas las variables. La de YouTube tiene
+  3,8 MB: unos 60 ms menos. `_utf8_decodificar` salta de una vez los tramos ASCII largos.
+
+En instrucciones de procesador casi no se veía (un 4 %): copiar memoria son pocas instrucciones y mucho tiempo. Hay que mirar también los
+milisegundos por fase.
+
+Comprobado: el texto de las 14 hojas con esos signos sale igual que antes, y el de 560 variaciones suyas estropeadas al azar también, menos
+una con unas comillas sin cerrar.
+
+Pruebas: más casos en `test_letras_css`.
