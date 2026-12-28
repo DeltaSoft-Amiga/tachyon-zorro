@@ -16,6 +16,7 @@ Lines a test can have:
     # memcheck                 always compiled with --memcheck (its summary line is in the expect-out)
     # dash-flags: <flags>       extra ./dash options (e.g. --stack 65536)
     # cflags: <flags>           extra gcc options/objects (DASH_CFLAGS), paths relative to the repo
+    # (in emu-config, {tests} is this folder)
     # emu-config: key = value   extra FS-UAE option (e.g. bsdsocket_library = 1); tests with
                                 the same options share one boot
     # emu-needs: x.library      skip on the emulator when $DASH_EMU_SYS has no Libs/x.library;
@@ -186,7 +187,7 @@ def main():
         elif missing:
             results[src.stem] = (True, f"compiled (emulator skipped: no {', '.join(missing)})")
         else:
-            cfg = EMU_BASE + "".join(c + "\n" for c in directives(src, "emu-config"))
+            cfg = EMU_BASE + "".join(c.replace("{tests}", str(ROOT / "tests")) + "\n" for c in directives(src, "emu-config"))
             # (TACHYON_EMU_CONFIG: opciones de FS-UAE para toda la tanda, p. ej. la CPU con JIT)
             cfg += os.environ.get("TACHYON_EMU_CONFIG", "").replace("\\n", "\n")
             # (--memcheck se lleva 2,7 MB del A1200 de 8 MB para su cuenta de cada bloque: se le dan 4 MB más, para que

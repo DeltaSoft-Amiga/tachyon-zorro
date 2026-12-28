@@ -158,6 +158,63 @@ LONG privado_poner(const char *nombre, LONG crear) {
 #endif
 }
 
+/* ==== lib/datos.dash ==== */
+/* Can this drawer be written? On the Amiga, what its disk says of itself (Info): only write-protected is no; a full one or
+   one still validating is yes. On Linux and macOS, the permissions and the mount; Windows only knows by trying */
+LONG cajon_escribible(const char *cajon) {
+#ifdef __amigaos__
+    struct InfoData *id;
+    LONG bien = 0;
+    BPTR l = Lock((CONST_STRPTR)cajon, ACCESS_READ);
+    if (!l) return 0;
+    /* (InfoData, on a multiple of 4) */
+    id = (struct InfoData *)AllocVec(sizeof *id, MEMF_PUBLIC | MEMF_CLEAR);
+    if (id) {
+        bien = !Info(l, id) || id->id_DiskState != ID_WRITE_PROTECTED;
+        FreeVec(id);
+    }
+    UnLock(l);
+    return bien;
+#elif defined(_WIN32)
+    char f[600];
+    size_t n = strlen(cajon);
+    BPTR fh;
+    if (!n || n > sizeof f - 40) return 0;
+    sprintf(f, "%s%sTachyon-%lu.tmp", cajon, cajon[n - 1] == ':' || cajon[n - 1] == '/' ? "" : "/",
+            (unsigned long)GetCurrentProcessId());
+    fh = Open((CONST_STRPTR)f, MODE_NEWFILE);
+    if (!fh) return 0;
+    Close(fh);
+    DeleteFile((CONST_STRPTR)f);
+    return 1;
+#else
+    char real[1024];
+    LONG bien;
+    BPTR l = Lock((CONST_STRPTR)cajon, ACCESS_READ);
+    if (!l) return 0;
+    bien = NameFromLock(l, (STRPTR)real, sizeof real) && access(real, W_OK) == 0;
+    UnLock(l);
+    return bien;
+#endif
+}
+/* Is this drawer on the same volume as RAM:? (Amiga; elsewhere, no) */
+LONG cajon_en_ram(const char *cajon) {
+#ifdef __amigaos__
+    LONG si = 0;
+    BPTR r = Lock((CONST_STRPTR)"RAM:", ACCESS_READ), l;
+    if (!r) return 0;
+    l = Lock((CONST_STRPTR)cajon, ACCESS_READ);
+    if (l) {
+        si = SameLock(l, r) != LOCK_DIFFERENT;
+        UnLock(l);
+    }
+    UnLock(r);
+    return si;
+#else
+    return 0;
+#endif
+}
+
 #include "fuente_var.c"
 
 /* ==== lib/js.dash ==== */
@@ -1308,6 +1365,12 @@ static int _jsc_escritos = 0;          /* desde el último repaso de la carpeta *
 LONG js_cache_leidos(void) { return _js_cache_js_leidos; }
 /* Ni leerla ni escribirla (la ventana privada, tarea 82i: sus ficheros dicen qué webs se vieron) */
 void js_cache_apagar(void) { _jsc_estado = 0; }
+/* Otra carpeta para ella (lib/datos.dash: junto al programa no se puede escribir), antes de usarla */
+static char _jsc_carpeta[80] = "PROGDIR:Tachyon.js";
+void js_cache_en(const char *carpeta)
+{
+    if (strlen(carpeta) < sizeof(_jsc_carpeta)) strcpy(_jsc_carpeta, carpeta);
+}
 /* (por palabras de 32 bits, no por bytes: el texto de YouTube son 1,8 MB y en un 68020 cada vuelta cuenta) */
 static ULONG _jsc_suma(const char *t, size_t n)
 {
@@ -1326,8 +1389,8 @@ static int _jsc_lista(void)
         BPTR l;
         _jsc_estado = 0;
         if (getenv("TACHYON_SIN_CACHE_JS")) return 0;
-        l = Lock((STRPTR)"PROGDIR:Tachyon.js", ACCESS_READ);
-        if (!l) l = CreateDir((STRPTR)"PROGDIR:Tachyon.js");
+        l = Lock((STRPTR)_jsc_carpeta, ACCESS_READ);
+        if (!l) l = CreateDir((STRPTR)_jsc_carpeta);
         if (l) { UnLock(l); _jsc_estado = 1; }
     }
     return _jsc_estado;
@@ -1337,12 +1400,12 @@ static void _jsc_fichero(char *f, const char *url, ULONG suma)
     ULONG h = suma;
     const char *p;
     for (p = url; *p; p++) h = h * 33 + (unsigned char)*p;
-    sprintf(f, "PROGDIR:Tachyon.js/%08lx.bc", (unsigned long)h);
+    sprintf(f, "%s/%08lx.bc", _jsc_carpeta, (unsigned long)h);
 }
 /* El script de esa dirección, ya compilado (una función para JS_EvalFunction), o JS_UNDEFINED */
 static JSValue _jsc_leer(JSContext *ctx, const char *url, const char *fuente, size_t n, ULONG suma)
 {
-    char f[64];
+    char f[112];
     BPTR fh;
     ULONG cab[6];
     size_t lu = strlen(url);
@@ -1390,7 +1453,7 @@ static void _jsc_recortar(void)
     tope = (ULONG)mb * 1048576UL;
     e = (struct Fichero *)malloc(sizeof(*e) * (_JSC_FICHEROS * 2));
     fib = (struct FileInfoBlock *)AllocDosObject(DOS_FIB, NULL);
-    l = Lock((STRPTR)"PROGDIR:Tachyon.js", ACCESS_READ);
+    l = Lock((STRPTR)_jsc_carpeta, ACCESS_READ);
     if (e && fib && l && Examine(l, fib)) {
         while (k < _JSC_FICHEROS * 2 && ExNext(l, fib)) {
             size_t n = strlen((const char *)fib->fib_FileName);
@@ -1408,7 +1471,7 @@ static void _jsc_recortar(void)
     quedan = k;
     while (e && (total > tope || quedan > _JSC_FICHEROS)) {
         int viejo = -1;
-        char nom[48];
+        char nom[112];
         for (i = 0; i < k; i++) {
             if (e[i].fuera) continue;
             if (viejo < 0 || e[i].f.ds_Days < e[viejo].f.ds_Days || (e[i].f.ds_Days == e[viejo].f.ds_Days
@@ -1419,8 +1482,7 @@ static void _jsc_recortar(void)
         e[viejo].fuera = 1;
         total -= e[viejo].tam;
         quedan--;
-        strcpy(nom, "PROGDIR:Tachyon.js/");
-        strcat(nom, e[viejo].n);
+        sprintf(nom, "%s/%s", _jsc_carpeta, e[viejo].n);
         DeleteFile((STRPTR)nom);
     }
     if (fib) FreeDosObject(DOS_FIB, fib);
@@ -1430,7 +1492,7 @@ static void _jsc_recortar(void)
 static void _jsc_guardar(_JscPendiente *p)
 {
     JSContext *ctx = p->ctx;
-    char nom[64], nuevo[72];
+    char nom[112], nuevo[120];
     size_t largo = 0, lu = strlen(p->url);
     uint8_t *b;
     BPTR fh;

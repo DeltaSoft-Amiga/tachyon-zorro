@@ -698,7 +698,8 @@ tarea, con el estilo de Dash.
 
 - [ ] 73. **Tachyon con PROGDIR: de solo lectura (geosian-7d, que lleva DashOS, 2026-11-15; Tachyon ya corre en la
       caja Amiga de DashOS con AmigaOS 3.2).** (a) Tachyon.cookies, prefs, marcadores, historial y Tachyon.bc van a
-      PROGDIR:; si no se puede escribir ahí (un disco del sistema o un paquete), a ENVARC:Tachyon/ (leer de los dos);
+      PROGDIR:; si no se puede escribir ahí (un disco del sistema o un paquete), a ENVARC:Tachyon/ (leer de los dos).
+      Hecho el 2026-12-28 (lib/datos.dash);
       (b) el temporal de las imágenes (T:dashweb_img0) falla sin aviso si no hay T:: decirlo. Nada urgente.
 - [x] 74. **Favicon (idea de Alex Agauser, grupo Dash Amiga, 2026-11-14: si Tachyon muestra el favicon en algún
       lado).** Hecho el 2026-12-27 (82h). No lo mostraba. Leer <link rel="icon"> (o /favicon.ico) y ponerlo junto a la dirección, en las pestañas o
@@ -11746,7 +11747,8 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
 - **Código de la página, en el Amiga**: con una de 417 KB la ventana se quedaba parada más de 20 s. El analizador (`_h5_juntar`, `src_c/tachyon.c`)
   copia el texto entero con cada trozo, y hay uno por entidad: 16 KB de código, 1677 ms. En un `<span>` por KB (`_codigo_trozos`), 212 ms.
   Le pasa a cualquier página con un texto largo y entidades: queda para el motor.
-- **Sin probar todavía** (82p, 82l y 82k): Windows, DashOS, AmigaOS 4 y un Amiga de verdad. Antes de la versión en la que entren.
+- **Sin probar todavía** (82p, 82l y 82k): un Amiga de verdad. Windows 11, AmigaOS 4 y DashOS (con dos cambios de prueba en su caja Amiga), el
+  2026-12-28.
 - **Encima de la 0.14.4**: `Tachyon.sitios` y `Tachyon.noticias`, solo para su dueño, como los demás (`lib/privado.dash`). Se borran al quedarse
   vacíos y se vuelven a crear, así que los permisos se ponen al escribirlos, no en `datos_privados`. Batería de Linux: 456 de 476, los 20 de siempre.
 
@@ -12524,6 +12526,80 @@ Y las líneas de texto que el borde de la ventana deja a medias se pintan, solo 
 y en una página sin márgenes con una letra más alta que su línea no se veía la primera. En una pantalla de pocos colores,
 donde no se componen imágenes, su tinta va a tramos con el lápiz (`_capa_a_tramos`): ahí tampoco salían las que corta una caja con barra.
 Prueba: `test_pintor_linea_cortada`.
+
+### 2026-12-28 — Lo fijo dentro de algo que se coloca aparte
+
+- Un `position: fixed` dentro de un elemento de flex o de grid, una celda, un inline-block o un bloque relativo se movía con la
+  caja que lo lleva dentro, después de puesto ya en la ventana: la cabecera de un canal de YouTube caía sobre los vídeos.
+  Ahora se queda quieto en los ejes con `left`/`right` o `top`/`bottom` (`_mover_en` para los dibujos; `m.fijos` y
+  `_fijos_quietos` para las cajas sin dibujo).
+- La caja que lo lleva dentro ya no toma como referencia un dibujo suyo (`_dibujo_de_caja`): sin eso, medía 0,0.
+- Comprobado con Chrome en 22 casos. Test: test_maqueta_fijo_dentro.
+- Queda: `content-visibility: auto` no hace de caja de lo fijo de dentro.
+- La barra de estado del vídeo salía siempre en español: `videos_estado` devuelve ahora qué hace y sus cifras (`VideoEstado`), y
+  los textos se ponen en src/dashweb.dash (`dw_video_estado`, 727-731), en los nueve catálogos.
+- En Linux los catálogos salen siempre en español, diga lo que diga LANG: Dash (`_dash_dashos_languages`, compiler/codegen.py)
+  solo mira DASH_LANGUAGE y, sin él, pone "español". Hay que probar el paquete de escritorio con LC_ALL=en_US.UTF-8 y
+  de_DE.UTF-8 antes de publicar.
+
+### 2026-12-28 — "Buscar versiones nuevas" tardaba hasta 30 segundos en empezar
+
+- Al elegirlo en el menú nadie programaba el siguiente tic. Con una conexión nueva da igual (la tarea de red despierta el bucle
+  al abrirla), pero si la de api.github.com seguía abierta de una búsqueda anterior, la petición no salía hasta el tic siguiente,
+  el de cada 30 s de una página quieta. Ahora se llama a `programar()` ahí y en el botón de actualizar. Pasaba en todos los
+  sistemas.
+- Medido en MorphOS emulado, seis búsquedas seguidas con pausas de 2 a 15 s: de 0,1-20,7 s a 0,2-0,4 s.
+- MorphOS: la actualización entera, probada contra un servidor local que hace de GitHub: pide Tachyon-mos.gz y su firma, instala
+  el fichero idéntico, guarda el de antes como Tachyon.old y reinicia. Si la versión no trae fichero para MorphOS, no baja nada.
+- El informe de fallos (tachyon:informe) dice "PowerPC" en AmigaOS 4 y MorphOS: contaba el 68k que emula el sistema.
+- "fallo al negociar TLS", que da la red de Dash, salía sin traducir: 732 en los nueve catálogos (`_http_error_red`).
+
+### 2026-12-28 — Los menús nuevos, JavaScript por web y las noticias, en Windows 11 y AmigaOS 4
+
+- Probado en los dos con el ratón y desde el icono: menús Edición, Pestañas, Marcadores y Herramientas; JavaScript e imágenes por web y
+  su lista; código de la página; noticias (de esta web, seguir, quitar, importar y exportar, se conservan al reiniciar); ventana privada
+  (lo que se sigue ahí se olvida al cerrarla). Sin caídas.
+- `dw_estado` corta en 48 letras: 14 avisos no cabían en algún idioma (61 textos). Acortados, y el 162 y el 169 también en inglés.
+- Importar (marcadores y noticias) y "Abrir fichero..." empiezan, la primera vez, en el cajón de las descargas (`cajon_de_abrir`):
+  Exportar guardaba ahí e Importar abría la carpeta de Tachyon.
+- El menú Marcadores parecía no responder en AmigaOS 4: era `input_menu` de Dash para PowerPC, que suelta el botón en el margen del panel
+  (`x + 4`) si el título empieza ahí. Con el ratón en medio de la opción, las tres van bien.
+- Queda: "Marcar todo" marca la página aunque el cursor esté en la dirección. A Dash le falta una función para marcar el texto de un campo; con
+  el teclado (Ctrl-A en el escritorio) sí se marca.
+- Batería de Linux: 541 de 541.
+
+### 2026-12-28 — Tachyon en DashOS: se cierra al abrir, y es por su caja Amiga
+
+- Con DashOS de hoy (origin/main 47e2c26d), la 0.15.0-beta abre la ventana y se cierra. También la 0.14.4 y las de antes hasta la
+  0.13.6; la 0.13.3 y la 0.9.5 se quedan abiertas (0.13.4 y 0.13.5, sin probar). Dos causas, las dos de DashOS:
+  1. Su exec no llama a `tc_Switch` ni a `tc_Launch`. Dash, desde la 3.0, cambia con ellos el montón de cada tarea: al decodificar una
+     imagen en otra tarea, las dos usan el mismo y se pisan. En PC y en ARM.
+  2. En PC, su motor (RelevoJIT) imita un 68040 y manda a la excepción 11 `FINTRZ`, `FMOVECR` y las demás que ese chip no trae; en un
+     Amiga las pone la 68040.library. Vista en memoria: `f200 0003`.
+- Con un cambio de prueba para cada una (guardados fuera de este repositorio; los lleva la sesión de DashOS), en PC va todo lo nuevo: los
+  cuatro menús, duplicar y cerrar las demás, noticias de esta web, JavaScript por web y su lista, código de la página, ventana privada,
+  "Marcar todo", y webs por https. En ARM, con el primero, la página de inicio, los menús, las noticias y el JavaScript.
+- Allí el AmigaOS es de solo lectura y `PROGDIR:` no se puede escribir: los ajustes por web no se conservan al volver a abrir. Es la tarea
+  73 (a), en la entrada siguiente.
+- Cómo se vio: un programa de Dash que lanza Tachyon con `TRAZA=T:fichero`, manda el fichero por la red al PC y lee con `peek_word` la
+  instrucción que da la trampa.
+
+### 2026-12-28 — Tarea 73 (a): con el programa donde no se puede escribir, lo suyo a ENVARC:Tachyon/
+
+- `lib/datos.dash` (`datos_elegir`, al arrancar): junto al programa si se puede; si no, `ENVARC:Tachyon/`, y si no hay `ENVARC:` (la caja
+  Amiga de DashOS), `ENV:Tachyon/`. Lo que ya hubiera junto al programa se copia la primera vez y no se vuelve a pisar.
+- No se escribe nada para probar: en el Amiga lo dice el disco (`Info`: `ID_WRITE_PROTECTED`), en Linux los permisos (`access`); solo Windows
+  hace un fichero y lo quita. Un disco lleno o validándose sigue contando como escribible: mudar los datos parecería perderlos.
+- En el Amiga, las dos cachés (red y scripts compilados) se apagan en `ENVARC:`, que se copia entero a la memoria al arrancar, y en `ENV:` si
+  está en `RAM:` (`SameLock`). Con `cache_cajon=` en las preferencias, la de red va donde se diga.
+- Donde no se puede escribir, el icono de versión nueva abre la página de descargas, como en Linux y Windows, y no se baja el catálogo del idioma.
+- `Tachyon.sitios` y `Tachyon.noticias` no estaban en la lista de ficheros solo para su dueño (Linux). Ya están.
+- El aviso del registro de red cortaba el nombre del fichero en todos los idiomas menos en inglés: acortado.
+- Comprobado con el navegador entero en Linux, en Windows (Wine), en el Amiga (MUI 3.8, el programa en un disco de solo lectura) y en DashOS para
+  PC con los dos cambios de prueba en su caja: el JavaScript apagado de una web y las pestañas siguen ahí tras apagar y arrancar DashOS.
+- Pruebas: `test_datos` (Linux), `test_datos_amiga` (un disco de solo lectura en el emulador; `{tests}` en `# emu-config:` es nuevo) y un caso
+  en `test_navegador_datos.py`. Como root ninguna carpeta es de solo lectura: `unshare -rn` a secas las hace fallar.
+- Baterías: Linux, 542 de 542; Amiga con JIT, 557 de 557.
 
 ### 2026-12-28 — Un color cambiado y preguntado, sin pintar la ventana entera
 
