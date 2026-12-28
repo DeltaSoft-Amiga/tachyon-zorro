@@ -12655,3 +12655,21 @@ Para comprobarlo en webs de verdad: una compilación que, tras cada maqueta de u
 compara dibujos y alto. En las 40 webs coincide todo, menos lo que espera a que llegue una imagen o una letra.
 
 Pruebas: `test_documento_letras_solas` y más casos en `test_documento_ancla`.
+
+### 2026-12-28 — El lector de HTML, por tiradas
+
+Contadas las copias de memoria de una carga de es.wikipedia.org (España): 1,6 millones, y 1,3 eran de una letra, las del lector de HTML.
+
+- Hubbub coge de una vez las letras corrientes seguidas (texto, nombres, atributos y comentarios; `tirada`), y lo que sale como entra (ASCII
+  y casi todo el UTF-8) no pasa letra a letra por los dos conversores (`filter_tirada`). El lector solo, de 2,5 a 3 veces más rápido.
+- Dos fallos suyos de siempre: la última letra de un documento sin cerrar se perdía si caía detrás de 64 justas, y si al acabar el texto solo
+  quedaba lo que no había cabido, daba error y la página se leía con el analizador ligero.
+- Al llegar cada imagen se buscaban todas las `<img>` de la página y se elegía otra vez en cada `srcset`: ahora se recuerdan mientras no
+  cambie el árbol ni un atributo suyo (`_imagenes_poner_pagina`, `dom_version_img`). Amazon, de 43 ms a 13 en el PC.
+- `window.algo`, si no existe, recorría la página tras cualquier atributo que cambiara; ahora solo tras un `name`, un `id` o un nodo que entra
+  o sale (`dom_version_nombres`).
+
+El lector nuevo da lo mismo que el viejo (con los dos fallos arreglados) en 13.000 documentos: 32 páginas de verdad y variaciones estropeadas
+al azar. La carga entera de ocho webs gasta en el PC un 2 % menos de procesador (Amazon y YouTube, un 4 %).
+
+Pruebas: `test_html5_fin_buffer`, `test_imagenes_recordadas` y `test_jsdom_ids_globales`.

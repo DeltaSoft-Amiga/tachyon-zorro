@@ -84,6 +84,11 @@ struct Imagenes
     # new Image() que pedía un formato que no hay no acababa nunca; html5test, tarea 76b)
     fallidas: {String: Bool} = nil
     sin_poner: {String: Int} = nil   # src -> tamaño de las llegadas en esta vuelta, por poner en sus <img>
+    imgs: [Nodo] = nil               # las de la página y su src, para no buscarlas con cada una (_imagenes_poner_pagina)
+    imgs_src: [String] = nil
+    weak imgs_de: Nodo = nil
+    imgs_arbol: Int = 0
+    imgs_version: Int = 0
     parte: Nodo = nil                # lo que se está pidiendo si no es la página (imagenes_pedir_de)
     # las pedidas nada más leer el HTML (imagenes_pronto), que aún no saben a qué tamaño se ven
     prontas: {String: Pedida} = nil
@@ -661,25 +666,95 @@ func imagenes_saber_medidas(im: Imagenes, doc: Nodo, contar: Bool)
         end
     end
     if m.length > 0
-        _imagenes_poner_medidas(im, doc, m, contar)
+        _imagenes_poner_pagina(im, doc, m, contar)
     end
 end
 
-# (contar: los que no lo tenían, en im.cambiados y im.tocados, que cambian la maqueta ya hecha)
+# El tamaño de las de m, a todas las <img> de la página. Dónde están y qué imagen es cada una se recuerda mientras no cambie
+# el árbol ni un atributo de alguna: con cada una que llegaba se recorría la página entera y se elegía otra vez en cada srcset
+func _imagenes_poner_pagina(im: Imagenes, doc: Nodo, m: {String: Int}, contar: Bool)
+    if im.imgs == nil or im.imgs_de != doc or im.imgs_arbol != dom_version_arbol or im.imgs_version != dom_version_img
+        var l: [Nodo] = []
+        var s: [String] = []
+        im.imgs = l
+        im.imgs_src = s
+        _imagenes_apuntar_en(im, doc)
+        im.imgs_de = doc
+        im.imgs_arbol = dom_version_arbol
+        im.imgs_version = dom_version_img
+    end
+    i = 0
+    while i < im.imgs.length
+        n = im.imgs[i]
+        if im.imgs_src[i] == ""
+            # (la de su ::before o ::after: su nodo es otro con cada estilo)
+            _imagenes_poner_medidas(im, n.pseudo_antes, m, contar)
+            _imagenes_poner_medidas(im, n.pseudo_despues, m, contar)
+        elif m.has(im.imgs_src[i])
+            _imagen_poner_medida(im, n, m[im.imgs_src[i]], contar)
+        end
+        i = i + 1
+    end
+end
+
+func _imagenes_apuntar_en(im: Imagenes, n: Nodo)
+    if dom_es_imagen(n)
+        src = dom_img_src(n)
+        if src != ""
+            im.imgs.push(n)
+            im.imgs_src.push(src)
+        end
+    end
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO
+            _imagenes_apuntar_en(im, h)
+        end
+    end
+    if _imagen_en_pseudo(n.pseudo_antes) or _imagen_en_pseudo(n.pseudo_despues)
+        im.imgs.push(n)
+        im.imgs_src.push("")
+    end
+    # (y lo de su sombra; tarea 81a)
+    if n.sombra != nil
+        for h in n.sombra.hijos
+            _imagenes_apuntar_en(im, h)
+        end
+    end
+end
+
+func _imagen_en_pseudo(p: Nodo) -> Bool
+    if p == nil
+        return false
+    end
+    for h in p.hijos
+        if h.et == 1
+            return true
+        end
+    end
+    return false
+end
+
+# (contar: si no lo tenía, en im.cambiados y im.tocados, que cambian la maqueta ya hecha)
+func _imagen_poner_medida(im: Imagenes, n: Nodo, wh: Int, contar: Bool)
+    cambia = dom_alt_quitar(n)
+    if (_imagen_tamano_de(n, wh / 65536, wh % 65536) or cambia) and contar
+        im.cambiados = im.cambiados + 1
+        if im.tocados == nil
+            var l: [Nodo] = []
+            im.tocados = l
+        end
+        im.tocados.push(n)
+    end
+end
+
 func _imagenes_poner_medidas(im: Imagenes, n: Nodo, m: {String: Int}, contar: Bool)
     if n == nil
         return
     end
     if dom_es_imagen(n)
         src = dom_img_src(n)
-        cambia = m.has(src) and dom_alt_quitar(n)
-        if m.has(src) and (_imagen_tamano_de(n, m[src] / 65536, m[src] % 65536) or cambia) and contar
-            im.cambiados = im.cambiados + 1
-            if im.tocados == nil
-                var l: [Nodo] = []
-                im.tocados = l
-            end
-            im.tocados.push(n)
+        if m.has(src)
+            _imagen_poner_medida(im, n, m[src], contar)
         end
     end
     for h in n.hijos
@@ -995,7 +1070,7 @@ func imagenes_avanzar(im: Imagenes, doc: Nodo) -> Int
         i = i + 1
     end
     if im.sin_poner != nil and im.sin_poner.length > 0
-        _imagenes_poner_medidas(im, doc, im.sin_poner, true)
+        _imagenes_poner_pagina(im, doc, im.sin_poner, true)
         if im.parte != nil
             _imagenes_poner_medidas(im, im.parte, im.sin_poner, false)
         end
@@ -2344,6 +2419,7 @@ func _imagen_tamano_de(n: Nodo, rw: Int, rh: Int) -> Bool
 end
 
 func _poner_atributo(n: Nodo, nombre: String, valor: String)
+    dom_version_img = dom_version_img + 1
     dom_tocar(n)       # (lo medido en la maqueta anterior ya no vale; tarea 37e6)
     for a in n.atributos
         if a.nombre == nombre
@@ -2640,6 +2716,8 @@ func imagenes_liberar(im: Imagenes)
         file_delete(f)
     end
     im.ficheros.clear()
+    var sin: [Nodo] = nil
+    im.imgs = sin
 end
 
 # La imagen ya cargada de src a su tamaño natural (0 si no está); para los fondos

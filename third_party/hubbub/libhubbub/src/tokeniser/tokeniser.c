@@ -674,6 +674,46 @@ hubbub_error hubbub_tokeniser_run(hubbub_tokeniser *tokeniser)
 	} while (0)
 
 
+/* (dashweb: las letras corrientes, de una tirada y no de una en una. Cada estado mira aquí las que para él no son
+   corrientes; las demás van seguidas a su texto) */
+#define FIN_TEXTO	0x01	/* en el texto: & < \0 \r (escape_flag ya no se pone nunca: - y > son corrientes) */
+#define FIN_GUION	0x02	/* en un comentario: - \0 \r */
+#define FIN_DOBLE	0x04	/* dentro de "...": " & \0 \r */
+#define FIN_SIMPLE	0x08	/* dentro de '...': ' & \0 \r */
+#define FIN_SUELTO	0x10	/* en un valor sin comillas: blancos & > \0 */
+#define FIN_NOMBRE	0x20	/* en el nombre de una etiqueta o de un atributo: blancos / = > \0 y mayúsculas */
+
+static const uint8_t fin_de_tirada[256] = {
+	[0] = 0x3f, ['\t'] = 0x30, ['\n'] = 0x30, ['\f'] = 0x30, ['\r'] = 0x3f, [' '] = 0x30,
+	['"'] = FIN_DOBLE, ['&'] = FIN_TEXTO | FIN_DOBLE | FIN_SIMPLE | FIN_SUELTO, ['\''] = FIN_SIMPLE,
+	['-'] = FIN_GUION, ['/'] = FIN_NOMBRE, ['<'] = FIN_TEXTO, ['='] = FIN_NOMBRE, ['>'] = FIN_SUELTO | FIN_NOMBRE,
+	['A'] = FIN_NOMBRE, ['B'] = FIN_NOMBRE, ['C'] = FIN_NOMBRE, ['D'] = FIN_NOMBRE, ['E'] = FIN_NOMBRE,
+	['F'] = FIN_NOMBRE, ['G'] = FIN_NOMBRE, ['H'] = FIN_NOMBRE, ['I'] = FIN_NOMBRE, ['J'] = FIN_NOMBRE,
+	['K'] = FIN_NOMBRE, ['L'] = FIN_NOMBRE, ['M'] = FIN_NOMBRE, ['N'] = FIN_NOMBRE, ['O'] = FIN_NOMBRE,
+	['P'] = FIN_NOMBRE, ['Q'] = FIN_NOMBRE, ['R'] = FIN_NOMBRE, ['S'] = FIN_NOMBRE, ['T'] = FIN_NOMBRE,
+	['U'] = FIN_NOMBRE, ['V'] = FIN_NOMBRE, ['W'] = FIN_NOMBRE, ['X'] = FIN_NOMBRE, ['Y'] = FIN_NOMBRE,
+	['Z'] = FIN_NOMBRE
+};
+
+/* Lo que mide la tirada que empieza en cptr (una letra corriente de len bytes, dentro de lo ya leído) */
+static size_t tirada(const hubbub_tokeniser *tokeniser, const uint8_t *cptr, size_t len, uint8_t fin)
+{
+	const parserutils_buffer *utf8 = tokeniser->input->utf8;
+	const uint8_t *final = utf8->data + utf8->length;
+	const uint8_t *p = cptr + len;
+
+	while (p < final && (fin_de_tirada[*p] & fin) == 0)
+		p++;
+
+	/* (si llega al final de lo leído, su última letra podría estar a medias: la mira quien lee de una en una) */
+	if (p == final) {
+		while (p > cptr + len && p[-1] >= 0x80)
+			p--;
+	}
+
+	return p - cptr;
+}
+
 /* this should always be called with an empty "chars" buffer */
 hubbub_error hubbub_tokeniser_handle_data(hubbub_tokeniser *tokeniser)
 {
@@ -792,7 +832,7 @@ hubbub_error hubbub_tokeniser_handle_data(hubbub_tokeniser *tokeniser)
 			parserutils_inputstream_advance(tokeniser->input, 1);
 		} else {
 			/* Just collect into buffer */
-			tokeniser->context.pending += len;
+			tokeniser->context.pending += tirada(tokeniser, cptr, len, FIN_TEXTO);
 		}
 	}
 
@@ -1161,6 +1201,7 @@ hubbub_error hubbub_tokeniser_handle_tag_name(hubbub_tokeniser *tokeniser)
 		COLLECT(ctag->name, &lc, len);
 		tokeniser->context.pending += len;
 	} else {
+		len = tirada(tokeniser, cptr, len, FIN_NOMBRE);
 		COLLECT(ctag->name, cptr, len);
 		tokeniser->context.pending += len;
 	}
@@ -1288,6 +1329,7 @@ hubbub_error hubbub_tokeniser_handle_attribute_name(hubbub_tokeniser *tokeniser)
 				&lc, len);
 		tokeniser->context.pending += len;
 	} else {
+		len = tirada(tokeniser, cptr, len, FIN_NOMBRE);
 		COLLECT(ctag->attributes[ctag->n_attributes - 1].name,
 				cptr, len);
 		tokeniser->context.pending += len;
@@ -1488,6 +1530,7 @@ hubbub_error hubbub_tokeniser_handle_attribute_value_dq(
 		/* Consume '\r' */
 		tokeniser->context.pending += 1;
 	} else {
+		len = tirada(tokeniser, cptr, len, FIN_DOBLE);
 		COLLECT_MS(ctag->attributes[ctag->n_attributes - 1].value,
 				cptr, len);
 		tokeniser->context.pending += len;
@@ -1550,6 +1593,7 @@ hubbub_error hubbub_tokeniser_handle_attribute_value_sq(
 		/* Consume \r */
 		tokeniser->context.pending += 1;
 	} else {
+		len = tirada(tokeniser, cptr, len, FIN_SIMPLE);
 		COLLECT_MS(ctag->attributes[ctag->n_attributes - 1].value,
 				cptr, len);
 		tokeniser->context.pending += len;
@@ -1605,6 +1649,7 @@ hubbub_error hubbub_tokeniser_handle_attribute_value_uq(
 			/** \todo parse error */
 		}
 
+		len = tirada(tokeniser, cptr, len, FIN_SUELTO);
 		COLLECT(ctag->attributes[ctag->n_attributes - 1].value,
 				cptr, len);
 		tokeniser->context.pending += len;
@@ -1981,6 +2026,7 @@ hubbub_error hubbub_tokeniser_handle_comment(hubbub_tokeniser *tokeniser)
 				}
 			}
 		} else {
+			len = tirada(tokeniser, cptr, len, FIN_GUION);
 			error = parserutils_buffer_append(tokeniser->buffer, 
 					cptr, len);
 			if (error != PARSERUTILS_OK) {

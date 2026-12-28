@@ -3190,7 +3190,8 @@ typedef struct {
     LONG version;        /* -1: sin lista */
     LONG version_uno;    /* la versión en que se ha buscado solo el primero (_col_leer) */
     int arbol;           /* 1: solo depende de los hijos que entran o salen (dom_version_arbol; tarea 76a);
-                            2: y de las clases (dom_version_clases) */
+                            2: y de las clases (dom_version_clases);
+                            3: y de los name e id (dom_version_nombres) */
     _Dash_Nodo **nodos;
     JSValue *objs;       /* el objeto de JS de cada uno, al pedirlo (JS_UNDEFINED hasta entonces) */
     uint32_t n, cap;
@@ -3246,7 +3247,7 @@ static JSValue _col_obj(JSContext *ctx, _JsCol *c, uint32_t i) {
 
 /* la versión de lo que mira la colección: los hijos (children, getElementsByTagName) o cualquier cambio */
 static LONG _col_version(_JsCol *c) {
-    return c->arbol == 2 ? dom_version_clases() : c->arbol ? dom_version_arbol_actual() : dom_version_actual();
+    return c->arbol == 3 ? dom_version_nombres() : c->arbol == 2 ? dom_version_clases() : c->arbol ? dom_version_arbol_actual() : dom_version_actual();
 }
 
 /* la lista al día; -1 si falla (excepción puesta) */
@@ -3698,6 +3699,8 @@ static JSValue _forma_col(JSContext *ctx, JSValueConst obj, _Dash_Nodo *n) {
     if (JS_IsException(o)) return o;
     g = JS_GetGlobalObject(ctx);
     pt = JS_GetPropertyStr(ctx, g, "__dashweb_protos");
+    /* (document.algo y window.algo: con cualquier atributo que cambiara se recorria la pagina entera) */
+    if (tipo == 8) ((_JsCol *)JS_GetOpaque(o, _col_clase))->arbol = 3;
     if (tipo != 8 && JS_IsObject(pt)) {
         p = JS_GetPropertyStr(ctx, pt, tipo == 5 ? "#campos" : "#opciones");
         if (JS_IsObject(p)) JS_SetPrototype(ctx, o, p);
