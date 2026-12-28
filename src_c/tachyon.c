@@ -535,15 +535,21 @@ static void _jm_sano(APTR pool) {
 }
 #endif
 static ULONG _jm_reserva = 0, _jm_desde = 0;
+/* (la chip no cuenta, si hay fast: es de la pantalla y del sonido; como memoria_libre de lib/memoria.dash) */
+static ULONG _jm_cual = MEMF_ANY;
 static int _jm_hay(size_t n) {
     if (_jm_reserva == 0) {
-        ULONG r = AvailMem(MEMF_ANY | MEMF_TOTAL) / 16;
+        ULONG r;
+#ifdef __amigaos__
+        if (AvailMem(MEMF_FAST | MEMF_TOTAL) > 0) _jm_cual = MEMF_FAST;
+#endif
+        r = AvailMem(_jm_cual | MEMF_TOTAL) / 16;
         _jm_reserva = r < 512UL * 1024 ? 512UL * 1024 : r > 6UL * 1024 * 1024 ? 6UL * 1024 * 1024 : r;
     }
     _jm_desde += n;
     if (_jm_desde < 64UL * 1024 && n < 16UL * 1024) return 1;
     _jm_desde = 0;
-    return AvailMem(MEMF_ANY) > _jm_reserva + n;
+    return AvailMem(_jm_cual) > _jm_reserva + n;
 }
 /* Dos pools por motor: el de siempre (charcos de 512 KB) y, si un charco nuevo de esos ya no cabe seguido (la memoria
    del Amiga troceada: con YouTube, 57 MB libres pero ningún bloque de más de ~800 KB, y QuickJS daba decenas de "out
@@ -591,8 +597,12 @@ static size_t _jm_tamano(const void *p) { return p ? ((const size_t *)((const ch
    los 24 MB con los que dashweb suelta el JavaScript de la página, dw_js_minima), el tope sube lo justo, sin pasar
    de JS_MEMORIA_MAX. */
 #define _JM_HOLGURA (32UL * 1024 * 1024)
+/* (js_fallar, para las pruebas: una de cada tantas peticiones de QuickJS, como si no cupiera) */
+static ULONG _jm_falla = 0, _jm_falla_n = 0;
+void js_fallar(LONG cada, LONG desde) { _jm_falla = cada > 0 ? (ULONG)cada : 0; _jm_falla_n = desde > 0 ? (ULONG)desde : 0; }
 static int _jm_cabe(JSMallocState *s, size_t n) {
     ULONG libre;
+    if (_jm_falla && ++_jm_falla_n % _jm_falla == 0) return 0;
     if (s->malloc_size + n <= s->malloc_limit) return 1;
     /* (un tope impar es de js_limite, puesto a mano: ese no se mueve; los de _js_memoria_tope son pares) */
     if ((s->malloc_limit & 1) || s->malloc_size + n > JS_MEMORIA_MAX) return 0;
@@ -3998,16 +4008,16 @@ static JSValue _jsdom_caja(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     JS_SetPropertyUint32(ctx, a, 1, JS_NewInt32(ctx, jsdom_caja_libre(n, 1)));
     JS_SetPropertyUint32(ctx, a, 2, JS_NewInt32(ctx, jsdom_caja_libre(n, 2)));
     JS_SetPropertyUint32(ctx, a, 3, JS_NewInt32(ctx, jsdom_caja_libre(n, 3)));
-    JS_SetPropertyUint32(ctx, a, 4, JS_NewBool(ctx, n->caja_fija));
+    JS_SetPropertyUint32(ctx, a, 4, JS_NewBool(ctx, n->raro->caja_fija));
     {
         /* el sticky más cercano hacia fuera (él incluido): [5..7] = su sitio, su top y lo más abajo que va */
         _Dash_Nodo *p = n;
         LONG pase = doc->caja_pase;
-        while (p && p->pg_pase != pase) p = p->padre;
+        while (p && p->raro->pg_pase != pase) p = p->padre;
         if (p) {
-            JS_SetPropertyUint32(ctx, a, 5, JS_NewInt32(ctx, p->pg_y0));
-            JS_SetPropertyUint32(ctx, a, 6, JS_NewInt32(ctx, p->pg_top));
-            JS_SetPropertyUint32(ctx, a, 7, JS_NewInt32(ctx, p->pg_fin));
+            JS_SetPropertyUint32(ctx, a, 5, JS_NewInt32(ctx, p->raro->pg_y0));
+            JS_SetPropertyUint32(ctx, a, 6, JS_NewInt32(ctx, p->raro->pg_top));
+            JS_SetPropertyUint32(ctx, a, 7, JS_NewInt32(ctx, p->raro->pg_fin));
         }
         /* [8]: los que llevan transform, de el hacia fuera (getBoundingClientRect les aplica la matriz) */
         p = jsdom_girado(n);
@@ -4513,6 +4523,19 @@ static JSValue _jsdom_oculto_js(JSContext *ctx, JSValueConst this_val, int argc,
         if (d && d->doc) jsdom_al_pedir_estilo(jsdom_doc_de_caja(n, d->doc), n);
     }
     return JS_NewBool(ctx, jsdom_oculto(n, argc > 1 && JS_ToBool(ctx, argv[1])));
+}
+
+/* __dashweb_se_ve(elemento, que): Element.checkVisibility() (lib/jsdom.dash jsdom_se_ve); que: 1, opacity; 2, visibility */
+static JSValue _jsdom_se_ve_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL;
+    int32_t que = 0;
+    if (!n) return JS_NewInt32(ctx, 0);
+    if (argc > 1) JS_ToInt32(ctx, &que, argv[1]);
+    if (jsdom_al_pedir_estilo) {
+        _JsDom *d = _jsdom_de(ctx);
+        if (d && d->doc) jsdom_al_pedir_estilo(jsdom_doc_de_caja(n, d->doc), n);
+    }
+    return JS_NewInt32(ctx, jsdom_se_ve(n, que & 1, (que & 2) != 0));
 }
 
 /* __dashweb_pide_modulo(direcci�n): el de un <link rel=modulepreload> que mete la p�gina, por adelantado */
@@ -5443,6 +5466,7 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_letra_pide", JS_NewCFunction(m->ctx, _lz_letra_pide, "__dashweb_letra_pide", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_puntos", JS_NewCFunction(m->ctx, _lzi_de_puntos, "__dashweb_puntos", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_png", JS_NewCFunction(m->ctx, _jsdom_png, "__dashweb_png", 3));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_se_ve", JS_NewCFunction(m->ctx, _jsdom_se_ve_js, "__dashweb_se_ve", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_oculto", JS_NewCFunction(m->ctx, _jsdom_oculto_js, "__dashweb_oculto", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_pide_modulo", JS_NewCFunction(m->ctx, _jsdom_pide_modulo, "__dashweb_pide_modulo", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_calculado", JS_NewCFunction(m->ctx, _jsdom_calculado, "__dashweb_calculado", 2));
@@ -5702,6 +5726,17 @@ struct _Dash_Nodo * jsdom_envio(LONG js)
 #include <hubbub/parser.h>
 #include <hubbub/tree.h>
 /* lib/html5.dash: the tree Hubbub builds, as numbered nodes (1 = the document) */
+/* Los nombres y los valores de los atributos se repiten sin parar (Wikipedia: 40.000 atributos): cada texto distinto,
+   una vez, con su numero; lib/html5.dash hace asi un solo texto de Dash de cada uno */
+typedef struct _H5Cadena {
+    struct _H5Cadena *sig;
+    ULONG suma;
+    LONG num;                /* desde 1, por orden de llegada */
+    LONG largo;
+    BOOL ascii;
+    char s[1];
+} _H5Cadena;
+
 typedef struct {
     short tipo;              /* DOM_ELEMENTO 1, DOM_TEXTO 3, DOM_COMENTARIO 8, DOM_DOCUMENTO 9, doctype 10 */
     char *nombre;            /* element: its name in lower case */
@@ -5710,7 +5745,7 @@ typedef struct {
     LONG form;               /* un campo: el <form> abierto al llegar el */
     LONG *hijos;
     LONG nh, ch;
-    char **an, **av;         /* attributes: names (lower case) and values */
+    _H5Cadena **at;          /* attributes: name (lower case) and value, one after another */
     LONG na, ca;
     LONG lt, ct;             /* de un texto: lo que mide y lo que cabe en su sitio (_h5_juntar) */
 } _H5Nodo;
@@ -5718,6 +5753,8 @@ typedef struct {
 typedef struct {
     _H5Nodo *n;
     LONG cuantos, cap;
+    _H5Cadena **cadenas;     /* por su suma */
+    LONG ncad, ccad;
     char *doctype;
     BOOL mal;                /* out of memory */
     int modo;                /* hubbub_quirks_mode: 0 no-quirks, 1 limited, 2 quirks */
@@ -5730,6 +5767,51 @@ static char *_h5_copia(const uint8_t *p, size_t len, BOOL minusculas) {
     for (i = 0; i < len; i++) r[i] = (minusculas && p[i] >= 'A' && p[i] <= 'Z') ? p[i] + 32 : p[i];
     r[len] = 0;
     return r;
+}
+
+static _H5Cadena *_h5_cadena(_H5 *h, const uint8_t *p, size_t len, BOOL minusculas) {
+    ULONG suma = 5381;
+    unsigned char o = 0;
+    size_t i;
+    _H5Cadena *c, **sitio;
+    for (i = 0; i < len; i++) {
+        uint8_t k = (minusculas && p[i] >= 'A' && p[i] <= 'Z') ? p[i] + 32 : p[i];
+        suma = suma * 33 + k;
+        o |= k;
+    }
+    if (h->ncad >= h->ccad) {
+        LONG cap = h->ccad ? h->ccad * 4 : 1024, j;
+        _H5Cadena **t = (_H5Cadena **)calloc(cap, sizeof(_H5Cadena *));
+        if (!t) { h->mal = TRUE; return NULL; }
+        for (j = 0; j < h->ccad; j++) {
+            while ((c = h->cadenas[j]) != NULL) {
+                h->cadenas[j] = c->sig;
+                c->sig = t[c->suma & (ULONG)(cap - 1)];
+                t[c->suma & (ULONG)(cap - 1)] = c;
+            }
+        }
+        free(h->cadenas);
+        h->cadenas = t;
+        h->ccad = cap;
+    }
+    sitio = &h->cadenas[suma & (ULONG)(h->ccad - 1)];
+    for (c = *sitio; c; c = c->sig) {
+        if (c->suma != suma || c->largo != (LONG)len) continue;
+        if (!minusculas) { if (!memcmp(c->s, p, len)) return c; continue; }
+        for (i = 0; i < len && c->s[i] == (char)((p[i] >= 'A' && p[i] <= 'Z') ? p[i] + 32 : p[i]); i++) ;
+        if (i == len) return c;
+    }
+    c = (_H5Cadena *)malloc(sizeof(_H5Cadena) + len);
+    if (!c) { h->mal = TRUE; return NULL; }
+    for (i = 0; i < len; i++) c->s[i] = (minusculas && p[i] >= 'A' && p[i] <= 'Z') ? p[i] + 32 : p[i];
+    c->s[len] = 0;
+    c->suma = suma;
+    c->largo = (LONG)len;
+    c->ascii = o < 128;
+    c->num = ++h->ncad;
+    c->sig = *sitio;
+    *sitio = c;
+    return c;
 }
 
 static LONG _h5_nuevo(_H5 *h, int tipo) {
@@ -5790,22 +5872,21 @@ static void _h5_atributo(_H5 *h, LONG id, const hubbub_attribute *a) {
        DOM en su nombre; el prefijo sigue delante en el texto. WPT dom/nodes Attr-prefix) */
     size_t pre = a->ns == HUBBUB_NS_XLINK ? 6 : a->ns == HUBBUB_NS_XML ? 4
                : a->ns == HUBBUB_NS_XMLNS && !(a->name.len == 5 && !memcmp(a->name.ptr, "xmlns", 5)) ? 6 : 0;
-    char *nombre = _h5_copia(a->name.ptr - pre, a->name.len + pre, TRUE);
+    _H5Cadena *nombre = _h5_cadena(h, a->name.ptr - pre, a->name.len + pre, TRUE), *valor;
     LONG i;
-    if (!nombre) { h->mal = TRUE; return; }
-    for (i = 0; i < x->na; i++) if (!strcmp(x->an[i], nombre)) { free(nombre); return; }
+    if (!nombre) return;
+    for (i = 0; i < x->na; i++) if (x->at[i * 2] == nombre) return;
+    valor = _h5_cadena(h, a->value.ptr, a->value.len, FALSE);
+    if (!valor) return;
     if (x->na + 1 > x->ca) {
         LONG ca = x->ca ? x->ca * 2 : 4;
-        char **an = (char **)realloc(x->an, ca * sizeof(char *)), **av;
-        if (!an) { free(nombre); h->mal = TRUE; return; }
-        x->an = an;
-        av = (char **)realloc(x->av, ca * sizeof(char *));
-        if (!av) { free(nombre); h->mal = TRUE; return; }
-        x->av = av;
+        _H5Cadena **at = (_H5Cadena **)realloc(x->at, ca * 2 * sizeof(_H5Cadena *));
+        if (!at) { h->mal = TRUE; return; }
+        x->at = at;
         x->ca = ca;
     }
-    x->an[x->na] = nombre;
-    x->av[x->na] = _h5_copia(a->value.ptr, a->value.len, FALSE);
+    x->at[x->na * 2] = nombre;
+    x->at[x->na * 2 + 1] = valor;
     x->na++;
 }
 
@@ -5931,8 +6012,8 @@ static LONG _h5_clonar(_H5 *h, LONG id, BOOL hondo) {
         hubbub_attribute a;
         o = _H5N(h, id);
         a.ns = HUBBUB_NS_NULL;
-        a.name.ptr = (const uint8_t *)o->an[i]; a.name.len = strlen(o->an[i]);
-        a.value.ptr = (const uint8_t *)o->av[i]; a.value.len = o->av[i] ? strlen(o->av[i]) : 0;
+        a.name.ptr = (const uint8_t *)o->at[i * 2]->s; a.name.len = o->at[i * 2]->largo;
+        a.value.ptr = (const uint8_t *)o->at[i * 2 + 1]->s; a.value.len = o->at[i * 2 + 1]->largo;
         _h5_atributo(h, c, &a);
     }
     if (hondo) {
@@ -5992,17 +6073,18 @@ static hubbub_error _h5_juego(void *ctx, const char *e) { return HUBBUB_OK; }
 static hubbub_error _h5_script(void *ctx, void *s) { return HUBBUB_OK; }
 
 static void _h5_liberar_todo(_H5 *h) {
-    LONG i, k;
+    LONG i;
+    _H5Cadena *c;
     if (!h) return;
     for (i = 1; i <= h->cuantos; i++) {
         _H5Nodo *x = &h->n[i];
         free(x->nombre);
         free(x->texto);
         free(x->hijos);
-        for (k = 0; k < x->na; k++) { free(x->an[k]); free(x->av[k]); }
-        free(x->an);
-        free(x->av);
+        free(x->at);
     }
+    for (i = 0; i < h->ccad; i++) while ((c = h->cadenas[i]) != NULL) { h->cadenas[i] = c->sig; free(c); }
+    free(h->cadenas);
     free(h->n);
     free(h->doctype);
     _BAJO_FREE(h);
@@ -6112,11 +6194,27 @@ LONG _h5_natributos(LONG h, LONG id)
 }
 STRPTR _h5_atr_nombre(LONG h, LONG id, LONG i)
 {
-    return (STRPTR)_H5N((_H5 *)h, id)->an[i];
+    return (STRPTR)_H5N((_H5 *)h, id)->at[i * 2]->s;
 }
 STRPTR _h5_atr_valor(LONG h, LONG id, LONG i)
 {
-    return _h5_dar(_H5N((_H5 *)h, id)->av[i]);
+    _H5Cadena *c = _H5N((_H5 *)h, id)->at[i * 2 + 1];
+    _h5_es_ascii = c->ascii;
+    return _dash_str_dup((STRPTR)c->s, TRUE);
+}
+LONG _h5_ncadenas(LONG h)
+{
+    return ((_H5 *)h)->ncad;
+}
+LONG _h5_atr_num(LONG h, LONG id, LONG i)
+{
+    return _H5N((_H5 *)h, id)->at[i * 2]->num;
+}
+/* (el de su valor; 0 si no es ASCII, que segun el atributo pasa a Latin-1 de una manera o de otra) */
+LONG _h5_atr_valor_num(LONG h, LONG id, LONG i)
+{
+    _H5Cadena *c = _H5N((_H5 *)h, id)->at[i * 2 + 1];
+    return c->ascii ? c->num : 0;
 }
 STRPTR _h5_doctype_de(LONG h)
 {

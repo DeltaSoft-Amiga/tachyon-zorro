@@ -12778,3 +12778,93 @@ CoffinOS entero con 128 MB: Amazon sale con todas sus fotos (sin JavaScript, que
 
 Las pruebas: `test_memoria_freno` hace como si se acabara la memoria en cada una de las miradas, una por una. Y el banco, con "f" y una
 semilla, a ratos al azar: 760 cargas de las 40 webs, ninguna caída. En condiciones normales cuesta un 0,1 % de instrucciones.
+
+### 2026-12-28 — La dieta del árbol: las páginas grandes ocupan un 30 % menos
+
+Con el freno puesto, lo siguiente es que quepa más. En el Amiga un elemento eran unos 1.000 bytes y un texto, 931, casi todo campos que casi
+nadie usa.
+
+- `NodoRaro` (`lib/dom.dash`): 75 campos del nodo que solo llevan unos pocos (animaciones, marcos, vídeo, formularios...). Los nodos comparten
+  uno vacío, `raro_nada`; se lee `n.raro.campo` y se escribe `raro_campo(n, valor)`, que le hace el suyo solo si el valor no es el de siempre.
+  **Nunca se escribe `n.raro.campo = ...`**: cambiaría el de todos.
+- `DibujoRaro` (`lib/maqueta.dash`): lo mismo con 36 campos del dibujo; se escribe `dib_campo(d, valor)`.
+- Los textos y comentarios comparten las listas vacías de atributos y de hijos; los nombres de etiqueta, los de atributo, los valores repetidos
+  y las listas de clases son un solo texto para todos los que dicen lo mismo.
+- Hubbub da cada nombre y cada valor de atributo con un número (`_H5Cadena`), y a Dash llega una vez.
+
+Un texto queda en 482 bytes. `test_nodo_raro` mira que lo compartido siga intacto después de usar una página. En tiempo, igual dentro del
+ruido (+0,2 % de instrucciones en el PC).
+
+Lo que ocupa cada página en el banco del Amiga:
+
+| | antes | ahora |
+|---|---|---|
+| Amazon, "teclado" | 108,4 MB | 95,0 |
+| docs.python.org, stdtypes | 93,4 | 60,6 |
+| Wikipedia, "España" | 86,7 | 62,3 |
+| MDN, `<input>` | 53,7 | 43,5 |
+| Wikipedia en inglés | 34,6 | 26,6 |
+| rtve.es | 31,9 | 26,7 |
+| 20minutos.es | 29,3 | 24,0 |
+
+### 2026-12-28 — Al cerrar una página, su memoria vuelve
+
+Al medir la dieta salió esto: la página cerrada seguía entera en memoria hasta tener hecha la siguiente. La sujetaban variables globales (las
+hojas de la última puesta al día, el último maquetador, los lápices del pintor...). El navegador ya soltaba la de antes si quedaban menos de
+64 MB, pero así no servía de nada.
+
+`documento_liberar` llama ahora a `estilo_olvidar`, `maqueta_olvidar` y `pintor_olvidar`. Una variable global nueva que guarde nodos, páginas u
+hojas tiene que vaciarse ahí; `test_documento_cerrar` cuenta quién sujeta cada cosa.
+
+Wikipedia "España" cinco veces seguidas en el Amiga: tras cerrarla quedaban 49 MB y ahora 14; la segunda visita pedía 76 y ahora 54. BBC, de
+24,7 a 3,4; Amazon, de 72 a 13,5. Queda por mirar una pérdida de unos 0,2 MB en cada vuelta.
+
+### 2026-12-28 — `checkVisibility()` de una vez
+
+Una búsqueda de Amazon lo pregunta unas 3.000 veces, y el preludio pedía el estilo de cada elemento de fuera, uno a uno: 38.000 preguntas.
+`jsdom_se_ve` sube por el árbol en Dash. Con sombras, o dentro de un `<details>` o de un `content-visibility`, sigue como estaba. En
+instrucciones no se nota (menos de un 1 %, dentro del ruido). `test_jsdom_se_ve` lo compara con la manera de antes, también con cambios sin maquetar.
+
+### 2026-12-28 — QuickJS aguanta quedarse sin memoria
+
+Con el sitio justo, una de cada tres cargas de Amazon cerraba el navegador de golpe dentro de QuickJS. No era un fallo sino siete: sitios que
+seguían adelante después de una petición de memoria que no cupo.
+
+- El analizador no se enteraba de un búfer que no creció, y acababa en un `assert` o con saltos a ninguna parte. `JSMallocContext.fallos` cuenta
+  las peticiones fallidas y `js_falto_memoria` lo mira en cada pieza leída y antes de cada paso del compilador: "out of memory", y ese script
+  no se ejecuta.
+- Un script compilado a medias se guardaba en la caché del disco. Ya no se guarda si algo no cupo.
+- `resize_properties` sacaba la forma vieja de la tabla antes de tener la nueva; `build_backtrace` perdía el error que estaba contando;
+  `resolve_labels` soltaba dos veces los nombres al fallar.
+- La reserva de `_jm_hay` contaba la memoria chip como libre, y la fast podía llegar a cero.
+
+Para encontrarlos, `js_fallar(cada, desde)` hace fallar una de cada tantas peticiones: antes caían 19 de cada 360 cargas, y ahora ninguna
+de 960. `test_js_sin_memoria_azar` lo repite con 37 ritmos y 24 comienzos.
+
+### 2026-12-28 — Con 64 MB: sitio para los estilos y JavaScript
+
+- `memoria_para_hojas`: al leer hojas se deja libre lo que pedirán los estilos y la maqueta, según lo que ocupa el árbol, y el sitio de su
+  índice. Con 32 MB las hojas de Amazon se lo comían todo y la página salía en blanco.
+- `_documento_recortar`: si no van a caber las hojas, se quita lo del final de la página antes de leerlas. Si ni así caben, no se quita nada.
+- `memoria_mirar` pide a Dash lo que tenga suelto (`mem_trim`) antes de dar la página por corta.
+- El JavaScript se soltaba con menos de 24 MB libres, un tope puesto para YouTube con 256 MB. Un Amiga con 64 empieza con 39, así que
+  casi ninguna página lo tenía. Ahora es la décima parte de la memoria, entre 6 y 24 MB (`js_minima_de_aqui`), y no se pone en marcha si no
+  hay 8 MB más. Antes se arrancaba para soltarlo enseguida: MDN con 64 MB, 8 s de scripts para nada.
+
+En el banco del Amiga (con JavaScript), el alto de la página que se ve con poca memoria:
+
+| | entera (256 MB) | 64 MB | 32 MB | 32 MB, solo con el freno |
+|---|---|---|---|---|
+| Wikipedia, "España" | 80.072 px | 80.072 | ~35.000 | 26.830 |
+| docs.python.org, stdtypes | 94.885 | 94.885 | 52.618 | 30.233 |
+| Amazon, "teclado" | 18.889 | 18.923 | 17.892 | 1.760 |
+| BBC News | 8.617 | 8.617 | 8.617 | 8.995 |
+
+En CoffinOS, el navegador entero (al empezar, 39 MB libres de los 64, y 102 de los 128):
+
+| | 64 MB | 128 MB |
+|---|---|---|
+| Wikipedia, "España" | 2,5 s, sin JavaScript | 7,8 s, con JavaScript |
+| MDN, `<input>` | 3,0 s, sin JavaScript | 7,6 s, con JavaScript |
+| BBC News | 7,9 s, sin JavaScript | 8,2 s, con JavaScript |
+| Amazon, "teclado" | 8,2 s, sin JavaScript ni su hoja grande (16 MB leída) | 14 s; el JavaScript se suelta al acabar |

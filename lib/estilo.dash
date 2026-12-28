@@ -463,6 +463,7 @@ struct Hojas
     # (al hacerlas, los textos que se usan como hoja: luego traidas se queda solo con ellos; con todo lo traído, el
     # script de 10,8 MB de YouTube seguía en memoria mientras la página estaba abierta; tarea 38c6)
     traidas_usadas: {String: String} = nil
+    letras: Int = 0          # lo que suman los textos de las leídas
     traidas_nombres: {String: Int} = nil
     # las hojas ya leídas, por su dirección (o el texto de un <style> grande): las de las hojas de antes se usan otra
     # vez cuando el JavaScript cambia un <style> o <link> (estilo_hojas_otra_vez)
@@ -803,6 +804,32 @@ func _estilo_faltan(traidas: {String: String}, n: Nodo, base: Url, r: [String])
     end
 end
 
+# Lo que suman los textos de las hojas de esa página, las de fuera y las suyas (lo que ocupan leídas: ESTILO_LEIDA)
+func estilo_texto_hojas(doc: Nodo, base: String, traidas: {String: String}) -> Int
+    return _estilo_texto_en(traidas, doc, url_parse(base))
+end
+
+func _estilo_texto_en(traidas: {String: String}, n: Nodo, base: Url) -> Int
+    if n.tipo == DOM_ELEMENTO
+        if n.nombre == "template"
+            return 0
+        elif n.nombre == "style"
+            return _estilo_su_texto(n).length
+        elif estilo_link_de_hoja(n)
+            href = dom_atributo(n, "href")
+            if not url_es_data(href)
+                return traidas.get(url_text(url_resolve(base, href)), "").length
+            end
+            return 0
+        end
+    end
+    r = 0
+    for hijo in n.hijos
+        r = r + _estilo_texto_en(traidas, hijo, base)
+    end
+    return r
+end
+
 func _estilo_falta(traidas: {String: String}, u: Url, r: [String])
     if u.esquema != "http" and u.esquema != "https"
         return
@@ -947,6 +974,7 @@ func _estilo_leer(h: Hojas, clave: String, t: String) -> HojaCSS
 end
 
 const ESTILO_LEIDA = 7        # lo que ocupa una hoja leída, en veces su texto (las de Amazon: 2,3 MB, 16)
+const ESTILO_INDICE = 1       # y lo que ocupará en el índice, que se hace con todas (las de Amazon: 2,3)
 
 # (traida: su texto está en h.traidas con esa dirección, y solo se saca de ahí si hay que leerlo)
 func _estilo_leer_de(h: Hojas, clave: String, t: String, traida: String) -> HojaCSS
@@ -979,7 +1007,7 @@ func _estilo_leer_de(h: Hojas, clave: String, t: String, traida: String) -> Hoja
     if traida != ""
         ocupa = h.traidas[traida].length
     end
-    if hoja == nil and memoria_libre() < memoria_minimo(MEMORIA_HOJAS) + ocupa * ESTILO_LEIDA
+    if hoja == nil and memoria_libre() < memoria_para_hojas() + ocupa * ESTILO_LEIDA + (h.letras + ocupa) * ESTILO_INDICE
         # (no cabe: la página, sin ella)
         memoria_frenos = memoria_frenos + 1
         return css_leer("", h.lista.length * ESTILO_ORDEN_HOJA)
@@ -988,6 +1016,7 @@ func _estilo_leer_de(h: Hojas, clave: String, t: String, traida: String) -> Hoja
         if traida != ""
             t = h.traidas[traida]
         end
+        h.letras = h.letras + ocupa
         hoja = _estilo_de_vecina(h, k, t)
     end
     if hoja == nil
@@ -1600,17 +1629,17 @@ func _cumple_pseudo(n: Nodo, p: String) -> Bool
     if p == "hover"
         return n.raton
     elif p == "active"
-        return n.apretado
+        return n.raro.apretado
     elif p == "target"
-        return n.objetivo
+        return n.raro.objetivo
     elif p == "focus"
         return (n.foco & 1) != 0
     elif p == "focus-within"
         return n.foco != 0
     elif p == "modal"
-        return n.alta == 1
+        return n.raro.alta == 1
     elif p == "popover-open"
-        return n.alta == 2
+        return n.raro.alta == 2
     elif p == "focus-visible"
         return (n.foco & 4) != 0
     elif p == "required" or p == "optional"
@@ -1627,7 +1656,7 @@ func _cumple_pseudo(n: Nodo, p: String) -> Bool
         cv = _campo_valido(n)
         return cv >= 0 and (cv == 1) == (p == "valid")
     elif p == "user-valid" or p == "user-invalid"
-        if not n.usado
+        if not n.raro.usado
             return false
         end
         cv = _campo_valido(n)
@@ -3438,8 +3467,8 @@ func _estilo_vars_raiz(doc: Nodo, hojas: Hojas, nuevas: [String], sin_styles: Bo
     # <html> con las hojas de ahora, sin guardarlo (como estilo_calcular_uno): solo interesan sus --x
     viejo = html.estilo
     viejas = html.vars
-    antes = html.pseudo_antes
-    despues = html.pseudo_despues
+    antes = html.raro.pseudo_antes
+    despues = html.raro.pseudo_despues
     her = html.her
     vid = html.vid
     rem = estilo_rem
@@ -3452,8 +3481,8 @@ func _estilo_vars_raiz(doc: Nodo, hojas: Hojas, nuevas: [String], sin_styles: Bo
     ahora = html.vars
     html.estilo = viejo
     html.vars = viejas
-    html.pseudo_antes = antes
-    html.pseudo_despues = despues
+    raro_pseudo_antes(html, antes)
+    raro_pseudo_despues(html, despues)
     html.her = her
     html.vid = vid
     estilo_rem = rem
@@ -4323,8 +4352,8 @@ func _campo_unicode(n: Nodo) -> String
     u = ""
     if n.valor == nil
         u = dom_atr_unicode(n, "value")
-    elif n.valor_u != nil
-        u = n.valor_u
+    elif n.raro.valor_u != nil
+        u = n.raro.valor_u
     end
     if u == ""
         u = latin1_a_utf8(_campo_texto(n))
@@ -5482,10 +5511,10 @@ func _nv_casa_ya(n: Nodo) -> Bool
                 var suyo: Nodo = nil
                 caja = false
                 if pe == "before"
-                    suyo = n.pseudo_antes
+                    suyo = n.raro.pseudo_antes
                     caja = true
                 elif pe == "after"
-                    suyo = n.pseudo_despues
+                    suyo = n.raro.pseudo_despues
                     caja = true
                 end
                 _nv_pseudo_probar(n, h.indice_pe, pe + " ", caja, suyo)
@@ -6024,10 +6053,10 @@ end
 
 func _hojas_de_sombra(r: Nodo) -> Hojas
     var nada: Hojas = nil
-    if r == nil or _hojas_doc == nil or _hojas_doc.sombras == nil or r.sombra_i <= 0 or r.sombra_i > _hojas_doc.sombras.length
+    if r == nil or _hojas_doc == nil or _hojas_doc.sombras == nil or r.raro.sombra_i <= 0 or r.raro.sombra_i > _hojas_doc.sombras.length
         return nada
     end
-    return _hojas_doc.sombras[r.sombra_i - 1]
+    return _hojas_doc.sombras[r.raro.sombra_i - 1]
 end
 
 # Las reglas de otros árboles que cumple n (o su ::before o ::after, si pe lo dice): los ::part() de fuera y los
@@ -6222,8 +6251,8 @@ func _cuadros_de(n: Nodo, hojas: Hojas, nombre: String) -> [Fotograma]
         end
         k = 0
         for r in raices
-            if r != nil and r.sombra_i > 0 and r.sombra_i <= hojas.sombras.length
-                hs = hojas.sombras[r.sombra_i - 1]
+            if r != nil and r.raro.sombra_i > 0 and r.raro.sombra_i <= hojas.sombras.length
+                hs = hojas.sombras[r.raro.sombra_i - 1]
                 if hs.cuadros != nil and hs.cuadros.has(nombre) and (k < de_fuera or _anima_con(hs.host_entradas, nombre) or _anima_con(hs.slotted_entradas, nombre))
                     return hs.cuadros[nombre]
                 end
@@ -6713,7 +6742,7 @@ func _web_esquinas(n: Nodo, e: {String: String})
         return
     end
     r = estilo_radios(e.get("border-radius", ""))
-    n.web_de["border-radius"] = e.get("border-radius", "")
+    n.raro.web_de["border-radius"] = e.get("border-radius", "")
     for k in (0..3)
         if n.web.has(nombres[k])
             r[k] = n.web[nombres[k]]
@@ -8077,12 +8106,12 @@ func _sombra_hojas(r: Nodo, hojas: Hojas) -> Hojas
     end
     # (la primera sombra de la página puede nacer con su estilo ya hecho: attachShadow desde el JavaScript)
     _sombras_listas(hojas)
-    i = r.sombra_i - 1
+    i = r.raro.sombra_i - 1
     # (ya mirada en esta pasada, y mientras dura no cambia nada: sumar los textos de sus <style> cada vez costaba lo suyo)
-    if _sh_pase != 0 and r.hh_pase == _sh_pase and i >= 0 and i < hojas.sombras.length and hojas.sombras_raiz[i] == r
+    if _sh_pase != 0 and r.raro.hh_pase == _sh_pase and i >= 0 and i < hojas.sombras.length and hojas.sombras_raiz[i] == r
         return hojas.sombras[i]
     end
-    r.hh_pase = _sh_pase
+    raro_hh_pase(r, _sh_pase)
     firma = _estilo_firma(r)
     if i >= 0 and i < hojas.sombras.length and hojas.sombras_raiz[i] == r
         if hojas.sombras_firma[i] == firma and hojas.sombras[i].indice != nil and hojas.sombras[i].indice_ancho == css_vista_ancho()
@@ -8114,7 +8143,7 @@ func _sombra_hojas(r: Nodo, hojas: Hojas) -> Hojas
     hojas.sombras.push(sh)
     hojas.sombras_raiz.push(r)
     hojas.sombras_firma.push(firma)
-    r.sombra_i = hojas.sombras.length
+    raro_sombra_i(r, hojas.sombras.length)
     return sh
 end
 
@@ -8819,9 +8848,9 @@ func estilo_calcular_uno(n: Nodo, desde: Nodo, hojas: Hojas) -> {String: String}
         varss.push(c.vars)
         hers.push(c.her)
         hers.push(c.vid)
-        antes.push(c.pseudo_antes)
-        letras.push(c.letra_pe)
-        despues.push(c.pseudo_despues)
+        antes.push(c.raro.pseudo_antes)
+        letras.push(c.raro.letra_pe)
+        despues.push(c.raro.pseudo_despues)
     end
     apuntar = estilo_apuntar
     marcar = estilo_marcar
@@ -8847,9 +8876,9 @@ func estilo_calcular_uno(n: Nodo, desde: Nodo, hojas: Hojas) -> {String: String}
     for c in cadena
         c.estilo = estilos[k]
         c.vars = varss[k]
-        c.pseudo_antes = antes[k]
-        c.letra_pe = letras[k]
-        c.pseudo_despues = despues[k]
+        raro_pseudo_antes(c, antes[k])
+        raro_letra_pe(c, letras[k])
+        raro_pseudo_despues(c, despues[k])
         c.her = hers[k * 2]
         c.vid = hers[k * 2 + 1]
         k = k + 1
@@ -8887,7 +8916,7 @@ func _estilo_toque(t: Toque, hojas: Hojas) -> Bool
     end
     if t.tipo == TOQUE_ATRIBUTO
         var rasgos: [String] = []
-        propio = t.nombre == "style" or t.nombre == ":anima" or str_find(" align background bgcolor border cellspacing cellpadding height text valign width hidden ", " " + t.nombre + " ") >= 0 or _pseudo_dice(n.pseudo_antes, t.nombre) or _pseudo_dice(n.pseudo_despues, t.nombre) or (n.en_svg and (_svg_es_pista(t.nombre) or t.nombre == "preserveaspectratio"))
+        propio = t.nombre == "style" or t.nombre == ":anima" or str_find(" align background bgcolor border cellspacing cellpadding height text valign width hidden ", " " + t.nombre + " ") >= 0 or _pseudo_dice(n.raro.pseudo_antes, t.nombre) or _pseudo_dice(n.raro.pseudo_despues, t.nombre) or (n.raro.en_svg and (_svg_es_pista(t.nombre) or t.nombre == "preserveaspectratio"))
         if t.nombre == "class"
             for c in _estilo_clases_distintas(t.antes, t.despues)
                 if hojas.clases_usadas.has(c) or hojas.pend.has(c)
@@ -9085,11 +9114,11 @@ func _estilo_hermanos(p: Nodo, hojas: Hojas) -> Bool
     if p == nil or p.tipo != DOM_ELEMENTO
         return true
     end
-    if p.hh_pase == _partes_pase or p.hh_pase == -_partes_pase - HH_ENTRA
+    if p.raro.hh_pase == _partes_pase or p.raro.hh_pase == -_partes_pase - HH_ENTRA
         # (ya mirado, o acaba de entrar: se rehace con todo lo suyo)
         return true
     end
-    p.hh_pase = _partes_pase
+    raro_hh_pase(p, _partes_pase)
     q = p
     while q != nil
         if q.ph_pase == _partes_pase
@@ -9142,24 +9171,24 @@ const HH_ENTRA = 500000000
 func _hermanos_marcar(toques: [Toque])
     for t in toques
         if t.tipo == TOQUE_VECINO and t.nodo != nil
-            t.nodo.hh_pase = -_partes_pase
+            raro_hh_pase(t.nodo, -_partes_pase)
         end
     end
     for t in toques
         if t.tipo == TOQUE_ENTRA and t.nodo != nil
-            t.nodo.hh_pase = -_partes_pase - HH_ENTRA
+            raro_hh_pase(t.nodo, -_partes_pase - HH_ENTRA)
         end
     end
 end
 
 func _hermano_marcado(n: Nodo) -> Bool
-    return n.hh_pase == -_partes_pase or n.hh_pase == _partes_pase or n.hh_pase == -_partes_pase - HH_ENTRA
+    return n.raro.hh_pase == -_partes_pase or n.raro.hh_pase == _partes_pase or n.raro.hh_pase == -_partes_pase - HH_ENTRA
 end
 
 # ¿Puede estar vacío n, o haberlo estado antes de estos cambios? (no, si tiene algún elemento de antes)
 func _quiza_vacio(n: Nodo) -> Bool
     for h in n.hijos
-        if h.tipo == DOM_ELEMENTO and h.hh_pase != -_partes_pase - HH_ENTRA
+        if h.tipo == DOM_ELEMENTO and h.raro.hh_pase != -_partes_pase - HH_ENTRA
             return false
         end
     end
@@ -10046,7 +10075,7 @@ end
 # reglas no las declaran (ni un atajo que las lleve): su estilo, una copia con lo nuevo del padre. Sin ::before ni
 # ::after (heredan de él y no se saben sus reglas)
 func _estilo_baja_sencillo(n: Nodo, hojas: Hojas, d: {String: Int}, padre: {String: String}) -> Bool
-    if n.gan_clave == nil or n.gan_ind != hojas.ind_num or not _ganadoras_cache or n.letra_pe != nil or n.pseudo_antes != nil or n.pseudo_despues != nil or n.estilo == nil
+    if n.gan_clave == nil or n.gan_ind != hojas.ind_num or not _ganadoras_cache or n.raro.letra_pe != nil or n.raro.pseudo_antes != nil or n.raro.pseudo_despues != nil or n.estilo == nil
         return false
     end
     if not hojas.gan_hechas.has(n.gan_clave)
@@ -10504,8 +10533,8 @@ func _estilo_cascada(n: Nodo, hojas: Hojas) -> {String: Candidata}
     var cumplidas: [Entrada] = []
     _cumplidas_del_indice(n, hojas, cumplidas)
     # (un anfitrión: las reglas :host de las hojas de su sombra; tarea 81a)
-    if n.sombra != nil and _hojas_doc != nil and n.sombra.sombra_i > 0 and _hojas_doc.sombras != nil and n.sombra.sombra_i <= _hojas_doc.sombras.length
-        sh = _hojas_doc.sombras[n.sombra.sombra_i - 1]
+    if n.sombra != nil and _hojas_doc != nil and n.sombra.raro.sombra_i > 0 and _hojas_doc.sombras != nil and n.sombra.raro.sombra_i <= _hojas_doc.sombras.length
+        sh = _hojas_doc.sombras[n.sombra.raro.sombra_i - 1]
         if sh.host_entradas != nil
             antes_anf = _sombra_anfitrion
             _sombra_anfitrion = n
@@ -10611,10 +10640,10 @@ func _estilo_cascada(n: Nodo, hojas: Hojas) -> {String: Candidata}
             ganadoras = con
             n.gan_clave = sin_clave
         end
-    elif n.animas != nil
+    elif n.raro.animas != nil
         # (ya no lleva ninguna: si vuelve, empieza otra vez)
         var quieta: {String: Int} = nil
-        n.animas = quieta
+        raro_animas(n, quieta)
     end
     _cascada_debajo = debajo
     return ganadoras
@@ -10743,7 +10772,7 @@ func _animacion_pausada(n: Nodo, g: {String: Candidata}, hojas: Hojas, lista: [D
             hay = true
         end
     end
-    if not (hay or estilo_anima_viva or n.animas != nil) or hojas.cuadros == nil
+    if not (hay or estilo_anima_viva or n.raro.animas != nil) or hojas.cuadros == nil
         return
     end
     var e: {String: String} = {}
@@ -10805,8 +10834,8 @@ func _animacion_pausada(n: Nodo, g: {String: Candidata}, hojas: Hojas, lista: [D
             var vacios: [Fotograma] = []
             a.cuadros = vacios
             mezcla_anotar_viva(n, 100000)
-            if n.animas != nil and n.animas.has(a.nombre)
-                lleva = time_ms() - n.animas[a.nombre]
+            if n.raro.animas != nil and n.raro.animas.has(a.nombre)
+                lleva = time_ms() - n.raro.animas[a.nombre]
             end
         end
         p = animacion_progreso(a, lleva)
@@ -11005,7 +11034,7 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
         if con_caja
             gk = gk + "@b"
         end
-        if n.alta != 0
+        if n.raro.alta != 0
             gk = gk + "@a"
         end
         if css_hay_cq
@@ -11037,7 +11066,7 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
         if es_boton
             _boton_de_fabrica(e, con_caja, ganadoras)
         end
-        if n.alta != 0
+        if n.raro.alta != 0
             # (en la capa alta, siempre una caja absoluta o fija; CSS Positioned Layout 4, 3.2)
             if not e.has("position") or (e["position"] != "fixed" and e["position"] != "absolute")
                 e["position"] = "absolute"
@@ -11079,15 +11108,15 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
         end
     end
     viejo = n.estilo
-    antes_a = n.pseudo_antes
-    antes_d = n.pseudo_despues
+    antes_a = n.raro.pseudo_antes
+    antes_d = n.raro.pseudo_despues
     if e["display"].length == 9 and e["display"] == "list-item" and _con_pseudo_posible(n, hojas)
         e = _con_marca(n, hojas, e, vars)
     end
     if estilo_transiciones
         suyo = e
         e = transicion_estilo(n, viejo, e)
-        if n.web != nil or n.web_de != nil
+        if n.web != nil or n.raro.web_de != nil
             e = web_estilo(n, e)
             if n.web != nil
                 _web_esquinas(n, e)
@@ -11113,8 +11142,8 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
     if viejo != nil and _hojas_doc != nil and (_hojas_doc.contenedores != nil or _hojas_doc.con_cajas or css_hay_cq) and (e.has("container-type") or e.has("container-name") or viejo.has("container-type") or viejo.has("container-name"))
         _cont_mirar_cambio(n, viejo, e)
     end
-    if n.alta != 0 or n.pseudo_telon != nil
-        n.pseudo_telon = _telon(n, hojas, e, vars)
+    if n.raro.alta != 0 or n.raro.pseudo_telon != nil
+        raro_pseudo_telon(n, _telon(n, hojas, e, vars))
     end
     if n.nombre == "html" and e.has("font-size")
         estilo_rem = estilo_px(e["font-size"], 0, 0)       # 1rem: el font-size de <html>
@@ -11133,13 +11162,13 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
             de_antes = transicion_estilo(antes_a, antes_a.estilo, de_antes)
         end
         var bajo_a: {String: String} = nil
-        if n.web_a != nil and de_antes != nil
-            bajo_a = web_debajo(de_antes, n.web_a)
-            de_antes = web_encima(de_antes, n.web_a)
+        if n.raro.web_a != nil and de_antes != nil
+            bajo_a = web_debajo(de_antes, n.raro.web_a)
+            de_antes = web_encima(de_antes, n.raro.web_a)
         end
-        n.pseudo_antes = _pseudo_seguir(antes_a, _pseudo_nodo(n, de_antes, "::before"), hojas.base)
-        if n.pseudo_antes != nil
-            n.pseudo_antes.web_de = bajo_a
+        raro_pseudo_antes(n, _pseudo_seguir(antes_a, _pseudo_nodo(n, de_antes, "::before"), hojas.base))
+        if n.raro.pseudo_antes != nil
+            raro_web_de(n.raro.pseudo_antes, bajo_a)
         end
         var de_despues: {String: String} = nil
         if (cuales & PE_DESPUES) != 0
@@ -11149,36 +11178,36 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
             de_despues = transicion_estilo(antes_d, antes_d.estilo, de_despues)
         end
         var bajo_d: {String: String} = nil
-        if n.web_d != nil and de_despues != nil
-            bajo_d = web_debajo(de_despues, n.web_d)
-            de_despues = web_encima(de_despues, n.web_d)
+        if n.raro.web_d != nil and de_despues != nil
+            bajo_d = web_debajo(de_despues, n.raro.web_d)
+            de_despues = web_encima(de_despues, n.raro.web_d)
         end
-        n.pseudo_despues = _pseudo_seguir(antes_d, _pseudo_nodo(n, de_despues, "::after"), hojas.base)
-        if n.pseudo_despues != nil
-            n.pseudo_despues.web_de = bajo_d
+        raro_pseudo_despues(n, _pseudo_seguir(antes_d, _pseudo_nodo(n, de_despues, "::after"), hojas.base))
+        if n.raro.pseudo_despues != nil
+            raro_web_de(n.raro.pseudo_despues, bajo_d)
         end
         if estilo_transiciones
-            _pseudo_trans(antes_a, n.pseudo_antes)
-            _pseudo_trans(antes_d, n.pseudo_despues)
+            _pseudo_trans(antes_a, n.raro.pseudo_antes)
+            _pseudo_trans(antes_d, n.raro.pseudo_despues)
         end
     else
         var sin_pseudo: Nodo = nil
-        n.pseudo_antes = sin_pseudo
-        n.pseudo_despues = sin_pseudo
+        raro_pseudo_antes(n, sin_pseudo)
+        raro_pseudo_despues(n, sin_pseudo)
     end
     letra_otra = false
-    if estilo_hay_letra and (n.letra_pe != nil or hojas.hay_letra)
+    if estilo_hay_letra and (n.raro.letra_pe != nil or hojas.hay_letra)
         letra_otra = _letra_estilo(n, hojas, e, vars)
     end
-    if (hojas.hay_ayuda or n.ayuda_pe != nil) and (n.nombre == "input" or n.nombre == "textarea")
-        n.ayuda_pe = _estilo_pseudo_suelto(n, hojas, e, vars, "placeholder")
+    if (hojas.hay_ayuda or n.raro.ayuda_pe != nil) and (n.nombre == "input" or n.nombre == "textarea")
+        raro_ayuda_pe(n, _estilo_pseudo_suelto(n, hojas, e, vars, "placeholder"))
     end
-    if estilo_con_contadores and (not comparar or antes_a != n.pseudo_antes or antes_d != n.pseudo_despues or (viejo != e and (viejo == nil or _ct_otro(viejo, e))))
+    if estilo_con_contadores and (not comparar or antes_a != n.raro.pseudo_antes or antes_d != n.raro.pseudo_despues or (viejo != e and (viejo == nil or _ct_otro(viejo, e))))
         dom_cuentas = dom_cuentas + 1
     end
     if comparar
         # (si no es el de antes, _pseudo_seguir, es que cambió algo: su estilo o lo que lleva dentro)
-        pseudo = letra_otra or antes_a != n.pseudo_antes or antes_d != n.pseudo_despues
+        pseudo = letra_otra or antes_a != n.raro.pseudo_antes or antes_d != n.raro.pseudo_despues
         if pseudo or not _estilo_iguales(viejo, e)
             if estilo_apuntar
                 ec = EstiloCambio(n, viejo, pseudo)
@@ -12321,6 +12350,36 @@ func _var_valor(p: String, v: String, padre_vars: Vars, padre: {String: String})
     return VAR_INVALIDA
 end
 
+# Una página que se cierra: de la última vez queda apuntado con qué hojas y en qué elemento iba esto, y con eso no se iba de la
+# memoria hasta tener hecha la siguiente (Wikipedia, 50 MB en el Amiga). La siguiente vez lo pone de nuevo
+func estilo_olvidar(hojas: Hojas)
+    var ningunas: Hojas = nil
+    if _hojas_doc == hojas
+        _hojas_doc = ningunas
+    end
+    if _nv_todas == hojas
+        _nv_todas = ningunas
+        _nv_hojas = ningunas
+    end
+    if _vistas_hojas == hojas
+        var sin_vistas: Nodo = nil
+        _vistas_hojas = ningunas
+        _vistas_doc = sin_vistas
+    end
+    _mezcla_de = ningunas
+    var nadie: Nodo = nil
+    var sin_vars: Vars = nil
+    _estilo_due = nadie
+    _cq_de = nadie
+    _calc_vars = sin_vars
+    var ct: [Nodo] = []
+    var contados: [Nodo] = []
+    var partes: [Nodo] = []
+    _ct_cambios = ct
+    estilo_contados = contados
+    _partes_hechas = partes
+end
+
 # (para mezclar las que se animan: sus sintaxis, una vez por hojas)
 var _mezcla_de: Hojas = nil
 func _registradas_a_mezcla(hojas: Hojas)
@@ -12903,7 +12962,7 @@ end
 # El ::backdrop de un elemento de la capa alta: un nodo aparte con su estilo; nil si no se ve
 func _telon(n: Nodo, hojas: Hojas, e: {String: String}, vars: Vars) -> Nodo
     var nada: Nodo = nil
-    if n.alta == 0 or hojas.indice_pe == nil
+    if n.raro.alta == 0 or hojas.indice_pe == nil
         return nada
     end
     var claves: [String] = ["backdrop ", "backdrop " + n.nombre]
@@ -13170,23 +13229,23 @@ func _letra_estilo(n: Nodo, hojas: Hojas, e: {String: String}, vars: Vars) -> Bo
         pe = _estilo_pseudo_suelto(n, hojas, e, vars, "first-letter")
     end
     if pe == nil
-        if n.letra_pe == nil
+        if n.raro.letra_pe == nil
             return false
         end
-        if n.letra_pe.en != nil
-            n.letra_pe.en.letra = nil
+        if n.raro.letra_pe.en != nil
+            n.raro.letra_pe.en.letra = nil
         end
-        n.letra_pe = nil
+        raro_letra_pe(n, nil)
         return true
     end
-    if n.letra_pe != nil and _estilo_iguales(n.letra_pe.estilo, pe)
+    if n.raro.letra_pe != nil and _estilo_iguales(n.raro.letra_pe.estilo, pe)
         return false
     end
-    antes = n.letra_pe
+    antes = n.raro.letra_pe
     var nadie: Nodo = nil
-    n.letra_pe = Letra(pe, nadie, nadie)
+    raro_letra_pe(n, Letra(pe, nadie, nadie))
     if antes != nil
-        n.letra_pe.en = antes.en
+        n.raro.letra_pe.en = antes.en
     end
     return true
 end
@@ -13279,7 +13338,7 @@ end
 # (las transiciones en marcha del de antes, al nuevo)
 func _pseudo_trans(antes: Nodo, ahora: Nodo)
     if antes != nil and ahora != nil and antes != ahora
-        ahora.trans = antes.trans
+        raro_trans(ahora, antes.raro.trans)
     end
 end
 
@@ -13750,8 +13809,8 @@ func _ct_nodo(n: Nodo, nivel: Int)
         if c != nil
             num = c.valor
         end
-        cambia = num != n.marca_num
-        n.marca_num = num
+        cambia = num != n.raro.marca_num
+        raro_marca_num(n, num)
         if e.has("-marca-content") and _ct_cuenta(e["-marca-content"])
             _ct_comillas_de(n, e)
             t = estilo_marca_texto(n)
@@ -13792,8 +13851,8 @@ end
 # Los de dentro de n, por orden
 func _ct_hijos(n: Nodo, nivel: Int)
     antes = _ct_pila.length
-    if n.pseudo_antes != nil
-        _ct_pseudo(n, n.pseudo_antes, nivel)
+    if n.raro.pseudo_antes != nil
+        _ct_pseudo(n, n.raro.pseudo_antes, nivel)
         _ct_tapar(antes)
     end
     hijos = n.hijos
@@ -13806,9 +13865,9 @@ func _ct_hijos(n: Nodo, nivel: Int)
             _ct_tapar(antes)
         end
     end
-    if n.pseudo_despues != nil
+    if n.raro.pseudo_despues != nil
         antes = _ct_pila.length
-        _ct_pseudo(n, n.pseudo_despues, nivel)
+        _ct_pseudo(n, n.raro.pseudo_despues, nivel)
         while _ct_pila.length > antes
             _ct_pila.pop()
         end
@@ -13822,8 +13881,8 @@ func _ct_pseudo(n: Nodo, p: Nodo, nivel: Int)
     end
     if str_ends(p.estilo.get("display", ""), "list-item")
         c = _ct_de("list-item")
-        if c != nil and c.valor != p.marca_num
-            p.marca_num = c.valor
+        if c != nil and c.valor != p.raro.marca_num
+            raro_marca_num(p, c.valor)
             _ct_cambios.push(n)
         end
     end
@@ -13836,8 +13895,8 @@ func _ct_pseudo(n: Nodo, p: Nodo, nivel: Int)
     for t in trozos
         nuevo = nuevo + t
     end
-    if nuevo != p.cuenta
-        p.cuenta = nuevo
+    if nuevo != p.raro.cuenta
+        raro_cuenta(p, nuevo)
         p.hijos.clear()
         _pseudo_contenido(p, trozos)
         _ct_cambios.push(n)
@@ -14103,10 +14162,10 @@ end
 
 # Un ::before o ::after recién hecho, con el texto de sus contadores de antes: no cambia hasta la próxima cuenta
 func _pseudo_misma_cuenta(viejo: Nodo, nuevo: Nodo)
-    if viejo == nil or nuevo == nil or viejo == nuevo or (viejo.cuenta == "" and not _pseudo_con_imagen(viejo)) or not viejo.estilo.has("content") or viejo.estilo["content"] != nuevo.estilo.get("content", "")
+    if viejo == nil or nuevo == nil or viejo == nuevo or (viejo.raro.cuenta == "" and not _pseudo_con_imagen(viejo)) or not viejo.estilo.has("content") or viejo.estilo["content"] != nuevo.estilo.get("content", "")
         return
     end
-    nuevo.cuenta = viejo.cuenta
+    raro_cuenta(nuevo, viejo.raro.cuenta)
     nuevo.hijos.clear()
     for h in viejo.hijos
         nuevo.hijos.push(h)
@@ -14983,9 +15042,9 @@ func estilo_img_dim(n: Nodo, k: String) -> Int
         end
     end
     if k == "width"
-        return n.nat_w
+        return n.raro.nat_w
     end
-    return n.nat_h
+    return n.raro.nat_h
 end
 
 func estilo_img_en_cien(n: Nodo) -> Bool
@@ -15206,7 +15265,7 @@ end
 
 func _pistas_html(n: Nodo) -> [Declaracion]
     var r: [Declaracion] = []
-    n.en_svg = n.nombre == "svg" or (n.padre != nil and n.padre.en_svg and n.padre.nombre != "foreignobject")
+    raro_en_svg(n, n.nombre == "svg" or (n.padre != nil and n.padre.raro.en_svg and n.padre.nombre != "foreignobject"))
     if n.atributos.length == 0 and not (n.nombre == "body" and dom_marcos.length > 0) and n.nombre != "td" and n.nombre != "th" and n.nombre != "thead" and n.nombre != "tbody" and n.nombre != "tfoot" and n.nombre != "colgroup" and not (estilo_raro and (n.nombre == "form" or n.nombre == "input" or n.nombre == "textarea"))
         return r
     end
@@ -15246,7 +15305,7 @@ func _pistas_html(n: Nodo) -> [Declaracion]
     if nombre == "img" or nombre == "video" or dom_input_imagen(n)
         _pista(r, "width", _html_largo(dom_atributo(n, "width")))
         _pista(r, "height", _html_largo(dom_atributo(n, "height")))
-    elif n.en_svg
+    elif n.raro.en_svg
         _pistas_svg(r, n)
         if nombre == "image"
             _pista_encaje(r, str_lower(dom_atributo(n, "preserveaspectratio")))
@@ -15675,12 +15734,12 @@ end
 
 # Lo apuntado de esa caja, con lo que mide ahora
 func _cont_apunte(c: Nodo) -> Contenedor
-    if c.cont == nil
+    if c.raro.cont == nil
         var conds: [String] = []
         var vals: [Bool] = []
         _cont_medir(c)
-        c.cont = Contenedor(_cont_w, _cont_h, conds, vals)
-        c.cont.em = _cont_em(c)
+        raro_cont(c, Contenedor(_cont_w, _cont_h, conds, vals))
+        c.raro.cont.em = _cont_em(c)
         if _hojas_doc != nil
             if _hojas_doc.contenedores == nil
                 var l: [Nodo] = []
@@ -15688,13 +15747,13 @@ func _cont_apunte(c: Nodo) -> Contenedor
             end
             _hojas_doc.contenedores.push(c)
         end
-    elif c.cont.em != _cont_em(c)
+    elif c.raro.cont.em != _cont_em(c)
         # (con otra letra, lo que iba en em es otra cosa)
-        c.cont.em = _cont_em(c)
-        c.cont.conds.clear()
-        c.cont.vals.clear()
+        c.raro.cont.em = _cont_em(c)
+        c.raro.cont.conds.clear()
+        c.raro.cont.vals.clear()
     end
-    return c.cont
+    return c.raro.cont
 end
 
 # ¿Se cumplen para n esos @container? (lo de un ::before se pregunta también a su propio elemento)
@@ -15846,7 +15905,7 @@ func estilo_cajas_rehacer(doc: Nodo, hojas: Hojas) -> Bool
         hojas.contenedores = siguen
     end
     for c in hojas.contenedores
-        if c.cont == nil
+        if c.raro.cont == nil
             continue
         end
         arriba = c
@@ -15855,7 +15914,7 @@ func estilo_cajas_rehacer(doc: Nodo, hojas: Hojas) -> Bool
         end
         var nada: Contenedor = nil
         if arriba != doc and not dom_es_sombra(arriba)
-            c.cont = nada
+            raro_cont(c, nada)
             continue
         end
         siguen.push(c)
@@ -15863,7 +15922,7 @@ func estilo_cajas_rehacer(doc: Nodo, hojas: Hojas) -> Bool
             continue
         end
         _cont_medir(c)
-        a = c.cont
+        a = c.raro.cont
         if _cont_w == a.w and _cont_h == a.h
             continue
         end
