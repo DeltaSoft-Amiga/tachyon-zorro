@@ -12539,3 +12539,13 @@ Prueba: `test_pintor_linea_cortada`.
 - En Linux los catálogos salen siempre en español, diga lo que diga LANG: Dash (`_dash_dashos_languages`, compiler/codegen.py)
   solo mira DASH_LANGUAGE y, sin él, pone "español". Hay que probar el paquete de escritorio con LC_ALL=en_US.UTF-8 y
   de_DE.UTF-8 antes de publicar.
+
+### 2026-12-28 — "Buscar versiones nuevas" tardaba hasta 30 segundos en empezar
+
+- Al elegirlo en el menú nadie programaba el siguiente tic. Con una conexión nueva da igual (la tarea de red despierta el bucle
+  al abrirla), pero si la de api.github.com seguía abierta de una búsqueda anterior, la petición no salía hasta el tic siguiente,
+  el de cada 30 s de una página quieta. Ahora se llama a `programar()` ahí y en el botón de actualizar. Pasaba en todos los
+  sistemas.
+- Medido en MorphOS emulado, seis búsquedas seguidas con pausas de 2 a 15 s: de 0,1-20,7 s a 0,2-0,4 s.
+- MorphOS: la actualización entera, probada contra un servidor local que hace de GitHub: pide Tachyon-mos.gz y su firma, instala
+  el fichero idéntico, guarda el de antes como Tachyon.old y reinicia. Si la versión no trae fichero para MorphOS, no baja nada.
