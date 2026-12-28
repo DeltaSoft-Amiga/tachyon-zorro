@@ -12624,3 +12624,23 @@ Prueba: `test_estilo_abreviada_inicial`.
   WPT con JavaScript, `attr-*` de css-values: 265 de 341 subpruebas.
 - Falta: `attr()` en `::part()` (lee el elemento y no su anfitrión), `::marker`, `::placeholder` y `::backdrop` al cambiar el atributo;
   `contain: size` en imágenes y demás elementos reemplazados. Sin probar ni medir en el Amiga.
+
+### 2026-12-28 — Los % de margen y de relleno al ajustarse una caja a su contenido
+
+- Una caja que se ajusta a lo de dentro (flotante, absoluta, inline-block, celda, elemento de flex o grid) con un `margin-left: 50%` o un
+  `padding: 0 5%` dentro se iba a todo el ancho del sitio: al medir lo más ancho, con un sitio de mentira de 4000 px (`FLEX_GRANDE`),
+  ese % contaba como 2000. Ahora es de nada (CSS Sizing 3, 5.2.1), en bloques (`_ancho_flotante_medir`) y en línea (`_cien_linea`).
+- En una caja flex medida así, un elemento con `width` pide ese ancho, también con `flex: 1` (salía el de su texto), y una imagen el suyo
+  sin tener que maquetar la caja entera.
+- Prueba: test_maqueta_pc_encoge. Comparado con Chrome en 51 cajas: como mucho, 1 px. WPT, dibujos: ocho carpetas (flexbox, grid,
+  sizing, tables, position, CSS2 floats, floats-clear y tables), 1618 -> 1623, sin bajas. Sin probar ni medir en el Amiga.
+
+### 2026-12-28 — El ancho de una caja absoluta con el alto sabido
+
+- Con `top` y `bottom` puestos, o con `height` en %, el alto de una caja absoluta se sabe antes que su ancho. Una imagen con
+  `height: 100%` dentro se medía aun así con su tamaño natural, y la caja salía más estrecha que ella: `_absoluto` calcula ahora el alto
+  primero y mide el ancho con él, solo si algo de dentro mide un % del alto (`_flex_pide_alto`).
+- La columna `auto` de un grid con el alto puesto y una sola fila, cuando el elemento es la propia imagen con `height` en %: `_grid`
+  mide esa columna con el alto de la fila (`fila_mide`).
+- Prueba: test_absoluto_alto_ancho. Las 22 cajas de dos páginas iguales a Chrome, salvo 1 px de las letras. WPT, las mismas ocho carpetas:
+  1623 -> 1627, sin bajas; en positioning, images y align, igual (654). Sin probar ni medir en el Amiga.
