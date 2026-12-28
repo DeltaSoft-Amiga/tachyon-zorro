@@ -4853,7 +4853,7 @@ func _cajas_finales(m: Maquetador, doc: Nodo)
                 dy1 = dy1 + mc[2] + mc[6]
             end
         end
-        if d.tipo == D_TEXTO and d.radio != 0
+        if d.tipo == D_TEXTO and d.radio != 0 and d.radio != MARCA_ENFASIS
             if d.radio == 1
                 dx0 = dx0 + _px(n.estilo, "margin-left", 0)
             elif d.radio == 2
@@ -15232,7 +15232,7 @@ func _medida_de(m: Maquetador, md: Medida, n: Nodo, alto: Int, antes: Int, x: In
                 end
             end
         end
-        if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0
+        if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and d.radio != MARCA_ENFASIS
             md.fuente = d.fuente
             md.fy = d.y - y
             md.fh = d.alto
@@ -19794,10 +19794,28 @@ func _piezas(m: Maquetador, n: Nodo, e_padre: {String: String}, piezas: [Pieza],
         _ruby_tope = n
         for h in _ruby_columnas(n)
             antes_r = piezas.length
+            asoma_r = 0
+            if h.estilo != nil and h.estilo.has("-dw-ruby")
+                asoma_r = Int(h.estilo["-dw-ruby"])
+                if str_find(_enfasis_valor(n, "ruby-position"), "under") >= 0
+                    _ruby_debajo(m, n, h)
+                    asoma_r = 0 - asoma_r
+                end
+            end
             _piezas(m, h, e, piezas, destino)
-            if h.estilo != nil and h.estilo.has("-dw-ruby") and piezas.length > antes_r
-                piezas[piezas.length - 1].lectura = Int(h.estilo["-dw-ruby"])
-                _hay_ruby = true
+            if asoma_r != 0 and piezas.length > antes_r
+                if css_hay_enfasis
+                    # (y las marcas de su base, por fuera de la lectura)
+                    marca_r = _enfasis_valor(n, "text-emphasis-style")
+                    if marca_r != "" and marca_r != "none" and _enfasis_debajo(n) == (asoma_r < 0)
+                        marca_alto = estilo_px(_val(n.estilo, "font-size", "16px"), 0, 0) / 2
+                        if asoma_r < 0
+                            marca_alto = 0 - marca_alto
+                        end
+                        asoma_r = asoma_r + marca_alto
+                    end
+                end
+                piezas[piezas.length - 1].lectura = asoma_r
             end
         end
         _ruby_tope = tope
@@ -19894,6 +19912,316 @@ func _ruby_baja(linea: [Pieza], base: Int, alto: Int) -> Int
         return baja
     end
     return 0
+end
+
+# === Las marcas de énfasis (text-emphasis, CSS Text Decoration 3, 3) ===
+# Una marca por letra, la mitad de grande que ella y centrada, encima de su línea o debajo. Se hereda, pero solo se busca hacia
+# fuera cuando alguna página la usa (css_hay_enfasis).
+
+# El valor que hereda n de prop, una de las tres propiedades; "" si nadie lo dice. La lectura de un <ruby> no hereda la marca
+func _enfasis_valor(n: Nodo, prop: String) -> String
+    q = n
+    while q != nil and q.tipo == DOM_ELEMENTO
+        if q.estilo != nil and q.estilo.has(prop)
+            v = q.estilo[prop]
+            if v == "initial"
+                return ""
+            elif v != "inherit" and v != "unset" and v != "revert" and v != "revert-layer"
+                return v
+            end
+        end
+        if prop == "text-emphasis-style" and (q.nombre == "rt" or q.nombre == "rtc")
+            return ""
+        end
+        q = q.padre
+    end
+    return ""
+end
+
+# ¿Van debajo las marcas de n? (sin decirlo, en chino)
+func _enfasis_debajo(n: Nodo) -> Bool
+    v = _enfasis_valor(n, "text-emphasis-position")
+    if str_find(_enfasis_valor(n, "writing-mode"), "l") > 0 and not str_starts(_enfasis_valor(n, "writing-mode"), "horizontal")
+        # (de arriba abajo, encima es a la derecha)
+        return str_find(v, "left") >= 0
+    end
+    if v != "" and v != "auto"
+        return str_find(v, "under") >= 0
+    end
+    q = n
+    while q != nil
+        if q.tipo == DOM_ELEMENTO and dom_tiene_atributo(q, "lang")
+            idioma = str_lower(dom_atributo(q, "lang"))
+            return idioma == "zh" or str_starts(idioma, "zh-")
+        end
+        q = q.padre
+    end
+    return false
+end
+
+# Los trozos de un <ruby> con ruby-position: under: la lectura, bajo su base (y la línea base sigue siendo la de esta)
+func _ruby_debajo(m: Maquetador, n: Nodo, h: Nodo)
+    tam = estilo_px(_val(n.estilo, "font-size", "16px"), 0, 0)
+    f = _fuente_ancha(m, _val(n.estilo, "font-family", ""), tam, _cara_de(n.estilo))
+    font_use(f)
+    baja = font_height() - _resto_en(m, n.estilo, tam, f) + _aire_de(f) * 2 + Int(h.estilo["-dw-ruby"])
+    i = 0
+    while i < h.hijos.length - 1
+        h.hijos[i].estilo["position"] = "relative"
+        h.hijos[i].estilo["top"] = baja + "px"
+        i = i + 1
+    end
+    h.hijos[i].estilo["-dw-trozo"] = "-" + h.estilo["-dw-ruby"]
+end
+
+# El px de aire que lleva arriba y abajo una línea en una letra sin medidas propias (las de mapa de bits)
+func _aire_de(f: Int) -> Int
+    _resto_de(f)
+    if _restos_f == -1
+        return 1
+    end
+    return 0
+end
+
+# La marca de un text-emphasis-style, en UTF-8 ("" si no lleva), y en _enf_llana la que la cambia en Latin-1 si no hay letra
+# con que pintarla
+var _enf_llana: String = ""
+
+func _enfasis_marca(v: String, vertical: Bool) -> String
+    _enf_llana = ""
+    c = str_trim(v)
+    if c == "" or c == "none"
+        return ""
+    end
+    if str_starts(c, "\"") or str_starts(c, "'")
+        # (de una cadena, su primer carácter)
+        t = estilo_cuenta(c, 0)
+        largo = 1
+        while largo < t.length and str_code(t, 0) >= 192 and str_code(t, largo) >= 128 and str_code(t, largo) < 192
+            largo = largo + 1
+        end
+        t = t[:largo]
+        if str_trim(t) == ""
+            return ""
+        end
+        _enf_llana = utf8_a_latin1(t)
+        return t
+    end
+    l = " " + str_lower(c) + " "
+    hueca = str_find(l, " open ") >= 0
+    forma = "circle"
+    if vertical
+        forma = "sesame"
+    end
+    for q in ["dot", "circle", "double-circle", "triangle", "sesame"]
+        if str_find(l, " " + q + " ") >= 0
+            forma = q
+        end
+    end
+    _enf_llana = str_char(183)
+    if hueca
+        _enf_llana = str_char(176)
+    end
+    if forma == "dot"
+        if hueca
+            return utf8_char(9702)
+        end
+        return utf8_char(8226)
+    elif forma == "circle" or forma == "double-circle"
+        # (los círculos dobles no están en las fuentes: el sencillo)
+        if hueca
+            return utf8_char(9675)
+        end
+        return utf8_char(9679)
+    elif forma == "triangle"
+        if hueca
+            return utf8_char(9651)
+        end
+        return utf8_char(9650)
+    end
+    # (los trazos, tampoco: se pone el acento de Latin-1)
+    _enf_llana = str_char(180)
+    if hueca
+        return utf8_char(65094)
+    end
+    return utf8_char(65093)
+end
+
+# Los códigos de lo que llegó en los textos de n y no hay en las fuentes (un "?" en la pieza), por orden, y por cuál se va
+var _enf_nodo: Nodo = nil
+var _enf_codigos: [Int] = nil
+var _enf_van: Int = 0
+
+func _enfasis_nodo(n: Nodo)
+    var l: [Int] = []
+    _enf_nodo = n
+    _enf_codigos = l
+    _enf_van = 0
+    if n.hijos == nil
+        return
+    end
+    for h in n.hijos
+        if h.tipo == DOM_TEXTO and h.unicode != nil
+            i = 0
+            while i < h.unicode.length
+                c = str_code(h.unicode, i)
+                if c >= 128
+                    c = utf8_code(h.unicode, i)
+                    i = utf8_next(h.unicode, i)
+                else
+                    i = i + 1
+                end
+                if c == 63 or (c > 255 and latin1_de(c) == "?")
+                    l.push(c)
+                end
+            end
+        elif h.tipo == DOM_TEXTO
+            for c in str_split(h.texto, "?")
+                l.push(63)
+            end
+            l.pop()
+        end
+    end
+end
+
+# ¿Lleva marca la letra i de una pieza? Ni los blancos ni la puntuación, menos #, %, &, @, § y ¶, ni lo que no se ve. En una
+# fuente de lib/letras.dash, los bytes de las comillas y las rayas
+func _enfasis_lleva(p: Pieza, i: Int) -> Bool
+    c = str_code(p.texto, i)
+    if c == 63
+        if p.nodo != _enf_nodo
+            _enfasis_nodo(p.nodo)
+        end
+        if _enf_codigos.length > 0
+            c = _enf_codigos[_enf_van % _enf_codigos.length]
+            _enf_van = _enf_van + 1
+        end
+    end
+    if c < 128
+        return not (c <= 34 or (c >= 39 and c <= 47 and c != 43) or c == 58 or c == 59 or c == 63 or c == 91 or c == 92 or c == 93 or c == 95 or c == 123 or c == 125 or c == 127)
+    elif c < 256 and letras_es_variante(p.fuente)
+        return not ((c >= 145 and c <= 151) or c == 130 or c == 132 or c == 133 or c == 160)
+    elif c < 256
+        return not (c < 162 or c == 171 or c == 173 or c == 183 or c == 187 or c == 191)
+    elif c < 12288
+        return not (c == 5760 or c == 6158 or (c >= 1536 and c <= 1541) or (c >= 8192 and c <= 8303 and c != 8240 and c != 8241 and c != 8260 and c != 8266 and c != 8267 and c != 8275))
+    elif c < 65040
+        return not (c <= 12291 or (c >= 12296 and c <= 12305) or (c >= 12308 and c <= 12319) or c == 12336 or c == 12539 or (c >= 55296 and c < 63744) or c >= 65024)
+    elif c >= 65280 and c <= 65519
+        # (la puntuación ancha del chino y el japonés)
+        k = c - 65248
+        return not (k == 33 or k == 34 or (k >= 39 and k <= 47 and k != 43) or k == 58 or k == 59 or k == 63 or k == 91 or k == 92 or k == 93 or k == 95 or k == 123 or k == 125 or (k >= 127 and k <= 133))
+    end
+    if c == 65119 or c == 65120 or c == 65130 or c == 65131
+        return true
+    end
+    return c >= 65136 and c < 917504 and not (c >= 65520 and c < 65536)
+end
+
+# La marca de una pieza de texto: su letra, su alto, su color y si va debajo; falso si no lleva
+var _enf_texto: String = ""
+var _enf_fuente: Int = 0
+var _enf_alto: Int = 0
+var _enf_color: Int = 0
+var _enf_abajo: Bool = false
+const MARCA_ENFASIS = 4             # en el radio de su dibujo: no cuenta para la línea base de una caja
+var _enf_salta: Int = 0             # lo que ocupa la lectura del <ruby> cuya base se maqueta
+
+func _enfasis_leer(m: Maquetador, p: Pieza) -> Bool
+    if p.texto == "" or p.nodo == nil or p.nodo.estilo == nil or p.imagen or p.caja != nil or p.control or p.video or p.icono or _solo_hueco(p)
+        return false
+    end
+    v = _enfasis_valor(p.nodo, "text-emphasis-style")
+    if v == "" or v == "none"
+        return false
+    end
+    e = p.nodo.estilo
+    marca = _enfasis_marca(v, false)
+    if marca == ""
+        return false
+    end
+    tam = estilo_px(_val(e, "font-size", "16px"), 0, 0)
+    _enf_alto = tam / 2
+    if _enf_alto <= 0
+        return false
+    end
+    _enf_fuente = _fuente_ancha(m, _val(e, "font-family", ""), _enf_alto, _cara_de(e))
+    _enf_texto = ""
+    if letras_hay and texto_fuera_de_latin1(marca)
+        fp = _fuente_palabra(marca, utf8_a_latin1(marca), _enf_fuente, _enf_alto, p.estilo, "", false)
+        if fp != 0
+            _enf_fuente = fp
+            _enf_texto = letras_bytes
+        end
+    end
+    if _enf_texto == ""
+        # (sin letra que la pinte: la que más se le parece de Latin-1, y si no hay, la de reserva)
+        _enf_texto = utf8_a_latin1(marca)
+        if _enf_texto == "?" and _enf_llana != ""
+            _enf_texto = _enf_llana
+        end
+    end
+    _enf_color = p.color
+    c = str_lower(_enfasis_valor(p.nodo, "text-emphasis-color"))
+    if c != "" and c != "currentcolor" and css_color(c) >= 0
+        _enf_color = css_color(c)
+    end
+    _enf_abajo = _enfasis_debajo(p.nodo)
+    return true
+end
+
+# Pone las marcas de una pieza dibujada en x (arriba, en y)
+func _enfasis_poner(m: Maquetador, p: Pieza, x: Int, y: Int)
+    if not _enfasis_leer(m, p) or _enf_color < 0
+        return
+    end
+    font_use(_enf_fuente)
+    font_style(p.estilo)
+    mide = font_text_width(_enf_texto)
+    alto = font_height()
+    if _enf_abajo
+        y = y + p.alto + _aire_de(p.fuente)
+        if _enf_salta < 0
+            y = y - _enf_salta
+        end
+    elif _enf_salta < 0
+        y = y - _enf_alto - _aire_de(p.fuente)
+    else
+        # (en la base de un <ruby>, por encima de su lectura)
+        y = y - _enf_alto - _enf_salta - _aire_de(p.fuente)
+    end
+    font_use(_enf_fuente)
+    y = y + _mitad_suelo(_enf_alto - alto) + _tinta_de(p.fuente)
+    i = 0
+    while i < p.texto.length
+        if _enfasis_lleva(p, i)
+            font_use(p.fuente)
+            font_style(p.estilo)
+            a = font_text_width(p.texto[:i])
+            b = font_text_width(p.texto[:i + 1]) - a
+            d = _dibujo(D_TEXTO, x + a + i * p.espaciado + (b - mide) / 2, y, mide, alto, _enf_color)
+            d.texto = _enf_texto
+            d.fuente = _enf_fuente
+            d.estilo = p.estilo
+            d.radio = MARCA_ENFASIS
+            m.pagina.dibujos.push(d)
+        end
+        i = i + 1
+    end
+end
+
+# Lo que se alarga una línea por debajo para que quepan las marcas y las lecturas que van ahí
+func _enfasis_baja(linea: [Pieza], base: Int, alto: Int) -> Int
+    asoma = 0
+    for p in linea
+        if p.va == 0 and p.lectura < 0
+            k = 0 - p.lectura - (alto - base + p.sube - (p.alto - p.base))
+            if k > asoma
+                asoma = k
+            end
+        end
+    end
+    return asoma
 end
 
 # Los trozos de un <ruby> (CSS Ruby 1): cada base con su lectura encima, las dos centradas, en una caja en línea anónima
@@ -20063,6 +20391,7 @@ func _ruby_juntar(n: Nodo, bases: [Nodo], cual: [Int], lecturas: [Nodo], fila: [
                         arriba.estilo["font-size"] = alto + "px"
                         arriba.estilo["line-height"] = "1"
                         arriba.estilo["height"] = alto + "px"
+                        arriba.estilo["-dw-trozo"] = "0"
                         entero = entero + alto
                         col.hijos.push(arriba)
                     end
@@ -20076,6 +20405,8 @@ func _ruby_juntar(n: Nodo, bases: [Nodo], cual: [Int], lecturas: [Nodo], fila: [
         col.estilo["-dw-ruby"] = "" + entero
         abajo = _anonima(col)
         abajo.estilo["line-height"] = "normal"
+        abajo.estilo["-dw-trozo"] = "" + entero
+        _hay_ruby = true
         var detras: Nodo = nil
         i = 0
         while i < bases.length
@@ -20286,7 +20617,7 @@ func _pieza_caja(m: Maquetador, n: Nodo, piezas: [Pieza], enlace: String)
         i = antes
         while i < m.pagina.dibujos.length
             d = m.pagina.dibujos[i]
-            if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0
+            if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and d.radio != MARCA_ENFASIS
                 font_use(d.fuente)
                 base = d.y + font_baseline() + d.pie
                 break
@@ -20300,6 +20631,10 @@ func _pieza_caja(m: Maquetador, n: Nodo, piezas: [Pieza], enlace: String)
         i = m.pagina.dibujos.length - 1
         while i >= antes
             d = m.pagina.dibujos[i]
+            if d.tipo == D_TEXTO and d.radio == MARCA_ENFASIS
+                i = i - 1
+                continue
+            end
             if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and not _fuera_de_flujo(d.nodo, n) and not _en_tabla(d.nodo, n)
                 font_use(d.fuente)
                 base = d.y + font_baseline() + d.pie
@@ -20400,7 +20735,7 @@ func _base_de_flex(m: Maquetador, n: Nodo, antes: Int, ancho: Int) -> Int
                 # (el borde de abajo, que es donde pisa)
                 return abajo
             end
-        elif (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and not _fuera_de_flujo(d.nodo, n)
+        elif (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and d.radio != MARCA_ENFASIS and not _fuera_de_flujo(d.nodo, n)
             font_use(d.fuente)
             return d.y + font_baseline() + d.pie
         elif d.tipo == D_IMAGEN or d.tipo == D_CONTROL
@@ -23147,7 +23482,7 @@ end
 
 func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {String: String}) -> Int
     cy = y
-    if _hay_ruby
+    if _hay_ruby or css_hay_enfasis
         _ruby_sitio = 100000
         if _borde(e, "top") > 0 or e.has("padding-top")
             _ruby_sitio = _px(e, "padding-top", ancho)
@@ -24035,14 +24370,19 @@ func _puntales(m: Maquetador, linea: [Pieza], e: {String: String})
         # (en modo quirks solo cuenta el texto)
         return
     end
+    # (en un trozo de un <ruby>, hasta él: su puntal es de la línea de fuera, no de las de la lectura y la base)
+    en_ruby = _hay_ruby and e.has("-dw-trozo")
     var visto: Nodo = nil
     for p in linea
         if p.salto or p.va == 3 or p.nodo == nil or p.nodo.estilo == e or p.nodo == visto or p.lado > 0
             continue
         end
         visto = p.nodo
+        if en_ruby and p.nodo.nombre == "ruby"
+            continue
+        end
         q = _padre_en_linea(p.nodo)
-        while q != nil and q.estilo != e
+        while q != nil and q.estilo != e and not (en_ruby and q.nombre == "ruby")
             eq = q.estilo
             # (si es de la misma letra que el bloque, ya la cuenta el suyo)
             if _val(eq, "font-size", "") != _val(e, "font-size", "") or _val(eq, "line-height", "normal") != _val(e, "line-height", "normal") or _val(eq, "font-family", "") != _val(e, "font-family", "") or _val(eq, "vertical-align", "baseline") != "baseline"
@@ -24388,9 +24728,29 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
     mis_nodos = _va_nodos
     mis_alzas = _va_alzas
     baja_ruby = 0
-    if _hay_ruby
+    salta = 0
+    if css_hay_enfasis
+        if _hay_ruby and e.has("-dw-trozo")
+            salta = Int(e["-dw-trozo"])
+        end
+        _enf_salta = salta
+        for p in linea
+            if p.texto != "" and _enf_salta == 0 and _enfasis_leer(m, p)
+                p.lectura = _enf_alto + _aire_de(p.fuente)
+                if _enf_abajo
+                    p.lectura = 0 - p.lectura
+                end
+            end
+        end
+    end
+    if _hay_ruby or css_hay_enfasis
         baja_ruby = _ruby_baja(linea, base, alto)
         y = y + baja_ruby
+        asoma_b = _enfasis_baja(linea, base, alto)
+        baja_ruby = baja_ruby + asoma_b
+        if asoma_b > 0
+            _ruby_sitio = 0
+        end
     end
     desplaza = 0
     alinea = estilo_alineacion(e["text-align"])
@@ -24711,6 +25071,11 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
         end
         if _hay_sobre and p.texto != "" and p.ancho > 0
             _sobrerayar(m, p, cx, y + base - pbase + uno)
+        end
+        if css_hay_enfasis and p.texto != ""
+            _enf_salta = salta
+            _enfasis_poner(m, p, cx, y + base - pbase + uno)
+            actual = nil
         end
         if p.sub_color >= 0 and p.texto != "" and p.ancho > 0
             alza = p.sube
@@ -26262,7 +26627,7 @@ func _celda_base(cel: Celda, primera: Int) -> Int
     arriba = -1
     base = 0
     for d in cel.dibujos
-        if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and (arriba < 0 or d.y < arriba) and not _en_suelta(d.nodo, cel.nodo)
+        if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and d.radio != MARCA_ENFASIS and (arriba < 0 or d.y < arriba) and not _en_suelta(d.nodo, cel.nodo)
             font_use(d.fuente)
             arriba = d.y
             base = d.y + font_baseline() + d.pie
@@ -30123,7 +30488,7 @@ func _flex_linea_base(m: Maquetador, it: FlexHijo, ancho: Int) -> Int
     arriba = -1
     base = 0
     for d in it.dibujos
-        if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and (arriba < 0 or (d.y < arriba) != it.ultima) and not _fuera_de_flujo(d.nodo, it.nodo)
+        if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and d.radio != MARCA_ENFASIS and (arriba < 0 or (d.y < arriba) != it.ultima) and not _fuera_de_flujo(d.nodo, it.nodo)
             font_use(d.fuente)
             arriba = d.y
             base = d.y + font_baseline() + d.pie

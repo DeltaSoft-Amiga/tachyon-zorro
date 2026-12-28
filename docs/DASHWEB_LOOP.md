@@ -12563,3 +12563,20 @@ Prueba: `test_pintor_linea_cortada`.
 - El borde y el relleno de abajo de una caja partida cuentan para igualar las columnas.
 - WPT css-multicol: 228 -> 239 de 413. Acid3, 100/100. Test: test_maqueta_columnas_dentro.
 - Queda: columnas dentro de columnas, `column-height`/`column-wrap`.
+
+### 2026-12-28 — `text-emphasis`, `ruby-position: under` y la lectura de `<ruby>` en modo estándar
+
+- `text-emphasis` (marca, color y posición): una marca por letra, la mitad de grande y centrada, encima o debajo de la línea, que
+  crece solo lo que no cabe (`_enfasis_*`, lib/maqueta.dash). No llevan los blancos ni la puntuación, menos #, %, &, @, § y ¶. En
+  vertical, `left` y `right`; sin decirlo, en chino van debajo. Sobre la base de un `<ruby>`, por fuera de la lectura. Sin
+  páginas que lo usen no cuesta nada: `css_hay_enfasis` lo enciende el analizador.
+- La lectura de un `<ruby>` se pintaba encima de su base con `<!DOCTYPE html>` y letras Liberation: a la línea de la lectura se le
+  sumaba el puntal del propio `<ruby>` (`_puntales`). La prueba que había iba en modo quirks, donde no hay puntales.
+- `ruby-position: under`: la lectura, bajo la base, y la línea crece por abajo.
+- tools/wpt_reftest.dash lee las páginas en UTF-8 como el navegador (`dom_desde_html5_utf8`): las letras que no hay en la fuente
+  conservan su código.
+- WPT, dibujos: css-text-decor 72 -> 164 de 256. Dejan de pasar cuatro que acertaban por no pintar marcas: dos de `::marker` con
+  marcas y dos de caracteres sin asignar o de control. css-inline, css-lists, css-multicol, css-overflow, css-ruby, css-text,
+  CSS2/normal-flow y CSS2/tables, igual.
+- Falta: marcas en `::marker`; el doble círculo y el trazo se pintan con el círculo y el acento, que las fuentes no los llevan.
+  Sin probar en el Amiga.
