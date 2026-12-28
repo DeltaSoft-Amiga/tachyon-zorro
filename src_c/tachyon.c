@@ -1808,6 +1808,27 @@ LONG js_faltas_memoria(void)
 {
     return (LONG)_jm_sin_memoria;
 }
+/* El JSON de t[desde:fin], en UTF-8, a la variable global "nombre" (de DeltaSoft-Amiga, tachyon-zorro). JS_ParseJSON
+   quiere un cero al final: va una copia */
+LONG js_json(LONG js, STRPTR nombre, STRPTR t, LONG desde, LONG fin)
+{
+    _JsMotor *m = (_JsMotor *)js;
+    JSValue v, g;
+    char *c;
+    if (!m || !t || desde < 0 || fin <= desde || (size_t)fin > strlen((const char *)t)) return 0;
+    c = (char *)malloc((size_t)(fin - desde) + 1);
+    if (!c) return 0;
+    memcpy(c, (const char *)t + desde, (size_t)(fin - desde));
+    c[fin - desde] = 0;
+    _js_empieza();
+    v = JS_ParseJSON(m->ctx, c, (size_t)(fin - desde), "<json>");
+    free(c);
+    if (JS_IsException(v)) { JS_FreeValue(m->ctx, JS_GetException(m->ctx)); return 0; }
+    g = JS_GetGlobalObject(m->ctx);
+    JS_SetPropertyStr(m->ctx, g, (const char *)nombre, v);
+    JS_FreeValue(m->ctx, g);
+    return 1;
+}
 STRPTR js_error(LONG js)
 {
     _JsMotor *m = (_JsMotor *)js;

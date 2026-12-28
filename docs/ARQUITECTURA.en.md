@@ -308,6 +308,9 @@ carries its clip, its layer and the node it comes from.
 - **Full screen** in a MUI window of its own.
 - **YouTube** (`youtube.dash`): the video page and the `youtubei/v1/player` API with several clients, until the 360p
   MP4 (itag 18) is found.
+- **The light YouTube page** (`youtube_ligera.dash`): the data YouTube brings in its HTML (`ytInitialData`) goes through
+  a recipe (`youtube_ligera.js`, in a QuickJS of its own) and comes out as a page of ours without scripts. After changing
+  the recipe, `python3 tools/youtube_ligera.py`. By DeltaSoft-Amiga.
 - Measurements: 640x360 at its own size, ~9 frames/s on the target emulator; 320x180 scaled, 25/s. Not measured on
   PiStorm.
 - The header comments of `video.dash` and `videos.dash` say "no sound": that is out of date.

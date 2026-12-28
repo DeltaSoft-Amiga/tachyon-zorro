@@ -12868,3 +12868,37 @@ En CoffinOS, el navegador entero (al empezar, 39 MB libres de los 64, y 102 de l
 | MDN, `<input>` | 3,0 s, sin JavaScript | 7,6 s, con JavaScript |
 | BBC News | 7,9 s, sin JavaScript | 8,2 s, con JavaScript |
 | Amazon, "teclado" | 8,2 s, sin JavaScript ni su hoja grande (16 MB leída) | 14 s; el JavaScript se suelta al acabar |
+
+### 2026-12-28 — La página ligera de YouTube (idea y receta de DeltaSoft-Amiga)
+
+La página de un vídeo de YouTube ejecuta 14 MB de JavaScript: minutos en un Amiga, y no cabe en 128 MB. Pero su HTML trae todos los datos de
+la página en JSON (`ytInitialData`). DeltaSoft-Amiga hizo en su rama tachyon-zorro (MIT) una receta que saca de ellos una página corriente;
+aquí está esa receta con algún cambio (el enlace al canal en cada vídeo, las columnas en una ventana estrecha).
+
+- `lib/youtube_ligera.js`: la receta. Recibe los datos y da HTML en ASCII, sin scripts: el buscador, el vídeo con su descripción y los de al
+  lado, los resultados, un canal o una lista. Cada texto va escapado y los enlaces solo van a YouTube, menos los que escribe la descripción.
+  `tools/youtube_ligera.py` la pasa a una constante de Dash.
+- `lib/youtube_ligera.dash`: busca los datos y ejecuta la receta en un QuickJS aparte, sin página ni red. `js_json` (`src_c/tachyon.c`, también de
+  DeltaSoft-Amiga) lee el JSON desde el texto sin pasarlo por el analizador de JavaScript.
+- `youtube_pagina` (`src/dashweb.dash`) cambia el cuerpo que llegó, como con las noticias RSS. "Ver código" y "Guardar" dan lo que llegó. Si
+  faltan los datos o han cambiado de forma, sale la de siempre.
+- La de verdad: el enlace "Página completa" (`tachyon=full` en la dirección), o quitar la casilla en Preferencias. De serie está puesta en el
+  Amiga y quitada en Linux y Windows. `YTLIGERA=si|no` la cambia para probarla.
+- El vídeo es el reproductor de siempre (`lib/youtube.dash`). La calidad se elige contando también el decodificador (11 MB a 360p),
+  y lo que se deja libre es la décima parte de la memoria, entre 6 y 16 MB (`memoria_reserva_video`). Con 64 MB escogía 360p y se
+  paraba a los 17 segundos.
+- La página de dentro de un `<iframe>` de YouTube ya no se pide, en ninguna web: el reproductor lo pone Tachyon, y el suyo eran 2,3 MB de
+  JavaScript que no se veían nunca. Una página sin más scripts que ese no pone en marcha el JavaScript.
+- No trae más resultados que los primeros (unos 45 con los cortos) ni comentarios: eso YouTube lo pide después, con su JavaScript.
+- La primera vez YouTube puede enseñar su aviso de cookies: es una página suya y se contesta ahí.
+
+En Linux, una búsqueda: 0,33 s de procesador. En CoffinOS, 2,3 s entera con 128 MB (la receta, 0,13 s; la maqueta, 0,24), y la página de un
+vídeo, 3,7 s con 64 MB; el vídeo a 360p con 128 MB, a unas 16 imágenes por segundo con otras pruebas a la vez. Pruebas:
+`test_youtube_ligera` y `test_documento_marco_youtube`.
+
+El decodificador pedía 5,7 MB de más, lo mismo para cualquier tamaño de vídeo: cada una de sus 288 fichas de imagen llevaba una copia de los
+SEI (20 KB, las tablas del grano de película, que aquí no se usan), y se copiaba entera una docena de veces por imagen. Fuera
+(`third_party/mintvid/README.dashweb`): 360p, de 16,6 a 10,9 MB. En CoffinOS con 64 MB, el mismo vídeo se paraba a los 17 segundos; ahora va a
+240p, a 25 imágenes por segundo, y llegan 5,5 de sus 7,6 MB.
+
+Por hacer: un vídeo está entero en memoria mientras suena, así que uno largo no cabe con 64 o 128 MB. Se podría soltar lo ya visto.
