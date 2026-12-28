@@ -470,15 +470,17 @@ def tls_context():
     import tempfile
     from pathlib import Path
     ca = Path(os.path.expanduser("~/.cache/dash-amissl/testca"))
-    tmp = Path(tempfile.mkdtemp(prefix="dashweb_tls_"))
-    subprocess.run(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost",
-                    "-keyout", tmp / "srv.key", "-out", tmp / "srv.csr"], check=True, capture_output=True)
-    (tmp / "ext.cnf").write_text("subjectAltName=DNS:localhost,IP:127.0.0.1\n")
-    subprocess.run(["openssl", "x509", "-req", "-in", tmp / "srv.csr", "-CA", ca / "ca.pem", "-CAkey", ca / "ca.key",
-                    "-CAcreateserial", "-CAserial", tmp / "ca.srl", "-days", "2", "-extfile", tmp / "ext.cnf",
-                    "-out", tmp / "srv.pem"], check=True, capture_output=True)
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(tmp / "srv.pem", tmp / "srv.key")
+    # (el certificado y su clave ya no hacen falta en el disco una vez leídos)
+    with tempfile.TemporaryDirectory(prefix="dashweb_tls_") as d:
+        tmp = Path(d)
+        subprocess.run(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost",
+                        "-keyout", tmp / "srv.key", "-out", tmp / "srv.csr"], check=True, capture_output=True)
+        (tmp / "ext.cnf").write_text("subjectAltName=DNS:localhost,IP:127.0.0.1\n")
+        subprocess.run(["openssl", "x509", "-req", "-in", tmp / "srv.csr", "-CA", ca / "ca.pem", "-CAkey", ca / "ca.key",
+                        "-CAcreateserial", "-CAserial", tmp / "ca.srl", "-days", "2", "-extfile", tmp / "ext.cnf",
+                        "-out", tmp / "srv.pem"], check=True, capture_output=True)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(tmp / "srv.pem", tmp / "srv.key")
     return context
 
 

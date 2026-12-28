@@ -30,6 +30,7 @@ CF="-O2 -fwrapv -fno-strict-aliasing -w -ffunction-sections -fdata-sections -D__
 Q=$R/third_party/quickjs; H=$R/third_party/hubbub; W=$R/third_party/libwebp; BR=$R/third_party/brotli
 M=$R/third_party/mintvid; A=$M/mintamp
 T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
 # c salida fuente opciones...: apunta la orden; lib las ejecuta, tantas a la vez como procesadores, y hace la librería
 c() {
     local o=$1 f=$2; shift 2

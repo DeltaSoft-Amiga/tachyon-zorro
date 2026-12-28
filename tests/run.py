@@ -267,4 +267,7 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT / "tools"))
+    import limpia_tmp
+    limpia_tmp.preparar()
     sys.exit(main())

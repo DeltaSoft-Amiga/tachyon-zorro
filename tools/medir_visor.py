@@ -282,4 +282,6 @@ def main():
 
 
 if __name__ == "__main__":
+    import limpia_tmp
+    limpia_tmp.preparar()
     main()
