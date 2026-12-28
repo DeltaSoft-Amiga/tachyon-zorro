@@ -13496,3 +13496,15 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   imágenes por segundo (256 MB). Con muchos clics seguidos queda en pausa: cada uno alterna.
 - Pendiente: en la portada de google.com, el botón de las aplicaciones (los nueve puntos) se ve, pero al pulsarlo no abre su menú (lo contó
   Miguel, de C= Amiga Factory).
+
+### 2026-12-29 — Las listas de encima de la página, por la copia en memoria
+
+- En MorphOS (QEMU), al escribir en la barra, las letras de las sugerencias y las de la franja que destapan salían con un recuadro gris
+  detrás; en la cabecera negra de GitHub, blanco sobre casi blanco. Pasaba también en la 0.16.0.
+- La causa es la tarjeta emulada: MorphOS le pide pintar solo las letras (JAM1; `DP_DATATYPE` con `SRC_MONO_FRGD`), y `ati_host_data_flush` de
+  QEMU 11.2 (`hw/display/ati_2d.c`) pinta también el fondo. Se repite con un programa en C de veinte líneas, con `Text()` y con
+  `BltTemplate()`, y se ve en la traza `ati_mm_write`. Solo pasa al escribir en la pantalla: en un bitmap aparte sale bien. Sin probar en una
+  máquina real, donde no debería pasar.
+- Las sugerencias y la lista de un `<select>` eran lo único con letras que iba directo a la ventana (`mui_canvas_update`). Ahora van con
+  `mui_canvas_update_area`, por la copia en memoria, como el resto de la página: sin el recuadro y sin verse a medio pintar.
+- Comprobado con las dos listas en MorphOS, CoffinOS emulado y Linux, y con GitHub en MorphOS. En AmigaOS 4 y Windows, sin mirar.
