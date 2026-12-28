@@ -12540,3 +12540,37 @@ la ventana entera. Dos cosas:
 
 Reddit en reposo, en Linux: de 0,35 a 0,02 s de CPU por segundo. En CoffinOS, ya acabadas, Wikipedia gasta un 2 % del procesador, la BBC
 un 3 % y Amazon un 10-12 % (temporizadores de sus medidas); Reddit, nada.
+
+### 2026-12-28 — Un absoluto o fijo que entra se maqueta solo, y uno fijo queda en su sitio
+
+Un menú, un aviso o una capa que el JavaScript mete en la página no mueve nada de fuera, pero se maquetaba la página entera. Ahora se
+maqueta solo él, aunque no tuviera su límite apuntado (`maqueta_limite_suelto`), también si cambia de estilo, se esconde o sale. Lo que
+hacía falta: numerar el orden dejando huecos (`ORDEN_PASO`), quitar los dibujos de los que salieron (`maqueta_salidos`) y rehacer los
+rodillos, los pegajosos y el alto de la página (`maqueta_olvidar_sueltos`).
+
+De paso, un `position: fixed` dentro de un flex, un grid, un inline-block, una celda o algo `relative` o absoluto se corría con esa
+caja. Los de la ventana los coloca siempre `<html>` (`_abs_pend`, `_fijo_espera`); y si no dicen top ni bottom, van donde les tocaría en el
+flujo, movidos con su caja.
+
+Maquetas enteras repetidas, como en el Amiga: YouTube, de 34 a 18; Wikipedia (España), de 11 a 8; amiganews, de 3 a 1. Pruebas:
+`test_documento_suelto` y `test_documento_suelto_azar`.
+
+### 2026-12-28 — Las cajas con sombra también se maquetan solas
+
+Lo de dentro de una sombra (`attachShadow`: Reddit y archive.org se hacen con eso) no se maquetaba nunca solo: las cuentas subían por el
+árbol del documento, y lo que va en un `<slot>` se pinta en otro sitio. Ahora suben por el árbol pintado (`_pa`, `_ps`; `_pa` se salta
+además lo que lleva `display: contents`). Se comprueba con páginas al azar, con sombras y cambios en el flujo, contra la maqueta entera:
+de 6.000 cambios quedan 19 distintos, casi todos de cajas vacías o recortes de `clip-path`. Prueba: `test_documento_sombra_azar`. Lo que
+salió:
+
+- Lo guardado al medir no decía dos cosas: que una línea no cupo (`Medida.corte`) y que algo se estiró hasta el borde
+  (`Medida.estirado`). El ancho de una caja que encoge dependía de qué se hubiera medido antes.
+- Los márgenes guardados (`sg_*`) no caducaban al rehacer una caja sola.
+- Una caja con sombra, o con algo `sticky` o `relative` corrido dentro, se medía maquetándola entera. Ahora, sumando lo de sus hijos: es
+  más rápido y acierta más (el botón "Reset" de MDN había perdido su relleno).
+- Al bajar lo de después de una caja que crece: un `transform` también es la caja de sus absolutos, un `clip-path` fuera obliga a
+  maquetar, y un fijo sin top ni bottom también baja.
+- Con muchas cajas a la vez (docs.python.org, 400 cambios) se repasaban todos los dibujos una vez por caja. Ahora, una para todas
+  (`maqueta_apuntar`, `maqueta_salidos`).
+
+En archive.org, los bloques que se maquetan bajan de 12.000 a 4.300.

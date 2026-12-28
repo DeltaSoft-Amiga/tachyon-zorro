@@ -1961,7 +1961,7 @@ func _documento_vistas_de(d: Documento, cajas: [Nodo], con_svg: Bool)
     lista_svg = _documento_lista_svg(d)
     for b in cajas
         for n in lista_svg
-            if b == d.doc or _dentro_de_nodo(n, b)
+            if b == d.doc or maqueta_dentro(n, b)
                 _documento_svg_tamano(d.im, d.pagina, n)
             end
         end
@@ -1983,7 +1983,7 @@ func _documento_vistas_de(d: Documento, cajas: [Nodo], con_svg: Bool)
             for s in d.svgs
                 fuera = _dentro_de_nodo(s.svg, d.doc)
                 for b in cajas
-                    if _dentro_de_nodo(s.svg, b)
+                    if maqueta_dentro(s.svg, b)
                         fuera = false
                     end
                 end
@@ -1993,7 +1993,7 @@ func _documento_vistas_de(d: Documento, cajas: [Nodo], con_svg: Bool)
             end
             for b in cajas
                 for n in lista_svg
-                    if b == d.doc or _dentro_de_nodo(n, b)
+                    if b == d.doc or maqueta_dentro(n, b)
                         _documento_svg_animado(d, n, svgs)
                     end
                 end
@@ -2751,7 +2751,7 @@ func _documento_mueven(d: Documento, toques: [Toque], cambios: [EstiloCambio]) -
         end
         vacia = false
         for v in vacias
-            if _dentro_de_nodo(c.nodo, v)
+            if maqueta_dentro(c.nodo, v)
                 vacia = true
                 break
             end
@@ -2772,7 +2772,7 @@ end
 func _documento_aparte_de(d: Documento, n: Nodo) -> Bool
     if d.aparte != nil
         for b in d.aparte
-            if _dentro_de_nodo(n, b) or _dentro_de_nodo(b, n)
+            if maqueta_dentro(n, b) or maqueta_dentro(b, n)
                 return true
             end
         end
@@ -2810,7 +2810,8 @@ end
 # Las cajas que se pueden maquetar solas con todo eso dentro; nil si algo no tiene ninguna
 func _documento_limites(d: Documento, mueven: [Toque]) -> [Nodo]
     var nada: [Nodo] = nil
-    var r: [Nodo] = []
+    var todas: [Nodo] = []
+    maqueta_apuntar_empieza()
     for t in mueven
         if t.nodo == nil
             return nada
@@ -2821,19 +2822,12 @@ func _documento_limites(d: Documento, mueven: [Toque]) -> [Nodo]
         end
         # (lo que le pasa a él le puede cambiar el sitio; a lo de dentro, no)
         el = t.tipo == TOQUE_ATRIBUTO or t.tipo == TOQUE_ENTRA
-        ya = false
-        for b in r
-            if _dentro_de_nodo(t.nodo, b) and not (el and t.nodo == b)
-                ya = true
-                break
-            end
-        end
-        if ya
+        if maqueta_apuntada(d.pagina, t.nodo, not el) != nil
             continue
         end
         b = maqueta_limite_de(d.pagina, t.nodo)
         if b != nil and b == t.nodo and el
-            b = maqueta_limite_de(d.pagina, b.padre)
+            b = maqueta_limite_de(d.pagina, maqueta_padre(b))
         end
         s = _documento_suelto(d, t, b)
         if s != nil
@@ -2846,32 +2840,54 @@ func _documento_limites(d: Documento, mueven: [Toque]) -> [Nodo]
             maqueta_sueltos_olvidar(d.pagina)
             return nada
         end
-        _documento_limite_poner(r, b)
+        if maqueta_apuntar(d.pagina, b)
+            todas.push(b)
+        end
     end
-    for b in r
-        _documento_salidos(d, mueven, b)
+    # (sin las que quedan dentro de otra)
+    r = todas
+    if todas.length > 1
+        var fuera: [Nodo] = []
+        for b in todas
+            if maqueta_apuntada(d.pagina, b, false) == nil
+                fuera.push(b)
+            end
+        end
+        r = fuera
     end
+    _documento_salidos(d, mueven)
     return r
 end
 
-# Los que salieron de b
-func _documento_salidos(d: Documento, mueven: [Toque], b: Nodo)
-    _lig_vuelta = _lig_vuelta + 1
-    hay = false
+# Los que salieron de las cajas apuntadas, cada uno de la de más afuera
+func _documento_salidos(d: Documento, mueven: [Toque])
+    var de: [Nodo] = []
+    desde = _lig_vuelta + 1
     for t in mueven
-        if t.nodo != nil and (t.quitado != nil or (t.vaciado != nil and t.vaciado.length > 0)) and _dentro_de_nodo(t.nodo, b)
-            hay = true
-            if t.quitado != nil
-                t.quitado.lig_fuera = _lig_vuelta
-            else
-                for h in t.vaciado
-                    h.lig_fuera = _lig_vuelta
+        if t.nodo != nil and (t.quitado != nil or (t.vaciado != nil and t.vaciado.length > 0))
+            b = maqueta_apuntada(d.pagina, t.nodo, true)
+            c = b
+            while c != nil
+                b = c
+                c = maqueta_apuntada(d.pagina, b, false)
+            end
+            if b != nil
+                if t.quitado != nil
+                    _lig_vuelta = _lig_vuelta + 1
+                    t.quitado.lig_fuera = _lig_vuelta
+                    de.push(b)
+                else
+                    for h in t.vaciado
+                        _lig_vuelta = _lig_vuelta + 1
+                        h.lig_fuera = _lig_vuelta
+                        de.push(b)
+                    end
                 end
             end
         end
     end
-    if hay
-        maqueta_salidos(d.pagina, b, _lig_vuelta)
+    if de.length > 0
+        maqueta_salidos(d.pagina, de, desde)
     end
 end
 
@@ -2885,23 +2901,10 @@ func _documento_suelto(d: Documento, t: Toque, b: Nodo) -> Nodo
                 return x
             end
         end
-        x = x.padre
+        x = maqueta_padre(x)
     end
     var nada: Nodo = nil
     return nada
-end
-
-# b en la lista, sin las que quedan dentro de ella
-func _documento_limite_poner(r: [Nodo], b: Nodo)
-    k = 0
-    while k < r.length
-        if _dentro_de_nodo(r[k], b)
-            r.remove(k)
-        else
-            k = k + 1
-        end
-    end
-    r.push(b)
 end
 
 func _documento_traza_sin_caja(t: Toque)
@@ -2957,10 +2960,10 @@ func _documento_rehacer_cajas(d: Documento, cajas: [Nodo]) -> Bool
             return false
         end
         hechas.push(limite)
-        # (las que quedaban dentro de esta, hechas)
+        # (las que quedaban dentro de esta, hechas: solo si es una de más afuera, que en la lista no hay una dentro de otra)
         k = 0
-        while k < cajas.length
-            if _dentro_de_nodo(cajas[k], limite)
+        while intentos > 1 and k < cajas.length
+            if maqueta_dentro(cajas[k], limite)
                 cajas.remove(k)
             else
                 k = k + 1
@@ -3021,7 +3024,7 @@ func _documento_maquetar_solas(d: Documento, toques: [Toque], cambios: [EstiloCa
     if cajas.length > 1
         comun = cajas[0]
         while comun != nil and not _documento_todas_en(cajas, comun)
-            comun = maqueta_limite_de(d.pagina, comun.padre)
+            comun = maqueta_limite_de(d.pagina, maqueta_padre(comun))
         end
         # (muchas: una a una solo si entre todas son bastante menos que la que las tiene a todas, o que la página. Los siete
         # <react-partial> de un repositorio de GitHub, 1700 bloques en vez de 60)
@@ -3074,7 +3077,7 @@ end
 
 func _documento_dentro_de_alguna(n: Nodo, cajas: [Nodo]) -> Bool
     for c in cajas
-        if _dentro_de_nodo(n, c)
+        if maqueta_dentro(n, c)
             return true
         end
     end
@@ -3083,7 +3086,7 @@ end
 
 func _documento_todas_en(cajas: [Nodo], b: Nodo) -> Bool
     for c in cajas
-        if not _dentro_de_nodo(c, b)
+        if not maqueta_dentro(c, b)
             return false
         end
     end
@@ -5229,7 +5232,7 @@ func _documento_solo_aparte(d: Documento, toques: [Toque], cambios: [EstiloCambi
                 return false
             end
         end
-        if not _dentro_de_nodo(t.nodo, b)
+        if not maqueta_dentro(t.nodo, b)
             return false
         end
     end
@@ -5278,12 +5281,12 @@ func _documento_aparte_tocada(d: Documento, toques: [Toque], cambios: [EstiloCam
             continue
         end
         for t in toques
-            if t.nodo != nil and t.tipo != TOQUE_VECINO and _dentro_de_nodo(t.nodo, b)
+            if t.nodo != nil and t.tipo != TOQUE_VECINO and maqueta_dentro(t.nodo, b)
                 return true
             end
         end
         for c in cambios
-            if _dentro_de_nodo(c.nodo, b)
+            if maqueta_dentro(c.nodo, b)
                 return true
             end
         end
