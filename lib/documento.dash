@@ -2676,12 +2676,16 @@ end
 
 # (los absolutos o fijos que se van o se esconden: sin maqueta, se quitan sus dibujos)
 var _mueven_fuera: [Nodo] = nil
+# (los que se veían en el flujo antes de este cambio de estilo: si ahora son absolutos, lo de fuera se mueve)
+var _mueven_flujo: [Nodo] = nil
 
 func _documento_mueven(d: Documento, toques: [Toque], cambios: [EstiloCambio]) -> [Toque]
     var r: [Toque] = []
     var vacias: [Nodo] = []
     var fuera: [Nodo] = []
     _mueven_fuera = fuera
+    var flujo: [Nodo] = []
+    _mueven_flujo = flujo
     for t in toques
         if t.nodo != nil and t.tipo == TOQUE_ATRIBUTO and t.nodo.nombre != "svg" and not _documento_en_svg(t.nodo) and _documento_atributo_pide(t.nodo, t.nombre) != ATRIBUTO_MUEVE
             continue
@@ -2701,7 +2705,7 @@ func _documento_mueven(d: Documento, toques: [Toque], cambios: [EstiloCambio]) -
                 if q.estilo == nil or not q.estilo.has("display")
                     continue
                 end
-                if _documento_fuera_del_flujo(q.estilo) and not _documento_aparte_de(d, q)
+                if _documento_fuera_del_flujo(q.estilo) and not _documento_aparte_de(d, q) and not maqueta_en_rodillo(d.pagina, t.nodo)
                     fuera.push(q)
                     continue
                 end
@@ -2711,7 +2715,7 @@ func _documento_mueven(d: Documento, toques: [Toque], cambios: [EstiloCambio]) -
             if t.nodo.tipo == DOM_COMENTARIO
                 continue
             end
-            if _dentro_de_nodo(t.nodo, d.doc) and not _documento_sin_caja(t.nodo) and maqueta_entra_vacia(d.pagina, d.doc, t.nodo)
+            if _dentro_de_nodo(t.nodo, d.doc) and not _documento_sin_caja(t.nodo) and not _documento_puede_suelto(d, t.nodo) and maqueta_entra_vacia(d.pagina, d.doc, t.nodo)
                 vacias.push(t.nodo)
                 continue
             end
@@ -2728,6 +2732,9 @@ func _documento_mueven(d: Documento, toques: [Toque], cambios: [EstiloCambio]) -
             continue
         end
         if not c.pseudo and not c.letra
+            if not _documento_fuera_del_flujo(c.viejo) and _val_estilo(c.viejo, "display", "") != "none"
+                flujo.push(c.nodo)
+            end
             dice = _documento_cambio_dice(c.viejo, c.nodo.estilo)
             if dice == CAMBIO_NADA
                 continue
@@ -2737,7 +2744,7 @@ func _documento_mueven(d: Documento, toques: [Toque], cambios: [EstiloCambio]) -
                 vacias.push(c.nodo)
                 continue
             end
-            if _val_estilo(c.nodo.estilo, "display", "") == "none" and _documento_fuera_del_flujo(c.viejo) and not _documento_aparte_de(d, c.nodo)
+            if _val_estilo(c.nodo.estilo, "display", "") == "none" and _documento_fuera_del_flujo(c.viejo) and not _documento_aparte_de(d, c.nodo) and not maqueta_en_rodillo(d.pagina, c.nodo.padre)
                 fuera.push(c.nodo)
                 continue
             end
@@ -2754,6 +2761,11 @@ func _documento_mueven(d: Documento, toques: [Toque], cambios: [EstiloCambio]) -
         end
     end
     return r
+end
+
+# ¿Uno absoluto o fijo que entra y se puede maquetar solo? (aunque esté vacío: getBoundingClientRect dirá dónde está)
+func _documento_puede_suelto(d: Documento, n: Nodo) -> Bool
+    return n.tipo == DOM_ELEMENTO and _documento_fuera_del_flujo(n.estilo) and maqueta_limite_suelto(d.pagina, d.doc, n, true)
 end
 
 # ¿Está n en una caja maquetada aparte, o la lleva dentro? (sus dibujos no están en la página)
@@ -2823,15 +2835,60 @@ func _documento_limites(d: Documento, mueven: [Toque]) -> [Nodo]
         if b != nil and b == t.nodo and el
             b = maqueta_limite_de(d.pagina, b.padre)
         end
+        s = _documento_suelto(d, t, b)
+        if s != nil
+            b = s
+        end
         if b == nil
             if traza_activa
                 _documento_traza_sin_caja(t)
             end
+            maqueta_sueltos_olvidar(d.pagina)
             return nada
         end
         _documento_limite_poner(r, b)
     end
+    for b in r
+        _documento_salidos(d, mueven, b)
+    end
     return r
+end
+
+# Los que salieron de b
+func _documento_salidos(d: Documento, mueven: [Toque], b: Nodo)
+    _lig_vuelta = _lig_vuelta + 1
+    hay = false
+    for t in mueven
+        if t.nodo != nil and (t.quitado != nil or (t.vaciado != nil and t.vaciado.length > 0)) and _dentro_de_nodo(t.nodo, b)
+            hay = true
+            if t.quitado != nil
+                t.quitado.lig_fuera = _lig_vuelta
+            else
+                for h in t.vaciado
+                    h.lig_fuera = _lig_vuelta
+                end
+            end
+        end
+    end
+    if hay
+        maqueta_salidos(d.pagina, b, _lig_vuelta)
+    end
+end
+
+# El absoluto o fijo de más dentro que lleva a lo tocado, por dentro de b, si se puede maquetar solo aunque no lo tuviera
+# apuntado (maqueta_limite_suelto); nil si no
+func _documento_suelto(d: Documento, t: Toque, b: Nodo) -> Nodo
+    x = t.nodo
+    while x != nil and x != b and (x.tipo == DOM_ELEMENTO or dom_es_sombra(x))
+        if x.tipo == DOM_ELEMENTO and _documento_fuera_del_flujo(x.estilo) and not _documento_entre(_mueven_flujo, x)
+            if maqueta_limite_suelto(d.pagina, d.doc, x, x == t.nodo and t.tipo == TOQUE_ENTRA)
+                return x
+            end
+        end
+        x = x.padre
+    end
+    var nada: Nodo = nil
+    return nada
 end
 
 # b en la lista, sin las que quedan dentro de ella
@@ -2855,6 +2912,10 @@ func _documento_traza_sin_caja(t: Toque)
         cad = cad + " < " + an.nombre + "." + str_replace(str_trim(dom_atributo(an, "class")), " ", ".") + "(" + _val_estilo(an.estilo, "display", "?") + ")"
         an = an.padre
         k = k + 1
+    end
+    e = t.nodo.estilo
+    if e != nil and _val_estilo(e, "position", "static") != "static"
+        cad = " " + maqueta_sola_no + " " + e["position"] + " " + _val_estilo(e, "left", "auto") + "," + _val_estilo(e, "top", "auto") + "," + _val_estilo(e, "right", "auto") + "," + _val_estilo(e, "bottom", "auto") + cad
     end
     traza("sin caja que maquetar sola: " + t.nodo.nombre + "." + dom_atributo(t.nodo, "class") + " (toque " + t.tipo + ")" + cad)
 end
@@ -2984,7 +3045,19 @@ func _documento_maquetar_solas(d: Documento, toques: [Toque], cambios: [EstiloCa
         end
     end
     if not _documento_rehacer_cajas(d, cajas)
+        maqueta_sueltos_olvidar(d.pagina)
         return false
+    end
+    if d.aparte != nil
+        # (los maquetados aparte que ahora van con la página)
+        k = 0
+        while k < d.aparte.length
+            if _documento_dentro_de_alguna(d.aparte[k], _solas_hechas)
+                d.aparte.remove(k)
+            else
+                k = k + 1
+            end
+        end
     end
     _documento_zona_controles(d, toques)
     d.zona = not d.zona_entera
@@ -2997,6 +3070,15 @@ func _documento_maquetar_solas(d: Documento, toques: [Toque], cambios: [EstiloCa
         traza("el JavaScript hizo " + toques.length + " cambios dentro de" + _solas_dicho + ": maquetada sola en " + (time_ms() - t0) + " ms (" + _solas_bloques + " bloques)")
     end
     return true
+end
+
+func _documento_dentro_de_alguna(n: Nodo, cajas: [Nodo]) -> Bool
+    for c in cajas
+        if _dentro_de_nodo(n, c)
+            return true
+        end
+    end
+    return false
 end
 
 func _documento_todas_en(cajas: [Nodo], b: Nodo) -> Bool
@@ -3478,6 +3560,9 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
             if q == nil or (q.tipo == DOM_ELEMENTO and not _documento_fuera_del_flujo(q.estilo))
                 return _lig_no("un elemento que sale", t.nodo)
             end
+            if q.tipo == DOM_ELEMENTO and maqueta_en_rodillo(d.pagina, t.nodo)
+                return _lig_no("un elemento que sale de algo que se desplaza", t.nodo)
+            end
             fuera.push(q)
         end
     end
@@ -3531,6 +3616,9 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
         end
         if not c.pseudo and c.viejo != nil and _val_estilo(n.estilo, "display", "") == "none" and _val_estilo(c.viejo, "display", "none") != "none" and _documento_fuera_del_flujo(c.viejo)
             # (uno absoluto o fijo que se esconde: se quitan sus dibujos)
+            if maqueta_en_rodillo(d.pagina, n.padre)
+                return _lig_no("se esconde uno de algo que se desplaza", n)
+            end
             fuera.push(n)
             dxs.push(0)
             dys.push(0)
@@ -4049,7 +4137,7 @@ func _documento_quitar_dibujos(d: Documento, nodos: [Nodo])
     end
     var quedan: [Dibujo] = []
     for dib in d.pagina.dibujos
-        p = dib.nodo
+        p = maqueta_de_quien(dib)
         sale = false
         while p != nil
             if p.lig_fuera == marca
@@ -4065,6 +4153,7 @@ func _documento_quitar_dibujos(d: Documento, nodos: [Nodo])
         end
     end
     d.pagina.dibujos = quedan
+    maqueta_olvidar_sueltos(d.pagina, d.doc, nodos)
 end
 
 # Propiedades que no mueven la maqueta (lo que se aplica sobre los dibujos, y lo que ni se ve)
@@ -4580,14 +4669,18 @@ func _documento_imagenes_solas(d: Documento) -> Bool
     for n in d.im.tocados
         toques.push(Toque(TOQUE_ATRIBUTO, n, "width", "", ""))
     end
+    var flujo: [Nodo] = []
+    _mueven_flujo = flujo
     cajas = _documento_limites(d, toques)
     if cajas == nil or cajas.length > DOCUMENTO_IMAGENES_SOLAS
         if traza_activa and cajas != nil
             traza("" + toques.length + " imágenes en " + cajas.length + " cajas: la página entera")
         end
+        maqueta_sueltos_olvidar(d.pagina)
         return false
     end
     if not _documento_rehacer_cajas(d, cajas)
+        maqueta_sueltos_olvidar(d.pagina)
         return false
     end
     maqueta_bloques = _solas_bloques
