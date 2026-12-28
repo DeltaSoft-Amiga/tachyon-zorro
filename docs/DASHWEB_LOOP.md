@@ -12625,3 +12625,17 @@ De paso, lo que salió al comparar lo que se maqueta solo con la maqueta entera 
 - Un absoluto vacío que entra tiene su sitio de verdad (`_vacia_lado`), y uno sin alto pegado abajo ya no alarga la página.
 
 Pruebas: `test_documento_slots`, `test_documento_slots_azar` y más casos en `test_documento_ancla`.
+
+### 2026-12-28 — `overflow-y: inherit` encima de `overflow: hidden`
+
+En html.duckduckgo.com (la búsqueda sin JavaScript) los resultados que caían por debajo de la ventana no se veían: su hoja pone
+`overflow: hidden` y luego `html, body { overflow-y: inherit }`. `overflow`, `transition` y `animation` se guardan sin partir, y una parte suya
+en `inherit`, `initial` o `unset` se quitaba sin más, con lo que volvía a valer lo de la abreviada. Se veía desde la 0.14.4, que aplica a la
+ventana el `overflow` de `<body>`.
+
+- Una parte que se queda en su valor inicial encima de su abreviada se escribe (`_poner_inicial`), y `overflow-x` y `overflow-y` heredan el
+  valor de verdad del padre, con su abreviada (`estilo_overflow`).
+- Al revés, con la abreviada detrás (`overflow-y: scroll; overflow: hidden`), gana la abreviada (`_tapada`): se quedaba el `scroll`.
+- `getComputedStyle` dice lo mismo. Comparado con Chrome en 195 combinaciones de abreviada, parte y palabra.
+
+Prueba: `test_estilo_abreviada_inicial`.
