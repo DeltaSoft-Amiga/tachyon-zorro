@@ -303,11 +303,16 @@ carries its clip, its layer and the node it comes from.
   reasons: MPEG-2, AC-3, DV. On the desktop (Linux and Windows; `tools/build_anfitrion.sh`), the same MintVID in C
   only, with the sound through SDL3 (`third_party/mintvid/escritorio/audio_sdl.c`).
 - **Starts while downloading:** it tries to open the file every 256 KB of download.
+- **What has been seen is let go** when the video comes in two files (YouTube) and memory runs short (`_video_sitio`): it downloads in
+  parts of 1 or 2 MB, and going back asks for them again.
 - **Sound drives the clock.** Whatever arrives late is skipped; with more than 200 ms of delay, H.264 switches to turbo
   mode.
 - **Full screen** in a MUI window of its own.
 - **YouTube** (`youtube.dash`): the video page and the `youtubei/v1/player` API with several clients, until the 360p
   MP4 (itag 18) is found.
+- **The light YouTube page** (`youtube_ligera.dash`): the data YouTube brings in its HTML (`ytInitialData`) goes through
+  a recipe (`youtube_ligera.js`, in a QuickJS of its own) and comes out as a page of ours without scripts. After changing
+  the recipe, `python3 tools/youtube_ligera.py`. By DeltaSoft-Amiga.
 - Measurements: 640x360 at its own size, ~9 frames/s on the target emulator; 320x180 scaled, 25/s. Not measured on
   PiStorm.
 - The header comments of `video.dash` and `videos.dash` say "no sound": that is out of date.

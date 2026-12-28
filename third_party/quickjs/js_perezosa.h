@@ -252,7 +252,7 @@ static int js_pz_capturar(JSContext *ctx, JSFunctionDef *s)
     }
     memset(&s1, 0, sizeof(s1));
     s1.ctx = ctx;
-    s1.buf_start = (const uint8_t *)s->source;
+    s1.buf_start = g->buf_start + (s->source - g->texto_ini);
     s1.buf_end = s1.buf_start + s->source_len;
     s1.pz_pila = g->pila;
     if (!js_pz_mirar(&s1, s1.buf_start + s->pz_param, s1.buf_end, &bits, FALSE, c)) {
@@ -476,7 +476,7 @@ static int js_perezosa_compilar(JSFunctionBytecode *b)
     const char *nombre;
     uint32_t linea = 0, columna = 0;
     int d = JS_VALUE_GET_INT(b->cpool[1]), i, n, quitar = ctx->rt->strip_flags;
-    char *fin_texto, era;
+    char *texto, *copia = NULL, *fin_texto, era;
     JSParseFunctionEnum tipo = PZ_D_TIPO(d);
 
     if (!b->debug.source) {
@@ -486,10 +486,18 @@ static int js_perezosa_compilar(JSFunctionBytecode *b)
     nombre = JS_AtomToCString(ctx, b->debug.filename);
     if (!nombre)
         return -1;
-    fin_texto = b->debug.source + b->debug.source_len;
+    texto = b->debug.source;
+    if (b->debug.texto->z) {
+        texto = copia = js_texto_copia(ctx, b->debug.texto, b->debug.source, b->debug.source_len);
+        if (!copia) {
+            JS_FreeCString(ctx, nombre);
+            return -1;
+        }
+    }
+    fin_texto = texto + b->debug.source_len;
     era = *fin_texto;
     *fin_texto = '\0';    /* (el analizador para en un 0; detrás sigue el resto del script) */
-    js_parse_init(ctx, s, b->debug.source, b->debug.source_len, nombre);
+    js_parse_init(ctx, s, texto, b->debug.source_len, nombre);
     s->get_line_col_cache.texto = js_texto_dup(b->debug.texto);
     s->get_line_col_cache.texto_ini = b->debug.source;
     n = get_leb128(&linea, b->debug.pc2line_buf, b->debug.pc2line_buf + b->debug.pc2line_len);
@@ -554,6 +562,7 @@ static int js_perezosa_compilar(JSFunctionBytecode *b)
     *fin_texto = era;
     b->debug.texto->hechas += b->debug.source_len;
     js_pz_soltar(&s->get_line_col_cache);
+    js_free(ctx, copia);
     JS_FreeCString(ctx, nombre);
     if (JS_IsException(f))
         return -1;

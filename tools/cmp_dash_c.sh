@@ -13,5 +13,6 @@ for f in tests/*.dash tests/errors/*.dash examples/*.dash; do
   for side in A B; do (cd $W/$side/src && python3 -m compiler.main $D/$f -o $W/$side/out/$o >/dev/null 2>&1); done
 done
 echo "A: $(ls $W/A/out | wc -l) ficheros, B: $(ls $W/B/out | wc -l)"
-LC_ALL=C diff -rq $W/A/out $W/B/out | awk '{print $2}' | xargs -r -n1 basename
-echo "dir: $W"
+rm -rf "$W/A/src" "$W/B/src"
+# (solo queda si hay algo que mirar)
+if diff -rq "$W/A/out" "$W/B/out" > "$W/dif"; then rm -rf "$W"; else LC_ALL=C awk '{print $2}' "$W/dif" | xargs -r -n1 basename; echo "dir: $W"; fi

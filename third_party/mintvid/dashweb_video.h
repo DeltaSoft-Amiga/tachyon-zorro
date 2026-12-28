@@ -16,6 +16,9 @@ void dwv_trozos_soltar(long t);
 /* dos tablas, la imagen y el sonido de un vídeo de YouTube en HD (dos MP4 por fragmentos): se leen como un vídeo, uno
    detrás de otro; las tablas siguen siendo de dashweb (0: aún no se puede) */
 long dwv_abrir_par(long imagen, long sonido);
+/* por dónde va la lectura del fichero cual de un par (0 la imagen, 1 el sonido), en bytes desde su principio: lo de antes
+   se puede soltar (dwv_trozos_poner con 0), y volver a traer si se retrocede */
+long dwv_sigue(long v, long cual);
 long dwv_ancho(long v);
 long dwv_alto(long v);
 long dwv_fps_mil(long v);                      /* imágenes por segundo x 1000 (0 si no se sabe) */

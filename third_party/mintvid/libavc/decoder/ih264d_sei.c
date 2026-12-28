@@ -1352,6 +1352,12 @@ WORD32 ih264d_export_sei_fgc_params(ivd_sei_decode_op_t *ps_sei_decode_op, sei *
         return NOT_OK;
     }
 
+    /* dashweb: 18 KB; when it was not there before either, it is already zero */
+    if(0 == ps_sei_export->u1_sei_fgc_params_present_flag && 0 == ps_sei->u1_sei_fgc_params_present_flag)
+    {
+        ps_sei_decode_op->u1_sei_fgc_params_present_flag = 0;
+        return (OK);
+    }
     ps_sei_export->u1_sei_fgc_params_present_flag = ps_sei->u1_sei_fgc_params_present_flag;
     ps_sei_decode_op->u1_sei_fgc_params_present_flag = ps_sei->u1_sei_fgc_params_present_flag;
 

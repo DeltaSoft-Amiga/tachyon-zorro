@@ -33,10 +33,14 @@ export DASH_KICKSTART_32="/home/freemem/Descargas/Telegram Desktop/Kickstart v3.
 python3 tests/run.py            # compila tests/test_*.dash y los ejecuta en FS-UAE (A1200 + 68882)
 python3 tests/run.py url -v     # solo los que contienen "url", con la salida de los que fallan
 tools/build_qjs.sh 020fpu -m68020 -m68881   # QuickJS suelto
+tools/chrome.sh --hide-scrollbars --window-size=940,700 --screenshot=/ruta/foto.png URL   # Chrome sin ventana; borra su perfil
 ```
 
 Directivas de los tests (`tests/run.py` las explica): `# expect-out:`, `# dash-flags:`, `# cflags:`,
 `# emu-config:`, `# emu-needs:`. Los módulos se importan relativos al fichero (`import "../lib/x.dash"`).
+
+Nada de restos en `/tmp`, que está en la memoria: Chrome sin ventana, con `tools/chrome.sh` y no con `--user-data-dir=$(mktemp -d)`; una
+herramienta de Python que haga temporales empieza por `limpia_tmp.preparar()`; en un script de shell, `trap 'rm -rf "$T"' EXIT`.
 
 ## Estructura
 
