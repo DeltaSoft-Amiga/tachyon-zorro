@@ -127,6 +127,7 @@ struct Documento
     ms_temporizadores: Int = 0
     js_a_medias: Bool = false      # a algún script suyo le ha faltado memoria: la página puede no hacer todo lo suyo
     arbol: Int = 0                 # lo que ocupa su árbol recién leído, en bytes (memoria_arbol; _documento_recortar)
+    podas: [Poda] = nil            # lo que se ha apartado de la página para ver antes lo primero (documento_podar)
     no_cabe: Int = 0               # (con esta memoria libre, otra maqueta no cupo: _documento_otra)
     sin_memoria: Bool = false      # no cupo entera: le faltan nodos, estilos, cajas o imágenes (lib/memoria.dash, el freno)
     js_sin_memoria: Bool = false   # su JavaScript, soltado por falta de memoria (dashweb js_sin_memoria; tarea 64g)
@@ -1496,10 +1497,17 @@ func documento_avanzar(d: Documento) -> Bool
     traza("hojas leídas (" + estilo_compartidas + " ya lo estaban)")
     _documento_hojas_al_js(d)
     d.hojas_firma = estilo_firma(d.doc)
+    if d.js == 0 and d.t_html >= documento_corta_ms
+        documento_podar(d)
+    end
     estilo_aplicar(d.doc, d.hojas)
     d.zoom_texto = estilo_zoom_texto
     d.t_estilo = time_ms() - t1
-    traza("estilo hecho")
+    if d.podas != nil
+        traza("estilo hecho, el de lo primero")
+    else
+        traza("estilo hecho")
+    end
     imagenes_pedir_fuentes(d.im, estilo_caras(d.hojas))
     imagenes_letras_sabidas(d.im)
     imagenes_bajar(d.im)
@@ -1548,6 +1556,7 @@ func _documento_sin_sitio_js(d: Documento) -> Bool
 end
 
 func _documento_ejecutar_scripts(d: Documento)
+    documento_completar(d)
     if _documento_sin_sitio_js(d)
         traza("poca memoria (" + memoria_libre() / 1024 + " KB libres): la página, sin su JavaScript")
         d.js_sin_memoria = true
@@ -1769,6 +1778,11 @@ end
 
 # La maqueta de ahora. Si no cabe en la memoria que queda, la que había: a medias se vería menos que con la de antes
 func _documento_otra(d: Documento, ancho: Int) -> Pagina
+    if d.podas != nil and maqueta_corte == 0
+        documento_completar(d)
+        var ninguna_corta: Pagina = nil
+        maqueta_antes = ninguna_corta
+    end
     antes = d.pagina
     if antes == nil or antes.corta or d.ancho != ancho
         d.no_cabe = 0
@@ -1836,6 +1850,13 @@ func documento_maquetar(d: Documento, ancho: Int)
     end
     d.pagina = _documento_otra(d, ancho)
     d.ancho = ancho
+    if d.podas != nil and not _documento_poda_llega(d)
+        traza("con lo primero no llega")
+        documento_completar(d)
+        var ninguna: Pagina = nil
+        d.pagina = ninguna
+        d.pagina = _documento_otra(d, ancho)
+    end
     if d.pagina.corta
         _documento_vistas(d)
         d.ms = d.ms + time_ms() - t0
@@ -1863,11 +1884,114 @@ end
 # dos). Con la corta no se mide nada: _documento_entera. (Wikipedia: 2,4 s de maqueta antes de ver algo, en el Amiga)
 var documento_corta_ms: Int = 100       # lo que tuvo que tardar el estilo para que compense
 func documento_maquetar_primero(d: Documento, ancho: Int, alto: Int)
-    if d.pagina == nil and d.t_estilo >= documento_corta_ms and d.js == 0
+    if d.pagina == nil and d.js == 0 and (d.podas != nil or d.t_estilo >= documento_corta_ms)
         maqueta_corte = alto + alto / 4
     end
     documento_maquetar(d, ancho)
     maqueta_corte = 0
+end
+
+# Una página larga, para verla antes: su árbol se queda un momento con lo primero (documento_poda) y, de lo que va detrás de cada caja
+# abierta ahí, con unas pocas cajas y su principio (la columna del otro lado, el pie), como si el resto aún estuviera llegando. Con
+# eso se da estilo, se maqueta hasta la ventana y se pinta. Lo demás vuelve enseguida: al hacer la maqueta entera, o antes de los
+# scripts (documento_completar). La portada de Aminet (14.000 nodos) daba estilo y medía 425 filas para enseñar 30
+struct Poda
+    nodo: Nodo
+    hijos: [Nodo]        # todos los suyos
+end
+
+var documento_poda: Int = 2400           # (menos, en las pruebas)
+const PODA_VECINOS = 8
+const PODA_VECINO = 300
+var _poda_quedan: Int = 0
+
+func documento_podar(d: Documento)
+    if memoria_justa or memoria_corta or dom_hay_sombras or dom_cuantos(d.doc) < documento_poda * 3
+        return
+    end
+    var podas: [Poda] = []
+    _poda_quedan = documento_poda
+    _podar(d.doc, podas, true)
+    if podas.length > 0
+        d.podas = podas
+    end
+end
+
+# Deja en n lo que quepa en _poda_quedan; al pasarse, si es la rama principal, el principio de los siguientes
+func _podar(n: Nodo, podas: [Poda], principal: Bool)
+    _poda_quedan = _poda_quedan - 1
+    i = 0
+    while i < n.hijos.length and _poda_quedan > 0
+        _podar(n.hijos[i], podas, principal)
+        i = i + 1
+    end
+    cuantos = n.hijos.length
+    if i >= cuantos
+        return
+    end
+    if principal
+        vecinos = 0
+        while i < cuantos and vecinos < PODA_VECINOS
+            if n.hijos[i].tipo == DOM_ELEMENTO
+                _poda_quedan = PODA_VECINO
+                _podar(n.hijos[i], podas, false)
+                vecinos = vecinos + 1
+            end
+            i = i + 1
+        end
+        _poda_quedan = 0
+    end
+    if i < cuantos
+        podas.push(Poda(n, n.hijos))
+        n.hijos = n.hijos[0:i]
+    end
+end
+
+func _documento_despodar(d: Documento)
+    if d.podas == nil
+        return
+    end
+    for p in d.podas
+        p.nodo.hijos = p.hijos
+    end
+    var ninguna: [Poda] = nil
+    d.podas = ninguna
+    # (las listas de imágenes, de estilos... que se hicieran sin ellos)
+    dom_cambio()
+    if d.doc.raro.ids != nil
+        raro_ids_sucio(d.doc, true)
+    end
+end
+
+# La página, otra vez entera y con todo su estilo
+func documento_completar(d: Documento)
+    if d.podas == nil
+        return
+    end
+    t0 = time_ms()
+    _documento_despodar(d)
+    estilo_aplicar(d.doc, d.hojas)
+    maqueta_conservar = false
+    imagenes_pedir_en(d.im, d.doc, documento_base(d))
+    imagenes_saber_medidas(d.im, d.doc, false)
+    d.ms = d.ms + time_ms() - t0
+    traza("estilo hecho, el de toda, en " + (time_ms() - t0) + " ms")
+end
+
+# ¿Llena la ventana lo que se ha maquetado de una página podada? La rama principal se corta en podas[0]: si está a la vista, no
+func _documento_poda_llega(d: Documento) -> Bool
+    if not d.pagina.corta
+        return false
+    end
+    n = d.podas[0].nodo
+    a = n
+    while a != nil and a.tipo == DOM_ELEMENTO
+        if a.estilo != nil and a.estilo.get("display", "") == "none"
+            return false
+        end
+        a = a.padre
+    end
+    return n.caja_pase != d.doc.caja_pase or n.caja_y + n.caja_h >= maqueta_corte / 5 * 4
 end
 
 func documento_corta(d: Documento) -> Bool
@@ -4990,6 +5114,9 @@ end
 
 # Las imágenes que siguen llegando (sin esperar); true si llegó alguna y se volvió a maquetar
 func documento_imagenes(d: Documento) -> Bool
+    if d.podas != nil and d.pagina != nil
+        documento_completar(d)
+    end
     # las <img> que el JavaScript creó sin meterlas en la página (new Image()): se piden y esperan su aviso
     if d.doc != nil and d.doc.raro.sueltas != nil and d.doc.raro.sueltas.length > 0
         if d.sueltas == nil
@@ -5171,6 +5298,7 @@ func documento_liberar(d: Documento)
         videos_liberar(d.videos)
     end
     documento_soltar_js(d)
+    _documento_despodar(d)
     estilo_olvidar(d.hojas)
     maqueta_olvidar(d.doc)
     pintor_olvidar()

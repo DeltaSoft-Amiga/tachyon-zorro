@@ -935,6 +935,7 @@ struct Carga
     por_mirar: EnCache = nil
     por_validar: EnCache = nil
     vez: Int = 0           # la http_vez de cuando empezó
+    respaldo: Bool = false # su conexión no se abría y ya se ha pedido otra (_carga_cambiar_libre)
 end
 
 const HTTP_TROZO = 1048576
@@ -1567,6 +1568,57 @@ func http_fase(c: Carga) -> String
     return f
 end
 
+# Una conexión que no acaba de abrirse (se perdió su primer paquete, y no se repite hasta pasado un segundo, y luego tres): si otra
+# al mismo servidor queda libre, la petición sale por ella; y si tarda, se abre otra de respaldo, que se queda en las libres, y
+# sale por la que antes se abra. Una de cada tres conexiones con amigaworld.net tarda entre 1 y 2,5 segundos
+const HTTP_TARDA_ABRIR = 400
+const HTTP_TARDA_TLS = 1500      # (con la TLS a medias, bastante más: aquí el saludo puede ser lento sin que falle nada)
+
+func _carga_cambiar_libre(c: Carga) -> Bool
+    if not http_seguir or c.nueva or c.enviada or c.cuerpo != "" or (c.metodo != "GET" and c.metodo != "HEAD")
+        return false
+    end
+    lleva = time_ms() - c.conexion.empezada
+    if lleva < HTTP_TARDA_ABRIR or c.conexion.fase == 3 or (c.conexion.fase == 2 and (lleva < HTTP_TARDA_TLS or lleva < http_tls_ms * 3))
+        return false
+    end
+    u = c.actual
+    libre = _http_libre_de(u.host, url_port(u), u.esquema == "https", true)
+    if libre == nil
+        # (buscando el nombre, otra no ayuda)
+        if not c.respaldo and c.conexion.fase == 1 and c.conexion.t_dns >= 0 and lleva - c.conexion.t_dns >= HTTP_TARDA_ABRIR
+            c.respaldo = true
+            _http_respaldo(u)
+        end
+        return false
+    end
+    if traza_activa
+        traza("no se abre en " + lleva + " ms (" + red_fase(c.conexion) + "): por otra " + url_text(u))
+    end
+    red_cerrar(c.conexion)
+    c.conexion = libre
+    c.reusada = true
+    c.ultimo = time_ms()
+    return true
+end
+
+# Otra conexión con ese servidor, en las libres
+func _http_respaldo(u: Url)
+    if _http_libres == nil
+        var nuevas: [Conexion] = []
+        _http_libres = nuevas
+    end
+    if _http_libres.length >= HTTP_LIBRES_MAX
+        return
+    end
+    x = red_abrir_empezar(u.host, url_port(u), u.esquema == "https", 15000)
+    if x.cerrada or x.fase == 3
+        red_cerrar(x)
+        return
+    end
+    _http_libres.push(x)
+end
+
 # Lee lo que haya llegado sin esperar; true cuando la respuesta está entera (o hubo error) en c.respuesta
 func http_avanzar(c: Carga) -> Bool
     if c.hecha
@@ -1595,6 +1647,9 @@ func http_avanzar(c: Carga) -> Bool
             _http_cerrar_una_libre()
         end
         abierta = red_abrir_avanzar(c.conexion)
+        if abierta == 0 and _carga_cambiar_libre(c)
+            return false
+        end
         if abierta == 0
             # (abriéndose: el nombre, la conexión o la TLS que no acaban en la tarea de red no tenían tope y la hoja
             # o el script se quedaba ahí, "1 left", para siempre; tarea 68. Esperando sitio en la tabla, el suyo)
@@ -2110,6 +2165,11 @@ end
 
 # Una conexión libre a ese servidor que siga abierta (se saca de la lista), o nil
 func _http_libre(host: String, puerto: Int, con_tls: Bool) -> Conexion
+    return _http_libre_de(host, puerto, con_tls, false)
+end
+
+# abierta: solo una abierta del todo
+func _http_libre_de(host: String, puerto: Int, con_tls: Bool, abierta: Bool) -> Conexion
     var nada: Conexion = nil
     if _http_libres == nil
         return nada
@@ -2122,7 +2182,7 @@ func _http_libre(host: String, puerto: Int, con_tls: Bool) -> Conexion
             _http_libres.remove(i)
             continue
         end
-        if x.host == host and x.puerto == puerto and x.con_tls == con_tls
+        if x.host == host and x.puerto == puerto and x.con_tls == con_tls and (not abierta or red_abrir_avanzar(x) != 0)
             _http_libres.remove(i)
             # (una adelantada que aún se abre, http_preconectar: vale, y quien la toma la termina de abrir)
             if x.fase != 0 and red_abrir_avanzar(x) >= 0
