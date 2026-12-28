@@ -199,6 +199,7 @@ end
 var css_hay_transicion: Bool = false
 var css_hay_cuadros: Bool = false         # alguna hoja trae @keyframes
 var css_hay_margen_pc: Bool = false      # algún margin en % o con una cuenta (_contenedor_de_hijos, lib/maqueta.dash)
+var css_hay_enfasis: Bool = false         # text-emphasis (_enfasis_linea, lib/maqueta.dash)
 var css_hay_envolver: Bool = false        # text-wrap o white-space-collapse (_envolver, lib/estilo.dash)
 var css_hay_eje_ancho: Bool = false     # alguna hoja nombra el eje wdth (font-variation-settings; _estiramiento, lib/maqueta.dash)
 var css_hay_contadores: Bool = false    # alguna hoja nombra counter-reset, counter-increment o counter()
@@ -507,8 +508,175 @@ end
 # Alguna declaración lleva currentcolor o light-dark() dentro de otra función: el estilo los resuelve en cada elemento
 var css_colores_vivos: Bool = false
 
+# Los atributos que nombra algún attr() (CSS Values 5, 7.7), en minúsculas; "*", uno que sale de una --x. nil, ninguno
+var css_attr_nombres: {String: Int} = nil
+const CSS_ATTR = "--@attr "
+const CSS_ATTR_UNIDADES = " % em ex cap ch ic lh rem rex rcap rch ric rlh vw vh vi vb vmin vmax svw svh svi svb svmin svmax lvw lvh lvi lvb lvmin lvmax dvw dvh dvi dvb dvmin dvmax cqw cqh cqi cqb cqmin cqmax px cm mm q in pt pc deg grad rad turn s ms hz khz dpi dpcm dppx x fr "
+
+func _css_blanco(c: Int) -> Bool
+    return c == 32 or (c >= 9 and c <= 13)
+end
+
+# Lo que va entre los paréntesis de un attr(), sin el respaldo: nombre, o nombre y tipo. ¿Está bien?
+func css_attr_bien(s: String) -> Bool
+    if s == ""
+        return false
+    end
+    c = str_code(s, 0)
+    if not ((c >= 97 and c <= 122) or (c >= 65 and c <= 90) or c == 45 or c == 95 or c == 92 or c == 124 or c >= 128)
+        return false
+    end
+    if str_find(s, "var(") >= 0
+        return true
+    end
+    i = 0
+    while i < s.length and not _css_blanco(str_code(s, i))
+        if str_find_any(s[i:i + 1], "()!{}[]\"';", 0) >= 0
+            return false
+        end
+        i = i + 1
+    end
+    tipo = str_trim(s[i:])
+    if tipo == ""
+        return true
+    end
+    tl = str_lower(tipo)
+    if str_starts(tl, "type(") and str_ends(tl, ")")
+        q = str_trim(tl[5:tl.length - 1])
+        return q != "" and not str_ends(q, "|") and not str_starts(q, "|")
+    end
+    # (con un tipo que no existe vale, y es su respaldo)
+    return str_find_any(tl, "()!{}[]\"';<> \t\n", 0) < 0
+end
+
+# Los attr() de un valor, como un var() con un nombre que no puede ser de nadie: var(--@attr nombre tipo, respaldo). Lo
+# demás (los atajos que esperan, lo que no vale al calcular, el respaldo) es lo mismo; el valor lo pone el estilo de cada
+# elemento. El content de siempre, attr(nombre) a secas, se queda como está. "" si alguno está mal escrito
+func css_attr_poner(propiedad: String, valor: String) -> String
+    r = ""
+    cierra = ""
+    desde = 0
+    simples = true
+    i = 0
+    comilla = 0
+    while i < valor.length
+        c = str_code(valor, i)
+        if comilla != 0
+            if c == 92
+                i = i + 1
+            elif c == comilla
+                comilla = 0
+            end
+            i = i + 1
+            continue
+        elif c == 34 or c == 39
+            comilla = c
+            i = i + 1
+            continue
+        elif c != 40 or i < 4
+            i = i + 1
+            continue
+        end
+        f = str_lower(valor[i - 4:i])
+        if i > 4
+            a = str_code(valor, i - 5)
+            if (a >= 48 and a <= 57) or (a >= 65 and a <= 90) or (a >= 97 and a <= 122) or a == 45 or a == 95 or a >= 128
+                f = ""
+            end
+        end
+        if str_ends(f, "url") and str_find(" ,/:(", valor[i - 4:i - 3]) >= 0 or i == 3 and str_lower(valor[:3]) == "url"
+            # (una dirección sin comillas puede llevar lo que sea)
+            q = i + 1
+            while q < valor.length and _css_blanco(str_code(valor, q))
+                q = q + 1
+            end
+            if q < valor.length and str_code(valor, q) != 34 and str_code(valor, q) != 39
+                q = str_find_from(valor, ")", q)
+                if q < 0
+                    break
+                end
+                i = q + 1
+                continue
+            end
+        end
+        if f != "attr"
+            i = i + 1
+            continue
+        end
+        # (hasta el paréntesis que lo cierra, y la primera coma suya)
+        j = i + 1
+        hondo = 0
+        coma = -1
+        q2 = 0
+        while j < valor.length
+            d = str_code(valor, j)
+            if q2 != 0
+                if d == 92
+                    j = j + 1
+                elif d == q2
+                    q2 = 0
+                end
+            elif d == 34 or d == 39
+                q2 = d
+            elif d == 40
+                hondo = hondo + 1
+            elif d == 41
+                if hondo == 0
+                    break
+                end
+                hondo = hondo - 1
+            elif d == 44 and hondo == 0 and coma < 0
+                coma = j
+            end
+            j = j + 1
+        end
+        hasta = j
+        if hasta >= valor.length
+            # (sin su paréntesis de cierre: se cierra solo al acabar)
+            hasta = valor.length
+            cierra = cierra + ")"
+        end
+        if coma >= 0
+            hasta = coma
+        end
+        s = str_trim(valor[i + 1:hasta])
+        if not css_attr_bien(s)
+            return ""
+        end
+        if coma >= 0 or str_find_any(s, " \t\n|", 0) >= 0
+            simples = false
+        end
+        nombre = str_lower(s)
+        k = str_find_any(nombre, " \t\n", 0)
+        if k > 0
+            nombre = nombre[:k]
+        end
+        k = str_find(nombre, "|")
+        if k >= 0
+            nombre = nombre[k + 1:]
+        end
+        if str_find(s, "var(") >= 0
+            nombre = "*"
+        end
+        if css_attr_nombres == nil
+            var d0: {String: Int} = {}
+            css_attr_nombres = d0
+        end
+        css_attr_nombres[nombre] = 1
+        r = r + valor[desde:i - 4] + "var(" + CSS_ATTR + s
+        desde = hasta
+        # (lo que lleve dentro el respaldo se mira también)
+        i = hasta
+    end
+    if desde == 0 or (propiedad == "content" and simples)
+        return valor
+    end
+    return r + valor[desde:] + cierra
+end
+
 func css_declaraciones(texto: String) -> [Declaracion]
     var r: [Declaracion] = []
+    con_attr = str_find(texto, "ttr(") >= 0 or str_find(texto, "TTR(") >= 0
     for trozo in css_partir(texto, 59)
         p = str_find(trozo, ":")
         if p > 0
@@ -541,6 +709,12 @@ func css_declaraciones(texto: String) -> [Declaracion]
                 css_colores_vivos = true
             end
             valor = css_despega(valor)
+            if con_attr and valor != ""
+                valor = css_attr_poner(propiedad, valor)
+                if valor == ""
+                    continue
+                end
+            end
             # (las palabras clave, en minúsculas: "display: FLEX" o "text-align: CENTER" valen igual)
             if _css_de_palabra(propiedad, valor)
                 valor = str_lower(valor)
@@ -552,6 +726,9 @@ func css_declaraciones(texto: String) -> [Declaracion]
                 end
                 if not css_hay_margen_pc and str_code(propiedad, 0) == 109 and str_starts(propiedad, "margin") and (str_find(valor, "%") >= 0 or str_find(valor, "(") >= 0)
                     css_hay_margen_pc = true
+                end
+                if not css_hay_enfasis and str_starts(propiedad, "text-emphasis")
+                    css_hay_enfasis = true
                 end
                 if not css_hay_envolver and (str_starts(propiedad, "text-wrap") or propiedad == "white-space-collapse")
                     css_hay_envolver = true
@@ -696,6 +873,12 @@ func css_valor_valido(propiedad: String, valor: String) -> Bool
             d[par[:q]] = vs
         end
         _css_claves = d
+    end
+    if str_find(valor, "ttr(") > 0
+        puesto = css_attr_poner(propiedad, valor)
+        if puesto != valor
+            return puesto != "" and css_valor_valido(propiedad, puesto)
+        end
     end
     if str_find(valor, "var(") >= 0 and not _css_var_bien(valor)
         return false

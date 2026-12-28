@@ -3541,7 +3541,7 @@ func _overflow_de_ventana(n: Nodo) -> Bool
         return false
     end
     h = n.padre.estilo
-    if maqueta_overflow(h, 0) != "visible" or maqueta_overflow(h, 1) != "visible" or _contiene_pintura(h) or _contiene_pintura(n.estilo)
+    if maqueta_overflow(h, 0) != "visible" or maqueta_overflow(h, 1) != "visible" or _con_contain(h) or _con_contain(n.estilo)
         return false
     end
     for q in n.padre.hijos
@@ -3557,7 +3557,7 @@ func maqueta_se_rueda(n: Nodo) -> Bool
     if n.tipo != DOM_ELEMENTO or n.estilo == nil or n.nombre == "html"
         return false
     end
-    if n.nombre == "body" and n.padre != nil and n.padre.estilo != nil and maqueta_overflow(n.padre.estilo, 1) == "visible"
+    if n.nombre == "body" and n.padre != nil and n.padre.estilo != nil and maqueta_overflow(n.padre.estilo, 1) == "visible" and not _con_contain(n.padre.estilo) and not _con_contain(n.estilo)
         return false
     end
     v = maqueta_overflow(n.estilo, 1)
@@ -5204,7 +5204,7 @@ func _cajas_finales(m: Maquetador, doc: Nodo)
                 dy1 = dy1 + mc[2] + mc[6]
             end
         end
-        if d.tipo == D_TEXTO and d.radio != 0
+        if d.tipo == D_TEXTO and d.radio != 0 and d.radio != MARCA_ENFASIS
             if d.radio == 1
                 dx0 = dx0 + _px(n.estilo, "margin-left", 0)
             elif d.radio == 2
@@ -8582,6 +8582,15 @@ func _con_clip(e: {String: String}) -> Bool
     return _contiene_pintura(e)
 end
 
+# contain: layout: sin línea base (CSS Contain 1, 3.2): la suya es su borde de abajo
+func _sin_base(e: {String: String}) -> Bool
+    if not e.has("contain")
+        return false
+    end
+    v = e["contain"]
+    return v == "strict" or v == "content" or str_find(v, "layout") >= 0
+end
+
 func _contiene_pintura(e: {String: String}) -> Bool
     if not e.has("contain")
         return false
@@ -9281,13 +9290,12 @@ func _sube_el_fondo(html: Nodo, cuerpo: Nodo) -> Bool
     if d == "none" or d == "contents"
         return false
     end
-    for n in [html, cuerpo]
-        c = _val(n.estilo, "contain", "none")
-        if c != "none" and (str_find(c, "paint") >= 0 or str_find(c, "content") >= 0 or str_find(c, "strict") >= 0)
-            return false
-        end
-    end
-    return true
+    return not _con_contain(html.estilo) and not _con_contain(cuerpo.estilo)
+end
+
+# ¿Lleva algún contain? Con cualquiera, ni el fondo ni el overflow de <body> pasan a la ventana (CSS Contain 1, 2)
+func _con_contain(e: {String: String}) -> Bool
+    return e != nil and e.has("contain") and e["contain"] != "none" and e["contain"] != ""
 end
 
 func _telon(m: Maquetador, html: Nodo, ancho: Int)
@@ -15865,7 +15873,7 @@ func _medida_de(m: Maquetador, md: Medida, n: Nodo, alto: Int, antes: Int, x: In
                 con_flot = _trozo_juntar(tr, flot, dx0, dx1, d.y, d.y + d.alto) or con_flot
             end
         end
-        if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and flot == nil
+        if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and flot == nil and d.radio != MARCA_ENFASIS
             md.fuente = d.fuente
             md.fy = d.y - y
             md.fh = d.alto
@@ -17429,6 +17437,13 @@ var _col_lineas: [Int] = nil
 var _col_mide: Int = 0
 var _col_de: Nodo = nil            # el _contenido que viene es el de la caja de las columnas
 var _col_lista: [Nodo] = nil       # y de sus hijos, estos
+# Los column-span: all que están más adentro (de cada uno: de dónde a dónde llega en la tira, con sus márgenes, y estos dos)
+var _col_tramos: [Int] = nil
+var _col_todo_x: Int = 0           # el sitio de la caja de las columnas; ancho -1: aquí no hay
+var _col_todo_ancho: Int = -1
+# Lo que orphans y widows quieren junto: si empieza la columna y no cabe, se parte; y lo que cuenta para el alto menor
+var _col_flojos: [Int] = nil
+var _col_minimos: [Int] = nil
 var _col_viudas: Int = 2
 var _col_huerfanas: Int = 2
 
@@ -17469,9 +17484,81 @@ func _col_forzado(e: {String: String}, k: String) -> Bool
     return v == "column" or v == "always" or v == "all"
 end
 
+# Un column-span: all que no es hijo directo de la caja de las columnas, pero está en su mismo flujo
+func _col_a_todo_dentro(h: Nodo) -> Bool
+    if h.tipo != DOM_ELEMENTO or h.estilo == nil or not h.estilo.has("column-span") or not _col_a_todo(h)
+        return false
+    end
+    p = h.padre
+    if p == nil or p.tipo != DOM_ELEMENTO or p.estilo == nil or _es_columnas(p.estilo)
+        return false
+    end
+    while p != nil and p.tipo == DOM_ELEMENTO and p.estilo != nil
+        if _es_columnas(p.estilo)
+            return true
+        end
+        if _col_entera(p) or _con_transform(p.estilo) or _val(p.estilo, "display", "inline") == "flow-root"
+            return false
+        end
+        p = p.padre
+    end
+    return false
+end
+
+# El alto de las columnas de un tramo: el menor con el que todo cabe en las que hay (column-fill: balance) o el que haya
+func _col_alto(lineas: [Int], flojos: [Int], minimos: [Int], hay: [Int], forzados: [Int], ini: Int, fin: Int, cuantas: Int, lim: Int, iguala: Bool) -> Int
+    hc = fin - ini
+    if not iguala
+        if lim >= 0
+            hc = _mayor_de(lim, 1)
+        end
+        return hc
+    end
+    lo = 1
+    i = 0
+    while i < lineas.length
+        lo = _mayor_de(lo, _menor_de(lineas[i + 1], fin) - _mayor_de(lineas[i], ini))
+        i = i + 2
+    end
+    i = 0
+    while i < minimos.length
+        lo = _mayor_de(lo, _menor_de(minimos[i + 1], fin) - _mayor_de(minimos[i], ini))
+        i = i + 2
+    end
+    hi = fin - ini
+    salen = _mayor_de(cuantas, _col_cortes(lineas, flojos, hay, forzados, ini, fin, hi, 0).length / 2)
+    while lo < hi
+        medio = lo + (hi - lo) / 2
+        if _col_cortes(lineas, flojos, hay, forzados, ini, fin, medio, salen).length / 2 <= salen
+            hi = medio
+        else
+            lo = medio + 1
+        end
+    end
+    hc = _mayor_de(hi, 1)
+    if lim >= 0 and hc > lim
+        hc = _mayor_de(lim, 1)
+    end
+    return hc
+end
+
+# Los pares de v que caen entre a y b, recortados
+func _col_entre(v: [Int], a: Int, b: Int) -> [Int]
+    var r: [Int] = []
+    i = 0
+    while i < v.length
+        if v[i] < b and v[i + 1] > a
+            r.push(_mayor_de(v[i], a))
+            r.push(_menor_de(v[i + 1], b))
+        end
+        i = i + 2
+    end
+    return r
+end
+
 # Los cortes: principio y fin de cada columna, con hc de alto; más de tope, no sigue. juntos: lo que no se parte; hay: dónde
 # hay algo; forzados: donde se corta siempre
-func _col_cortes(juntos: [Int], hay: [Int], forzados: [Int], ini: Int, fin: Int, hc: Int, tope: Int) -> [Int]
+func _col_cortes(juntos: [Int], flojos: [Int], hay: [Int], forzados: [Int], ini: Int, fin: Int, hc: Int, tope: Int) -> [Int]
     var r: [Int] = []
     s = ini
     while s < fin
@@ -17508,6 +17595,14 @@ func _col_cortes(juntos: [Int], hay: [Int], forzados: [Int], ini: Int, fin: Int,
                     while i < juntos.length
                         if juntos[i] < e and juntos[i] > s and juntos[i + 1] > e
                             e = juntos[i]
+                            cambia = true
+                        end
+                        i = i + 2
+                    end
+                    i = 0
+                    while i < flojos.length
+                        if flojos[i] < e and flojos[i] > s and flojos[i + 1] > e
+                            e = flojos[i]
                             cambia = true
                         end
                         i = i + 2
@@ -17617,7 +17712,7 @@ var _col_rayas: [Dibujo] = nil
 
 # Un tramo entre dos column-span: all: lista, en cuantas columnas de w cada paso px; lim, el alto que hay (-1: el que haga
 # falta). Da el alto
-func _col_tramo(m: Maquetador, n: Nodo, lista: [Nodo], x: Int, y: Int, w: Int, cuantas: Int, paso: Int, lim: Int, iguala: Bool, regla: Int, regla_color: Int, regla_borde: Int) -> Int
+func _col_tramo(m: Maquetador, n: Nodo, lista: [Nodo], x: Int, y: Int, w: Int, cuantas: Int, paso: Int, lim: Int, iguala: Bool, regla: Int, regla_color: Int, regla_borde: Int, ancho: Int) -> Int
     i0 = m.pagina.dibujos.length
     c0 = 0
     if m.cajas != nil
@@ -17631,11 +17726,29 @@ func _col_tramo(m: Maquetador, n: Nodo, lista: [Nodo], x: Int, y: Int, w: Int, c
     var lineas: [Int] = []
     _col_lineas = lineas
     _col_mide = _midiendo
-    _col_viudas = _mayor_de(str_to_int(_val(n.estilo, "widows", "2"), 2), 1)
-    _col_huerfanas = _mayor_de(str_to_int(_val(n.estilo, "orphans", "2"), 2), 1)
+    _col_viudas = _mayor_de(str_to_int(_val(n.estilo, "widows", "2"), 10), 1)
+    _col_huerfanas = _mayor_de(str_to_int(_val(n.estilo, "orphans", "2"), 10), 1)
+    antes_f = _col_flojos
+    var flojos: [Int] = []
+    _col_flojos = flojos
+    antes_n = _col_minimos
+    var minimos: [Int] = []
+    _col_minimos = minimos
+    antes_t = _col_tramos
+    antes_x = _col_todo_x
+    antes_a = _col_todo_ancho
+    var a_todo: [Int] = []
+    _col_tramos = a_todo
+    _col_todo_x = _menor_de(x, x + (cuantas - 1) * paso)
+    _col_todo_ancho = ancho
     _col_de = n
     _col_lista = lista
     alto = _contenido(m, n, x, y, w)
+    _col_flojos = antes_f
+    _col_minimos = antes_n
+    _col_tramos = antes_t
+    _col_todo_x = antes_x
+    _col_todo_ancho = antes_a
     var rayas: [Dibujo] = []
     _col_rayas = rayas
     var ninguna: [Nodo] = nil
@@ -17713,6 +17826,19 @@ func _col_tramo(m: Maquetador, n: Nodo, lista: [Nodo], x: Int, y: Int, w: Int, c
                 hay.push(a)
                 hay.push(a + c.h)
             end
+            if not entera
+                # (su borde y su relleno, arriba y abajo de lo de dentro, también ocupan)
+                k = _borde(cn.estilo, "top") + _px(cn.estilo, "padding-top", w)
+                if k > 0 and k < c.h
+                    hay.push(a)
+                    hay.push(a + k)
+                end
+                k = _borde(cn.estilo, "bottom") + _px(cn.estilo, "padding-bottom", w)
+                if k > 0 and k < c.h
+                    hay.push(a + c.h - k)
+                    hay.push(a + c.h)
+                end
+            end
             if _col_forzado(cn.estilo, "break-before") or _col_forzado(cn.estilo, "-webkit-column-break-before")
                 forzados.push(a)
             end
@@ -17740,53 +17866,110 @@ func _col_tramo(m: Maquetador, n: Nodo, lista: [Nodo], x: Int, y: Int, w: Int, c
         hay.push(y)
         hay.push(fin)
     end
-    # el alto de las columnas: el menor con el que todo cabe en las que hay (column-fill: balance) o el que haya
-    hc = alto
-    if iguala or lim < 0
-        if iguala
-            lo = 1
-            i = 0
-            while i < lineas.length
-                lo = _mayor_de(lo, _menor_de(lineas[i + 1], fin) - _mayor_de(lineas[i], y))
-                i = i + 2
-            end
-            hi = alto
-            salen = _mayor_de(cuantas, _col_cortes(lineas, hay, forzados, y, fin, alto, 0).length / 2)
-            while lo < hi
-                medio = lo + (hi - lo) / 2
-                if _col_cortes(lineas, hay, forzados, y, fin, medio, salen).length / 2 <= salen
-                    hi = medio
-                else
-                    lo = medio + 1
-                end
-            end
-            hc = _mayor_de(hi, 1)
+    # los cortes, y de cada trozo: cuánto se mueve a lo ancho, dónde va y cuánto ocupa su fila; los column-span: all de más
+    # adentro parten la tira, y cada parte se reparte sola
+    var cortes: [Int] = nil
+    var col_x: [Int] = []
+    var col_y: [Int] = []
+    var col_u: [Int] = []
+    var col_todo: [Bool] = []
+    var parte: [Int] = nil
+    total = 0
+    if a_todo.length == 0
+        cortes = _col_cortes(lineas, flojos, hay, forzados, y, fin, _col_alto(lineas, flojos, minimos, hay, forzados, y, fin, cuantas, lim, iguala), 0)
+        ncol = cortes.length / 2
+        for k in (0..ncol - 1)
+            total = _mayor_de(total, cortes[k * 2 + 1] - cortes[k * 2])
         end
-        if lim >= 0 and hc > lim
-            hc = _mayor_de(lim, 1)
+        if ncol <= 1
+            return total
+        end
+        if not iguala and lim > total
+            total = _mayor_de(lim, 1)
+        end
+        for k in (0..ncol - 1)
+            col_x.push(k * paso)
+            col_y.push(y)
+            col_u.push(total)
+            col_todo.push(false)
         end
     else
-        hc = _mayor_de(lim, 1)
+        var vacios: [Int] = []
+        cortes = vacios
+        desde = y
+        margen_ant = -1
+        i = 0
+        while i <= a_todo.length
+            hasta = fin
+            if i < a_todo.length
+                hasta = a_todo[i]
+            end
+            if hasta > desde
+                l2 = _col_entre(lineas, desde, hasta)
+                h2 = _col_entre(hay, desde, hasta)
+                if h2.length == 0
+                    h2.push(desde)
+                    h2.push(hasta)
+                end
+                ig = iguala or i < a_todo.length
+                queda = lim
+                if lim >= 0
+                    queda = _mayor_de(lim - total, 0)
+                end
+                parte = _col_cortes(l2, flojos, h2, forzados, desde, hasta, _col_alto(l2, flojos, minimos, h2, forzados, desde, hasta, cuantas, queda, ig), 0)
+                np = parte.length / 2
+                usado = 0
+                for k in (0..np - 1)
+                    usado = _mayor_de(usado, parte[k * 2 + 1] - parte[k * 2])
+                end
+                if not ig and queda > usado and np > 1
+                    usado = queda
+                end
+                for k in (0..np - 1)
+                    cortes.push(parte[k * 2])
+                    cortes.push(parte[k * 2 + 1])
+                    col_x.push(k * paso)
+                    col_y.push(y + total)
+                    col_u.push(usado)
+                    col_todo.push(false)
+                end
+                total = total + usado
+                margen_ant = -1
+            end
+            if i < a_todo.length
+                if margen_ant > 0 and a_todo[i + 2] > 0
+                    # (los márgenes de dos seguidos se juntan)
+                    total = total - _menor_de(margen_ant, a_todo[i + 2])
+                end
+                cortes.push(hasta)
+                cortes.push(a_todo[i + 1])
+                col_x.push(0)
+                col_y.push(y + total)
+                col_u.push(a_todo[i + 1] - hasta)
+                col_todo.push(true)
+                total = total + a_todo[i + 1] - hasta
+                margen_ant = a_todo[i + 3]
+                desde = a_todo[i + 1]
+            end
+            i = i + 4
+        end
     end
-    cortes = _col_cortes(lineas, hay, forzados, y, fin, hc, 0)
     ncol = cortes.length / 2
-    usado = 0
-    for k in (0..ncol - 1)
-        usado = _mayor_de(usado, cortes[k * 2 + 1] - cortes[k * 2])
-    end
-    if ncol <= 1
-        return usado
-    end
-    if usado < hc and not iguala
-        usado = hc
-    end
     # cada dibujo, a su columna
     var nuevos: [Dibujo] = []
     if regla >= 0
-        for k in (1..ncol - 1)
-            ln = _dibujo(D_RECT, x + k * paso - (paso - w + regla) / 2, y, regla, usado, regla_color)
+        for k in (0..ncol - 1)
+            if col_todo[k]
+                # (hasta el final de la caja solo llegan las del último tramo)
+                rayas.clear()
+                continue
+            end
+            if col_x[k] == 0
+                continue
+            end
+            ln = _dibujo(D_RECT, x + col_x[k] - (paso - w + regla) / 2, col_y[k], regla, col_u[k], regla_color)
             if paso < 0
-                ln.x = x + k * paso + w + (-paso - w - regla) / 2
+                ln.x = x + col_x[k] + w + (-paso - w - regla) / 2
             end
             ln.nodo = n
             dib_borde(ln, regla_borde)
@@ -17820,9 +18003,15 @@ func _col_tramo(m: Maquetador, n: Nodo, lista: [Nodo], x: Int, y: Int, w: Int, c
                 for k in (ka..kb)
                     t = trozos[k - ka]
                     a = _mayor_de(y0, cortes[k * 2])
-                    b = cortes[k * 2] + usado
+                    b = cortes[k * 2] + col_u[k]
                     if k == kb
                         b = y1
+                    end
+                    if col_todo[k]
+                        # (la caja que lleva dentro uno a todo el ancho no se pinta en él)
+                        t.ancho = 0
+                        b = a
+                        sencillo = true
                     end
                     if k > ka
                         nuevos.push(t)
@@ -17833,14 +18022,14 @@ func _col_tramo(m: Maquetador, n: Nodo, lista: [Nodo], x: Int, y: Int, w: Int, c
                     else
                         _recortar_uno(t, t.x - 2000, a, t.x + t.ancho + 2000, b - 1)
                     end
-                    _mover(t, k * paso, y - cortes[k * 2])
+                    _mover(t, col_x[k], col_y[k] - cortes[k * 2])
                 end
                 continue
             end
         end
         k = _col_en(cortes, d.y + d.alto / 2)
         if k > 0
-            _mover(d, k * paso, y - cortes[k * 2])
+            _mover(d, col_x[k], col_y[k] - cortes[k * 2])
         end
     end
     while m.pagina.dibujos.length > i0
@@ -17859,13 +18048,39 @@ func _col_tramo(m: Maquetador, n: Nodo, lista: [Nodo], x: Int, y: Int, w: Int, c
         if c.h > 0
             kb = _mayor_de(_col_en(cortes, cy[q] + c.h - 1), ka)
         end
-        bx = cx[q] + ka * paso
-        by = cy[q] + y - cortes[ka * 2]
+        bx = cx[q] + col_x[ka]
+        by = cy[q] + col_y[ka] - cortes[ka * 2]
         if kb > ka
-            bx = _menor_de(bx, cx[q] + kb * paso)
-            c.w = c.w + (kb - ka) * _mayor_de(paso, -paso)
-            by = y
-            c.h = usado
+            # (la que abarca todos sus trozos)
+            bi = 0
+            bd = 0
+            alguno = false
+            fondo = by
+            for k in (ka..kb)
+                if col_todo[k]
+                    continue
+                end
+                if not alguno and k > ka
+                    by = col_y[k]
+                    fondo = by
+                end
+                if not alguno or col_x[k] < bi
+                    bi = col_x[k]
+                end
+                if not alguno or col_x[k] > bd
+                    bd = col_x[k]
+                end
+                alguno = true
+                by = _menor_de(by, col_y[k])
+                if k < kb
+                    fondo = _mayor_de(fondo, col_y[k] + col_u[k])
+                else
+                    fondo = _mayor_de(fondo, col_y[k] + cy[q] + c.h - cortes[k * 2])
+                end
+            end
+            bx = cx[q] + bi
+            c.w = c.w + bd - bi
+            c.h = fondo - by
         end
         if c.ref != nil
             bx = bx - (c.ref.x - c.rx)
@@ -17884,12 +18099,12 @@ func _col_tramo(m: Maquetador, n: Nodo, lista: [Nodo], x: Int, y: Int, w: Int, c
             continue
         end
         k = _col_en(cortes, _abs_py[i])
-        _abs_px[i] = _abs_px[i] + k * paso
-        _abs_py[i] = _abs_py[i] + y - cortes[k * 2]
+        _abs_px[i] = _abs_px[i] + col_x[k]
+        _abs_py[i] = _abs_py[i] + col_y[k] - cortes[k * 2]
         if h.raro.est_pase == _ma_epoca
             k = _col_en(cortes, h.est_y)
-            h.est_x = h.est_x + k * paso
-            h.est_y = h.est_y + y - cortes[k * 2]
+            h.est_x = h.est_x + col_x[k]
+            h.est_y = h.est_y + col_y[k] - cortes[k * 2]
         end
         i = i + 1
     end
@@ -17910,7 +18125,7 @@ func _col_tramo(m: Maquetador, n: Nodo, lista: [Nodo], x: Int, y: Int, w: Int, c
             _limites_numerar(m.pagina)
         end
     end
-    return usado
+    return total
 end
 
 # Los column-span: all seguidos, a todo el ancho
@@ -18041,7 +18256,7 @@ func _columnas_css(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, lim: Int,
                 if lim >= 0
                     queda = _mayor_de(lim - (cy - y), 0)
                 end
-                cy = cy + _col_tramo(m, n, lista, cx, cy, w, cuantas, paso, queda, true, regla, regla_color, regla_borde)
+                cy = cy + _col_tramo(m, n, lista, cx, cy, w, cuantas, paso, queda, true, regla, regla_color, regla_borde, ancho)
                 lista.clear()
             end
             solo.push(h)
@@ -18065,7 +18280,7 @@ func _columnas_css(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, lim: Int,
         if lim >= 0
             queda = _mayor_de(lim - (cy - y), 0)
         end
-        cy = cy + _col_tramo(m, n, lista, cx, cy, w, cuantas, paso, queda, iguala, regla, regla_color, regla_borde)
+        cy = cy + _col_tramo(m, n, lista, cx, cy, w, cuantas, paso, queda, iguala, regla, regla_color, regla_borde, ancho)
     end
     return cy - y
 end
@@ -18480,6 +18695,38 @@ func _contenido_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int) -> Int
             # (el texto que siga a un bloque ya no lleva text-indent: es de la primera línea del bloque; WPT
             # block-in-inline-first-line-002)
             tras_bloque = true
+            if _col_todo_ancho >= 0 and _col_lineas != nil and _midiendo == _col_mide and huecos_der == nil and _col_a_todo_dentro(h)
+                # (a todo el ancho de la caja de las columnas; sus márgenes no se juntan con los de las columnas)
+                base = cy - margen_previo
+                if en_fila
+                    base = _mayor_de(base, fondo)
+                    en_fila = false
+                end
+                if heredados != nil
+                    for f in heredados
+                        base = _mayor_de(base, f.y + f.alto)
+                    end
+                end
+                antes_a = _col_todo_ancho
+                antes_l = _col_lineas
+                var sin_l: [Int] = nil
+                _col_lineas = sin_l
+                _col_todo_ancho = -1
+                _flot_salen = nil
+                ocupa = _bloque(m, h, _col_todo_x, base, antes_a)
+                _flot_salen = nil
+                _col_lineas = antes_l
+                _col_todo_ancho = antes_a
+                _col_tramos.push(base)
+                _col_tramos.push(base + ocupa)
+                _col_tramos.push(_mt(h, antes_a))
+                _col_tramos.push(_mb(h, antes_a))
+                cy = base + ocupa
+                margen_previo = 0
+                pend_pos = 0
+                pend_neg = 0
+                continue
+            end
             por_debajo = _pasa_por_debajo(h) and (not en_fila or _todos_reales(flotantes))
             # con clear, su borde de arriba no queda más arriba que el fondo de los flotantes (el margen no se
             # suma a eso: es la holgura de 9.5.2); lo que es un contexto aparte va debajo, con su margen
@@ -19145,6 +19392,10 @@ func _hijo_margen_mirar(n: Nodo, h: Nodo) -> Int
         if fl == "" and _linea_vacia(n, h)
             return 0
         end
+        return 2
+    end
+    if h.estilo.has("column-span") and _col_a_todo_dentro(h)
+        # (sus márgenes no se juntan con los de las columnas)
         return 2
     end
     return 1
@@ -20316,10 +20567,28 @@ func _piezas(m: Maquetador, n: Nodo, e_padre: {String: String}, piezas: [Pieza],
         _ruby_tope = n
         for h in _ruby_columnas(n)
             antes_r = piezas.length
+            asoma_r = 0
+            if h.estilo != nil and h.estilo.has("-dw-ruby")
+                asoma_r = Int(h.estilo["-dw-ruby"])
+                if str_find(_enfasis_valor(n, "ruby-position"), "under") >= 0
+                    _ruby_debajo(m, n, h)
+                    asoma_r = 0 - asoma_r
+                end
+            end
             _piezas(m, h, e, piezas, destino)
-            if h.estilo != nil and h.estilo.has("-dw-ruby") and piezas.length > antes_r
-                piezas[piezas.length - 1].lectura = Int(h.estilo["-dw-ruby"])
-                _hay_ruby = true
+            if asoma_r != 0 and piezas.length > antes_r
+                if css_hay_enfasis
+                    # (y las marcas de su base, por fuera de la lectura)
+                    marca_r = _enfasis_valor(n, "text-emphasis-style")
+                    if marca_r != "" and marca_r != "none" and _enfasis_debajo(n) == (asoma_r < 0)
+                        marca_alto = estilo_px(_val(n.estilo, "font-size", "16px"), 0, 0) / 2
+                        if asoma_r < 0
+                            marca_alto = 0 - marca_alto
+                        end
+                        asoma_r = asoma_r + marca_alto
+                    end
+                end
+                piezas[piezas.length - 1].lectura = asoma_r
             end
         end
         _ruby_tope = tope
@@ -20416,6 +20685,318 @@ func _ruby_baja(linea: [Pieza], base: Int, alto: Int) -> Int
         return baja
     end
     return 0
+end
+
+# === Las marcas de énfasis (text-emphasis, CSS Text Decoration 3, 3) ===
+# Una marca por letra, la mitad de grande que ella y centrada, encima de su línea o debajo. Se hereda, pero solo se busca hacia
+# fuera cuando alguna página la usa (css_hay_enfasis).
+
+# El valor que hereda n de prop, una de las tres propiedades; "" si nadie lo dice. La lectura de un <ruby> no hereda la marca
+func _enfasis_valor(n: Nodo, prop: String) -> String
+    q = n
+    while q != nil and q.tipo == DOM_ELEMENTO
+        if q.estilo != nil and q.estilo.has(prop)
+            v = q.estilo[prop]
+            if v == "initial"
+                return ""
+            elif v != "inherit" and v != "unset" and v != "revert" and v != "revert-layer"
+                return v
+            end
+        end
+        if prop == "text-emphasis-style" and (q.nombre == "rt" or q.nombre == "rtc")
+            return ""
+        end
+        q = q.padre
+    end
+    return ""
+end
+
+# ¿Van debajo las marcas de n? (sin decirlo, en chino)
+func _enfasis_debajo(n: Nodo) -> Bool
+    v = _enfasis_valor(n, "text-emphasis-position")
+    if str_find(_enfasis_valor(n, "writing-mode"), "l") > 0 and not str_starts(_enfasis_valor(n, "writing-mode"), "horizontal")
+        # (de arriba abajo, encima es a la derecha)
+        return str_find(v, "left") >= 0
+    end
+    if v != "" and v != "auto"
+        return str_find(v, "under") >= 0
+    end
+    q = n
+    while q != nil
+        if q.tipo == DOM_ELEMENTO and dom_tiene_atributo(q, "lang")
+            idioma = str_lower(dom_atributo(q, "lang"))
+            return idioma == "zh" or str_starts(idioma, "zh-")
+        end
+        q = q.padre
+    end
+    return false
+end
+
+# Los trozos de un <ruby> con ruby-position: under: la lectura, bajo su base (y la línea base sigue siendo la de esta)
+func _ruby_debajo(m: Maquetador, n: Nodo, h: Nodo)
+    tam = estilo_px(_val(n.estilo, "font-size", "16px"), 0, 0)
+    f = _fuente_ancha(m, _val(n.estilo, "font-family", ""), tam, _cara_de(n.estilo))
+    font_use(f)
+    baja = font_height() - _resto_en(m, n.estilo, tam, f) + _aire_de(f) * 2 + Int(h.estilo["-dw-ruby"])
+    i = 0
+    while i < h.hijos.length - 1
+        e = h.hijos[i].estilo
+        e["position"] = "relative"
+        e["top"] = baja + "px"
+        i = i + 1
+    end
+    e = h.hijos[i].estilo
+    e["-dw-trozo"] = "-" + h.estilo["-dw-ruby"]
+end
+
+# El px de aire que lleva arriba y abajo una línea en una letra sin medidas propias (las de mapa de bits)
+func _aire_de(f: Int) -> Int
+    _resto_de(f)
+    if _restos_f == -1
+        return 1
+    end
+    return 0
+end
+
+# La marca de un text-emphasis-style, en UTF-8 ("" si no lleva), y en _enf_llana la que la cambia en Latin-1 si no hay letra
+# con que pintarla
+var _enf_llana: String = ""
+
+func _enfasis_marca(v: String, vertical: Bool) -> String
+    _enf_llana = ""
+    c = str_trim(v)
+    if c == "" or c == "none"
+        return ""
+    end
+    if str_starts(c, "\"") or str_starts(c, "'")
+        # (de una cadena, su primer carácter)
+        t = estilo_cuenta(c, 0)
+        largo = 1
+        while largo < t.length and str_code(t, 0) >= 192 and str_code(t, largo) >= 128 and str_code(t, largo) < 192
+            largo = largo + 1
+        end
+        t = t[:largo]
+        if str_trim(t) == ""
+            return ""
+        end
+        _enf_llana = utf8_a_latin1(t)
+        return t
+    end
+    l = " " + str_lower(c) + " "
+    hueca = str_find(l, " open ") >= 0
+    forma = "circle"
+    if vertical
+        forma = "sesame"
+    end
+    for q in ["dot", "circle", "double-circle", "triangle", "sesame"]
+        if str_find(l, " " + q + " ") >= 0
+            forma = q
+        end
+    end
+    _enf_llana = str_char(183)
+    if hueca
+        _enf_llana = str_char(176)
+    end
+    if forma == "dot"
+        if hueca
+            return utf8_char(9702)
+        end
+        return utf8_char(8226)
+    elif forma == "circle" or forma == "double-circle"
+        # (los círculos dobles no están en las fuentes: el sencillo)
+        if hueca
+            return utf8_char(9675)
+        end
+        return utf8_char(9679)
+    elif forma == "triangle"
+        if hueca
+            return utf8_char(9651)
+        end
+        return utf8_char(9650)
+    end
+    # (los trazos, tampoco: se pone el acento de Latin-1)
+    _enf_llana = str_char(180)
+    if hueca
+        return utf8_char(65094)
+    end
+    return utf8_char(65093)
+end
+
+# Los códigos de lo que llegó en los textos de n y no hay en las fuentes (un "?" en la pieza), por orden, y por cuál se va
+var _enf_nodo: Nodo = nil
+var _enf_codigos: [Int] = nil
+var _enf_van: Int = 0
+
+func _enfasis_nodo(n: Nodo)
+    var l: [Int] = []
+    _enf_nodo = n
+    _enf_codigos = l
+    _enf_van = 0
+    if n.hijos == nil
+        return
+    end
+    for h in n.hijos
+        if h.tipo == DOM_TEXTO and h.unicode != nil
+            i = 0
+            while i < h.unicode.length
+                c = str_code(h.unicode, i)
+                if c >= 128
+                    c = utf8_code(h.unicode, i)
+                    i = utf8_next(h.unicode, i)
+                else
+                    i = i + 1
+                end
+                if c == 63 or (c > 255 and latin1_de(c) == "?")
+                    l.push(c)
+                end
+            end
+        elif h.tipo == DOM_TEXTO
+            for c in str_split(h.texto, "?")
+                l.push(63)
+            end
+            l.pop()
+        end
+    end
+end
+
+# ¿Lleva marca la letra i de una pieza? Ni los blancos ni la puntuación, menos #, %, &, @, § y ¶, ni lo que no se ve. En una
+# fuente de lib/letras.dash, los bytes de las comillas y las rayas
+func _enfasis_lleva(p: Pieza, i: Int) -> Bool
+    c = str_code(p.texto, i)
+    if c == 63
+        if p.nodo != _enf_nodo
+            _enfasis_nodo(p.nodo)
+        end
+        if _enf_codigos.length > 0
+            c = _enf_codigos[_enf_van % _enf_codigos.length]
+            _enf_van = _enf_van + 1
+        end
+    end
+    if c < 128
+        return not (c <= 34 or (c >= 39 and c <= 47 and c != 43) or c == 58 or c == 59 or c == 63 or c == 91 or c == 92 or c == 93 or c == 95 or c == 123 or c == 125 or c == 127)
+    elif c < 256 and letras_es_variante(p.fuente)
+        return not ((c >= 145 and c <= 151) or c == 130 or c == 132 or c == 133 or c == 160)
+    elif c < 256
+        return not (c < 162 or c == 171 or c == 173 or c == 183 or c == 187 or c == 191)
+    elif c < 12288
+        return not (c == 5760 or c == 6158 or (c >= 1536 and c <= 1541) or (c >= 8192 and c <= 8303 and c != 8240 and c != 8241 and c != 8260 and c != 8266 and c != 8267 and c != 8275))
+    elif c < 65040
+        return not (c <= 12291 or (c >= 12296 and c <= 12305) or (c >= 12308 and c <= 12319) or c == 12336 or c == 12539 or (c >= 55296 and c < 63744) or c >= 65024)
+    elif c >= 65280 and c <= 65519
+        # (la puntuación ancha del chino y el japonés)
+        k = c - 65248
+        return not (k == 33 or k == 34 or (k >= 39 and k <= 47 and k != 43) or k == 58 or k == 59 or k == 63 or k == 91 or k == 92 or k == 93 or k == 95 or k == 123 or k == 125 or (k >= 127 and k <= 133))
+    end
+    if c == 65119 or c == 65120 or c == 65130 or c == 65131
+        return true
+    end
+    return c >= 65136 and c < 917504 and not (c >= 65520 and c < 65536)
+end
+
+# La marca de una pieza de texto: su letra, su alto, su color y si va debajo; falso si no lleva
+var _enf_texto: String = ""
+var _enf_fuente: Int = 0
+var _enf_alto: Int = 0
+var _enf_color: Int = 0
+var _enf_abajo: Bool = false
+const MARCA_ENFASIS = 4             # en el radio de su dibujo: no cuenta para la línea base de una caja
+var _enf_salta: Int = 0             # lo que ocupa la lectura del <ruby> cuya base se maqueta
+
+func _enfasis_leer(m: Maquetador, p: Pieza) -> Bool
+    if p.texto == "" or p.nodo == nil or p.nodo.estilo == nil or p.imagen or p.caja != nil or p.control or p.video or p.icono or _solo_hueco(p)
+        return false
+    end
+    v = _enfasis_valor(p.nodo, "text-emphasis-style")
+    if v == "" or v == "none"
+        return false
+    end
+    e = p.nodo.estilo
+    marca = _enfasis_marca(v, false)
+    if marca == ""
+        return false
+    end
+    tam = estilo_px(_val(e, "font-size", "16px"), 0, 0)
+    _enf_alto = tam / 2
+    if _enf_alto <= 0
+        return false
+    end
+    _enf_fuente = _fuente_ancha(m, _val(e, "font-family", ""), _enf_alto, _cara_de(e))
+    _enf_texto = ""
+    if letras_hay and texto_fuera_de_latin1(marca)
+        fp = _fuente_palabra(marca, utf8_a_latin1(marca), _enf_fuente, _enf_alto, p.estilo, "", false)
+        if fp != 0
+            _enf_fuente = fp
+            _enf_texto = letras_bytes
+        end
+    end
+    if _enf_texto == ""
+        # (sin letra que la pinte: la que más se le parece de Latin-1, y si no hay, la de reserva)
+        _enf_texto = utf8_a_latin1(marca)
+        if _enf_texto == "?" and _enf_llana != ""
+            _enf_texto = _enf_llana
+        end
+    end
+    _enf_color = p.color
+    c = str_lower(_enfasis_valor(p.nodo, "text-emphasis-color"))
+    if c != "" and c != "currentcolor" and css_color(c) >= 0
+        _enf_color = css_color(c)
+    end
+    _enf_abajo = _enfasis_debajo(p.nodo)
+    return true
+end
+
+# Pone las marcas de una pieza dibujada en x (arriba, en y)
+func _enfasis_poner(m: Maquetador, p: Pieza, x: Int, y: Int)
+    if not _enfasis_leer(m, p) or _enf_color < 0
+        return
+    end
+    font_use(_enf_fuente)
+    font_style(p.estilo)
+    mide = font_text_width(_enf_texto)
+    alto = font_height()
+    if _enf_abajo
+        y = y + p.alto + _aire_de(p.fuente)
+        if _enf_salta < 0
+            y = y - _enf_salta
+        end
+    elif _enf_salta < 0
+        y = y - _enf_alto - _aire_de(p.fuente)
+    else
+        # (en la base de un <ruby>, por encima de su lectura)
+        y = y - _enf_alto - _enf_salta - _aire_de(p.fuente)
+    end
+    font_use(_enf_fuente)
+    y = y + _mitad_suelo(_enf_alto - alto) + _tinta_de(p.fuente)
+    i = 0
+    while i < p.texto.length
+        if _enfasis_lleva(p, i)
+            font_use(p.fuente)
+            font_style(p.estilo)
+            a = font_text_width(p.texto[:i])
+            b = font_text_width(p.texto[:i + 1]) - a
+            d = _dibujo(D_TEXTO, x + a + i * p.espaciado + (b - mide) / 2, y, mide, alto, _enf_color)
+            d.texto = _enf_texto
+            d.fuente = _enf_fuente
+            d.estilo = p.estilo
+            d.radio = MARCA_ENFASIS
+            m.pagina.dibujos.push(d)
+        end
+        i = i + 1
+    end
+end
+
+# Lo que se alarga una línea por debajo para que quepan las marcas y las lecturas que van ahí
+func _enfasis_baja(linea: [Pieza], base: Int, alto: Int) -> Int
+    asoma = 0
+    for p in linea
+        if p.va == 0 and p.lectura < 0
+            k = 0 - p.lectura - (alto - base + p.sube - (p.alto - p.base))
+            if k > asoma
+                asoma = k
+            end
+        end
+    end
+    return asoma
 end
 
 # Los trozos de un <ruby> (CSS Ruby 1): cada base con su lectura encima, las dos centradas, en una caja en línea anónima
@@ -20585,6 +21166,7 @@ func _ruby_juntar(n: Nodo, bases: [Nodo], cual: [Int], lecturas: [Nodo], fila: [
                         arriba.estilo["font-size"] = alto + "px"
                         arriba.estilo["line-height"] = "1"
                         arriba.estilo["height"] = alto + "px"
+                        arriba.estilo["-dw-trozo"] = "0"
                         entero = entero + alto
                         col.hijos.push(arriba)
                     end
@@ -20598,6 +21180,8 @@ func _ruby_juntar(n: Nodo, bases: [Nodo], cual: [Int], lecturas: [Nodo], fila: [
         col.estilo["-dw-ruby"] = "" + entero
         abajo = _anonima(col)
         abajo.estilo["line-height"] = "normal"
+        abajo.estilo["-dw-trozo"] = "" + entero
+        _hay_ruby = true
         var detras: Nodo = nil
         i = 0
         while i < bases.length
@@ -20799,7 +21383,9 @@ func _pieza_caja(m: Maquetador, n: Nodo, piezas: [Pieza], enlace: String)
     if n.estilo["display"] == "inline-flex" or n.estilo["display"] == "inline-grid"
         base_flex = _base_de_flex(m, n, antes, w)
     end
-    if base_flex >= 0
+    if _sin_base(n.estilo)
+        base = h
+    elif base_flex >= 0
         base = base_flex
     elif n.estilo["display"] == "inline-table"
         # (la de una tabla, la de su primera fila: su primer texto; CSS 2.1 17.4; WPT inline-table-002a. Sin texto, donde
@@ -20808,7 +21394,7 @@ func _pieza_caja(m: Maquetador, n: Nodo, piezas: [Pieza], enlace: String)
         i = antes
         while i < m.pagina.dibujos.length
             d = m.pagina.dibujos[i]
-            if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0
+            if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and d.radio != MARCA_ENFASIS
                 font_use(d.fuente)
                 base = d.y + font_baseline() + d.pie
                 break
@@ -20822,6 +21408,10 @@ func _pieza_caja(m: Maquetador, n: Nodo, piezas: [Pieza], enlace: String)
         i = m.pagina.dibujos.length - 1
         while i >= antes
             d = m.pagina.dibujos[i]
+            if d.tipo == D_TEXTO and d.radio == MARCA_ENFASIS
+                i = i - 1
+                continue
+            end
             if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and not _fuera_de_flujo(d.nodo, n) and not _en_tabla(d.nodo, n)
                 font_use(d.fuente)
                 base = d.y + font_baseline() + d.pie
@@ -20922,7 +21512,7 @@ func _base_de_flex(m: Maquetador, n: Nodo, antes: Int, ancho: Int) -> Int
                 # (el borde de abajo, que es donde pisa)
                 return abajo
             end
-        elif (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and not _fuera_de_flujo(d.nodo, n)
+        elif (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and d.radio != MARCA_ENFASIS and not _fuera_de_flujo(d.nodo, n)
             font_use(d.fuente)
             return d.y + font_baseline() + d.pie
         elif d.tipo == D_IMAGEN or d.tipo == D_CONTROL
@@ -23629,21 +24219,31 @@ func _cuantas_lineas(piezas: [Pieza], ancho: Int, sangria: Int) -> Int
     return n
 end
 
-# (las líneas de un párrafo que no se pueden separar: orphans y widows)
-func _col_parrafo(desde: Int)
+# (las líneas de un párrafo que van juntas: orphans y widows)
+func _col_parrafo(desde: Int, e: {String: String})
     k = (_col_lineas.length - desde) / 2
-    if k < 2 or (_col_huerfanas <= 1 and _col_viudas <= 1)
+    huerfanas = _col_huerfanas
+    if e.has("orphans")
+        huerfanas = _mayor_de(str_to_int(e["orphans"], 10), 1)
+    end
+    viudas = _col_viudas
+    if e.has("widows")
+        viudas = _mayor_de(str_to_int(e["widows"], 10), 1)
+    end
+    if k < 2 or (huerfanas <= 1 and viudas <= 1)
         return
     end
     fin = _col_lineas.length
-    if k < _col_huerfanas + _col_viudas
-        _col_lineas.push(_col_lineas[desde])
-        _col_lineas.push(_col_lineas[fin - 1])
+    primeras = _menor_de(k, huerfanas)
+    _col_minimos.push(_col_lineas[desde])
+    _col_minimos.push(_col_lineas[desde + primeras * 2 - 1])
+    _col_flojos.push(_col_lineas[desde])
+    if k < huerfanas + viudas
+        _col_flojos.push(_col_lineas[fin - 1])
     else
-        _col_lineas.push(_col_lineas[desde])
-        _col_lineas.push(_col_lineas[desde + _col_huerfanas * 2 - 1])
-        _col_lineas.push(_col_lineas[fin - _col_viudas * 2])
-        _col_lineas.push(_col_lineas[fin - 1])
+        _col_flojos.push(_col_lineas[desde + primeras * 2 - 1])
+        _col_flojos.push(_col_lineas[fin - viudas * 2])
+        _col_flojos.push(_col_lineas[fin - 1])
     end
 end
 
@@ -23653,13 +24253,13 @@ func _lineas(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {Stri
     end
     desde = _col_lineas.length
     r = _lineas_ya(m, todas, x, y, ancho, e)
-    _col_parrafo(desde)
+    _col_parrafo(desde, e)
     return r
 end
 
 func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {String: String}) -> Int
     cy = y
-    if _hay_ruby
+    if _hay_ruby or css_hay_enfasis
         _ruby_sitio = 100000
         if _borde(e, "top") > 0 or e.has("padding-top")
             _ruby_sitio = _px(e, "padding-top", ancho)
@@ -24547,14 +25147,19 @@ func _puntales(m: Maquetador, linea: [Pieza], e: {String: String})
         # (en modo quirks solo cuenta el texto)
         return
     end
+    # (en un trozo de un <ruby>, hasta él: su puntal es de la línea de fuera, no de las de la lectura y la base)
+    en_ruby = _hay_ruby and e.has("-dw-trozo")
     var visto: Nodo = nil
     for p in linea
         if p.salto or p.va == 3 or p.nodo == nil or p.nodo.estilo == e or p.nodo == visto or p.lado > 0
             continue
         end
         visto = p.nodo
+        if en_ruby and p.nodo.nombre == "ruby"
+            continue
+        end
         q = _padre_en_linea(p.nodo)
-        while q != nil and q.estilo != e
+        while q != nil and q.estilo != e and not (en_ruby and q.nombre == "ruby")
             eq = q.estilo
             # (si es de la misma letra que el bloque, ya la cuenta el suyo)
             if _val(eq, "font-size", "") != _val(e, "font-size", "") or _val(eq, "line-height", "normal") != _val(e, "line-height", "normal") or _val(eq, "font-family", "") != _val(e, "font-family", "") or _val(eq, "vertical-align", "baseline") != "baseline"
@@ -24900,9 +25505,29 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
     mis_nodos = _va_nodos
     mis_alzas = _va_alzas
     baja_ruby = 0
-    if _hay_ruby
+    salta = 0
+    if css_hay_enfasis
+        if _hay_ruby and e.has("-dw-trozo")
+            salta = Int(e["-dw-trozo"])
+        end
+        _enf_salta = salta
+        for p in linea
+            if p.texto != "" and _enf_salta == 0 and _enfasis_leer(m, p)
+                p.lectura = _enf_alto + _aire_de(p.fuente)
+                if _enf_abajo
+                    p.lectura = 0 - p.lectura
+                end
+            end
+        end
+    end
+    if _hay_ruby or css_hay_enfasis
         baja_ruby = _ruby_baja(linea, base, alto)
         y = y + baja_ruby
+        asoma_b = _enfasis_baja(linea, base, alto)
+        baja_ruby = baja_ruby + asoma_b
+        if asoma_b > 0
+            _ruby_sitio = 0
+        end
     end
     desplaza = 0
     alinea = estilo_alineacion(e["text-align"])
@@ -25223,6 +25848,11 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
         end
         if _hay_sobre and p.texto != "" and p.ancho > 0
             _sobrerayar(m, p, cx, y + base - pbase + uno)
+        end
+        if css_hay_enfasis and p.texto != ""
+            _enf_salta = salta
+            _enfasis_poner(m, p, cx, y + base - pbase + uno)
+            actual = nil
         end
         if p.sub_color >= 0 and p.texto != "" and p.ancho > 0
             alza = p.sube
@@ -26774,17 +27404,19 @@ func _celda_base(cel: Celda, primera: Int) -> Int
     arriba = -1
     base = 0
     for d in cel.dibujos
-        if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and (arriba < 0 or d.y < arriba) and not _en_suelta(d.nodo, cel.nodo)
+        if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and d.radio != MARCA_ENFASIS and (arriba < 0 or d.y < arriba) and not _en_suelta(d.nodo, cel.nodo)
             font_use(d.fuente)
             arriba = d.y
             base = d.y + font_baseline() + d.pie
         end
     end
-    if arriba >= 0
-        return base
-    end
-    if primera >= 0
-        return primera
+    if not _sin_base(cel.nodo.estilo)
+        if arriba >= 0
+            return base
+        end
+        if primera >= 0
+            return primera
+        end
     end
     ce = cel.nodo.estilo
     return cel.alto - _borde(ce, "bottom") - _px(ce, "padding-bottom", 0)
@@ -30638,10 +31270,13 @@ end
 # La línea base de un elemento flex, desde su borde exterior de arriba: la de su primer texto (o la del último, con
 # it.ultima); sin él, su borde de abajo
 func _flex_linea_base(m: Maquetador, it: FlexHijo, ancho: Int) -> Int
+    if _sin_base(it.nodo.estilo)
+        return it.cruz - _px(it.nodo.estilo, "margin-bottom", ancho)
+    end
     arriba = -1
     base = 0
     for d in it.dibujos
-        if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and (arriba < 0 or (d.y < arriba) != it.ultima) and not _fuera_de_flujo(d.nodo, it.nodo)
+        if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and d.radio != MARCA_ENFASIS and (arriba < 0 or (d.y < arriba) != it.ultima) and not _fuera_de_flujo(d.nodo, it.nodo)
             font_use(d.fuente)
             arriba = d.y
             base = d.y + font_baseline() + d.pie

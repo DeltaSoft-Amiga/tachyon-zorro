@@ -12554,6 +12554,35 @@ Prueba: `test_pintor_linea_cortada`.
 - El informe de fallos (tachyon:informe) dice "PowerPC" en AmigaOS 4 y MorphOS: contaba el 68k que emula el sistema.
 - "fallo al negociar TLS", que da la red de Dash, salía sin traducir: 732 en los nueve catálogos (`_http_error_red`).
 
+### 2026-12-28 — `column-span: all` dentro de otra caja, y `orphans` y `widows`
+
+- Un `column-span: all` que no es hijo directo de la caja de las columnas también las parte (`_col_a_todo_dentro`). La tira se
+  maqueta entera, con él al ancho de la caja, y `_col_tramo` la corta ahí: cada parte se reparte sola (`col_x`, `col_y`, `col_u` y
+  `col_todo`, de cada trozo). Dentro de algo con `transform`, `filter`, `contain`, `flow-root` u `overflow`, no.
+- Sus márgenes no se juntan con los de las columnas; los de dos seguidos, sí. La caja que lo lleva dentro abarca solo sus trozos.
+- `orphans` y `widows` no hacían nada desde que el segundo parámetro de `str_to_int` es la base (leía "2" en base 2: 0). Ahora,
+  como Chrome: juntos si caben; si empiezan la columna y no caben, se parten. Valen también puestos en el propio párrafo.
+- El borde y el relleno de abajo de una caja partida cuentan para igualar las columnas.
+- WPT css-multicol: 228 -> 239 de 413. Acid3, 100/100. Test: test_maqueta_columnas_dentro.
+- Queda: columnas dentro de columnas, `column-height`/`column-wrap`.
+
+### 2026-12-28 — `text-emphasis`, `ruby-position: under` y la lectura de `<ruby>` en modo estándar
+
+- `text-emphasis` (marca, color y posición): una marca por letra, la mitad de grande y centrada, encima o debajo de la línea, que
+  crece solo lo que no cabe (`_enfasis_*`, lib/maqueta.dash). No llevan los blancos ni la puntuación, menos #, %, &, @, § y ¶. En
+  vertical, `left` y `right`; sin decirlo, en chino van debajo. Sobre la base de un `<ruby>`, por fuera de la lectura. Sin
+  páginas que lo usen no cuesta nada: `css_hay_enfasis` lo enciende el analizador.
+- La lectura de un `<ruby>` se pintaba encima de su base con `<!DOCTYPE html>` y letras Liberation: a la línea de la lectura se le
+  sumaba el puntal del propio `<ruby>` (`_puntales`). La prueba que había iba en modo quirks, donde no hay puntales.
+- `ruby-position: under`: la lectura, bajo la base, y la línea crece por abajo.
+- tools/wpt_reftest.dash lee las páginas en UTF-8 como el navegador (`dom_desde_html5_utf8`): las letras que no hay en la fuente
+  conservan su código.
+- WPT, dibujos: css-text-decor 72 -> 164 de 256. Dejan de pasar cuatro que acertaban por no pintar marcas: dos de `::marker` con
+  marcas y dos de caracteres sin asignar o de control. css-inline, css-lists, css-multicol, css-overflow, css-ruby, css-text,
+  CSS2/normal-flow y CSS2/tables, igual.
+- Falta: marcas en `::marker`; el doble círculo y el trazo se pintan con el círculo y el acento, que las fuentes no los llevan.
+  Sin probar en el Amiga.
+
 ### 2026-12-28 — Los menús nuevos, JavaScript por web y las noticias, en Windows 11 y AmigaOS 4
 
 - Probado en los dos con el ratón y desde el icono: menús Edición, Pestañas, Marcadores y Herramientas; JavaScript e imágenes por web y
@@ -12727,6 +12756,36 @@ ventana el `overflow` de `<body>`.
 - `getComputedStyle` dice lo mismo. Comparado con Chrome en 195 combinaciones de abreviada, parte y palabra.
 
 Prueba: `test_estilo_abreviada_inicial`.
+
+### 2026-12-28 — Cajas flexibles, rejillas y absolutas anidadas con el mismo estilo
+
+- Dos elementos con las mismas reglas y la misma herencia comparten el estilo calculado (`_memo`, lib/estilo.dash). La maqueta le
+  pone a un elemento de flex o grid su ancho y su alto en ese estilo mientras lo coloca, así que otro igual de dentro los veía:
+  `<div class="d-flex"><div class="d-flex">` salía del doble de alto, y un `width: 50%` dentro de otro igual, tan ancho como él.
+  Ahora el de dentro lleva una copia (`_lo_lleva_uno_de_fuera`): solo si lo comparte con uno de fuera que es elemento de flex o
+  grid, o absoluto. Test: test_maqueta_flex_iguales.
+- WPT, dibujos: css-flexbox/auto-margins-001 pasa; catorce carpetas más, sin bajas. Sin medir en el Amiga lo que cuesta.
+
+### 2026-12-28 — `contain` y `attr()` con tipos
+
+- `contain` (lib/maqueta.dash, lib/estilo.dash): con cualquier valor en `<html>` o `<body>`, ni el fondo ni el `overflow` de `<body>`
+  pasan a la ventana (`_con_contain`). Con `style`, lo de dentro lee los contadores de fuera pero no los suma ni los pone: crea el suyo
+  (`_ct_base`), y las comillas vuelven al nivel que tenían (`_ct_nodo`). Con `layout`, la caja no tiene línea base (`_sin_base`):
+  inline-block, elementos de flex y grid, y celdas.
+- `attr()` con tipo, unidad o respaldo, en cualquier propiedad (CSS Values 5, 7.7). Al leer la declaración pasa a ser un `var()` con un
+  nombre que no puede ser de nadie, `var(--@attr nombre tipo, respaldo)` (`css_attr_poner`, lib/css.dash), y así los atajos, el respaldo y
+  lo que no vale al calcular van por donde ya iban. El valor lo pone `_attr_valor` (lib/estilo.dash) con el elemento que se calcula.
+  - Un elemento con `attr()` no comparte su estilo (`gan_clave`, `_memo`). `css_attr_nombres` guarda los atributos nombrados: al cambiar
+    uno se rehace el elemento. En una página sin ellos no se mira nada más.
+  - `content: attr(nombre)` a secas sigue por su camino de antes.
+  - Un atributo que se nombra a sí mismo no vale, y se toma el respaldo de fuera.
+  - Lo que sale de un atributo no llega a una dirección: ni `url()` ni el texto de `image-set()`, `src()` o `image()`. Es a bulto: en
+    una página con `attr()`, un `image-set()` con textos que llega por un `var()` no se pide aunque no salga de un atributo.
+- Un `var(` dentro de un texto entre comillas ya no se sustituye.
+- Pruebas: test_contain_estilo, test_estilo_attr. WPT, dibujos: css-contain 188 -> 227 de 300; css-values y css-variables, 19 más.
+  WPT con JavaScript, `attr-*` de css-values: 265 de 341 subpruebas.
+- Falta: `attr()` en `::part()` (lee el elemento y no su anfitrión), `::marker`, `::placeholder` y `::backdrop` al cambiar el atributo;
+  `contain: size` en imágenes y demás elementos reemplazados. Sin probar ni medir en el Amiga.
 
 ### 2026-12-28 — Lo de dentro de algo fijo, y las letras que llegan
 
