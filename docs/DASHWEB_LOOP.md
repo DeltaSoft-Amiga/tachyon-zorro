@@ -13275,3 +13275,17 @@ En CoffinOS con 256 MB: la primera pintada, de 1.583 a 99 ms; la segunda, de 1.1
 - Sin hacer: el `referrerpolicy` de `<script>`, `<link>` e `<iframe>`; las hojas pedidas a mano (`_estilo_hojas`); la dirección
   puesta con `pushState`; reanudar una descarga.
 - Prueba: `test_referente`.
+
+### 2026-12-28 — if() en los valores de CSS
+
+- `if()` (CSS Values 5): el valor de la primera rama que se cumple, con `style()`, `media()`, `supports()`, `not`, `and`, `or` y
+  comparaciones (`style(1 < --x <= 3)`). Vale en cualquier propiedad, dentro de otro valor y en los atajos.
+- Va por el camino de `attr()`: al leer la hoja, `if(…)` pasa a `var(--@if …)` (`css_if_poner`, lib/css.dash) y el valor lo elige el
+  estilo de cada elemento (`_if_valor`, lib/estilo.dash). Las `--x` registradas se comparan ya calculadas (1em con 30px).
+- Los ciclos se ven al calcular (`_if_var`), no antes: una rama que no se usa no hace ciclo. Una condición con `attr()` no puede
+  elegir una dirección que se pida.
+- Con algún `if()` en la página, las `--x` que lo llevan no se comparten entre elementos y un cambio de ancho recalcula el estilo.
+  Sin ninguno no cuesta nada.
+- WPT css-values: `if-conditionals` de 0 a 201 de 203, `if-cycle` de 10 a 46 de 46.
+- Sin hacer: `random()` y `revert-rule` dentro de un `if()`; que lo que sale de un `attr()` siga marcado al pasar por otra `--x`.
+- Prueba: `test_css_if`.

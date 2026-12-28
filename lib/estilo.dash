@@ -19,6 +19,7 @@ import "mezcla.dash"
 import "transicion.dash"
 import "temporal.dash"
 import "cuentas.dash"
+import "colores.dash"
 import "marcas.dash"
 
 const ESTILO_MEDIUM = 16
@@ -6079,6 +6080,10 @@ end
 
 # ¿Cambia el estilo si la página pasa a medir ancho? (algún @media cambia de lado)
 func estilo_cambia_con(h: Hojas, ancho: Int) -> Bool
+    if css_hay_if
+        # (un if(media(...)) puede ir en cualquier valor)
+        return true
+    end
     for hoja in h.lista
         for regla in hoja.reglas
             if regla.medios != nil and css_regla_vale(regla) != css_regla_vale_con(regla, ancho)
@@ -8066,7 +8071,23 @@ func _vars_nombradas(v: String, usadas: {String: Int})
         if k > j
             usadas[v[j:k]] = 1
         end
+        if css_hay_if and str_starts(v[j:], CSS_IF)
+            _if_nombradas(v, usadas)
+        end
         i = str_find_from(v, "var(", k)
+    end
+end
+
+# (y las que nombra un if() a secas: style(--x: 3), style(--x > 2px))
+func _if_nombradas(v: String, usadas: {String: Int})
+    i = str_find(v, "--")
+    while i >= 0
+        k = i + 2
+        while k < v.length and _es_de_nombre(str_code(v, k))
+            k = k + 1
+        end
+        usadas[v[i:k]] = 1
+        i = str_find_from(v, "--", k)
     end
 end
 
@@ -12658,7 +12679,16 @@ func _calcular_vars(prep: PrepGan, clave: String, ganadoras: {String: Candidata}
             return hecho.vars
         end
     end
+    if css_hay_if
+        _if_padre = padre_vars
+        _if_e = padre
+        _if_gan = ganadoras
+    end
     vars = _calcular_vars_de(prep, ganadoras, padre, padre_vars)
+    if vk != "" and css_hay_if and prep.propias_var.length > 0
+        # (un if() mira también la ventana y el tamaño de la letra)
+        return vars
+    end
     if vk != "" and _registradas != nil
         # (el valor de una registrada puede ir en em del elemento)
         for p in prep.propias
@@ -12732,11 +12762,29 @@ func _calcular_vars_de(prep: PrepGan, ganadoras: {String: Candidata}, padre: {St
         for p in cicladas
             vars_quitar(vars, p)
         end
+        if css_hay_if
+            var sin_ciclos: {String: Int} = {}
+            _if_ciclados = sin_ciclos
+        end
         for p in con_var
+            if css_hay_if and _if_ciclados.has(p)
+                vars_quitar(vars, p)
+                continue
+            end
             if vars_hay(vars, p)
                 _attr_en_var = true
+                if css_hay_if
+                    _attr_pila.push(p)
+                end
                 v = _resolver_var(vars_valor(vars, p), vars, 0)
                 _attr_en_var = false
+                if css_hay_if
+                    _attr_pila.pop()
+                    if _attr_ciclo != "" or _if_ciclados.has(p)
+                        _attr_ciclo = ""
+                        v = VAR_INVALIDA
+                    end
+                end
                 v = _var_valor(p, v, padre_vars, padre)
                 if _es_revert(v)
                     v = _var_valor(p, _revertir_tras(p, v, ganadoras[p]), padre_vars, padre)
@@ -13253,7 +13301,16 @@ func _resolver_var(v: String, e: Vars, nivel: Int) -> String
         nombre = str_trim(v[p + 4:hasta])
         valor = VAR_INVALIDA
         guardado = VAR_INVALIDA
-        if css_attr_nombres != nil and str_starts(nombre, CSS_ATTR)
+        if css_hay_if and str_starts(v[p + 4:fin], CSS_IF)
+            coma = -1
+            valor = _if_valor(v[p + 4 + CSS_IF.length:fin], e, nivel)
+            if _attr_ciclo != ""
+                if _attr_pila.length == 0
+                    _attr_ciclo = ""
+                end
+                return VAR_INVALIDA
+            end
+        elif css_attr_nombres != nil and str_starts(nombre, CSS_ATTR)
             valor = _attr_valor(str_trim(nombre[CSS_ATTR.length:]), e, nivel, coma > 0)
             if _attr_ciclo != ""
                 if _attr_pila.length == 0
@@ -13267,7 +13324,14 @@ func _resolver_var(v: String, e: Vars, nivel: Int) -> String
         if guardado != VAR_INVALIDA
             valor = guardado
             if str_find(valor, "var(") >= 0
-                valor = _resolver_var(valor, e, nivel + 1)
+                if css_hay_if
+                    valor = _if_var(nombre, valor, e, nivel)
+                    if _attr_ciclo != ""
+                        return VAR_INVALIDA
+                    end
+                else
+                    valor = _resolver_var(valor, e, nivel + 1)
+                end
             end
         elif _registradas != nil and _registradas.has(nombre) and _registradas[nombre].con_inicial
             valor = _registradas[nombre].inicial
@@ -13298,6 +13362,399 @@ func _resolver_var(v: String, e: Vars, nivel: Int) -> String
         return VAR_INVALIDA
     end
     return r
+end
+
+# ---- if() (CSS Values 5, 6) ----
+
+# Lo que hace falta de quien se calcula: las --x y el estilo de su padre, y sus declaraciones (por su font-size)
+var _if_padre: Vars = nil
+var _if_e: {String: String} = nil
+var _if_gan: {String: Candidata} = nil
+# Las --x que están en un ciclo por un if(): ninguna de ellas vale
+var _if_ciclados: {String: Int} = {}
+
+# El paréntesis que cierra lo que empieza en i
+func _if_fin(v: String, i: Int) -> Int
+    hondo = 0
+    q = 0
+    j = i
+    while j < v.length
+        c = str_code(v, j)
+        if c == 92
+            j = j + 1
+        elif q != 0
+            if c == q
+                q = 0
+            end
+        elif c == 34 or c == 39
+            q = c
+        elif c == 40
+            hondo = hondo + 1
+        elif c == 41
+            if hondo == 0
+                return j
+            end
+            hondo = hondo - 1
+        end
+        j = j + 1
+    end
+    return v.length
+end
+
+# El valor de la --x nombre, que es v, apuntando por cuáles se pasa: si alguna vuelve a salir, todas las del ciclo sobran
+func _if_var(nombre: String, v: String, e: Vars, nivel: Int) -> String
+    if _if_ciclados.has(nombre)
+        return VAR_INVALIDA
+    end
+    i = 0
+    while i < _attr_pila.length
+        if _attr_pila[i] == nombre
+            while i < _attr_pila.length
+                _if_ciclados[_attr_pila[i]] = 1
+                i = i + 1
+            end
+            _attr_ciclo = nombre
+            return VAR_INVALIDA
+        end
+        i = i + 1
+    end
+    _attr_pila.push(nombre)
+    r = _resolver_var(v, e, nivel + 1)
+    _attr_pila.pop()
+    if _attr_ciclo == nombre
+        _attr_ciclo = ""
+        return VAR_INVALIDA
+    end
+    return r
+end
+
+# Lo que vale un if(): el valor de la primera rama que se cumple; VAR_INVALIDA, ninguna
+func _if_valor(dentro: String, e: Vars, nivel: Int) -> String
+    con_attr = false
+    for rama in css_partir(dentro, 59)
+        if str_trim(rama) == ""
+            continue
+        end
+        cond = css_partir(rama, 58)[0]
+        con_attr = con_attr or str_find(cond, CSS_ATTR) >= 0
+        valor = rama[cond.length + 1:]
+        cond = str_trim(cond)
+        if str_starts(cond, "var(")
+            cond = str_trim(_resolver_var(cond, e, nivel + 1))
+        end
+        vale = str_lower(cond) == "else" or _if_condicion(cond, false, e, nivel) == 1
+        if _attr_ciclo != ""
+            return VAR_INVALIDA
+        end
+        if vale
+            # (lo de detrás se queda: el de una --x se guarda tal cual)
+            while valor != "" and str_code(valor, 0) <= 32
+                valor = valor[1:]
+            end
+            valor = _resolver_var(valor, e, nivel + 1)
+            if con_attr and str_find(valor, "url(") >= 0
+                # (lo que dice un atributo tampoco puede elegir qué dirección se pide)
+                return VAR_INVALIDA
+            end
+            return valor
+        end
+    end
+    return VAR_INVALIDA
+end
+
+# Una condición con not, and y or: 1 se cumple, 0 no, 2 está mal escrita (y entonces tampoco, ni negada)
+func _if_condicion(t: String, en_style: Bool, e: Vars, nivel: Int) -> Int
+    var ps: [String] = []
+    for p in css_partir(str_replace(str_replace(t, "\n", " "), "\t", " "), 32)
+        if p != ""
+            ps.push(p)
+        end
+    end
+    if ps.length == 0
+        return 2
+    end
+    if str_lower(ps[0]) == "not"
+        if ps.length != 2
+            return 2
+        end
+        v = _if_uno(ps[1], en_style, e, nivel)
+        if v == 2
+            return 2
+        end
+        return 1 - v
+    end
+    if ps.length % 2 == 0
+        return 2
+    end
+    r = _if_uno(ps[0], en_style, e, nivel)
+    op = ""
+    i = 1
+    while i < ps.length and r != 2
+        o = str_lower(ps[i])
+        if (o != "and" and o != "or") or (op != "" and o != op)
+            return 2
+        end
+        op = o
+        v = _if_uno(ps[i + 1], en_style, e, nivel)
+        if v == 2
+            return 2
+        elif op == "and"
+            r = r * v
+        elif v == 1
+            r = 1
+        end
+        i = i + 2
+    end
+    return r
+end
+
+func _if_uno(t: String, en_style: Bool, e: Vars, nivel: Int) -> Int
+    if not str_ends(t, ")")
+        return 2
+    end
+    p = str_find(t, "(")
+    f = str_lower(t[:p])
+    dentro = str_trim(t[p + 1:t.length - 1])
+    if f == "" and not en_style
+        return _if_condicion(dentro, false, e, nivel)
+    elif f == "" or (f == "style" and not en_style)
+        if str_starts(dentro, "(") or str_starts(str_lower(dentro), "not ")
+            return _if_condicion(dentro, true, e, nivel)
+        end
+        return _if_style(dentro, e, nivel)
+    elif en_style
+        return 2
+    end
+    vale = false
+    if f == "media"
+        if not str_starts(dentro, "(") and str_find_any(dentro, ":<>=", 0) >= 0 and str_find(dentro, "(") < 0
+            dentro = "(" + dentro + ")"
+        end
+        vale = css_media_vale(dentro)
+    elif f == "supports"
+        if str_find(dentro, ":") > 0 and str_find("(", dentro[:1]) < 0 and not str_starts(dentro, "selector(") and not str_starts(str_lower(dentro), "not ")
+            dentro = "(" + dentro + ")"
+        end
+        vale = css_soporta(dentro)
+    else
+        return 2
+    end
+    if vale
+        return 1
+    end
+    return 0
+end
+
+# Lo que va dentro de style(): --x, --x: valor, o una comparación (--x > 3px, 1 < --x <= 5)
+func _if_style(q: String, e: Vars, nivel: Int) -> Int
+    if q == "" or css_partir(q, 33).length > 1
+        return 2
+    end
+    nombre = css_partir(q, 58)[0]
+    if nombre.length < q.length
+        valor = str_trim(q[nombre.length + 1:])
+        nombre = str_trim(nombre)
+        if not _if_es_propia(nombre)
+            return 2
+        end
+        return _if_igual(nombre, valor, e, nivel)
+    end
+    # los trozos de la comparación y sus signos
+    var lados: [String] = []
+    var signos: [String] = []
+    hondo = 0
+    desde = 0
+    i = 0
+    while i < q.length
+        c = str_code(q, i)
+        if c == 40
+            hondo = hondo + 1
+        elif c == 41
+            hondo = hondo - 1
+        elif hondo == 0 and c >= 60 and c <= 62
+            lados.push(str_trim(q[desde:i]))
+            if c != 61 and i + 1 < q.length and str_code(q, i + 1) == 61
+                signos.push(q[i:i + 2])
+                i = i + 1
+            else
+                signos.push(q[i:i + 1])
+            end
+            desde = i + 1
+        end
+        i = i + 1
+    end
+    if signos.length == 0
+        if not _if_es_propia(q)
+            return 2
+        end
+        if _if_suya(q, e, nivel) != VAR_INVALIDA
+            return 1
+        end
+        return 0
+    end
+    lados.push(str_trim(q[desde:]))
+    if signos.length > 2 or (signos.length == 2 and (signos[0][0] != signos[1][0] or signos[0] == "="))
+        return 2
+    end
+    var vs: [Double] = []
+    tipo = ""
+    k = 0
+    for l in lados
+        t = l
+        if _if_es_propia(l)
+            t = _if_suya(l, e, nivel)
+        elif str_find(l, "var(") >= 0
+            t = _resolver_var(l, e, nivel + 1)
+        end
+        if t == VAR_INVALIDA
+            return 0
+        end
+        t = str_trim(t)
+        m = sintaxis_medida(t)
+        cero = m == "n" and str_to_double(t) == 0.0 and not str_ends(t, ")")
+        if m == "" or m == "m"
+            return 0
+        elif tipo == "" or (tipo == "0" and (m == "l" or m == "n"))
+            tipo = m
+            if cero
+                tipo = "0"
+            end
+        elif cero and (tipo == "0" or tipo == "l" or tipo == "n")
+            # (un 0 a secas vale de longitud)
+        elif m != tipo
+            return 0
+        end
+        vs.push(_if_numero(t, m))
+        if cuenta_mal
+            return 0
+        end
+        k = k + 1
+    end
+    i = 0
+    while i < signos.length
+        a = vs[i]
+        b = vs[i + 1]
+        s = signos[i]
+        if (s == "<" and a >= b) or (s == ">" and a <= b) or (s == "<=" and a > b) or (s == ">=" and a < b) or (s == "=" and a != b)
+            return 0
+        end
+        i = i + 1
+    end
+    return 1
+end
+
+func _if_es_propia(t: String) -> Bool
+    if t.length < 3 or not str_starts(t, "--")
+        return false
+    end
+    i = 2
+    while i < t.length
+        if not _es_de_nombre(str_code(t, i))
+            return false
+        end
+        i = i + 1
+    end
+    return true
+end
+
+# El valor de una --x del elemento, con el inicial si está registrada
+func _if_suya(nombre: String, e: Vars, nivel: Int) -> String
+    return _resolver_var("var(" + nombre + ")", e, nivel + 1)
+end
+
+func _if_igual(nombre: String, puesto: String, e: Vars, nivel: Int) -> Int
+    suyo = _if_suya(nombre, e, nivel)
+    if _attr_ciclo != ""
+        return 0
+    end
+    var reg: Registrada = nil
+    if _registradas != nil and _registradas.has(nombre)
+        reg = _registradas[nombre]
+    end
+    otro = VAR_INVALIDA
+    vl = str_lower(puesto)
+    if vl == "revert" or vl == "revert-layer" or vl == "revert-rule"
+        return 2
+    elif vl == "inherit" or (vl == "unset" and (reg == nil or reg.hereda))
+        if _if_padre != nil and vars_hay(_if_padre, nombre)
+            otro = vars_valor(_if_padre, nombre)
+        elif reg != nil and reg.con_inicial
+            otro = reg.inicial
+        end
+    elif vl == "initial" or vl == "unset"
+        if reg != nil and reg.con_inicial
+            otro = reg.inicial
+        end
+    else
+        otro = _resolver_var(puesto, e, nivel + 1)
+        if otro == VAR_INVALIDA
+            return 0
+        end
+    end
+    if suyo == VAR_INVALIDA or otro == VAR_INVALIDA
+        if suyo == otro
+            return 1
+        end
+        return 0
+    end
+    a = sintaxis_sin_blanco(suyo)
+    b = sintaxis_sin_blanco(otro)
+    if a == b
+        return 1
+    elif reg == nil or reg.sintaxis == "*" or not sintaxis_cumple(reg.sintaxis, b)
+        return 0
+    end
+    # (registrada: se comparan ya calculados, 1em con 30px o green con #008000)
+    m = sintaxis_medida(a)
+    if m != "" and m != "m" and m == sintaxis_medida(b)
+        d = _if_numero(a, m) - _if_numero(b, m)
+        if d < 0.0001 and d > -0.0001
+            return 1
+        end
+    elif m == "" and css_valor_valido("color", a) and css_valor_valido("color", b)
+        ca = css_color_opaco(a)
+        if ca >= 0 and ca == css_color_opaco(b) and css_alfa(a) == css_alfa(b)
+            return 1
+        end
+    end
+    return 0
+end
+
+# Una medida en su unidad de siempre (px, grados, segundos, dppx), con el em de quien se calcula
+func _if_numero(t: String, tipo: String) -> Double
+    cuenta_mal = false
+    if tipo == "%" and not str_ends(t, ")")
+        return str_to_double(t)
+    elif tipo == "r"
+        v = str_to_double(t)
+        b = str_lower(t)
+        if str_ends(b, "dpi")
+            return v / 96.0
+        elif str_ends(b, "dpcm")
+            return v * 2.54 / 96.0
+        end
+        return v
+    end
+    em = 16
+    if tipo == "l" and str_find(str_lower(t), "em") >= 0
+        em = _if_em()
+    end
+    cuentas_medidas(em, estilo_rem, 100, estilo_vw, estilo_vh)
+    return cuenta(t).v
+end
+
+func _if_em() -> Int
+    padre = 16
+    if _if_e != nil and _if_e.has("font-size")
+        padre = estilo_px(_if_e["font-size"], 16, 16)
+    end
+    if _if_gan != nil and _if_gan.has("font-size")
+        v = _if_gan["font-size"].valor
+        if str_find(v, "var(") < 0 and not _es_palabra(v)
+            return _tamano_con_zoom(v, padre)
+        end
+    end
+    return padre
 end
 
 # ¿Está p dentro de un texto entre comillas, contando desde ahí?
@@ -13335,6 +13792,12 @@ func _var_cicla(nombre: String, v: String, vars: Vars, vistas: {String: Int}) ->
             j = j + 1
         end
         otra = str_trim(v[i + 4:j])
+        if css_hay_if and str_starts(otra, CSS_IF)
+            # (sus ramas que no se usan no hacen ciclo: se ve al calcularlo, _if_var)
+            i = _if_fin(v, i + 4)
+            i = str_find_from(v, "var(", i)
+            continue
+        end
         if otra == nombre
             return true
         end
