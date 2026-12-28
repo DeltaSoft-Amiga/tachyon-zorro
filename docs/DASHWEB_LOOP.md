@@ -13178,3 +13178,37 @@ github.com en CoffinOS con 128 MB, a los 110 segundos: el JavaScript sigue vivo 
 
 Reparto de lo que usa allí el JavaScript (~39 MB en el Amiga): 22.868 funciones, 46.411 cierres, 61.269 objetos (React y sus esquemas), 64.074
 variables capturadas y 6,9 MB de texto de scripts. En la memoria de la página, 233.605 textos de los que solo 24.432 son distintos (11,5 MB).
+
+### Un `<svg>` animado, por trozos (2026-12-28)
+
+La portada de github.com lleva de fondo un `<svg>` de 1184x825 con cuatro cuadraditos de 10 px que se encienden y se apagan. Cada fotograma lo
+rasterizaba entero: en el Amiga, 560 ms.
+
+Ahora, si en un `<svg>` grande solo cambian el color, la opacidad o los guiones de unas pocas figuras, su imagen se queda como está y se
+rasterizan aparte los sitios de esas figuras (`imagenes_svg_por_trozos`, como mucho ocho, y nunca más de media imagen). Al pintarlo van la imagen
+sin esos sitios y, en ellos, los trozos (`_imagen_por_trozos`). La ventana solo se repinta ahí, y si ninguno se ve no se hace nada.
+
+- Si no hay nada quieto por encima de lo que se anima, lo quieto de cada trozo se rasteriza una sola vez, y en cada fotograma van solo las
+  figuras que cambian, con su transparencia.
+- Va entero, como antes, si lleva recortes, máscaras, filtros, `<use>` o medidas en %, si algo se mueve o crece, si mide menos de 100x100 o si quien
+  lo pinta lo quiere de una pieza (un grupo girado, otro tamaño). Un cambio de JavaScript dentro del `<svg>` también lo rehace entero.
+
+`test_svg_trozos` compara cada trozo con su sitio en la imagen entera.
+
+Medido con una copia de esa rejilla en CoffinOS con 128 MB: de 560 ms por fotograma a 13, y de 3 fotogramas en 6,7 segundos a 12 por segundo. En
+Linux, con la página quieta, de un 26 % de un núcleo a un 10 %.
+
+### Scripts muy grandes con poca memoria (2026-12-28)
+
+El script principal de la página entera de YouTube mide 9,8 MB, y en un Amiga con 128 MB se compilaba casi del todo y fallaba al final. El pico
+de memoria ha bajado de 33.416 a 26.748 KB (`docs/quickjs_amiga.md`, 28 y 29). Con la página vacía cabía ya antes; en el peor momento quedan ahora
+3,4 MB más. Si la página ya ocupa mucho puede seguir sin caber: con 22 MB ocupados de antemano fallan las dos versiones, la nueva más tarde.
+
+### Un degradado radial de fondo (2026-12-28)
+
+La portada de Indie Retro News lleva un `radial-gradient` fijo en toda la ventana. `capa_rica` hacía una raíz cuadrada por punto: 1,6 segundos en el
+Amiga antes de ver nada, y otra vez al acabar la maqueta. Ahora calcula en cada fila dónde cambia el color (unas 14 veces) y rellena los tramos.
+Los lineales de varias bandas van igual; los cónicos y los que se repiten, punto a punto como antes. Con 20.000 degradados al azar, un punto distinto
+de 61 millones.
+
+En CoffinOS con 256 MB: la primera pintada, de 1.583 a 99 ms; la segunda, de 1.100 a 118. La página se ve a los 1,65 segundos en vez de a los 3,0.
