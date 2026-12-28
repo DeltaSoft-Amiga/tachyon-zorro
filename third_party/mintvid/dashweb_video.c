@@ -177,6 +177,7 @@ typedef struct {
     int vaciando;        /* el fichero se acabó: quedan imágenes dentro del decodificador (B-frames) */
     int tras_paquete;    /* el último paquete pudo dejar más imágenes listas (mr_decoder_drain) */
     long n;              /* imágenes dadas */
+    long modo;           /* el modo de dwv_rapido más uno (0: ninguno puesto): reiniciar el decodificador lo pierde */
     long paquetes;       /* paquetes de vídeo leídos (también los que el modo turbo no decodifica) */
     long retraso;        /* paquetes leídos antes de la primera imagen (lo que el decodificador reordena) */
     mr_audio_decoder *ad;  /* el sonido (NULL si no tiene o no se sabe decodificar) */
@@ -315,6 +316,12 @@ long dwv_abrir_par(long imagen, long sonido)
     /* (v->bajando: para dwv_bajado, que aquí no se usa; la "falta" de esperar la mira dwv_siguiente en los dos) */
     if (h) { ((dwv *)h)->bajando = a; ((dwv *)h)->bajando2 = b; }
     return h;
+}
+
+long dwv_sigue(long h, long cual)
+{
+    dwv *v = (dwv *)h;
+    return v && v->dx ? (long)mr_demux_pending(v->dx, (int)cual) : 0;
 }
 
 /* (con el vídeo ya cerrado) */
@@ -720,6 +727,9 @@ long dwv_siguiente(long h)
     }
     while (!v->vaciando) {
         mr_status s;
+        /* (lo que faltaba en una lectura de antes puede haber llegado: al final del vídeo parecía una descarga cortada) */
+        if (v->bajando) v->bajando->falta = 0;
+        if (v->bajando2) v->bajando2->falta = 0;
         if (mr_demux_next_packet(v->dx, &pkt) != MR_OK) {
             /* el paquete siguiente aún no ha llegado: esperar sin dar el fichero por acabado */
             if ((v->bajando && v->bajando->falta) || (v->bajando2 && v->bajando2->falta)) {
@@ -771,6 +781,7 @@ long dwv_rapido(long h, long modo)
 {
     dwv *v = (dwv *)h;
     if (v->dec.codec != &mr_codec_h264) return 0;
+    v->modo = modo + 1;
     return mr_h264_set_speed_mode(&v->dec, (mr_h264_speed_mode)modo) ? 1 : 0;
 }
 #ifdef DWV_SIN_SONIDO
@@ -833,6 +844,8 @@ long dwv_ir(long h, long ms)
     if (!v || !v->dx || !mr_demux_can_seek(v->dx)) return -1;
     if (mr_demux_seek(v->dx, (uint64_t)(ms < 0 ? 0 : ms) * 1000u, &llegado) != MR_OK) return -1;
     if (v->abierto) mr_decoder_reset(&v->dec);
+    /* (sin esto, tras un salto se seguía en modo calidad, el más lento) */
+    if (v->abierto && v->modo > 0) dwv_rapido(h, v->modo - 1);
 #ifndef DWV_SIN_SONIDO
     if (v->ad) mr_audio_decoder_reset(v->ad);
     if (v->au) {

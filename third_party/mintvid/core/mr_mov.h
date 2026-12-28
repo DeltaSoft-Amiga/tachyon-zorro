@@ -63,6 +63,11 @@ void      mr_mov_rewind(mr_mov *m);
 /* Seek to the nearest video keyframe at or before target_ms (clamped into
  * range at either end). *out_ms receives the keyframe actually reached. */
 mr_status mr_mov_seek(mr_mov *m, uint64_t target_ms, uint64_t *out_ms);
+
+/* dashweb: where file f (0, the first MP4; 1, the second one) will be read
+ * next, from its own start: its next sample or, with none, its next atom. What
+ * is before it is only needed again to go back. */
+size_t mr_mov_pending(const mr_mov *m, int f);
 void      mr_mov_close(mr_mov *m);
 
 /* Read-only diagnostics over the interleaved sample index, for validating

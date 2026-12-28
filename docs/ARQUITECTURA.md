@@ -300,6 +300,8 @@ lleva su recorte, su capa y el nodo de donde sale.
   MPEG-2, AC-3, DV. En el escritorio (Linux y Windows; `tools/build_anfitrion.sh`), el mismo MintVID solo en C,
   con el sonido por SDL3 (`third_party/mintvid/escritorio/audio_sdl.c`).
 - **Empieza mientras baja:** intenta abrir el fichero cada 256 KB de descarga.
+- **Lo ya visto se suelta** si el vídeo viene en dos ficheros (YouTube) y falta memoria (`_video_sitio`): se baja en partes de 1 o 2 MB, y al
+  retroceder se vuelven a pedir.
 - **El sonido manda el reloj.** Se salta lo que llega tarde; con más de 200 ms de retraso, H.264 pasa a modo turbo.
 - **Pantalla completa** en una ventana MUI propia.
 - **YouTube** (`youtube.dash`): la página del vídeo y la API `youtubei/v1/player` con varios clientes, hasta encontrar

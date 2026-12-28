@@ -50,6 +50,30 @@ CERROJO = threading.Lock()
 CACHE = {}           # /cache/: [times served whole, times "304", the last request headers seen] of each name
 
 
+def hinchado(nombre, n, hechos={}):
+    import os
+    import struct
+    if (nombre, n) not in hechos:
+        raiz = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pages")
+        with open(os.path.join(raiz, os.path.basename(nombre)), "rb") as f:
+            b = f.read()
+        r, p = [], 0
+        while p < len(b):
+            largo, tipo = struct.unpack(">I4s", b[p:p + 8])
+            atomo = bytearray(b[p:p + largo])
+            if tipo == b"moof":
+                r.append(struct.pack(">I4s", n, b"free") + bytes(n - 8))
+            if tipo == b"sidx":     # (each of its entries is one fragment)
+                q = 8 + (28 if atomo[8] else 20)
+                for k in range(struct.unpack(">H", atomo[q + 2:q + 4])[0]):
+                    e = q + 4 + k * 12
+                    atomo[e:e + 4] = struct.pack(">I", struct.unpack(">I", atomo[e:e + 4])[0] + n)
+            r.append(bytes(atomo))
+            p += largo
+        hechos[nombre, n] = b"".join(r)
+    return hechos[nombre, n]
+
+
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         # several requests on one connection while the client asks for it (Connection: keep-alive)
@@ -116,6 +140,15 @@ class Handler(socketserver.StreamRequestHandler):
         if path in ("/r307", "/r308", "/r303"):   # una redirección que guarda el método (307, 308) o pasa a GET (303)
             codigo = path[2:]
             self.wfile.write(reply(codigo + " Redirect", [("Location", "/eco"), ("Content-Length", "0")]))
+            return
+        if path.startswith("/hinchado/"):  # /hinchado/N/NAME?...&range=A-B (as YouTube): that fragmented MP4 of tests/pages
+            # with N bytes of nothing (a free atom) before each fragment; without a range, only its size
+            import re
+            _, _, n, nombre = path.split("?")[0].split("/")
+            datos = hinchado(nombre, int(n))
+            r = re.search(r"[?&]range=(\d+)-(\d+)", path)
+            datos = datos[int(r[1]):int(r[2]) + 1] if r else str(len(datos)).encode()
+            self.wfile.write(reply("200 OK", [("Content-Length", str(len(datos)))], datos))
             return
         if path.startswith("/cache/"):     # /cache/NAME?h=Header:+value&h=...&estado=200&cuerpo=x: those headers and the body
             # "NAME v1", "NAME v2"... (each time it is served whole; binary with &bin=1); 304 when its ETag is the asked

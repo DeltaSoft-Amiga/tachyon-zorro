@@ -13048,4 +13048,20 @@ SEI (20 KB, las tablas del grano de película, que aquí no se usan), y se copia
 (`third_party/mintvid/README.dashweb`): 360p, de 16,6 a 10,9 MB. En CoffinOS con 64 MB, el mismo vídeo se paraba a los 17 segundos; ahora va a
 240p, a 25 imágenes por segundo, y llegan 5,5 de sus 7,6 MB.
 
-Por hacer: un vídeo está entero en memoria mientras suena, así que uno largo no cabe con 64 o 128 MB. Se podría soltar lo ya visto.
+Un vídeo largo ya cabe: lo visto se suelta mientras suena. La imagen y el sonido se bajaban en partes de 2 MB (1 MB si hay menos de 48 MB
+libres) que se guardaban hasta el final. Ahora, cuando no cabe la siguiente, `_video_sitio` (`lib/videos.dash`) suelta las que quedan por detrás
+de la lectura; `video_sigue` dice por dónde va, en bytes de cada fichero. Si no queda nada que soltar, espera a que se vea más. Al retroceder,
+o al empezar otra vez, `_partes_seguir` vuelve a pedir lo que falte. La calidad se elige contando 4 MB guardados (8 si hay sitio), no el
+vídeo entero.
+
+En CoffinOS con 64 MB, un vídeo de 10 minutos: 240p, 29,9 imágenes por segundo, y con 7 MB libres durante toda la prueba. El de 3 minutos y
+medio llega entero.
+
+Fallos encontrados con la prueba (`test_video_ventana`):
+
+- Tras un salto, H.264 seguía en modo calidad, el más lento, y no en el rápido: reiniciar el decodificador pierde el modo. Pasaba en
+  cualquier vídeo del Amiga al usar las flechas o la línea de tiempo.
+- Al acabar un vídeo que en algún momento esperó datos, salía "la descarga se cortó".
+- Pulsar un vídeo que había fallado a medias podía cerrar Tachyon: se soltaban sus trozos con el vídeo aún abierto.
+- Tras saltar a algo que no había llegado, pintar la página leía una imagen que no existe. Ahora sale el recuadro con los puntos, y en pausa
+  también se trae.

@@ -303,6 +303,8 @@ carries its clip, its layer and the node it comes from.
   reasons: MPEG-2, AC-3, DV. On the desktop (Linux and Windows; `tools/build_anfitrion.sh`), the same MintVID in C
   only, with the sound through SDL3 (`third_party/mintvid/escritorio/audio_sdl.c`).
 - **Starts while downloading:** it tries to open the file every 256 KB of download.
+- **What has been seen is let go** when the video comes in two files (YouTube) and memory runs short (`_video_sitio`): it downloads in
+  parts of 1 or 2 MB, and going back asks for them again.
 - **Sound drives the clock.** Whatever arrives late is skipped; with more than 200 ms of delay, H.264 switches to turbo
   mode.
 - **Full screen** in a MUI window of its own.
