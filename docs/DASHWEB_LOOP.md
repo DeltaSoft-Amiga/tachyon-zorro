@@ -13209,3 +13209,14 @@ variables capturadas y 6,9 MB de texto de scripts. En la memoria de la página, 
 - Los pasos seguidos (menos de 500 ms) son de la caja en la que empezaron, como en Chrome; `overscroll-behavior: contain` y
   `none` no dejan pasar nunca a la de fuera (`maqueta_rodillo_retiene`).
 - Prueba: `test_rueda`.
+
+### 2026-12-28 — Los cortos de YouTube, también con la página ligera
+
+- `/shorts/ID` sale de los datos de su HTML, como `/watch` (receta de DeltaSoft-Amiga): título, canal, visitas, fecha y descripción.
+  Los cortos siguientes no vienen en ese HTML. Si no hay título, la página es la de siempre.
+- CoffinOS en Amiberry (68040 con JIT), 128 MB: la página, en 3,1 s, y el vídeo a 24,4-24,7 imágenes por segundo. La página entera de
+  YouTube, con 256 MB, lo dejaba en 9-11.
+- La portada ligera, sin historial, no trae vídeos: lo dice (texto 745 de los catálogos).
+- `dash_shot` tarda varios fotogramas en leer la pantalla: un vídeo con fundidos sale con franjas. Para verlo, `import` sobre el
+  Xvfb del emulador.
+- Prueba: `test_youtube_ligera`.
