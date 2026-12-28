@@ -13333,6 +13333,36 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   Xvfb del emulador.
 - Prueba: `test_youtube_ligera`.
 
+### 2026-12-28 — La cabecera Referer
+
+- Tachyon no la mandaba nunca, y hay webs que sin ella no sirven sus fotos: Hall of Light (amiga.abime.net) contestaba 403 a las
+  14 de su portada; con ella, 200.
+- `lib/referente.dash`: las ocho reglas de Referrer Policy. La de siempre es la de los demás navegadores
+  (`strict-origin-when-cross-origin`): la dirección entera en la misma web, solo el origen hacia otra, nada de https a http.
+  Se mira contra cada destino, también tras un salto. No salen nunca el usuario y la clave, lo de tras `#`, los ficheros ni las
+  páginas de Tachyon.
+- La regla sale de la cabecera `Referrer-Policy`, de `<meta name="referrer">` (del texto: las hojas se piden antes de tener el
+  árbol), del `referrerpolicy` de `<img>`, `<a>`, `<area>` y `<form>`, de `rel="noreferrer"` y del `referrerPolicy` de `fetch`.
+- La llevan hojas, scripts, módulos, letras, imágenes, vídeos, `fetch`/XHR, enlaces, formularios y descargas (`http_desde`, tras
+  `http_de`). Un marco aparte, ninguna. Lo que se escribe o se elige de los menús, tampoco. `document.referrer` ya la dice.
+- Sin hacer: el `referrerpolicy` de `<script>`, `<link>` e `<iframe>`; las hojas pedidas a mano (`_estilo_hojas`); la dirección
+  puesta con `pushState`; reanudar una descarga.
+- Prueba: `test_referente`.
+
+### 2026-12-28 — if() en los valores de CSS
+
+- `if()` (CSS Values 5): el valor de la primera rama que se cumple, con `style()`, `media()`, `supports()`, `not`, `and`, `or` y
+  comparaciones (`style(1 < --x <= 3)`). Vale en cualquier propiedad, dentro de otro valor y en los atajos.
+- Va por el camino de `attr()`: al leer la hoja, `if(…)` pasa a `var(--@if …)` (`css_if_poner`, lib/css.dash) y el valor lo elige el
+  estilo de cada elemento (`_if_valor`, lib/estilo.dash). Las `--x` registradas se comparan ya calculadas (1em con 30px).
+- Los ciclos se ven al calcular (`_if_var`), no antes: una rama que no se usa no hace ciclo. Una condición con `attr()` no puede
+  elegir una dirección que se pida.
+- Con algún `if()` en la página, las `--x` que lo llevan no se comparten entre elementos y un cambio de ancho recalcula el estilo.
+  Sin ninguno no cuesta nada.
+- WPT css-values: `if-conditionals` de 0 a 201 de 203, `if-cycle` de 10 a 46 de 46.
+- Sin hacer: `random()` y `revert-rule` dentro de un `if()`; que lo que sale de un `attr()` siga marcado al pasar por otra `--x`.
+- Prueba: `test_css_if`.
+
 ### 2026-12-28 — La 0.16.0-beta: el tope del JavaScript en Linux y Windows
 
 - YouTube (la página entera de un vídeo) pasa de 256 MB de JavaScript: en un PC con 62 GB libres, Tachyon decía "Poca memoria: parte de
@@ -13352,3 +13382,19 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 - `tools/medir_visor.py --maquina coffin` con `--segundos 115` tarda más de cinco minutos en total: un límite de 170 s lo corta sin datos.
 - Sin probar: ningún Amiga de verdad, ni el sonido.
 - Web: novedades y agradecimientos de la 0.16.0-beta (webs-freemem d4afcb8). Aminet sigue con la versión anterior.
+
+### 2026-12-28 — Lo que no tiene una letra de la página
+
+- sansilvestredonostiarra.com pone texto dentro de sus iconos (`<i class="fa">&nbsp;6.000</i>`) y Font Awesome no trae el guion, el
+  punto, la coma ni el espacio duro: salían recuadros con un aspa. En todos los sistemas (lo contó Javier de las Rivas).
+- `letras_que_faltan` (lib/letras.dash) lee la `cmap` de la letra de la página una vez por fichero y dice qué letras de Latin-1 no
+  tiene. La palabra que lleve alguna se parte (`_con_otra`, lib/maqueta.dash, como las versalitas) y esas van con la siguiente de
+  `font-family`, o con la del sistema.
+- Sin hacer: el texto de `<pre>`, los controles y las letras en WOFF 1 (su `cmap` va comprimida).
+- Prueba: `test_letras_que_faltan`.
+
+### Para la próxima versión
+
+- AmigaOS 4: la rueda del ratón mueve las páginas (lo contó Javier de las Rivas). Es de Dash: el paquete se compila con 7a0a98d1 (PR 356)
+  o posterior. Antes de publicar, probarla con Tachyon en una página (`input_key(0x7B, 0)` la gira): solo se ha visto en un programa
+  pequeño, en el emulador.

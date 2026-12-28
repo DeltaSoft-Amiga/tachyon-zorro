@@ -189,6 +189,7 @@ struct Ventana
     carga: Carga = nil       # la página que está llegando (sin congelar la ventana)
     carga_dir: String = ""
     de: String = ""             # la página que manda a la dirección que se abra ahora (pide_pagina); "", nadie
+    ref: String = ""            # su referente, puesto por el enlace o el formulario (pide_nodo); "", el de la página
     preparando: Documento = nil   # la página ya llegó; sus hojas y scripts están llegando
     js_cuando: Int = -1      # time_ms del siguiente temporizador del JavaScript, -1 si no hay
     zona: Bool = false       # el repintado pedido es solo de la zona que cambió el JavaScript (tarea 37e7)
@@ -2353,6 +2354,7 @@ func abrir(w: Ventana, direccion: String)
         mui_set_value(w.v.progreso, 5)
         http_para_cache(cache_sitio(direccion), uso_cache, "d")
         http_de(w.de, COOKIES_IR)
+        http_desde(referente_ir(w))
         w.carga = http_empezar(direccion, 20000)
         w.carga_uso = uso_cache
         w.carga_dir = direccion
@@ -2597,6 +2599,7 @@ func abrir_post(w: Ventana, direccion: String, cuerpo: String, tipo: String)
     url_poner(w, direccion_de_control(direccion))
     http_para_cache(cache_sitio(direccion), CACHE_NORMAL, "d")
     http_de(w.de, COOKIES_IR)
+    http_desde(referente_ir(w))
     w.carga = http_con_binario(http_empezar_post(direccion, cuerpo, tipo, 20000), tipo != "")
     w.carga_dir = direccion
     modo_carga(w, true)
@@ -2630,9 +2633,10 @@ func avanzar_carga(w: Ventana)
             if cab != nil and documento_es_descarga(cab)
                 http_cancelar(w.carga)
                 de = w.carga.de
+                ref = w.carga.ref
                 var ninguna: Carga = nil
                 w.carga = ninguna
-                empezar_descarga(w, cab, de)
+                empezar_descarga(w, cab, de, ref)
                 return
             end
             total = http_total(w.carga)
@@ -2662,7 +2666,7 @@ func avanzar_carga(w: Ventana)
             return
         end
         if documento_es_descarga(c.respuesta)
-            empezar_descarga(w, c.respuesta, c.de)
+            empezar_descarga(w, c.respuesta, c.de, c.ref)
             return
         end
         mui_set_value(w.v.progreso, 90)
@@ -2792,7 +2796,7 @@ end
 # respuesta llegó como texto, que cambia los bytes 0: se pide otra vez); la página de antes se queda. La bajada va al
 # gestor de descargas (lib/descargas.dash): sigue aunque se cambie de página, con otras a la vez
 # (de: el sitio de la página que llevó a ella, Carga.de)
-func empezar_descarga(w: Ventana, r: Respuesta, de: String)
+func empezar_descarga(w: Ventana, r: Respuesta, de: String, ref: String)
     modo_carga(w, false)
     mui_set_value(w.v.progreso, 0)
     nombre = documento_nombre_descarga(r)
@@ -2808,6 +2812,7 @@ func empezar_descarga(w: Ventana, r: Respuesta, de: String)
     if documento_es_pdf(r)
         # (nombre ya sale limpio de documento_nombre_descarga: otra vez url_fichero_nombre deshacía %2522 en comillas)
         http_de(de, COOKIES_IR)
+        http_desde(ref)
         descargas_empezar_abriendo(direccion, "T:" + texto_de_control(nombre), nombre)
         dw_estado(w, hueco(tr(530, "Opening %1 with the system's viewer..."), nombre))
         descargas_tic()
@@ -2822,6 +2827,7 @@ func empezar_descarga(w: Ventana, r: Respuesta, de: String)
         return
     end
     http_de(de, COOKIES_IR)
+    http_desde(ref)
     descargas_empezar(direccion, ruta, nombre)
     # (si la ventana no tenía página, ésta: no se queda en blanco y se ve cómo va)
     if w.actual == nil
@@ -2909,6 +2915,7 @@ func enlace_en_pestana(w: Ventana)
     end
     nueva_pestana(w, destino)
     w.de = ""
+    w.ref = ""
 end
 
 func guardar_enlace(w: Ventana)
@@ -3311,6 +3318,9 @@ func bajar_como(w: Ventana, direccion: String, nombre: String)
     if ruta == ""
         dw_estado(w, hueco(tr(113, "Download cancelled: %1"), nombre))
         return
+    end
+    if w.actual != nil
+        http_desde(w.actual.ref)
     end
     descargas_empezar(direccion, ruta, nombre)
     dw_estado(w, hueco(tr(114, "Downloading %1 (Amiga-J: downloads)"), nombre))
@@ -5212,6 +5222,7 @@ func clic_hacer(w: Ventana, n: Nodo, seguir: Bool, marca: Bool)
                 navegar(w, destino)
             end
             w.de = ""
+            w.ref = ""
         elif marca and dom_marco_de_doc(dom_raiz_pagina(n)) == nil
             marcado_pulsar(w)
         end
@@ -5269,6 +5280,7 @@ func enviar_formulario(w: Ventana, desde: Nodo)
         navegar(w, e.direccion)
     end
     w.de = ""
+    w.ref = ""
 end
 
 # Si el JavaScript llamó a form.submit(), se envía
@@ -5315,9 +5327,38 @@ func pide_pagina(d: Documento) -> String
     return http_sitio_de(d.direccion)
 end
 
-# Lo mismo, de un enlace o un formulario: dentro de un marco de otra web o que va aparte (Marco), no es ni de una ni de otra
+# El referente de lo que se abra ahora (Referer): el de la página que manda ahí, o el que diga su enlace; ninguno si nadie manda
+func referente_ir(w: Ventana) -> String
+    ref = w.ref
+    w.ref = ""
+    if w.de == "" or w.de == "x"
+        return ""
+    end
+    if ref != "" or w.actual == nil
+        return ref
+    end
+    return w.actual.ref
+end
+
+# Lo mismo, de un enlace o un formulario: dentro de un marco de otra web o que va aparte (Marco), no es ni de una ni de otra.
+# Apunta en w.ref su referente (rel=noreferrer y referrerpolicy)
 func pide_nodo(w: Ventana, n: Nodo) -> String
     de = pide_pagina(w.actual)
+    w.ref = ""
+    if w.actual != nil
+        # (en una pestaña nueva, w.actual ya no está al abrir)
+        w.ref = w.actual.ref
+    end
+    e = n
+    while e != nil and e.nombre != "a" and e.nombre != "area" and e.nombre != "form"
+        e = e.padre
+    end
+    if e != nil and w.actual != nil
+        w.ref = referente_con(w.actual.ref, dom_atributo(e, "referrerpolicy"))
+        if str_find(" " + str_lower(dom_atributo(e, "rel")) + " ", " noreferrer ") >= 0
+            w.ref = referente_con(w.actual.ref, "no-referrer")
+        end
+    end
     marco = dom_marco_de_doc(dom_raiz(n))
     if marco != nil and (marco.aparte or (marco.base != "" and cache_sitio(marco.base) != "" and http_sitio_de(marco.base) != de))
         return "x"
