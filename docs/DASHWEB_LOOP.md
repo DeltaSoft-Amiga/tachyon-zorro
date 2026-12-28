@@ -13238,6 +13238,29 @@ de 61 millones.
 
 En CoffinOS con 256 MB: la primera pintada, de 1.583 a 99 ms; la segunda, de 1.100 a 118. La página se ve a los 1,65 segundos en vez de a los 3,0.
 
+### Los dibujos ya hechos, con un tope de memoria y no de cuántos (2026-12-28)
+
+El fondo de Indie Retro News es un degradado radial de toda la página. Se guarda ya pintado, en bandas de 256 filas, y en una ventana de 1280 cada banda son
+1,2 MB. El tope eran 32 bandas (40 MB). Cada vez que la página cambiaba de alto se hacían otras y las de antes se quedaban: 3,8 MB por vez, tres veces en cada
+carga. No se soltaban ni al irse a otra página. Lo girado, mezclado y borroso tenía lo mismo: 48 dibujos, del tamaño que fueran.
+
+`lib/guardados.dash` los guarda todos juntos, con un tope de KB según la memoria: 8 MB con 128, 2 como poco, 64 en un PC. Al pasarlo se suelta lo que hace más
+que no se pinta, y nunca lo de la pintada de ahora. Se vacía al cerrar una página, y la línea "entera en" de la traza dice cuánto ocupan. Indie Retro News, con las dos
+versiones a la vez en CoffinOS: 3,8 MB más libres. Lo fija `test_guardados`.
+
+De la 0.14.3 a ahora, las dos a la vez en CoffinOS, desde que se pide la página hasta que se ve:
+
+| | 0.14.3 | ahora | mínimo libre, antes y ahora |
+|---|---|---|---|
+| Wikipedia (Amiga), 128 MB | 4,2 s | 2,1 | 46 y 49 MB |
+| Aminet, 128 MB | 2,4 | 1,2 | 72 y 75 |
+| Indie Retro News, 128 MB | 4,0 | 1,5 | 52 y 39 (antes de este arreglo) |
+| AmigaWorld, 128 MB | 4,0 | 3,3 (2,2 esperando a su servidor) | 77 y 74 |
+| GitHub, 256 MB | 16,0 | 4,1 | 12 y 136 |
+| Reddit, 256 MB | sale, con 22 MB libres, y se queda parada | 2,6 | 22 y 64 |
+
+El programa ocupa 2,8 MB más que en la 0.14.3 (código, de 5,7 a 8,2 MB; `lib/maqueta.dash` casi se ha doblado).
+
 ### Los dibujos hechos punto a punto, entre dos y tres veces más baratos (2026-12-28)
 
 Reddit tenía en el Amiga una pintada de 0,9 a 1,3 s: el fondo borroso de las fotos y las capas con `transform` y esquinas redondas (`src_c/capas.c`).
