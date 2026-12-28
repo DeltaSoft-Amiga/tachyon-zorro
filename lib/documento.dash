@@ -12,10 +12,12 @@
 #
 # Con imágenes, abrir después de que la ventana esté en su pantalla (colores).
 
+import "letras.dash"
 import "pintor.dash"
 import "jsdom.dash"
 import "recursos.dash"
 import "html5.dash"
+import "sin_js.dash"
 import "animacion.dash"
 import "archivos.dash"
 
@@ -51,6 +53,7 @@ struct Documento
     pintada: Int = 0           # time_ms del último repintado por imágenes
     remaquetada: Bool = false  # documento_imagenes volvió a maquetar (hay que repintar sí o sí)
     anims: [Animado] = nil     # las animaciones de CSS de la última maqueta (lib/animacion.dash; tarea 37d2)
+    viva_cambio: Bool = false  # (de documento_animar_vivas) hay algo que repintar
     anim_t0: Int = 0           # time_ms de su principio (la primera maqueta): su reloj
     anim_dicho: String = ""    # (la última línea suya de la traza)
     anim_nueva: Bool = false   # recogidas tras una maqueta: aún no se sabe si alguna que se ve hace falta moverla
@@ -86,6 +89,7 @@ struct Documento
     # la última; -1 sin ninguna): atrás y adelante entre ellas van por history.go, sin cargarla otra vez (tarea 64d)
     paso0: Int = -1
     pason: Int = -1
+    alturas: {String: Int} = nil   # y por dónde se veía al dejar cada una (src/dashweb.dash, altura_guardar)
     marcos_aparte: Recursos = nil # las de los que van aparte (Marco), que piden sin las cookies de la página
     marcos_rec: Recursos = nil # las hojas de fuera de sus <iframe> que se pintan (documento_marcos)
     # el evento resize (tarea 64a): la vista con que se avisó al JavaScript por última vez; medida_vieja, el
@@ -274,6 +278,16 @@ end
     return n
 end
 
+# La forma número k (0, la de encima) de las de un <svg> que hay en ese punto de la vista
+@export func documento_forma_en(doc: Nodo, n: Nodo, x: Int, y: Int, desde: Int, k: Int) -> Nodo
+    pagina = _documento_pagina_de(doc)
+    if pagina == nil
+        var nada: Nodo = nil
+        return nada
+    end
+    return maqueta_svg_forma(pagina, n, x, y, desde, k)
+end
+
 # El grueso de su borde; un control sin borde de la página lleva el de fábrica (lib/maqueta.dash _hueco_campo)
 func _documento_borde(n: Nodo, lado: String) -> Int
     if (n.nombre == "input" or n.nombre == "textarea" or n.nombre == "select" or n.nombre == "button") and not n.estilo.has("border-" + lado + "-style")
@@ -298,7 +312,15 @@ end
         lados = ["top", "right", "bottom", "left"]
         return _documento_borde(n, lados[lado - 2])
     end
-    return maqueta_desborde(_documento_pagina_de(doc), doc, n, lado)
+    pagina = _documento_pagina_de(doc)
+    if lado == 1 and n.nombre == "textarea" and pagina != nil
+        for d in pagina.dibujos
+            if d.tipo == D_CONTROL and d.nodo == n
+                return pintor_textarea_alto(d) + maqueta_relleno(n.estilo, "top", n.caja_w) + maqueta_relleno(n.estilo, "bottom", n.caja_w)
+            end
+        end
+    end
+    return maqueta_desborde(pagina, doc, n, lado)
 end
 
 func _documento_pagina_de(doc: Nodo) -> Pagina
@@ -309,6 +331,7 @@ func _documento_pagina_de(doc: Nodo) -> Pagina
     end
     for d in _documentos_js
         if d.doc == doc
+            _documento_entera(d)
             return d.pagina
         end
     end
@@ -353,6 +376,11 @@ func _documento_con_on(n: Nodo) -> Bool
         end
     end
     return false
+end
+
+# (para quien ejecuta los scripts sin un Documento: tools/wpt_reftest.dash)
+func documento_enganchar()
+    _documento_enganchar()
 end
 
 func _documento_con_js(d: Documento)
@@ -572,9 +600,137 @@ end
     return maqueta_rodar(p, doc, r, x, y)
 end
 
-# Las letras de los textos de n (maqueta_letras)
-@export func documento_letras(doc: Nodo, n: Nodo) -> String
+# Las letras de los textos de n (maqueta_letras); con mide, lo que mide la suya (maqueta_letra_mide)
+@export func documento_letras(doc: Nodo, n: Nodo, mide: Int) -> String
+    if mide != 0
+        return maqueta_letra_mide(n)
+    end
     return maqueta_letras(_documento_pagina_de(doc), n)
+end
+
+# Las letras de un <canvas> (src_c/lienzo_letras.c): el TTF de esa familia, en memoria, o, si no lo hay (las fuentes del
+# Amiga), la fuente abierta. Lo leído vale hasta que llegan o se van letras de la página
+@extern("lienzo") func lienzo_dar(i: Int, v: Int) -> Int
+@extern("lienzo") func lienzo_dar_imagen(puntos: Int, w: Int, h: Int, k: Int) -> Int
+var _lienzo_ttf: {String: Int} = {}
+var _lienzo_ttf_version: Int = -1
+
+@export func documento_lienzo_version() -> Int
+    return fuentes_web_version
+end
+
+@export func documento_lienzo_letra(familia: String, peso: Int, cursiva: Int, tam: Int) -> Int
+    if _lienzo_ttf_version != fuentes_web_version
+        _lienzo_ttf_version = fuentes_web_version
+        for k in _lienzo_ttf.keys()
+            if _lienzo_ttf[k] != 0
+                buffer_free(_lienzo_ttf[k])
+            end
+        end
+        _lienzo_ttf.clear()
+    end
+    fichero = maqueta_letra_fichero(familia, peso, cursiva != 0)
+    b = 0
+    if fichero != ""
+        if not _lienzo_ttf.has(fichero)
+            _lienzo_ttf[fichero] = _lienzo_leer(fichero)
+        end
+        b = _lienzo_ttf[fichero]
+    end
+    lienzo_dar(0, b)
+    if b != 0
+        if cursiva != 0 and not maqueta_letra_cursiva
+            lienzo_dar(1, 1)
+        end
+        return 1
+    end
+    lienzo_dar(2, maqueta_letra_abierta(familia, peso, cursiva != 0, tam))
+    lienzo_dar(3, maqueta_letra_estilo)
+    return 0
+end
+
+# document.fonts: 1, la página ya tiene esa letra; 2, es suya y está por llegar (y se pide); 0, no es suya. Sin familia, 2 si
+# queda alguna por llegar
+@export func documento_lienzo_estado(doc: Nodo, familia: String, peso: Int, cursiva: Int) -> Int
+    raiz = doc
+    marco = dom_marco_de_doc(doc)
+    if marco != nil
+        raiz = dom_raiz_pagina(marco.el)
+    end
+    for d in _documentos_js
+        if d.doc == raiz
+            estilo = "normal"
+            if cursiva != 0
+                estilo = "italic"
+            end
+            # (con el peso en negativo, solo se mira: no se pide)
+            if peso < 0
+                if fuente_web_para_ancha(familia, 0 - peso, estilo, 16, 100) != 0
+                    return 1
+                end
+                return 0
+            end
+            if familia != ""
+                fuente_web_nota(familia, peso, estilo, 100)
+            end
+            imagenes_notar_fuentes(d.im)
+            r = 0
+            if familia == ""
+                if imagenes_faltan_fuentes(d.im)
+                    r = 2
+                end
+            elif imagenes_letra_por_llegar(d.im, familia, peso, estilo)
+                r = 2
+            elif fuente_web_para_ancha(familia, peso, estilo, 16, 100) != 0
+                r = 1
+            end
+            return r
+        end
+    end
+    return 0
+end
+
+func _lienzo_leer(fichero: String) -> Int
+    n = file_size(fichero)
+    f = file_open(fichero, 1005)
+    if f == 0
+        return 0
+    end
+    b = 0
+    if n > 0
+        b = buffer_alloc(n + 4)
+    end
+    if b != 0 and file_read(f, b, n) != n
+        buffer_free(b)
+        b = 0
+    end
+    file_close(f)
+    return b
+end
+
+# Los puntos de una <img> que ya ha llegado (drawImage), a lienzo_dar_imagen; 1 si se tienen
+@export func documento_lienzo_imagen(doc: Nodo, n: Nodo) -> Int
+    raiz = doc
+    marco = dom_marco_de_doc(doc)
+    if marco != nil
+        raiz = dom_raiz_pagina(marco.el)
+    end
+    for d in _documentos_js
+        if d.doc == raiz
+            r = 0
+            q = imagenes_puntos(d.im, dom_img_src(n), 0, 0)
+            if q != 0
+                k = 3
+                if image_decoded_alpha(q)
+                    k = 4
+                end
+                r = lienzo_dar_imagen(image_decoded_pixels(q), image_decoded_width(q), image_decoded_height(q), k)
+                image_decoded_free(q)
+            end
+            return r
+        end
+    end
+    return 0
 end
 
 # Lo desplazado (lado 0, x; 1, y); con 2, si es de los que se desplazan (1) o no (0)
@@ -596,6 +752,7 @@ end
     exacto = _documento_exacto_ya()
     for d in _documentos_js
         if d.doc == doc
+            _documento_entera(d)
             if exacto
                 hecho = _documento_al_dia_exacto(d)
                 _documento_vista_alto(d)
@@ -652,7 +809,9 @@ end
             if hecho
                 d.pintar_luego = true
                 _documento_vista_alto(d)
-                traza("maquetada ya: el JavaScript pidió una medida")
+                if traza_activa
+                    traza("maquetada ya: el JavaScript pidió una medida de " + n.nombre + "." + str_replace(str_trim(dom_atributo(n, "class")), " ", ".") + "#" + dom_id(n) + " (cambios " + d.cambios + ")")
+                end
             end
             return hecho
         end
@@ -835,6 +994,20 @@ end
 # atrás, aunque sean viejas; al recargar a fondo, no)
 var documento_uso_cache: Int = 0
 
+# Para la página que se va a leer ahora: sin su JavaScript, sin sus imágenes (lo apagado en su web; lib/sitios.dash). Las
+# pone el navegador antes de llamar, y valen para una vez
+var documento_sin_js: Bool = false
+var documento_sin_imagenes: Bool = false
+
+func _documento_apagado(d: Documento)
+    if documento_sin_js
+        sin_js_limpiar(d.doc)
+    end
+    d.im.apagadas = documento_sin_imagenes
+    documento_sin_js = false
+    documento_sin_imagenes = false
+end
+
 func documento_empezar(direccion: String, r: Respuesta) -> Documento
     t0 = time_ms()
     var nadie: Nodo = nil
@@ -885,6 +1058,7 @@ func documento_empezar(direccion: String, r: Respuesta) -> Documento
     else
         d.doc = dom_desde_html5(texto)
     end
+    _documento_apagado(d)
     # (con qué juego de caracteres vino: document.characterSet y el de los formularios)
     if r.error == "" and r.juego != "" and str_lower(r.juego) != "utf-8"
         d.doc.atributos.push(Atributo("juego", r.juego))
@@ -1336,6 +1510,7 @@ func documento_desde_html(d: Documento, texto: String, t0: Int) -> Documento
     else
         d.doc = dom_desde_html5(texto)
     end
+    _documento_apagado(d)
     if _documento_quiere_js(d.doc)
         d.js = js_nuevo()
         _documento_con_js(d)
@@ -1390,11 +1565,13 @@ end
 
 func documento_maquetar(d: Documento, ancho: Int)
     t0 = time_ms()
+    otro_estilo = false
     # (con otro zoom del texto que el de su estilo, el estilo otra vez: el menú lo cambió con la página ya hecha, o en
     # otra pestaña)
     if d.hojas != nil and d.zoom_texto != estilo_zoom_texto
         d.zoom_texto = estilo_zoom_texto
         estilo_aplicar(d.doc, d.hojas)
+        otro_estilo = true
     end
     # los @media miran el ancho de la página: si alguno cambia de lado, el estilo otra vez
     if d.hojas != nil and css_vista_ancho() != ancho + DOC_BARRA
@@ -1402,6 +1579,7 @@ func documento_maquetar(d: Documento, ancho: Int)
         css_vista(ancho + DOC_BARRA, css_alto_vista())
         if cambia
             estilo_aplicar(d.doc, d.hojas)
+            otro_estilo = true
         end
     end
     # (y los font-size en vw o vh, hechos con otra ventana: los titulares con clamp(2.6rem, 6.2vw, 5.4rem) de
@@ -1410,10 +1588,21 @@ func documento_maquetar(d: Documento, ancho: Int)
     if d.hojas != nil and d.hojas.letra_vw != 0 and (d.hojas.letra_vw != estilo_vw or d.hojas.letra_vh != estilo_vh)
         maqueta_conservar = false
         estilo_aplicar(d.doc, d.hojas)
+        otro_estilo = true
     end
     d.aparte = nil
+    if otro_estilo and d.im != nil
+        # (los fondos del estilo nuevo, con su dirección completa: los de un style="" se perdían al ensanchar la ventana)
+        imagenes_pedir(d.im, d.doc, documento_base(d))
+    end
     d.pagina = maquetar(d.doc, ancho)
     d.ancho = ancho
+    if d.pagina.corta
+        _documento_vistas(d)
+        d.ms = d.ms + time_ms() - t0
+        traza("maquetado lo que se ve en " + (time_ms() - t0) + " ms (" + maqueta_bloques + " bloques, hasta " + maqueta_corte + ")")
+        return
+    end
     _documento_cajas(d)
     if d.medida_vieja
         # (el JavaScript midió sin maqueta: resize, que mida otra vez; documento_maquetar_por_js)
@@ -1430,6 +1619,50 @@ func documento_maquetar(d: Documento, ancho: Int)
     traza("maquetada en " + (time_ms() - t0) + " ms (" + maqueta_bloques + " bloques, " + maqueta_medidas + " medidas y " + maqueta_guardadas + " guardadas)")
 end
 
+# La primera maqueta de una página que va a costar: solo hasta un poco más abajo de lo que se ve, para pintarlo ya. La
+# entera, documento_acabar_maqueta, en cuanto hay un momento; o la que piden los scripts, si ya estaban (así se hace una y no
+# dos). Con la corta no se mide nada: _documento_entera. (Wikipedia: 2,4 s de maqueta antes de ver algo, en el Amiga)
+var documento_corta_ms: Int = 100       # lo que tuvo que tardar el estilo para que compense
+func documento_maquetar_primero(d: Documento, ancho: Int, alto: Int)
+    if d.pagina == nil and d.t_estilo >= documento_corta_ms and d.js == 0
+        maqueta_corte = alto + alto / 4
+    end
+    documento_maquetar(d, ancho)
+    maqueta_corte = 0
+end
+
+func documento_corta(d: Documento) -> Bool
+    return d != nil and d.pagina != nil and d.pagina.corta
+end
+
+# La entera, si la que hay es corta. true si cambia lo que se ve (de desde a desde + alto)
+func documento_acabar_maqueta(d: Documento, desde: Int, alto: Int) -> Bool
+    if not documento_corta(d)
+        return false
+    end
+    antes = d.pagina
+    documento_maquetar(d, d.ancho)
+    return not maqueta_igual_entre(antes, d.pagina, desde, desde + alto)
+end
+
+# Alguien va a medir: con lo que haya cambiado el JavaScript, si hay algo
+func _documento_entera(d: Documento)
+    if not documento_corta(d)
+        return
+    end
+    if d.js != 0 and jsdom_cambios(d.js) != d.cambios
+        antes = documento_aplazar
+        documento_aplazar = false
+        _documento_al_dia(d)
+        documento_aplazar = antes
+    end
+    if d.pagina.corta
+        documento_maquetar(d, d.ancho)
+    end
+    d.pintar_luego = true
+    _documento_vista_alto(d)
+end
+
 # A qué tamaño se ve cada imagen (las que aún no han llegado se decodificarán a ese tamaño)
 # Los <svg> de la página que se ven a otro tamaño que su imagen: rasterizados otra vez a ese
 func _documento_svg_tamano(im: Imagenes, p: Pagina, n: Nodo)
@@ -1438,6 +1671,15 @@ func _documento_svg_tamano(im: Imagenes, p: Pagina, n: Nodo)
     sale = n.svg_sale
     if imagenes_svg_a_tamano(im, n)
         maqueta_svg_recolocar(p, n, fichero, fuera, sale)
+    end
+end
+
+# (los de un documento suelto: tools/wpt_reftest.dash)
+func documento_svg_tamanos(im: Imagenes, p: Pagina, doc: Nodo)
+    var l: [Nodo] = []
+    _documento_buscar_svg(doc, dom_et("svg"), l)
+    for n in l
+        _documento_svg_tamano(im, p, n)
     end
 end
 
@@ -1461,6 +1703,14 @@ func _documento_buscar_svg(n: Nodo, et: Int, l: [Nodo])
         if h.tipo == DOM_ELEMENTO
             if h.et == et
                 l.push(h)
+                # (y los de la página de dentro de un <foreignObject>)
+                for a in dom_ajenos(h)
+                    if a.et == et
+                        l.push(a)
+                    else
+                        _documento_buscar_svg(a, et, l)
+                    end
+                end
             else
                 _documento_buscar_svg(h, et, l)
             end
@@ -1655,6 +1905,7 @@ func _documento_vistas_de(d: Documento, cajas: [Nodo], con_svg: Bool)
         d.anim_t0 = time_ms()
     end
     if d.hojas != nil
+        _documento_reloj(d)
         d.anims = animaciones_pagina(d.pagina, d.hojas)
         d.anim_nueva = true
         var svgs: [SvgAnimado] = []
@@ -1738,6 +1989,104 @@ func _documento_fondo_ajustado(dib: Dibujo) -> Bool
         end
     end
     return false
+end
+
+# El reloj de las animaciones para lo que venga (animacion_reloj), y las de lo que ha quedado escondido, desde el
+# principio cuando vuelva
+func _documento_reloj(d: Documento)
+    animacion_t0 = d.anim_t0
+    animacion_ahora = time_ms()
+    var sin: {String: Int} = nil
+    if d.anims != nil
+        for g in d.anims
+            if g.nodo.animas != nil and animacion_sin_caja(g.nodo)
+                g.nodo.animas = sin
+            end
+        end
+    end
+end
+
+# Un fotograma de las animaciones que cambian el estilo (estilo_anima_viva: medidas, --x registradas, rotate...): el
+# estilo de sus elementos otra vez, y con él lo que mueva. Da los ms hasta el siguiente (-1: ninguno); en d.viva_cambio,
+# si cambió algo
+func documento_animar_vivas(d: Documento) -> Int
+    d.viva_cambio = false
+    if d.doc.vivas == nil or d.doc.vivas.length == 0 or d.pagina == nil or d.hojas == nil
+        return -1
+    end
+    if d.anim_t0 == 0
+        d.anim_t0 = time_ms()
+    end
+    animacion_t0 = d.anim_t0
+    animacion_ahora = time_ms()
+    var sin: {String: Int} = nil
+    espera = -1
+    tocado = false
+    i = d.doc.vivas.length - 1
+    while i >= 0
+        n = d.doc.vivas[i]
+        i = i - 1
+        if dom_raiz(n) != d.doc or not transicion_alguna(n) and n.animas == nil and (n.estilo == nil or animaciones_leer(n, n.estilo).length == 0)
+            n.animas = sin
+            d.doc.vivas.remove(i + 1)
+            continue
+        end
+        if animacion_sin_caja(n)
+            n.animas = sin
+            transicion_quitar(n)
+            continue
+        end
+        if transicion_alguna(n)
+            # (en su retardo, sin rehacer nada hasta que se mueva)
+            falta = transicion_falta(n, animacion_ahora)
+            if falta == 0
+                falta = anima_paso
+                dom_apuntar(n, TOQUE_ATRIBUTO, ":anima", "", "")
+                tocado = true
+                anima_con_fin = true
+            end
+            if espera < 0 or falta < espera
+                espera = falta
+            end
+        end
+        if d.hojas.cuadros == nil
+            continue
+        end
+        for a in animaciones_leer(n, n.estilo)
+            if not animacion_mandada(n, a) or a.pausa or not d.hojas.cuadros.has(a.nombre)
+                continue
+            end
+            a.cuadros = d.hojas.cuadros[a.nombre]
+            if not animacion_toca_estilo(a)
+                continue
+            end
+            a.retardo = a.retardo + animacion_reloj(n, a.nombre)
+            ms = animacion_ahora - animacion_t0
+            punto = animacion_punto(a, animacion_progreso(a, ms))
+            if animacion_viva(a, ms)
+                falta = anima_paso
+                if ms < a.retardo
+                    falta = a.retardo - ms
+                end
+                if espera < 0 or falta < espera
+                    espera = falta
+                end
+                if a.vueltas >= 0
+                    anima_con_fin = true
+                end
+            end
+            if not n.animas.has("@" + a.nombre) or n.animas["@" + a.nombre] != punto
+                n.animas["@" + a.nombre] = punto
+                dom_apuntar(n, TOQUE_ATRIBUTO, ":anima", "", "")
+                tocado = true
+            end
+        end
+    end
+    if tocado
+        d.raton_toques = true
+        d.viva_cambio = documento_al_dia(d)
+    end
+    return espera
 end
 
 # Un fotograma de las animaciones de CSS (tarea 37d2): mueve y vela lo dibujado de cada elemento animado según
@@ -1837,7 +2186,7 @@ end
 
 # ¿Tiene animaciones de CSS?
 func documento_animado(d: Documento) -> Bool
-    return d.pagina != nil and ((d.anims != nil and d.anims.length > 0) or (d.svgs != nil and d.svgs.length > 0))
+    return d.pagina != nil and ((d.doc.vivas != nil and d.doc.vivas.length > 0) or (d.anims != nil and d.anims.length > 0) or (d.svgs != nil and d.svgs.length > 0))
 end
 
 # Los <svg> ya puestos como imagen con animaciones en lo de dentro
@@ -1894,7 +2243,7 @@ func _documento_animar_svgs(d: Documento, z: ZonaAnim) -> Int
         # cursor que parpadea en el logo de dash.freemem.space se escribía 6 veces por segundo para siempre; tarea 68)
         if animaciones_quietas(g.anims, t)
             if animaciones_vivas(g.anims, t)
-                r = ANIMA_PASO
+                r = anima_paso
             else
                 g.acabado = true
             end
@@ -1954,7 +2303,7 @@ func _documento_animar_svgs(d: Documento, z: ZonaAnim) -> Int
         if not alguna
             g.acabado = true
         else
-            r = ANIMA_PASO
+            r = anima_paso
         end
     end
     return r
@@ -1981,40 +2330,15 @@ func documento_raton(d: Documento, x: Int, y: Int, y_vista: Int) -> Bool
             estilo_usos_listos(d.hojas)
         end
         usa_hover = d.hojas != nil and d.hojas.con_hover
-        # (se marcan los de la cadena nueva; los de la vieja que no estén, se desmarcan)
-        _lig_vuelta = _lig_vuelta + 1
-        marca = _lig_vuelta
-        p = n
-        while p != nil and p.tipo == DOM_ELEMENTO
-            p.lig_fuera = 0 - marca
-            p = p.padre
-        end
-        p = viejo
-        while p != nil and p.tipo == DOM_ELEMENTO
-            if p.lig_fuera != 0 - marca and p.raton
-                p.raton = false
-                if usa_hover
-                    dom_apuntar(p, TOQUE_ATRIBUTO, ":hover", "", "")
-                    cambia = true
-                end
-            end
-            p = p.padre
-        end
-        p = n
-        while p != nil and p.tipo == DOM_ELEMENTO
-            if not p.raton
-                p.raton = true
-                if usa_hover
-                    dom_apuntar(p, TOQUE_ATRIBUTO, ":hover", "", "")
-                    cambia = true
-                end
-            end
-            p = p.padre
-        end
+        cambia = dom_encima(n, viejo, usa_hover)
         d.raton = n
     end
-    if d.js != 0 and (n != nil or viejo != nil)
-        jsdom_raton(d.js, n, viejo, x, y_vista)
+    if d.js != 0 and (n != nil or viejo != nil or jsdom_apretado)
+        xr = x
+        if x < 0 and jsdom_apretado
+            xr = jsdom_fuera_x
+        end
+        jsdom_raton(d.js, n, viejo, xr, y_vista)
     end
     if cambia
         d.raton_toques = true
@@ -2539,6 +2863,9 @@ end
 
 # Maqueta solo las cajas con todo lo que cambió dentro; false si no se puede (y entonces hay que maquetar la página)
 func _documento_maquetar_solas(d: Documento, toques: [Toque], cambios: [EstiloCambio], t0: Int) -> Bool
+    if d.pagina.corta
+        return false
+    end
     mueven = _documento_mueven(d, toques, cambios)
     cajas = _documento_limites(d, mueven)
     if cajas == nil
@@ -2687,11 +3014,17 @@ func _documento_al_dia(d: Documento) -> Bool
         end
     end
     estilo_marcar = true
+    transicion_ya = estilo_transiciones and not hojas_nuevas and d.pagina != nil
     parte = toques != nil and not hojas_nuevas and estilo_aplicar_partes(d.doc, d.hojas, toques)
     estilo_marcar = false
     estilo_apuntar = false
     if not parte
         estilo_aplicar(d.doc, d.hojas)
+    end
+    transicion_ya = false
+    if d.doc.vivas != nil and d.doc.vivas.length > 0
+        # (que la ventana pida el siguiente fotograma)
+        d.anim_nueva = true
     end
     svgs = _documento_svgs_tocados(d, toques)
     _documento_zona_vacia(d)
@@ -2861,6 +3194,44 @@ func _documento_zona_controles(d: Documento, toques: [Toque])
 end
 
 # ¿Está dentro de un <svg> (no el <svg> mismo)? Lo de dentro no se maqueta: es parte de su imagen
+# Lo que un <svg> no lleva en su imagen, que lo pone la maqueta encima (o debajo): lib/maqueta.dash, _svg_textos
+func _documento_es_puesto(n: Nodo) -> Bool
+    return n.nombre == "text" or n.nombre == "image" or n.nombre == "foreignobject"
+end
+
+# ¿Es n, o está en, algo así? (hasta su <svg>)
+func _documento_en_puesto(n: Nodo) -> Bool
+    p = n
+    while p != nil and p.tipo == DOM_ELEMENTO and p.nombre != "svg"
+        if _documento_es_puesto(p)
+            return true
+        end
+        p = p.padre
+    end
+    return false
+end
+
+# ¿Lleva dentro algo así?
+func _documento_con_puesto(n: Nodo) -> Bool
+    if n.tipo != DOM_ELEMENTO
+        return false
+    end
+    if _documento_es_puesto(n)
+        return true
+    end
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO and _documento_con_puesto(h)
+            return true
+        end
+    end
+    return false
+end
+
+# Los atributos de un <g> o de un <svg> de dentro que mueven o esconden lo que llevan
+func _documento_svg_mueve(k: String) -> Bool
+    return k == "transform" or k == "display" or k == "visibility" or k == "opacity" or k == "x" or k == "y" or k == "width" or k == "height" or k == "viewbox" or k == "preserveaspectratio"
+end
+
 func _documento_en_svg(n: Nodo) -> Bool
     p = n.padre
     while p != nil and p.tipo == DOM_ELEMENTO
@@ -2968,7 +3339,11 @@ func _documento_puede_ligero(d: Documento, toques: [Toque]) -> Bool
             return _lig_no("un toque sin elemento", t.nodo)
         end
         if _documento_en_svg(t.nodo)
-            # (dentro de un <svg>: solo cambia su imagen, que se rasteriza otra vez: _documento_svgs_tocados)
+            # (dentro de un <svg>: solo cambia su imagen, que se rasteriza otra vez: _documento_svgs_tocados; menos lo que pone
+            # la maqueta: textos, imágenes y <foreignObject>)
+            if _documento_en_puesto(t.nodo) or (t.quitado != nil and _documento_con_puesto(t.quitado)) or ((t.tipo != TOQUE_ATRIBUTO or _documento_svg_mueve(t.nombre)) and _documento_con_puesto(t.nodo))
+                return _lig_no("algo de un <svg> que pone la maqueta", t.nodo)
+            end
             continue
         end
         if t.tipo == TOQUE_ATRIBUTO
@@ -3054,6 +3429,15 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
     for c in cambios
         n = c.nodo
         if _documento_en_svg(n)
+            if _documento_en_puesto(n)
+                return _lig_no("el estilo de algo de un <svg> que pone la maqueta", n)
+            elif c.viejo != nil and not c.pseudo
+                for k in ["transform", "display", "opacity", "visibility"]
+                    if _val_estilo(n.estilo, k, "") != _val_estilo(c.viejo, k, "") and _documento_con_puesto(n)
+                        return _lig_no("el estilo de algo de un <svg> que pone la maqueta", n)
+                    end
+                end
+            end
             dxs.push(0)
             dys.push(0)
             continue
@@ -3131,6 +3515,9 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
         if corre != nil
             return _lig_no("left o top con transform", n)
         end
+        if maqueta_cambia_colgados(n, c.viejo)
+            return _lig_no("un transform que cambia la caja de lo fijo o lo absoluto", n)
+        end
         a = _documento_traslacion(c.viejo, n)
         b = _documento_traslacion(n.estilo, n)
         if a == nil or b == nil
@@ -3138,6 +3525,28 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
         end
         dxs.push(b[0] - a[0])
         dys.push(b[1] - a[1])
+    end
+    # (dentro de una caja con overflow, el recorte de esa caja no va con lo que se mueve)
+    recortan = false
+    i = 0
+    for c in cambios
+        if (dxs[i] != 0 or dys[i] != 0) and maqueta_lo_recortan(c.nodo)
+            recortan = true
+        end
+        i = i + 1
+    end
+    if recortan
+        _lig_vuelta = _lig_vuelta + 1
+        i = 0
+        for c in cambios
+            c.nodo.lig_marca = _lig_vuelta
+            c.nodo.lig_dx = dxs[i]
+            c.nodo.lig_dy = dys[i]
+            i = i + 1
+        end
+        if not maqueta_recortes_cuadran(d.pagina, d.doc, _lig_vuelta)
+            return _lig_no("algo que se mueve dentro de un overflow", cambios[0].nodo)
+        end
     end
     # y aplicarlo
     if quitar != nil
@@ -3186,6 +3595,7 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
     end
     _lig_vuelta = _lig_vuelta + 1
     marca = _lig_vuelta
+    var movidos: [Dibujo] = []
     i = 0
     for c in cambios
         n = c.nodo
@@ -3202,8 +3612,15 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
         n.lig_dy = dys[i]
         n.lig_vis = _val_estilo(c.viejo, "opacity", "1") != _val_estilo(n.estilo, "opacity", "1") or _val_estilo(c.viejo, "visibility", "visible") != _val_estilo(n.estilo, "visibility", "visible")
         if dxs[i] != 0 or dys[i] != 0
-            _documento_mover_cajas(d.doc, n, dxs[i], dys[i])
+            v = cambios[i].viejo
+            por_transform = v != nil and _val_estilo(v, "left", "") == _val_estilo(n.estilo, "left", "") and _val_estilo(v, "top", "") == _val_estilo(n.estilo, "top", "")
+            if por_transform
+                # (el primero de la página puede ser este, sin maqueta que lo vea)
+                maqueta_hay_transform = true
+            end
+            _documento_mover_cajas(d.doc, n, dxs[i], dys[i], por_transform)
             maqueta_limites_correr(d.pagina, n, dxs[i], dys[i], true)
+            maqueta_rodillos_olvidar(d.pagina, n)
         end
         i = i + 1
     end
@@ -3242,6 +3659,9 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
         end
         if dx != 0 or dy != 0
             maqueta_mover(dib, dx, dy)
+            if recortan
+                movidos.push(dib)
+            end
             if dib.base
                 # (un dibujo animado: su sitio de antes de animarse va con él)
                 dib.bx = dib.bx + dx
@@ -3262,9 +3682,14 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
             _documento_zona(d, dib)
         end
     end
+    maqueta_rodillos_mover(d.pagina, marca)
+    if recortan
+        maqueta_recortes_rehacer(d.pagina, d.doc, marca, movidos)
+    end
     if retoques.length > 0
         var tocados: [Dibujo] = []
         for r in retoques
+            maqueta_retoque_mover(r, marca)
             maqueta_retocar(d.pagina, r, tocados)
         end
         for dib in tocados
@@ -3279,6 +3704,7 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
     end
     if anima and d.anims != nil
         # (hay dibujos que ya no están y otros nuevos, o la animación es otra)
+        _documento_reloj(d)
         d.anims = animaciones_pagina(d.pagina, d.hojas)
         d.anim_nueva = true
     end
@@ -3352,15 +3778,24 @@ func _documento_de_retoque(k: String, viejo: {String: String}, nuevo: {String: S
     return k == "border-top-color" or k == "border-right-color" or k == "border-bottom-color" or k == "border-left-color"
 end
 
+# (el mismo color, escrito de otra forma, no es otro: "#201" pasa a "rgb(34, 0, 17)" en cuanto el JavaScript toca el style)
+func _documento_otro_color(a: String, b: String) -> Bool
+    if a == b
+        return false
+    end
+    c = css_color(a)
+    return c < 0 or c != css_color(b)
+end
+
 # ¿Lo de n que pinta su fondo, su borde o su subrayado se puede cambiar sin maqueta? (y cómo, a la lista). true también
 # si nada de eso cambia
 func _documento_retoca(d: Documento, n: Nodo, viejo: {String: String}, lista: [Retoque]) -> Bool
     e = n.estilo
-    caja = _val_estilo(e, "background-color", "") != _val_estilo(viejo, "background-color", "")
+    caja = _documento_otro_color(_val_estilo(e, "background-color", ""), _val_estilo(viejo, "background-color", ""))
     for lado in ["top", "right", "bottom", "left"]
         # (sin borde, su color da igual)
         s = _val_estilo(e, "border-" + lado + "-style", "none")
-        if s != "none" and s != "hidden" and _val_estilo(e, "border-" + lado + "-color", "") != _val_estilo(viejo, "border-" + lado + "-color", "")
+        if s != "none" and s != "hidden" and _documento_otro_color(_val_estilo(e, "border-" + lado + "-color", ""), _val_estilo(viejo, "border-" + lado + "-color", ""))
             caja = true
         end
     end
@@ -3677,7 +4112,11 @@ func _documento_invisible(k: String) -> Bool
     return k == "cursor" or k == "pointer-events" or k == "user-select" or k == "widows" or k == "print-color-adjust" or k == "forced-color-adjust" or k == "interpolate-size"
 end
 
+# (donde las animaciones van a cada fotograma, los giros y las escalas pequeñas cuentan siempre; en el Amiga se dejan pasar)
 func _documento_con_hijos(n: Nodo) -> Bool
+    if estilo_transiciones
+        return false
+    end
     for h in n.hijos
         if h.tipo == DOM_ELEMENTO or (h.tipo == DOM_TEXTO and str_trim(h.texto) != "")
             return true
@@ -3776,6 +4215,9 @@ end
 
 # ¿Un número entre 0,9 y 1,1? ("1", "0.95", "1.04")
 func _casi_uno(v: String) -> Bool
+    if estilo_transiciones
+        return str_to_double(v) == 1.0
+    end
     return v == "1" or str_starts(v, "0.9") or str_starts(v, "1.0") or v == "1.1" or str_starts(v, "1.10")
 end
 
@@ -3858,13 +4300,7 @@ func _documento_texto_igual(d: Documento, n: Nodo, aplicar: Bool) -> Bool
 end
 
 func _documento_mayusculas(n: Nodo, t: String) -> String
-    tt = _val_estilo(n.estilo, "text-transform", "none")
-    if tt == "uppercase"
-        return str_upper(t)
-    elif tt == "lowercase"
-        return str_lower(t)
-    end
-    return t
+    return letras_transformar(t, _val_estilo(n.estilo, "text-transform", "none"), false)
 end
 
 func _val_estilo(e: {String: String}, k: String, defecto: String) -> String
@@ -3875,23 +4311,27 @@ func _val_estilo(e: {String: String}, k: String, defecto: String) -> String
 end
 
 # Las cajas (para el JavaScript) de n y lo de dentro, movidas
-func _documento_mover_cajas(doc: Nodo, n: Nodo, dx: Int, dy: Int)
+# (por_transform: la caja sin transform, caja_mov, se queda donde estaba: offsetLeft y de donde sale su matriz)
+func _documento_mover_cajas(doc: Nodo, n: Nodo, dx: Int, dy: Int, por_transform: Bool)
     maqueta_cajas_num = maqueta_cajas_num + 1
     if n.caja_pase == doc.caja_pase
+        if por_transform and n.caja_mov == nil
+            n.caja_mov = [n.caja_x, n.caja_y, n.caja_w, n.caja_h]
+        end
         n.caja_x = n.caja_x + dx
         n.caja_y = n.caja_y + dy
-        if n.caja_mov != nil
+        if n.caja_mov != nil and not por_transform
             n.caja_mov[0] = n.caja_mov[0] + dx
             n.caja_mov[1] = n.caja_mov[1] + dy
         end
     end
     for h in n.hijos
-        _documento_mover_cajas(doc, h, dx, dy)
+        _documento_mover_cajas(doc, h, dx, dy, por_transform)
     end
     # (y lo de su sombra; tarea 81a)
     if n.sombra != nil
         for h in n.sombra.hijos
-            _documento_mover_cajas(doc, h, dx, dy)
+            _documento_mover_cajas(doc, h, dx, dy, por_transform)
         end
     end
 end
@@ -3900,6 +4340,136 @@ end
 func _documento_olvidar_tocados(d: Documento)
     var nada: [Toque] = nil
     d.doc.toques = nada
+end
+
+# Las marcas de lista con imagen (list-style-image): si no se pudo traer, su lista vuelve a maquetarse con la marca normal
+func _documento_marcas_mal(d: Documento, avisos: {String: String})
+    var otra: {String: Bool} = {}
+    for src in avisos.keys()
+        mal = avisos[src] == "0:0"
+        if mal == (maqueta_marcas_mal != nil and maqueta_marcas_mal.has(src))
+            continue
+        end
+        if maqueta_marcas_mal == nil
+            var m: {String: Bool} = {}
+            maqueta_marcas_mal = m
+        end
+        if mal
+            maqueta_marcas_mal[src] = true
+        else
+            maqueta_marcas_mal.remove(src)
+        end
+        otra[src] = true
+    end
+    if otra.length == 0 or d.pagina == nil
+        return
+    end
+    for dib in d.pagina.dibujos
+        if dib.tipo == D_FONDO and dib.estilo == 2 and dib.nodo != nil and dib.nodo.estilo != nil and otra.has(css_url(dib.nodo.estilo.get("list-style-image", "")))
+            dom_tocar(dib.nodo)
+            if d.im.tocados == nil
+                var l: [Nodo] = []
+                d.im.tocados = l
+            end
+            d.im.tocados.push(dib.nodo)
+            d.im.cambiados = d.im.cambiados + 1
+        end
+    end
+end
+
+# Las <img> de las que no se pudieron traer: el texto de su alt (se apuntan en im.tocados, para maquetarlas)
+func _documento_alts(d: Documento, avisos: {String: String})
+    if d.doc == nil
+        return
+    end
+    for src in avisos.keys()
+        if avisos[src] == "0:0"
+            _documento_alts_en(d, d.doc, avisos)
+            for m in dom_marcos
+                if dom_raiz_pagina(m.el) == d.doc
+                    _documento_alts_en(d, m.doc, avisos)
+                end
+            end
+            return
+        end
+    end
+end
+
+func _documento_alts_en(d: Documento, n: Nodo, avisos: {String: String})
+    if n.et == 1 and avisos.get(dom_img_src(n), "") == "0:0" and _alt_poner(n)
+        if d.im.tocados == nil
+            var l: [Nodo] = []
+            d.im.tocados = l
+        end
+        d.im.tocados.push(n)
+        d.im.cambiados = d.im.cambiados + 1
+    end
+    for h in n.hijos
+        _documento_alts_en(d, h, avisos)
+    end
+    if n.sombra != nil
+        for h in n.sombra.hijos
+            _documento_alts_en(d, h, avisos)
+        end
+    end
+end
+
+# Lo que se ve de una <img> que no llegó (HTML, 15.4.3): el texto de su alt, en la línea y sin hueco; o nada, si está vacío.
+# Con sus dos medidas dichas y en modo quirks, o si es una caja (display: block, en un flex...), su hueco con el texto
+# dentro. Sin alt, el hueco vacío de siempre
+func _alt_poner(n: Nodo) -> Bool
+    if n.alt_visto != nil or not dom_tiene_atributo(n, "alt") or (n.nat_w > 0 and n.nat_h > 0)
+        return false
+    end
+    t = dom_nodo(DOM_TEXTO, "", dom_atributo(n, "alt"))
+    u = dom_atr_unicode(n, "alt")
+    if u != ""
+        t.unicode = u
+    end
+    t.padre = n
+    n.alt_visto = t
+    n.alt_dentro = not (_alt_con_medidas(n) and (estilo_raro or not _alt_en_linea(n)))
+    if n.alt_dentro
+        # (con alt="" no se pinta nada, y la caja de antes seguiría valiendo)
+        n.caja_pase = 0
+        n.caja_w = 0
+        n.caja_h = 0
+    end
+    dom_tocar(n)
+    return true
+end
+
+func _alt_con_medidas(n: Nodo) -> Bool
+    e = n.estilo
+    if estilo_img_en_cien(n)
+        return true
+    end
+    ancho = estilo_img_dim(n, "width") > 0
+    alto = estilo_img_dim(n, "height") > 0
+    if e != nil
+        if ancho and alto
+            return true
+        end
+        ancho = ancho or e.get("width", "auto") != "auto"
+        alto = alto or e.get("height", "auto") != "auto" or (ancho and e.get("aspect-ratio", "auto") != "auto")
+    end
+    return ancho and alto
+end
+
+func _alt_en_linea(n: Nodo) -> Bool
+    e = n.estilo
+    if e == nil
+        return true
+    end
+    if e.get("display", "inline") != "inline" or e.get("float", "none") != "none" or e.get("position", "static") == "absolute" or e.get("position", "static") == "fixed"
+        return false
+    end
+    p = dom_padre_pintado(n)
+    if p != nil and p.estilo != nil
+        v = p.estilo.get("display", "inline")
+        return str_find(v, "flex") < 0 and str_find(v, "grid") < 0
+    end
+    return true
 end
 
 # Las <img> de esas imágenes (src -> "ancho:alto"), avisadas al JavaScript: load o error, con su tamaño de verdad
@@ -3931,7 +4501,7 @@ end
 # Menéame rehacían la página, 6,6 s
 const DOCUMENTO_IMAGENES_SOLAS = 40
 func _documento_imagenes_solas(d: Documento) -> Bool
-    if d.pagina == nil or d.im.tocados == nil or d.im.tocados.length == 0 or d.im.tocados.length > 200
+    if d.pagina == nil or d.pagina.corta or d.im.tocados == nil or d.im.tocados.length == 0 or d.im.tocados.length > 200
         return false
     end
     var toques: [Toque] = []
@@ -3988,6 +4558,10 @@ func documento_imagenes(d: Documento) -> Bool
         js_ceder(0)
     end
     avisos = imagenes_avisos(d.im)
+    if avisos != nil
+        _documento_marcas_mal(d, avisos)
+        _documento_alts(d, avisos)
+    end
     if avisos != nil and d.js != 0 and d.doc != nil
         d.img_avisada = true
         _documento_avisar_imagenes(d, d.doc, avisos)
@@ -4194,8 +4768,11 @@ end
 func documento_enlace(d: Documento, n: Nodo) -> String
     p = n
     while p != nil
-        if p.tipo == DOM_ELEMENTO and p.nombre == "a" and dom_tiene_atributo(p, "href")
+        if p.tipo == DOM_ELEMENTO and p.nombre == "a" and (dom_tiene_atributo(p, "href") or dom_nombre_svg(p) != "" and dom_tiene_atributo(p, "xlink:href"))
             href = str_trim(dom_atributo(p, "href"))
+            if not dom_tiene_atributo(p, "href")
+                href = str_trim(dom_atributo(p, "xlink:href"))
+            end
             if str_starts(str_lower(href), "javascript:")
                 return ""
             end
@@ -4224,17 +4801,25 @@ func documento_y_de(d: Documento, id: String) -> Int
     if d.pagina == nil or id == ""
         return -1
     end
-    objetivo = dom_por_id(d.doc, id)
+    objetivo = dom_del_fragmento(d.doc, id)
     if objetivo == nil
-        objetivo = _documento_por_nombre(d.doc, id)
-    end
-    if objetivo == nil
+        if str_lower(id) == "top"
+            return 0
+        end
         return -1
     end
     # el borde de arriba de su caja, con su relleno (Acid2: #top lleva padding-top 2em; tarea 41a); sin caja, su
     # primer dibujo
+    # menos su scroll-margin-top y el scroll-padding-top de la raíz: lo que tapa una cabecera fija
+    aire = _medida_rodar(objetivo, "scroll-margin-top", 0)
+    raiz = dom_raiz(objetivo)
+    for h in raiz.hijos
+        if h.nombre == "html"
+            aire = aire + _medida_rodar(h, "scroll-padding-top", css_alto_vista())
+        end
+    end
     if d.doc.caja_pase != 0 and objetivo.caja_pase == d.doc.caja_pase and not objetivo.caja_fija
-        return objetivo.caja_y
+        return _y_con_aire(objetivo.caja_y, aire)
     end
     y = -1
     for dib in d.pagina.dibujos
@@ -4242,7 +4827,28 @@ func documento_y_de(d: Documento, id: String) -> Int
             y = dib.y
         end
     end
-    return y
+    if y < 0
+        return y
+    end
+    return _y_con_aire(y, aire)
+end
+
+func _y_con_aire(y: Int, aire: Int) -> Int
+    if y >= 0 and y < aire
+        return 0
+    end
+    return y - aire
+end
+
+func _medida_rodar(n: Nodo, k: String, cien: Int) -> Int
+    if n.estilo == nil
+        return 0
+    end
+    v = n.estilo.get(k, "")
+    if v == "" or v == "auto" or v == "0px"
+        return 0
+    end
+    return estilo_px(v, estilo_px(n.estilo.get("font-size", "16px"), 16, 16), cien)
 end
 
 func _documento_dentro(n: Nodo, contenedor: Nodo) -> Bool
@@ -4254,20 +4860,6 @@ func _documento_dentro(n: Nodo, contenedor: Nodo) -> Bool
         p = p.padre
     end
     return false
-end
-
-func _documento_por_nombre(n: Nodo, nombre: String) -> Nodo
-    if n.tipo == DOM_ELEMENTO and n.nombre == "a" and dom_atributo(n, "name") == nombre
-        return n
-    end
-    for h in n.hijos
-        r = _documento_por_nombre(h, nombre)
-        if r != nil
-            return r
-        end
-    end
-    var nada: Nodo = nil
-    return nada
 end
 
 # "http://x/a.html#b" -> "http://x/a.html" y "b"
@@ -4456,6 +5048,9 @@ end
 # ¿Todos los cambios son de una caja así? Entonces la maqueta aparte y da true
 func _documento_solo_aparte(d: Documento, toques: [Toque], cambios: [EstiloCambio]) -> Bool
     var b: Nodo = nil
+    if d.pagina == nil or d.pagina.corta
+        return false
+    end
     for t in toques
         if t.tipo == TOQUE_VECINO or not _dentro_de_nodo(t.nodo, d.doc) or _documento_sin_caja(t.nodo)
             continue

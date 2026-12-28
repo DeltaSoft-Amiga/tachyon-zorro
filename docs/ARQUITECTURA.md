@@ -181,14 +181,14 @@ lleva su recorte, su capa y el nodo de donde sale.
 
 - **Bloques:** márgenes (los de hermanos se funden), bordes, relleno, `width`/`min`/`max`, `height`, `box-sizing`,
   `margin: auto`, `aspect-ratio`, fondos, degradados, `box-shadow`, `border-radius`.
-- **Líneas:** `white-space`, `text-align` (sin `justify`), `text-indent`, `text-transform`, `letter-spacing`,
-  cortes de palabra, `text-overflow: ellipsis`, una `text-shadow`. Palabras seguidas con el mismo aspecto van en
+- **Líneas:** `white-space`, `text-align` (también `justify`), `text-indent`, `text-transform`, `letter-spacing`,
+  cortes de palabra (`overflow-wrap`, `word-break`, `line-break: anywhere`), rayas del texto, `text-overflow: ellipsis`, una `text-shadow`. Palabras seguidas con el mismo aspecto van en
   un solo dibujo. `inline-block` se mide maquetándolo aparte.
 - **Flex, grid** (áreas, `repeat`, `minmax`, `fr`) **y tablas** (`colspan`/`rowspan`, automáticas y fijas): cada hijo
   se maqueta en (0,0) y se mueve a su sitio con su recorte.
 - **Posicionado:** `relative`, `absolute`, `fixed` (respecto a la vista). `z-index` reordena por capas al final.
-- **Float:** se colocan en filas, pero **el texto no los rodea**: va debajo.
-- **`transform`:** traslación y escala; `rotate` solo en barras y a múltiplos de 45°; `skew` y 3D no.
+- **Float:** el texto y las tablas van a su lado; lo que no cabe baja hasta donde caben.
+- **`transform`:** traslación y escala, y con giro, `skew` o perspectiva el elemento va en un plano aparte (`D_GIRADO`).
 - **`overflow`:** recorta, sin desplazamiento interno.
 - **`opacity`** intermedia solo mezcla el fondo; `visibility: hidden` y `opacity: 0` quitan lo dibujado.
 - **`line-height` no se aplica**: se lee y se hereda, pero la maqueta no lo usa. El alto de una línea es el de su
@@ -382,7 +382,6 @@ Medidas en la máquina rtg emulada (68040 + JIT), las más recientes de la bitá
 
 Del código (comprobado para este documento):
 
-- `line-height` no se aplica; no hay `text-align: justify`.
 - Las animaciones CSS no corren en el navegador (`animacion.dash` sin usar).
 - El texto no rodea los flotantes; `overflow` no desplaza; `sticky` va como `relative`.
 - Sin `:hover`/`:focus`.

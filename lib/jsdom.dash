@@ -19,6 +19,7 @@ import "estilo.dash"
 import "recursos.dash"
 import "formularios.dash"
 import "html5.dash"
+import "sin_js.dash"
 import "lienzo.dash"
 import "traza.dash"
 
@@ -107,7 +108,7 @@ var jsdom_busquedas: Int = 0  # las hechas de verdad, sin las recordadas (para l
 
 func _jsdom_guardable(leido: SelLeido) -> Bool
     if leido.guardable < 0
-        leido.guardable = 1
+        leido.guardable = 2
         if leido.host
             leido.guardable = 0
         end
@@ -116,6 +117,9 @@ func _jsdom_guardable(leido: SelLeido) -> Bool
                 leido.guardable = 0
             end
             for p in s.partes
+                if leido.guardable == 2 and (p.simple.id != "" or p.simple.atributos.length > 0)
+                    leido.guardable = 1
+                end
                 if p.simple.espacio != ""
                     leido.guardable = 0
                 end
@@ -127,10 +131,28 @@ func _jsdom_guardable(leido: SelLeido) -> Bool
             end
         end
     end
-    return leido.guardable == 1
+    return leido.guardable > 0
 end
 
+# (los de solo etiquetas y clases, aparte: valen mientras no entre ni salga nadie ni cambie una clase. Amazon busca unas
+# cuantas 250 veces mientras pone otros atributos)
+var _jsdom_rec_c: [SelLeido] = []
+var _jsdom_rec_c_version: Int = -1
+var _jsdom_rec_c_doc: Nodo = nil
+
 func _jsdom_recordado(leido: SelLeido, doc: Nodo, todos: Bool) -> [Nodo]
+    if leido.guardable == 2
+        vc = dom_version_clases()
+        if vc != _jsdom_rec_c_version or doc != _jsdom_rec_c_doc
+            _jsdom_rec_olvidar(_jsdom_rec_c)
+            _jsdom_rec_c_version = vc
+            _jsdom_rec_c_doc = doc
+        end
+        if todos
+            return leido.rec
+        end
+        return leido.rec_uno
+    end
     v = dom_version_sel()
     if v != _jsdom_rec_version or doc != _jsdom_rec_doc
         _jsdom_rec_soltar()
@@ -144,7 +166,11 @@ func _jsdom_recordado(leido: SelLeido, doc: Nodo, todos: Bool) -> [Nodo]
 end
 
 func _jsdom_recordar(leido: SelLeido, r: [Nodo], todos: Bool)
-    if r.length > JSDOM_REC_LARGO or _jsdom_rec.length >= JSDOM_REC_MAX
+    donde = _jsdom_rec
+    if leido.guardable == 2
+        donde = _jsdom_rec_c
+    end
+    if r.length > JSDOM_REC_LARGO or donde.length >= JSDOM_REC_MAX
         return
     end
     if todos
@@ -152,18 +178,22 @@ func _jsdom_recordar(leido: SelLeido, r: [Nodo], todos: Bool)
     else
         leido.rec_uno = r
     end
-    _jsdom_rec.push(leido)
+    donde.push(leido)
 end
 
-func _jsdom_rec_soltar()
-    if _jsdom_rec.length > 0
+func _jsdom_rec_olvidar(lista: [SelLeido])
+    if lista.length > 0
         var nada: [Nodo] = nil
-        for l in _jsdom_rec
+        for l in lista
             l.rec = nada
             l.rec_uno = nada
         end
-        _jsdom_rec.clear()
+        lista.clear()
     end
+end
+
+func _jsdom_rec_soltar()
+    _jsdom_rec_olvidar(_jsdom_rec)
     var nadie: Nodo = nil
     _jsdom_rec_doc = nadie
 end
@@ -494,6 +524,10 @@ end
 
 # (un input que cambia de type: lo escrito se olvida si solo uno de los dos tipos lo guarda aparte del atributo value)
 func _jsdom_tipo_nuevo(n: Nodo, antes: Bool)
+    if n.cursor != nil and str_find(" text search url tel password ", " " + str_lower(dom_atributo(n, "type")) + " ") < 0 and dom_atributo(n, "type") != ""
+        # (a un tipo sin selección: si vuelve a tenerla, desde el principio)
+        formulario_cursor_poner(n, 0, 0, 0)
+    end
     if antes != dom_campo_modo_valor(n)
         n.valor = nil
         n.valor_u = nil
@@ -508,6 +542,7 @@ end
         return
     end
     antes = dom_version
+    antes_clase = dom_sin_clase
     dom_olvidar_atributos(n)
     if clave == "type" and n.nombre == "input"
         guardaba = dom_campo_modo_valor(n)
@@ -519,6 +554,9 @@ end
     _jsdom_poner_atributo(n, clave, valor)
     if clave == "style"
         dom_sin_sel = dom_sin_sel + (dom_version - antes)
+    end
+    if clave != "class"
+        dom_sin_clase = antes_clase + (dom_version - antes)
     end
 end
 
@@ -549,6 +587,7 @@ func _jsdom_poner_atributo_de(n: Nodo, clave: String, valor: String)
                 if clave == "src" or clave == "srcset"
                     n.nat_w = 0
                     n.nat_h = 0
+                    dom_alt_quitar(n)
                 end
                 dom_apuntar(n, TOQUE_ATRIBUTO, clave, a.valor, valor)
                 if clave == "id"
@@ -569,6 +608,8 @@ func _jsdom_poner_atributo_de(n: Nodo, clave: String, valor: String)
 end
 
 @export func jsdom_quitar_atributo(n: Nodo, nombre: String)
+    antes = dom_version
+    antes_clase = dom_sin_clase
     dom_olvidar_atributos(n)
     clave = str_lower(nombre)
     if clave == "type" and n.nombre == "input"
@@ -579,6 +620,9 @@ end
         return
     end
     _jsdom_quitar_atributo(n, clave)
+    if clave != "class"
+        dom_sin_clase = antes_clase + (dom_version - antes)
+    end
 end
 
 func _jsdom_quitar_atributo(n: Nodo, clave: String)
@@ -611,10 +655,43 @@ end
 var jsdom_enfocado: Nodo = nil
 var jsdom_foco_cambio: Bool = false
 
+# ¿Está el botón del ratón apretado en la página? (lo que se mueve fuera de ella también es suyo)
+var jsdom_apretado: Bool = false
+var jsdom_fuera_x: Int = 0
+var jsdom_encima: [Nodo] = nil
+
+# El <select> que se ha pedido abrir con el teclado, para src/dashweb.dash
+var jsdom_lista_pedida: Nodo = nil
+
 # La capa alta: que -1, dice en cuál está; 0, lo saca; 1 (un <dialog> modal) o 2 (un popover), lo pone encima de los demás
 @export func jsdom_alta(n: Nodo, que: Int) -> Int
     if que < 0
         return n.alta
+    end
+    if que == 6
+        # (Return o espacio en una lista cerrada: que la abra la ventana)
+        jsdom_lista_pedida = n
+        return que
+    end
+    if que == 9
+        # (el ratón, encima de n: :hover sin ventana, en las pruebas)
+        var antes: Nodo = nil
+        if jsdom_encima != nil
+            antes = jsdom_encima[0]
+        end
+        cambia = dom_encima(n, antes, true)
+        jsdom_encima = dom_cadena(n)
+        return que
+    end
+    if que == 7 or que == 8
+        # (7: el botón del ratón, apretado en n; 8: suelto)
+        var nadie: Nodo = nil
+        if que == 7
+            nadie = n
+        end
+        dom_apretar(nadie)
+        jsdom_apretado = que == 7
+        return que
     end
     if que == 4 or que == 5
         # (4: un campo ya tocado; 5: como al principio)
@@ -674,15 +751,22 @@ end
         p = p.padre
     end
     p = n
+    var antes: Nodo = nil
     while p != nil and p.tipo != DOM_DOCUMENTO
         nuevo = 2
-        if p == n
+        # (el anfitrión de una sombra con el foco dentro también es :focus; Selectors 4)
+        if p == n or (antes != nil and p.sombra == antes)
             nuevo = 3
             if ve
                 nuevo = 7
             end
         end
         _foco_poner(p, nuevo)
+        antes = p
+        # (un <dialog> abierto no lo pasa a la página: :focus-within; Selectors 4)
+        if p.alta != 0
+            break
+        end
         p = p.padre
     end
     p = viejo
@@ -713,7 +797,14 @@ end
 end
 
 # ¿Vale el valor para esa propiedad? (el.style.color = "x-bogus" no cambia nada)
+# ("@sintaxis": si está bien escrita; "@" y una sintaxis: si le vale ese valor inicial; CSS.registerProperty)
 @export func jsdom_valor_css_vale(p: String, v: String) -> Bool
+    if str_starts(p, "@")
+        if p == "@sintaxis"
+            return sintaxis_bien(v)
+        end
+        return sintaxis_suelta(p[1:], v) and sintaxis_cumple(p[1:], v)
+    end
     return css_valor_valido(p, v)
 end
 
@@ -721,13 +812,48 @@ end
     return formulario_valor_unicode(n)
 end
 
+# El cursor y lo marcado de un campo, para selectionStart y los suyos, en letras: que 0, i; 1, f; 2, el sentido (-1 si aún no
+# tiene); 3, los pone
+@export func jsdom_cursor(n: Nodo, que: Int, i: Int, f: Int, hacia: Int) -> Int
+    if que == 3
+        formulario_cursor_poner(n, i, f, hacia)
+        dom_tocar(n)
+        return 0
+    elif n.cursor == nil
+        return -1
+    elif que == 0
+        return n.cursor.i
+    elif que == 1
+        return n.cursor.f
+    end
+    return n.cursor.hacia
+end
+
+# (al cambiarle el valor, el cursor va al final; HTML, "the value IDL attribute")
+func _jsdom_cursor_al_final(n: Nodo)
+    if n.nombre == "textarea" or n.nombre == "input"
+        k = formulario_letras(n)
+        formulario_cursor_poner(n, k, k, 0)
+        formulario_olvidar_antes(n)
+    end
+end
+
 @export func jsdom_poner_valor_unicode(n: Nodo, u: String)
+    antes = formulario_valor_unicode(n)
     formulario_poner_valor_unicode(n, u)
+    if formulario_valor_unicode(n) != antes
+        _jsdom_cursor_al_final(n)
+    end
     dom_apuntar(n, TOQUE_ATRIBUTO, "value", "", utf8_a_latin1(u))
 end
 
 @export func jsdom_poner_valor(n: Nodo, v: String)
+    antes = formulario_valor(n)
+    con_u = formulario_valor_unicode(n) != ""
     formulario_poner_valor(n, v)
+    if con_u or formulario_valor(n) != antes
+        _jsdom_cursor_al_final(n)
+    end
     dom_apuntar(n, TOQUE_ATRIBUTO, "value", "", v)
 end
 
@@ -976,15 +1102,24 @@ func _jsdom_html_nodo(n: Nodo) -> String
     elif n.tipo != DOM_ELEMENTO
         return ""
     end
-    r = "<" + n.nombre
+    nombre = n.nombre
+    suyo = dom_nombre_svg(n)
+    if suyo != ""
+        nombre = suyo
+    end
+    r = "<" + nombre
     for a in n.atributos
-        r = r + " " + a.nombre + "=\"" + _jsdom_escapar(_jsdom_html_atr(n, a), true) + "\""
+        na = a.nombre
+        if suyo != ""
+            na = dom_atributo_svg(na)
+        end
+        r = r + " " + na + "=\"" + _jsdom_escapar(_jsdom_html_atr(n, a), true) + "\""
     end
     r = r + ">"
     if dom_es_vacio(n.nombre)
         return r
     end
-    return r + jsdom_html(n) + "</" + n.nombre + ">"
+    return r + jsdom_html(n) + "</" + nombre + ">"
 end
 
 func _jsdom_escapar(t: String, atributo: Bool) -> String
@@ -1269,7 +1404,7 @@ struct SelLeido
     host: Bool            # alguno lleva :host (o :host(), :host-context()): hay que saber el anfitrión
     busca: [BuscaSel] = nil   # lo que mira querySelector antes de comprobarlo entero (la primera vez que se usa)
     ind: BuscaInd = nil       # y, si son muchos, por lo que pide cada uno
-    guardable: Int = -1       # 1 si lo que encuentra se puede recordar (_jsdom_guardable)
+    guardable: Int = -1       # 1 si lo que encuentra se puede recordar (_jsdom_guardable); 2 si solo pide etiquetas y clases
     rec: [Nodo] = nil         # lo que encontró en el documento: todos
     rec_uno: [Nodo] = nil     # y solo el primero
 end
@@ -1315,6 +1450,9 @@ end
 # Suelta los selectores leídos (al cambiar de página)
 func jsdom_selectores_soltar()
     _jsdom_rec_soltar()
+    _jsdom_rec_olvidar(_jsdom_rec_c)
+    var sin_doc: Nodo = nil
+    _jsdom_rec_c_doc = sin_doc
     var nada: {String: SelLeido} = nil
     _jsdom_leidos = nada
     _jsdom_leidos_n = 0
@@ -1532,6 +1670,14 @@ end
 
 # El documento de un <iframe> que se pinta (__dashweb_marco)
 @export func jsdom_marco(el: Nodo, doc: Nodo, base: String)
+    # (en una página con el JavaScript apagado, los suyos tampoco ejecutan nada; aún no se han mirado sus scripts)
+    arriba = el
+    while arriba.padre != nil
+        arriba = arriba.padre
+    end
+    if sin_js_es(arriba)
+        sin_js_limpiar(doc)
+    end
     dom_marco_poner(el, doc, base)
 end
 
@@ -1670,6 +1816,12 @@ end
     if str_starts(propiedad, "--")
         return jsdom_estilo_calculado(n, propiedad)
     end
+    if str_starts(propiedad, "@pinta ")
+        if estilo_transiciones and (cual == 1 or cual == 2)
+            web_poner(n, propiedad[7:], cual)
+        end
+        return ""
+    end
     jsdom_estilo_calculado(n, "display")
     if cual == 3
         # (::first-letter: 3)
@@ -1685,7 +1837,12 @@ end
     if cual == 2
         p = n.pseudo_despues
     end
-    if p != nil and p.estilo != nil and p.estilo.has(propiedad)
+    if p != nil and p.web_de != nil and p.web_de.has(propiedad)
+        # (sin lo que le pone encima un element.animate())
+        if p.web_de[propiedad] != ""
+            return p.web_de[propiedad]
+        end
+    elif p != nil and p.estilo != nil and p.estilo.has(propiedad)
         return p.estilo[propiedad]
     end
     if estilo_se_hereda(propiedad)
@@ -1839,16 +1996,69 @@ end
                 return vars_valor(a.vars, propiedad)
             end
             if a.vars != nil
-                return ""
+                return estilo_inicial_de(propiedad)
             end
             a = a.padre
         end
+        return estilo_inicial_de(propiedad)
+    end
+    if str_starts(propiedad, "@manda ")
+        # (un script para, sigue o quita una animación de las hojas)
+        partes = str_split(propiedad, " ")
+        if partes.length == 4
+            animacion_mandar(n, partes[3], str_to_int(partes[1], 0), str_to_int(partes[2], 0))
+        end
         return ""
+    end
+    if str_starts(propiedad, "@lleva ")
+        # (los ms que lleva en pantalla una animación de las hojas)
+        nombre = propiedad[7:]
+        if n.animas == nil or not n.animas.has(nombre)
+            return ""
+        elif n.animas.has("|" + nombre)
+            return "" + n.animas["|" + nombre]
+        end
+        return "" + (time_ms() - n.animas[nombre])
+    end
+    if str_starts(propiedad, "@viva ")
+        # (lo que se ve ahora de una propiedad que está cambiando; "": no cambia)
+        if n.trans != nil and e != nil and transicion_en(n, propiedad[6:])
+            return e.get(propiedad[6:], "")
+        end
+        return ""
+    end
+    if str_starts(propiedad, "@pinta")
+        # (element.animate(): lo que toca ahora; sola, si se ve en lo pintado)
+        if not estilo_transiciones
+            return ""
+        end
+        if propiedad.length > 6
+            web_poner(n, propiedad[7:], 0)
+        end
+        return "1"
+    end
+    if str_starts(propiedad, "@sintaxis ")
+        return estilo_sintaxis_de(propiedad[10:])
     end
     if propiedad[:1] == "@"
         return _jsdom_animado(n, e, propiedad)
     end
-    if e != nil and e.has(propiedad)
+    if e != nil and (propiedad == "float" or propiedad == "clear") and e.has("-dw-l-" + propiedad)
+        # (inline-start o inline-end, tal cual)
+        return e["-dw-l-" + propiedad]
+    end
+    en_marcha = n.trans != nil and transicion_en(n, propiedad)
+    if en_marcha and transicion_final(n, propiedad) != ""
+        return transicion_final(n, propiedad)
+    end
+    if fresco == nil and n.web_de != nil and n.web_de.has(propiedad)
+        # (sin lo que le pone encima un element.animate(), que lo cuenta el JavaScript)
+        if n.web_de[propiedad] != ""
+            return n.web_de[propiedad]
+        end
+        en_marcha = true
+    end
+    if e != nil and e.has(propiedad) and not en_marcha
         # (lo calculado no lleva el zoom)
         return estilo_sin_zoom(e, propiedad)
     end
@@ -2808,9 +3018,9 @@ end
     return maqueta_girado(n)
 end
 
-# Sube con todo lo que cambia un estilo o una caja: un cambio del DOM, o una maqueta (__dashweb_calc_num)
+# Sube con todo lo que cambia un estilo o una caja: un cambio del DOM, un estilo nuevo o una maqueta (__dashweb_calc_num)
 @export func jsdom_calc_num() -> Int
-    return dom_version + maqueta_cajas_num
+    return dom_version + maqueta_cajas_num + estilo_num
 end
 
 # (los que pueden estar en ese punto: cuántos, -1 sin maqueta todavía; luego cada uno, y -1 para soltarlos)

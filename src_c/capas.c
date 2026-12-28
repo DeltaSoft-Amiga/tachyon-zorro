@@ -279,11 +279,21 @@ static void _mez_con_sat(float *c, float s, float *r)
     for (k = 0; k < 3; k++) r[k] = x > n ? (c[k] - n) * s / (x - n) : 0;
 }
 
+static void _mez_color(LONG modo, float *d, float *s, float *m)
+{
+    float t[3]; LONG k;
+    if (modo == 12) { _mez_con_sat(s, _mez_sat(d), t); _mez_con_lum(t, _mez_lum(d), m); }
+    else if (modo == 13) { _mez_con_sat(d, _mez_sat(s), t); _mez_con_lum(t, _mez_lum(d), m); }
+    else if (modo == 14) _mez_con_lum(s, _mez_lum(d), m);
+    else if (modo == 15) _mez_con_lum(d, _mez_lum(s), m);
+    else for (k = 0; k < 3; k++) m[k] = _mez_uno(modo, d[k], s[k]);
+}
+
 LONG capa_fundir(LONG a, LONG b, LONG n, LONG modo)
 {
     UBYTE *p = (UBYTE *)a, *q = (UBYTE *)b; LONG k;
     for (; n > 0; n--, p += 4, q += 4) {
-        float s[3], d[3], m[3], t[3], pa, qa, ra;
+        float s[3], d[3], m[3], pa, qa, ra;
         if (p[3] == 0) { p[0] = q[0]; p[1] = q[1]; p[2] = q[2]; p[3] = q[3]; continue; }
         if (q[3] == 0) continue;
         pa = p[3] / 255.0f; qa = q[3] / 255.0f;
@@ -294,17 +304,47 @@ LONG capa_fundir(LONG a, LONG b, LONG n, LONG modo)
             p[3] = (UBYTE)(ra * 255.0f + 0.5f);
             continue;
         }
-        if (modo == 12) { _mez_con_sat(s, _mez_sat(d), t); _mez_con_lum(t, _mez_lum(d), m); }
-        else if (modo == 13) { _mez_con_sat(d, _mez_sat(s), t); _mez_con_lum(t, _mez_lum(d), m); }
-        else if (modo == 14) _mez_con_lum(s, _mez_lum(d), m);
-        else if (modo == 15) _mez_con_lum(d, _mez_lum(s), m);
-        else for (k = 0; k < 3; k++) m[k] = _mez_uno(modo, d[k], s[k]);
+        _mez_color(modo, d, s, m);
         ra = pa + qa - pa * qa;
         for (k = 0; k < 3; k++) {
             float v = ((1 - qa) * pa * s[k] + qa * pa * m[k] + (1 - pa) * qa * d[k]) / ra;
             p[k] = (UBYTE)((v <= 0 ? 0 : v > 1 ? 1 : v) * 255.0f + 0.5f);
         }
         p[3] = (UBYTE)(ra * 255.0f + 0.5f);
+    }
+    return 0;
+}
+
+/* mix-blend-mode: los colores de a, mezclados con lo que tiene debajo (b); su opacidad, la misma: despues se pone encima como
+   siempre (Compositing 1, 5.8) */
+LONG capa_tinte(LONG a, LONG b, LONG n, LONG modo)
+{
+    UBYTE *p = (UBYTE *)a, *q = (UBYTE *)b; LONG k;
+    for (; n > 0; n--, p += 4, q += 4) {
+        float s[3], d[3], m[3], pa, qa;
+        if (p[3] == 0 || q[3] == 0) continue;
+        pa = p[3] / 255.0f; qa = q[3] / 255.0f;
+        for (k = 0; k < 3; k++) { s[k] = p[k] / 255.0f; d[k] = q[k] / 255.0f; }
+        if (modo == 16) for (k = 0; k < 3; k++) { float v = s[k] * pa + d[k]; m[k] = ((v > 1 ? 1 : v) - (1 - pa) * d[k]) / pa; }
+        else _mez_color(modo, d, s, m);
+        for (k = 0; k < 3; k++) {
+            float v = (1 - qa) * s[k] + qa * m[k];
+            p[k] = (UBYTE)((v <= 0 ? 0 : v > 1 ? 1 : v) * 255.0f + 0.5f);
+        }
+    }
+    return 0;
+}
+
+/* src (w x h) en el centro de dst, con mg puntos mas por cada lado, que la repiten como en un espejo (backdrop-filter: blur()) */
+LONG capa_espejo(LONG dst, LONG src, LONG w, LONG h, LONG mg)
+{
+    UBYTE *d = (UBYTE *)dst, *q; LONG i, j, x, y;
+    for (j = -mg; j < h + mg; j++) {
+        y = j % (2 * h); if (y < 0) y += 2 * h; if (y >= h) y = 2 * h - 1 - y;
+        for (i = -mg; i < w + mg; i++, d += 4) {
+            x = i % (2 * w); if (x < 0) x += 2 * w; if (x >= w) x = 2 * w - 1 - x;
+            q = (UBYTE *)src + (y * w + x) * 4; d[0] = q[0]; d[1] = q[1]; d[2] = q[2]; d[3] = q[3];
+        }
     }
     return 0;
 }
@@ -540,6 +580,7 @@ LONG capa_texto(LONG b, LONG w, LONG h, LONG fuente, LONG estilo, const char *te
     LONG mod, extra;
     int sola = 0;
     if (!f || !t || !f->tf_CharData) return 0;
+    dash_fontweb_ready((void *)f, texto, (long)strlen(texto));     /* (las de font_from_ttf se dibujan al pintarlas) */
 #ifndef __amigaos__
     sola = !f->tf_CharLoc;      /* la topaz 8 del escritorio: ocho bytes por letra */
 #endif

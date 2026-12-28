@@ -61,7 +61,7 @@ struct Reproductor
     trozos_de: Carga = nil
     barra_hasta: Int = 0     # hasta cuándo se ve la barra de controles mientras suena (el ratón pasó por encima)
     duracion: Int = -2       # lo que dura en ms (video_duracion; -1 no se sabe, -2 aún sin mirar)
-    # YouTube en HD (youtube_hd): la imagen y el sonido, cada uno en su MP4, traídos a partes (_partes_*)
+    # YouTube: la imagen y el sonido, cada uno en su MP4, traídos a partes (_partes_*)
     hd_img: Partes = nil
     hd_son: Partes = nil
     hd_probado: Int = 0      # lo que había la última vez que se probó a abrirlo
@@ -144,7 +144,8 @@ func _partes_avanzar(p: Partes) -> Bool
         p.listos = p.desde
         video_trozos_listos(p.tabla, p.listos)
         p.intentos = p.intentos + 1
-        if p.intentos > 3
+        # (un 403 al empezar no se va insistiendo: hacen falta otras direcciones, youtube_otra_vez)
+        if p.intentos > 3 or resp.estado == 403 and p.desde == 0
             traza("vídeo HD: no llega la parte de " + p.desde + " (" + resp.estado + " " + resp.error + ")")
             p.error = true
             return true
@@ -156,6 +157,14 @@ func _partes_avanzar(p: Partes) -> Bool
     p.intentos = 0
     p.desde = p.desde + esperado
     return p.desde >= p.total
+end
+
+# Lo mismo mientras quede memoria (_video_sin_sitio): sin ella, lo que llegó se queda como está y suena
+func _par_avanzar(r: Reproductor, p: Partes) -> Bool
+    if p.error or p.desde >= p.total and p.carga == nil
+        return true
+    end
+    return not _video_sin_sitio(r) and _partes_avanzar(p)
 end
 
 # (con el vídeo ya cerrado)
@@ -181,6 +190,8 @@ end
 # Mientras se baja, se prueba a abrir el vídeo cada tanto (un MP4 "fast start" tiene su índice al principio:
 # empieza a sonar enseguida; si lo tiene al final, cuando llegue entero)
 const VIDEO_PROBAR = 262144
+# Lo que tiene que haber llegado de la imagen para empezar cuando el sonido va aparte (de él, la cuarta parte: ocupa menos)
+const VIDEO_PRIMERO = 524288
 # Lo que se deja libre al traer un vídeo (bytes): lo que llega está en memoria hasta el final (tarea 64g)
 const VIDEO_RESERVA = 16777216
 
@@ -234,6 +245,7 @@ func videos_alternar(vs: Videos, n: Nodo, base: String)
             r.hd_img = nil
             r.hd_son = nil
             r.hd_probado = 0
+            r.sin_memoria = false
         end
         if youtube_es(r.direccion)
             r.yt = youtube_empezar(r.direccion)
@@ -326,35 +338,39 @@ func videos_avanzar(vs: Videos) -> Bool
                 cambio = true
             end
         elif r.estado == V_TRAYENDO and r.hd_img != nil
-            # (HD: con la primera parte de las dos, a sonar; lo demás llega mientras suena: core/mr_mov.c lee los
-            # fragmentos según llegan)
-            a = _partes_avanzar(r.hd_img)
-            b = _partes_avanzar(r.hd_son)
+            # (con el principio de las dos, a sonar; lo demás llega mientras suena: core/mr_mov.c lee los fragmentos según
+            # llegan)
+            a = _par_avanzar(r, r.hd_img)
+            b = _par_avanzar(r, r.hd_son)
             hay = r.hd_img.listos + r.hd_son.listos
-            primera = (a or r.hd_img.listos >= VIDEO_PARTE) and (b or r.hd_son.listos >= VIDEO_PARTE)
-            if primera and not r.hd_img.error and not r.hd_son.error and hay > r.hd_probado
+            primera = (a or r.hd_img.listos >= VIDEO_PRIMERO) and (b or r.hd_son.listos >= VIDEO_PRIMERO / 4)
+            if primera and not r.hd_img.error and not r.hd_son.error and (hay >= r.hd_probado + VIDEO_PROBAR or a and b and hay > r.hd_probado)
                 r.hd_probado = hay
                 r.v = video_abrir_par(r.hd_img.tabla, r.hd_son.tabla)
                 if r.v != 0
+                    youtube_vale(r.yt)
                     _video_arrancar(r)
                     cambio = true
                 end
             end
-            if r.v == 0 and ((a and b) or r.hd_img.error or r.hd_son.error)
-                # (no vale: el MP4 de 360p, si lo hay)
-                traza("vídeo HD: no se pudo (imagen " + r.hd_img.error + ", sonido " + r.hd_son.error + "): el de 360p")
+            if r.v == 0 and r.sin_memoria
+                r.estado = V_ERROR
+                r.error = "sin memoria para el vídeo"
+                cambio = true
+            elif r.v == 0 and ((a and b) or r.hd_img.error or r.hd_son.error)
+                # (no vale: se piden otra vez si fue la red, y si no, a buscar el MP4 único)
+                otra = (r.hd_img.error or r.hd_son.error) and youtube_otra_vez(r.yt)
+                traza("vídeo: por separado no se pudo (imagen " + r.hd_img.error + ", sonido " + r.hd_son.error + "), otra vez " + otra)
                 _partes_soltar(r.hd_img)
                 _partes_soltar(r.hd_son)
                 r.hd_img = nil
                 r.hd_son = nil
-                if r.yt.media != ""
-                    r.error = ""
-                    r.carga = http_volcar_en_trozos(http_con_agente(http_empezar_a_fichero(r.yt.media, "", 60000), r.yt.agente))
-                    r.estado = V_TRAYENDO
-                else
-                    r.estado = V_ERROR
-                    r.error = "no se pudo traer"
+                r.hd_probado = 0
+                if not otra
+                    youtube_sin_separar(r.yt)
                 end
+                r.error = ""
+                r.estado = V_RESOLVIENDO
                 cambio = true
             end
         elif r.estado == V_TRAYENDO
@@ -390,8 +406,8 @@ func videos_avanzar(vs: Videos) -> Bool
                 _video_bajar(r)
             end
             if r.hd_img != nil
-                _partes_avanzar(r.hd_img)
-                _partes_avanzar(r.hd_son)
+                _par_avanzar(r, r.hd_img)
+                _par_avanzar(r, r.hd_son)
             end
             if r.fin_vuelta > 0
                 r.fuera = r.fuera + time_ms() - r.fin_vuelta
@@ -695,40 +711,61 @@ func _fps(v: Int) -> Int
     return f
 end
 
-# Una línea para la barra de estado: el vídeo que suena, su segundo y las imágenes por segundo que se ven
-func videos_estado(vs: Videos) -> String
+# Lo que hace el vídeo que suena o que llega, para la barra de estado (los textos, en src/dashweb.dash: dw_video_estado)
+const VE_NADA = 0
+const VE_PREGUNTA = 1    # preguntando a YouTube
+const VE_LLEGA = 2       # trayéndolo (cuanto)
+const VE_ESPERA = 3      # sonaba y espera a que llegue más
+const VE_SUENA = 4       # segundo, imagenes
+
+struct VideoEstado
+    que: Int
+    cuanto: String = ""      # "360p, 45 %, 3000 KB"
+    segundo: Int = 0
+    imagenes: String = ""    # por segundo, las que se ven: "24.9"
+    llegado: Int = -1        # el tanto por ciento que ha llegado; -1, no se sabe o ya está
+    sin_memoria: Bool = false
+end
+
+func _video_tanto(r: Reproductor) -> Int
+    return _video_listos(r) / (_video_total(r) / 100 + 1)
+end
+
+func videos_estado(vs: Videos) -> VideoEstado
     for r in vs.lista
         if r.estado == V_RESOLVIENDO
-            return "Vídeo: preguntando a YouTube..."
+            return VideoEstado(VE_PREGUNTA)
         elif r.estado == V_TRAYENDO
-            if r.hd_img != nil
-                return "Vídeo: trayéndolo en " + r.yt.hd_calidad + ", " + (_video_listos(r) / (_video_total(r) / 100 + 1)) + " % de " + (_video_total(r) / 1024) + " KB"
-            end
-            t = http_recibidos(r.carga) / 1024
+            e = VideoEstado(VE_LLEGA)
             if _video_total(r) > 0
-                return "Vídeo: trayéndolo, " + (_video_listos(r) / (_video_total(r) / 100 + 1)) + " % de " + (_video_total(r) / 1024) + " KB"
-            end
-            return "Vídeo: trayéndolo, " + t + " KB"
-        elif r.estado == V_SONANDO
-            bajando = ""
-            if _video_total(r) > 0
-                bajando = " (trayéndolo, " + (_video_listos(r) / (_video_total(r) / 100 + 1)) + " %)"
-                if r.sin_memoria
-                    bajando = " (sin memoria para traer más: hasta el " + (_video_listos(r) / (_video_total(r) / 100 + 1)) + " %)"
+                e.cuanto = "" + _video_tanto(r) + " %, " + (_video_total(r) / 1024) + " KB"
+                if r.hd_img != nil
+                    e.cuanto = r.yt.hd_calidad + ", " + e.cuanto
                 end
+            else
+                e.cuanto = "" + (http_recibidos(r.carga) / 1024) + " KB"
             end
+            return e
+        elif r.estado == V_SONANDO
+            e = VideoEstado(VE_SUENA)
             if r.esperando
-                return "Vídeo: esperando a que llegue" + bajando
+                e.que = VE_ESPERA
+            end
+            if _video_total(r) > 0
+                e.llegado = _video_tanto(r)
+                e.sin_memoria = r.sin_memoria
             end
             t = time_ms() - r.inicio
             ips = 0
             if t - r.mostradas_desde > 0
                 ips = r.mostradas * 10000 / (t - r.mostradas_desde)
             end
-            return "Vídeo: " + (t / 1000) + " s, " + (ips / 10) + "," + (ips % 10) + " imágenes/s" + bajando
+            e.segundo = t / 1000
+            e.imagenes = "" + (ips / 10) + "." + (ips % 10)
+            return e
         end
     end
-    return ""
+    return VideoEstado(VE_NADA)
 end
 
 # Milisegundos hasta que toca la siguiente imagen de algún vídeo que suena (1 si ya toca); -1 si no suena

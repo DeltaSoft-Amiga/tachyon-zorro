@@ -303,6 +303,10 @@ var fuente_web_su_fichero: String = ""
 # y a qué ancho se ha hecho (100: tal cual)
 var fuente_web_su_ancho: Int = 100
 
+func fuente_web_es_cursiva() -> Bool
+    return _fw_cursiva
+end
+
 # El fichero de una fuente de la página en TrueType (un WOFF2, descomprimido en otro); "" si no se puede
 func fuente_web_ttf(fichero: String) -> String
     f = file_open(fichero, 1005)
@@ -415,6 +419,15 @@ var _fw_cursiva: Bool = false
 var _fw_estrecha: Int = 0
 var _fw_ancha: Int = 0
 
+# Una familia genérica escrita sin comillas: no es la de ningún @font-face, aunque se llame igual (CSS Fonts 4, 2.1.3)
+func fuente_web_generica(parte: String) -> Bool
+    p = str_lower(str_trim(parte))
+    if p == "serif" or p == "sans-serif" or p == "monospace" or p == "cursive" or p == "fantasy" or p == "system-ui" or p == "math"
+        return true
+    end
+    return p == "ui-serif" or p == "ui-sans-serif" or p == "ui-monospace" or p == "ui-rounded" or str_starts(p, "generic(")
+end
+
 func _fuente_web_fichero(familias: String, peso: Int, estilo: String, ancho: Int) -> String
     _fw_mayor = 0
     _fw_estrecha = 0
@@ -423,6 +436,9 @@ func _fuente_web_fichero(familias: String, peso: Int, estilo: String, ancho: Int
         return ""
     end
     for parte in css_partir(familias, 44)
+        if fuente_web_generica(parte)
+            continue
+        end
         familia = str_lower(str_trim(str_replace(str_replace(parte, "\"", ""), "'", "")))
         mejor = ""
         distancia = 100000000
@@ -472,7 +488,7 @@ end
 
 # === La altura de la x (la unidad ex; WPT normal-flow width-080...) ===
 
-# fichero -> la altura de la x en milésimas del em (0: no se sabe)
+# fichero -> la altura de la x en milésimas del em, y la de las mayúsculas por 10000 (0: no se sabe)
 var _fuentes_web_ex: {String: Int} = nil
 
 # La altura de la x de la fuente de la web de un font-family, en milésimas del em; 0 si no es una fuente de la web o
@@ -489,11 +505,118 @@ func fuente_web_ex(familias: String) -> Int
     if not _fuentes_web_ex.has(fichero)
         _fuentes_web_ex[fichero] = _ttf_ex(fichero)
     end
-    return _fuentes_web_ex[fichero]
+    return _fuentes_web_ex[fichero] % 10000
+end
+
+# Y la de las mayúsculas (la unidad cap); 0 si no se sabe
+func fuente_web_cap(familias: String) -> Int
+    if fuente_web_ex(familias) == 0
+        return 0
+    end
+    return _fuentes_web_ex[_fuente_web_fichero(familias, 400, "normal", 100)] / 10000
 end
 
 func _u16(b: Int, i: Int) -> Int
     return (buffer_get_byte(b, i) << 8) | buffer_get_byte(b, i + 1)
+end
+
+# === Lo que sube y lo que baja la letra, y el hueco entre líneas que pide ===
+
+# De la última que miró fuente_web_medidas, en diezmilésimas del em
+var fuente_web_sube: Int = 0
+var fuente_web_baja: Int = 0
+var fuente_web_hueco: Int = 0
+var _fuentes_web_med: {String: Int} = nil   # fichero y "|s", "|b" o "|h"
+
+# Pone las de ese fichero (tabla hhea; las de OS/2 si pide USE_TYPO_METRICS, como los navegadores); false si no las dice
+func fuente_web_medidas(fichero: String) -> Bool
+    if fichero == ""
+        return false
+    end
+    if _fuentes_web_med == nil
+        var h: {String: Int} = {}
+        _fuentes_web_med = h
+    end
+    if not _fuentes_web_med.has(fichero + "|s")
+        _ttf_medidas(fuente_web_ttf(fichero))
+        _fuentes_web_med[fichero + "|s"] = fuente_web_sube
+        _fuentes_web_med[fichero + "|b"] = fuente_web_baja
+        _fuentes_web_med[fichero + "|h"] = fuente_web_hueco
+    end
+    fuente_web_sube = _fuentes_web_med[fichero + "|s"]
+    fuente_web_baja = _fuentes_web_med[fichero + "|b"]
+    fuente_web_hueco = _fuentes_web_med[fichero + "|h"]
+    return fuente_web_sube > 0
+end
+
+func _s16(b: Int, i: Int) -> Int
+    v = _u16(b, i)
+    if v >= 32768
+        return v - 65536
+    end
+    return v
+end
+
+func _ttf_medidas(fichero: String)
+    fuente_web_sube = 0
+    fuente_web_baja = 0
+    fuente_web_hueco = 0
+    if fichero == ""
+        return
+    end
+    f = file_open(fichero, 1005)
+    if f == 0
+        return
+    end
+    b = buffer_alloc(512)
+    hhea = 0
+    os2 = 0
+    cabeza = 0
+    if file_read(f, b, 12) == 12
+        tablas = _u16(b, 4)
+        if tablas > 31
+            tablas = 31
+        end
+        if file_read(f, b, tablas * 16) == tablas * 16
+            i = 0
+            while i < tablas
+                tag = str_from_buffer(b, i * 16, 4)
+                pos = (_u16(b, i * 16 + 8) << 16) | _u16(b, i * 16 + 10)
+                if tag == "OS/2"
+                    os2 = pos
+                elif tag == "head"
+                    cabeza = pos
+                elif tag == "hhea"
+                    hhea = pos
+                end
+                i = i + 1
+            end
+        end
+    end
+    if hhea > 0 and cabeza > 0
+        upem = 0
+        file_seek(f, cabeza + 18, 0 - 1)
+        if file_read(f, b, 2) == 2
+            upem = _u16(b, 0)
+        end
+        file_seek(f, hhea, 0 - 1)
+        if upem > 0 and file_read(f, b, 10) == 10
+            fuente_web_sube = _s16(b, 4) * 10000 / upem
+            fuente_web_baja = -_s16(b, 6) * 10000 / upem
+            fuente_web_hueco = _s16(b, 8) * 10000 / upem
+            if os2 > 0
+                file_seek(f, os2, 0 - 1)
+                # (fsSelection, bit 7)
+                if file_read(f, b, 78) == 78 and (_u16(b, 62) & 128) != 0
+                    fuente_web_sube = _s16(b, 68) * 10000 / upem
+                    fuente_web_baja = -_s16(b, 70) * 10000 / upem
+                    fuente_web_hueco = _s16(b, 72) * 10000 / upem
+                end
+            end
+        end
+    end
+    file_close(f)
+    buffer_free(b)
 end
 
 # sxHeight de la tabla OS/2 (versión 2 o más) entre unitsPerEm de head; 0 si no es un TTF/OTF sin comprimir (un WOFF)
@@ -531,10 +654,14 @@ func _ttf_ex(fichero: String) -> Int
                 upem = _u16(b, 0)
             end
             file_seek(f, os2, 0 - 1)
-            if upem > 0 and file_read(f, b, 88) == 88 and _u16(b, 0) >= 2
+            if upem > 0 and file_read(f, b, 90) == 90 and _u16(b, 0) >= 2
                 alto = _u16(b, 86)
                 if alto > 0 and alto < 32768
                     r = alto * 1000 / upem
+                    alto = _u16(b, 88)
+                    if alto > 0 and alto < 32768
+                        r = r + alto * 1000 / upem * 10000
+                    end
                 end
             end
         end

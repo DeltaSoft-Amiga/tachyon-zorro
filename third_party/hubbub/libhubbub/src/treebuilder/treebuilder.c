@@ -953,7 +953,7 @@ void close_implied_end_tags(hubbub_treebuilder *treebuilder,
 
 	while (type == DD || type == DT || type == LI || type == OPTION ||
 			type == OPTGROUP || type == P || type == RP ||
-			type == RT) {
+			type == RT || type == RB || type == RTC) {
 		hubbub_ns ns;
 		element_type otype;
 		void *node;

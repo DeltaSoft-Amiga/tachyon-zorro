@@ -1,0 +1,366 @@
+# Dónde está cada forma de un <svg>, y cuál hay en un punto: para el ratón (los clics, :hover y elementFromPoint, que daban el
+# <svg> entero) y para que la maqueta ponga sus textos y su HTML en su sitio.
+#
+#   f = svg_formas_de(svg, 200, 100)             # el <svg> pintado a 200 x 100
+#   n = svg_forma_en(f, 30.0, 40.0, 0)           # la de encima en 30, 40 de su caja; 1, la de debajo; nil, ya no hay más
+
+import "dom.dash"
+import "estilo.dash"
+import "svg_camino.dash"
+
+const FORMA_CAMINO = 0
+const FORMA_IMAGEN = 1
+const FORMA_GRUPO = 2       # un <g> o un <svg> de dentro: solo cuenta con pointer-events: bounding-box
+
+struct SvgForma
+    nodo: Nodo              # el que recibe el ratón (de lo de un <use>, el <use>)
+    pinta: Nodo             # el que lleva el fill y el stroke
+    clase: Int
+    m: [Double]             # de sus unidades a la caja del <svg>
+    caja: [Double]          # lo que ocupa en ella (x0, y0, x1, y1; vacía: nada)
+    camino: Camino = nil
+end
+
+struct SvgFormas
+    de: Nodo
+    version: Int
+    w: Int
+    h: Int
+    formas: [SvgForma]      # en el orden en que se pintan
+end
+
+# De lo de dentro de un <svg> de w x h a su caja: el viewBox y preserveAspectRatio
+func svg_vista_de(n: Nodo, w: Double, h: Double) -> [Double]
+    vb = svg_numeros(svg_viewbox(n))
+    if vb.length != 4 or vb[2] <= 0.0 or vb[3] <= 0.0
+        return matriz_nada()
+    end
+    var ex: Double = w / vb[2]
+    var ey: Double = h / vb[3]
+    var ax: Double = 0.5
+    var ay: Double = 0.5
+    par = str_lower(dom_atributo(n, "preserveaspectratio"))
+    if str_find(par, "none") < 0
+        if str_find(par, "slice") >= 0
+            if ey > ex
+                ex = ey
+            end
+        elif ey < ex
+            ex = ey
+        end
+        ey = ex
+        if str_find(par, "xmin") >= 0
+            ax = 0.0
+        elif str_find(par, "xmax") >= 0
+            ax = 1.0
+        end
+        if str_find(par, "ymin") >= 0
+            ay = 0.0
+        elif str_find(par, "ymax") >= 0
+            ay = 1.0
+        end
+    end
+    var r: [Double] = [ex, 0.0, 0.0, ey, (w - vb[2] * ex) * ax - vb[0] * ex, (h - vb[3] * ey) * ay - vb[1] * ey]
+    return r
+end
+
+# Lo que mide un <svg> por dentro, en sus unidades: de eso van los % de lo que lleva
+func svg_medida_dentro(n: Nodo, w: Double, h: Double) -> [Double]
+    vb = svg_numeros(svg_viewbox(n))
+    if vb.length != 4 or vb[2] <= 0.0 or vb[3] <= 0.0
+        var suya: [Double] = [w, h]
+        return suya
+    end
+    var r: [Double] = [vb[2], vb[3]]
+    return r
+end
+
+# x, y, width o height de un elemento de SVG: lo del CSS o lo de su atributo
+func svg_lado(n: Nodo, cual: String, de: Double, siempre: Double) -> Double
+    v = ""
+    if n.estilo != nil and n.estilo.has(cual) and n.estilo[cual] != "auto"
+        v = n.estilo[cual]
+    end
+    if v == ""
+        v = str_trim(estilo_resolver_var(dom_atributo(n, cual), n))
+    end
+    if v == "" or v == "auto"
+        return siempre
+    end
+    if str_ends(v, "%")
+        return str_to_double(v[:v.length - 1]) * de / 100.0
+    end
+    nums = svg_numeros(v)
+    if nums.length == 0
+        return siempre
+    end
+    u = str_lower(v[v.length - 1:])
+    if (u >= "0" and u <= "9") or u == "." or str_ends(str_lower(v), "px")
+        return nums[0]
+    end
+    return Double(estilo_px(v, 16, Int(de)))
+end
+
+func svg_formas_de(n: Nodo, w: Int, h: Int) -> SvgFormas
+    var l: [SvgForma] = []
+    r = SvgFormas(n, dom_version, w, h, l)
+    var suyo: Nodo = nil
+    _sp_dentro(r.formas, n, svg_vista_de(n, Double(w), Double(h)), svg_medida_dentro(n, Double(w), Double(h)), suyo, 0)
+    return r
+end
+
+func _sp_dentro(l: [SvgForma], n: Nodo, m: [Double], dentro: [Double], suyo: Nodo, hondo: Int)
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO
+            _sp_uno(l, h, m, dentro, suyo, hondo)
+        end
+    end
+end
+
+func _sp_uno(l: [SvgForma], h: Nodo, antes: [Double], dentro: [Double], suyo: Nodo, hondo: Int)
+    if hondo > 40 or h.estilo == nil or h.estilo.get("display", "") == "none" or not dom_svg_vale(h)
+        return
+    end
+    nm = h.nombre
+    giro = h.estilo.get("transform", "")
+    if giro == "" or giro == "none"
+        giro = dom_atributo(h, "transform")
+    end
+    if giro == "none"
+        giro = ""
+    end
+    # (siempre una nueva: m = antes y luego otra cosa soltaba dos veces la de quien llama)
+    m = matriz_por(antes, svg_matriz(giro))
+    quien = suyo
+    if quien == nil
+        quien = h
+    end
+    if nm == "g" or nm == "a" or nm == "switch" or nm == "svg"
+        g = _sp_forma(quien, h, FORMA_GRUPO, m)
+        l.push(g)
+        primera = l.length
+        if nm == "svg"
+            var sw: Double = svg_lado(h, "width", dentro[0], dentro[0])
+            var sh: Double = svg_lado(h, "height", dentro[1], dentro[1])
+            if sw > 0.0 and sh > 0.0
+                var hueco: [Double] = [1.0, 0.0, 0.0, 1.0, svg_lado(h, "x", dentro[0], 0.0), svg_lado(h, "y", dentro[1], 0.0)]
+                _sp_dentro(l, h, matriz_por(matriz_por(m, hueco), svg_vista_de(h, sw, sh)), svg_medida_dentro(h, sw, sh), suyo, hondo + 1)
+            end
+        else
+            _sp_dentro(l, h, m, dentro, suyo, hondo + 1)
+        end
+        i = primera
+        while i < l.length
+            if l[i].caja.length == 4
+                caja_con(g.caja, l[i].caja, matriz_nada())
+            end
+            i = i + 1
+        end
+        return
+    elif nm == "use"
+        ref = dom_atributo(h, "href")
+        if ref == ""
+            ref = dom_atributo(h, "xlink:href")
+        end
+        if not str_starts(ref, "#")
+            return
+        end
+        raiz = h
+        while raiz.padre != nil
+            raiz = raiz.padre
+        end
+        t = dom_por_id(raiz, ref[1:])
+        if t == nil or t == h
+            return
+        end
+        var sitio: [Double] = [1.0, 0.0, 0.0, 1.0, svg_lado(h, "x", dentro[0], 0.0), svg_lado(h, "y", dentro[1], 0.0)]
+        puesto = matriz_por(m, sitio)
+        if t.nombre == "symbol" or t.nombre == "svg"
+            var uw: Double = svg_lado(h, "width", dentro[0], svg_lado(t, "width", dentro[0], dentro[0]))
+            var uh: Double = svg_lado(h, "height", dentro[1], svg_lado(t, "height", dentro[1], dentro[1]))
+            if uw > 0.0 and uh > 0.0
+                _sp_dentro(l, t, matriz_por(puesto, svg_vista_de(t, uw, uh)), svg_medida_dentro(t, uw, uh), quien, hondo + 1)
+            end
+        else
+            _sp_uno(l, t, puesto, dentro, quien, hondo + 1)
+        end
+        return
+    end
+    clase = FORMA_CAMINO
+    if nm == "image"
+        clase = FORMA_IMAGEN
+    end
+    camino = _sp_camino(h, dentro)
+    if camino == nil or camino.puntos.length == 0
+        return
+    end
+    f = _sp_forma(quien, h, clase, m)
+    f.camino = camino
+    caja_con(f.caja, camino.puntos, m)
+    l.push(f)
+end
+
+func _sp_forma(quien: Nodo, h: Nodo, clase: Int, m: [Double]) -> SvgForma
+    var caja: [Double] = []
+    return SvgForma(quien, h, clase, m, caja)
+end
+
+func _sp_n(v: Double) -> String
+    return str_from_double(v, 5) + " "
+end
+
+func _sp_camino(n: Nodo, dentro: [Double]) -> Camino
+    nm = n.nombre
+    if nm == "path"
+        d = dom_atributo(n, "d")
+        if n.svg_sobre != nil and n.svg_sobre.has("@d")
+            d = n.svg_sobre["@d"]
+        end
+        return camino_leer(d)
+    elif nm == "polyline" or nm == "polygon"
+        return camino_puntos(dom_atributo(n, "points"), nm == "polygon")
+    elif nm == "line"
+        return camino_puntos(_sp_n(svg_lado(n, "x1", dentro[0], 0.0)) + _sp_n(svg_lado(n, "y1", dentro[1], 0.0)) + _sp_n(svg_lado(n, "x2", dentro[0], 0.0)) + _sp_n(svg_lado(n, "y2", dentro[1], 0.0)), false)
+    elif nm == "rect" or nm == "image"
+        var x: Double = svg_lado(n, "x", dentro[0], 0.0)
+        var y: Double = svg_lado(n, "y", dentro[1], 0.0)
+        var w: Double = svg_lado(n, "width", dentro[0], 0.0)
+        var h: Double = svg_lado(n, "height", dentro[1], 0.0)
+        if nm == "image" and n.nat_w > 0 and w == 0.0 and h == 0.0
+            w = Double(n.nat_w)
+            h = Double(n.nat_h)
+        end
+        if w <= 0.0 or h <= 0.0
+            return camino_nuevo()
+        end
+        var rx: Double = 0.0
+        var ry: Double = 0.0
+        if nm == "rect"
+            rx = svg_lado(n, "rx", dentro[0], -1.0)
+            ry = svg_lado(n, "ry", dentro[1], rx)
+            if rx < 0.0
+                rx = ry
+            end
+            if rx > w / 2.0
+                rx = w / 2.0
+            end
+            if ry > h / 2.0
+                ry = h / 2.0
+            end
+        end
+        if rx <= 0.0 or ry <= 0.0
+            return camino_puntos(_sp_n(x) + _sp_n(y) + _sp_n(x + w) + _sp_n(y) + _sp_n(x + w) + _sp_n(y + h) + _sp_n(x) + _sp_n(y + h), true)
+        end
+        arco = "A" + _sp_n(rx) + _sp_n(ry) + "0 0 1 "
+        return camino_leer("M" + _sp_n(x + rx) + _sp_n(y) + "H" + _sp_n(x + w - rx) + arco + _sp_n(x + w) + _sp_n(y + ry) + "V" + _sp_n(y + h - ry) + arco + _sp_n(x + w - rx) + _sp_n(y + h) + "H" + _sp_n(x + rx) + arco + _sp_n(x) + _sp_n(y + h - ry) + "V" + _sp_n(y + ry) + arco + _sp_n(x + rx) + _sp_n(y) + "Z")
+    elif nm == "circle" or nm == "ellipse"
+        var cx: Double = svg_lado(n, "cx", dentro[0], 0.0)
+        var cy: Double = svg_lado(n, "cy", dentro[1], 0.0)
+        var a: Double = svg_lado(n, "r", dentro[0], 0.0)
+        var b: Double = a
+        if nm == "ellipse"
+            a = svg_lado(n, "rx", dentro[0], -1.0)
+            b = svg_lado(n, "ry", dentro[1], a)
+            if a < 0.0
+                a = b
+            end
+        end
+        if a <= 0.0 or b <= 0.0
+            return camino_nuevo()
+        end
+        medio = "A" + _sp_n(a) + _sp_n(b) + "0 1 1 "
+        return camino_leer("M" + _sp_n(cx - a) + _sp_n(cy) + medio + _sp_n(cx + a) + _sp_n(cy) + medio + _sp_n(cx - a) + _sp_n(cy) + "Z")
+    end
+    var nada: Camino = nil
+    return nada
+end
+
+# Lo que vale para n una propiedad que se hereda: la del CSS o la del atributo, suya o de quien la lleva
+func _sp_valor(n: Nodo, cual: String, siempre: String) -> String
+    a = n
+    while a != nil and a.tipo == DOM_ELEMENTO
+        v = ""
+        if a.estilo != nil
+            v = str_trim(a.estilo.get(cual, ""))
+        end
+        if v == ""
+            v = str_trim(dom_atributo(a, cual))
+        end
+        if v != "" and v != "inherit"
+            return v
+        end
+        a = a.padre
+    end
+    return siempre
+end
+
+func svg_forma_en(f: SvgFormas, x: Double, y: Double, k: Int) -> Nodo
+    i = f.formas.length - 1
+    van = 0
+    var ultimo: Nodo = nil
+    while i >= 0
+        s = f.formas[i]
+        # (lo de un <use> cuenta una vez)
+        if s.caja.length == 4 and s.nodo != ultimo and _sp_toca(s, x, y)
+            if van == k
+                return s.nodo
+            end
+            van = van + 1
+            ultimo = s.nodo
+        end
+        i = i - 1
+    end
+    var nada: Nodo = nil
+    return nada
+end
+
+func _sp_recta(m: [Double]) -> Bool
+    return m[1] == 0.0 and m[2] == 0.0
+end
+
+func _sp_toca(s: SvgForma, x: Double, y: Double) -> Bool
+    c = s.caja
+    en_caja = x >= c[0] and x <= c[2] and y >= c[1] and y <= c[3]
+    raton = _sp_valor(s.nodo, "pointer-events", "auto")
+    if raton == "none"
+        return false
+    elif raton == "bounding-box"
+        return en_caja
+    elif s.clase == FORMA_GRUPO
+        return false
+    end
+    if raton != "all" and raton != "painted" and raton != "fill" and raton != "stroke" and _sp_valor(s.pinta, "visibility", "visible") != "visible"
+        return false
+    end
+    vuelta = matriz_vuelta(s.m)
+    if vuelta.length != 6
+        return false
+    end
+    var px: Double = vuelta[0] * x + vuelta[2] * y + vuelta[4]
+    var py: Double = vuelta[1] * x + vuelta[3] * y + vuelta[5]
+    if s.clase == FORMA_IMAGEN
+        return en_caja and (camino_dentro(s.camino, px, py, false) or _sp_recta(s.m))
+    end
+    pintado = raton == "auto" or raton == "visiblepainted" or raton == "painted"
+    if raton != "stroke" and raton != "visiblestroke" and en_caja and (not pintado or _sp_valor(s.pinta, "fill", "black") != "none")
+        # (un <rect> sin girar es su caja, con sus bordes)
+        if s.camino.puntos.length == 10 and s.pinta.nombre == "rect" and _sp_recta(s.m)
+            return true
+        elif camino_dentro(s.camino, px, py, _sp_valor(s.pinta, "fill-rule", "nonzero") == "evenodd")
+            return true
+        end
+    end
+    if raton == "fill" or raton == "visiblefill" or (pintado and _sp_valor(s.pinta, "stroke", "none") == "none")
+        return false
+    end
+    v = svg_numeros(_sp_valor(s.pinta, "stroke-width", "1"))
+    var grueso: Double = 1.0
+    if v.length > 0
+        grueso = v[0]
+    end
+    var margen: Double = grueso * matriz_escala(s.m) + 1.0
+    if grueso <= 0.0 or x < c[0] - margen or x > c[2] + margen or y < c[1] - margen or y > c[3] + margen
+        return false
+    end
+    return camino_cerca(s.camino, px, py, grueso / 2.0)
+end

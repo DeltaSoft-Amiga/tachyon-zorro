@@ -376,7 +376,14 @@ hubbub_error process_start_tag(hubbub_treebuilder *treebuilder,
 	} else if (type == OPTGROUP || type == OPTION) {
 		err = process_opt_in_body(treebuilder, token);
 	} else if (type == RP || type == RT) {
-		/** \todo ruby */
+		/* (Tachyon) <rp> y <rt> cierran lo de dentro del <ruby>, menos un <rtc> */
+		if (element_in_scope(treebuilder, RUBY, false))
+			close_implied_end_tags(treebuilder, RTC);
+		err = insert_element(treebuilder, &token->data.tag, true);
+	} else if (type == RB || type == RTC) {
+		if (element_in_scope(treebuilder, RUBY, false))
+			close_implied_end_tags(treebuilder, UNKNOWN);
+		err = insert_element(treebuilder, &token->data.tag, true);
 	} else if (type == MATH || type == SVG) {
 		hubbub_tag tag = token->data.tag;
 
@@ -2447,7 +2454,8 @@ hubbub_error process_0generic_in_body(hubbub_treebuilder *treebuilder,
 			uint32_t popped = 0;
 			element_type otype;
 
-			close_implied_end_tags(treebuilder, UNKNOWN);
+			/* (Tachyon: menos el que se cierra, que si no </rt> se llevaba el <p> de fuera) */
+			close_implied_end_tags(treebuilder, type);
 
 			while (treebuilder->context.current_node >= node) {
 				hubbub_ns ns;

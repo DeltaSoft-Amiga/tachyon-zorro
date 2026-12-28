@@ -723,10 +723,12 @@ tarea, con el estilo de Dash.
       sugerencias y atajos de búsqueda en la dirección; d. [x] instalar desde Aminet (bajar, descomprimir y abrir el
       cajón); e. [x] marcar y copiar texto, copiar direcciones y guardar imagen, con el botón derecho (la imagen al portapapeles
       necesita Dash); f. [x] ventana de preferencias; g. [x] marcadores con carpetas, importar y exportar; h. [x]
-      favicon (la 74); i. [x] ventana privada y borrar datos; j. [~] más ARexx (hecho) y scripts en el menú (espera a Dash); k. [ ] lector de
-      RSS; l. [ ] JavaScript, imágenes y rastreadores por web (toca el motor); m. [ ] capturar la página entera
+      favicon (la 74); i. [x] ventana privada y borrar datos; j. [~] más ARexx (hecho) y scripts en el menú (espera a Dash); k. [x] lector de
+      RSS; l. [~] JavaScript e imágenes por web (hecho; los rastreadores, no: se bloquean en todas); m. [ ] capturar la página entera
       (necesita Dash: dibujar fuera de la pantalla y leer los píxeles); n. [ ] imprimir (la 63 f; printer.device en
       Dash); ñ. [ ] traducir; o. [ ] contraseñas cifradas (la 63 g; AES, derivar la clave y un azar seguro en Dash).
+      p. [x] (2026-12-27) menús Edición, Pestañas y Ayuda, cambiar de pestaña con el teclado, duplicar y cerrar las
+      demás, ver el código de la página y ayuda dentro del programa.
 - [ ] 81. **Avisos de Ferrán García en el grupo Dash Amiga (los pasó freememlang-46 el 2026-12-01).** Van con su
       nombre (regla de reconocimiento). (a) 2026-11-28: https://ko-fi.com/post/Sculptor-for-Amiga-W8B12BF4YC no carga
       entera: se ve el principio y el final, falta lo de en medio, y "se queda pillado descargando 7 imágenes que
@@ -11469,7 +11471,8 @@ css-backgrounds, css-transforms ni css-overflow. Falta: patrón en `stroke`, sub
 - En el Amiga, con la página puesta y nada que hacer, el programa duerme hasta que pase algo: lo que se haga "a ratos" tiene que contar
   como pendiente en la espera del bucle, también la primera vez.
 - Probado con el programa entero en Linux (3.000 restos) y en el Amiga emulado con MUI 3.8 (20). `tests/test_temporal_viejos.dash`, en los
-  dos. Batería de Linux: 404 de 429, los 20 de siempre y cinco que pasan sueltos (la máquina iba cargada). Sin probar en Windows.
+  dos. Batería de Linux: 404 de 429, los 20 de siempre y cinco que pasan sueltos (la máquina iba cargada). En Windows 11,
+  con dos Tachyon abiertos: 500 restos fuera en tres segundos y los del otro, en su sitio.
 
 ### 2026-12-27 — La maqueta copia lo que no cambia, los scripts se compilan una vez, y la prueba de "No soy un robot"
 
@@ -11685,3 +11688,866 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
   `top.location`.
 - Test: `test_marco_formulario`. Linux: 453 de 473, los 20 fallos de siempre. Amiga (emulador, JIT): 493 de 497; las 4 que
   fallaron no conectaron con su servidor (puertos compartidos con otra batería) y pasan repetidas aparte.
+
+### 2026-12-27 — Tarea 82p: menús Edición, Pestañas y Ayuda, y lo que faltaba en ellos
+
+- **Los menús, repartidos otra vez** (`src/navegador.dashui`): Proyecto, Edición, Navegar, Pestañas, Marcadores, Herramientas y Ayuda. Pegar y Buscar
+  en la página pasan a Edición; las pestañas salen de Proyecto; Acerca de, Buscar actualizaciones, Enviar informe y el registro de red van a Ayuda.
+  Caben en 640 píxeles también en castellano.
+- **Edición** (`menu_copiar`): copiar y cortar, de la barra de la dirección, la de buscar o la página. Van sin tecla en el menú: en el escritorio, los
+  atajos de los menús se miran antes que el campo donde se escribe, y con Ctrl+C en el menú no se copiaba lo marcado en la barra. MUI no dice qué parte
+  de un campo está marcada: del menú se copia entero.
+- Pegar con el menú en un campo de la página no avisaba a su JavaScript (evento input): `campo_cambiado`, el mismo camino que al escribir.
+- **Pestañas**: siguiente y anterior (Amiga-. y Amiga-,; también Ctrl+Tab y Ctrl+Mayúsculas+Tab sobre la página), Amiga-1 a Amiga-8 (por la tecla, no por
+  la letra: en un teclado francés los números van con Mayúsculas), duplicar (con su historial) y cerrar las demás (Amiga-Z las reabre).
+  En el escritorio los botones no llevan negrita y no se sabía cuál era la de delante: lleva un punto.
+- **Navegar, Código de la página** (`lib/codigo.dash`, `tachyon:codigo`): el HTML tal como llegó, en una pestaña nueva, del que ya se guarda para
+  "Guardar página como..." (o del fichero, si es del disco). Como mucho 256 KB, y 128 en el Amiga. No cuenta como página propia (`tachyon_destino_permitido`).
+- **Ayuda** (`lib/ayuda.dash`, `tachyon:ayuda`; tecla Help, y F1 en el escritorio): las teclas, con los mismos textos que los menús, y unos consejos.
+- Los números de evento nuevos van desde 200. Textos 650-682, en los nueve idiomas (los ocho que no son el castellano, sin revisar por quien los hable).
+- Test: `test_codigo`. Probado en Linux y en el Amiga emulado con MUI 3.8 y MUI 5.
+
+### 2026-12-27 — Tarea 82l: apagar el JavaScript y las imágenes de una web
+
+- **Menú Herramientas**: "JavaScript en esta web" e "Imágenes en esta web", con su marca. Al pulsarlas se apunta la web (`lib/sitios.dash`,
+  PROGDIR:Tachyon.sitios; www.a.es y blog.a.es son la misma, como en la caché) y la página se trae otra vez de la caché. "Webs con ajustes propios"
+  (`tachyon:sitios`) las enseña y las deja como las demás; también en Borrar datos, sin marcar de serie. En Preferencias, "Ejecutar el JavaScript de
+  las páginas" (`javascript=no`), y entonces la marca lo enciende solo en esa web. Una ventana privada los respeta y no los guarda.
+- **Cómo se apaga** (`sin_js_limpiar`, `lib/sin_js.dash`): el árbol recién leído se deja como el de una página que no trae scripts. Fuera los
+  `<script>`, los `on...`, los enlaces `javascript:` y los `modulepreload`; lo de cada `<noscript>` se lee como HTML y se queda en su sitio. El resto del
+  motor no se entera: QuickJS no arranca. Con un `<iframe>` sí (los marcos los trae el preludio), pero ni la página ni sus marcos ejecutan nada.
+- Enganches: `documento_sin_js` y `documento_sin_imagenes` (`lib/documento.dash`, valen para una página), `jsdom_marco` (`lib/jsdom.dash`) y
+  `Imagenes.apagadas` (`lib/imagenes.dash`: las de la red fallan sin pedirse, también los fondos y las de `new Image()`; las letras y los `<svg>`, no).
+- **Lo que se gana** (Amiga emulado, 68040 con JIT, MUI 3.8, los dos a la vez): es.wikipedia.org/wiki/Amiga, de 16,4 a 6,8 s; el repositorio de
+  Tachyon en GitHub, 22,7 s, y con JavaScript seguía trabajando a los 45. Se ven igual, salvo el aviso de donaciones de la Wikipedia, que ya no sale.
+- `texto_a_html_ascii` junta los trozos de mil en mil: con 256 KB de letras de fuera de ASCII no cabía en el Amiga de las pruebas.
+- Una `<img>` que no llega no enseña su `alt` (solo el hueco), y con las imágenes apagadas se echa en falta: es de la maqueta.
+- Test: `test_sin_js`. Textos 683-699, en los nueve idiomas. Probado en Linux y en el Amiga emulado con MUI 3.8 y MUI 5.
+
+### 2026-12-27 — Tarea 82k: lector de noticias (RSS y Atom)
+
+- **Abrir un RSS** (`noticias_pagina`, `src/dashweb.dash`) enseña una página con sus noticias y un botón para seguirlo; antes salía el XML en bruto.
+  Vale con el tipo que sea (hay webs que lo sirven como text/html) si empieza como RSS 2.0, RSS 1.0 o Atom. Guardar la página y ver su código dan el
+  RSS tal como llegó.
+- **Marcadores, Noticias de esta web**: abre el que anuncia la página (`<link rel=alternate>`; el de los comentarios, solo si no hay otro).
+- **Marcadores, Noticias** (`tachyon:noticias`, también en la página de inicio): las de todas las webs mezcladas por fecha, 60 y "Ver más"; las de una
+  sola; sin leer en negrita y con su cuenta; añadir por la dirección del RSS o de la web ("www.osnews.com": se busca en su HTML), quitar, marcar como
+  leídas, e importar y exportar OPML.
+- Al abrirla se miran las que llevan más de 30 minutos, de una en una, cuando no se carga ninguna página y preguntando con If-None-Match. Si una falla,
+  se dice y se queda lo que había. En una ventana privada solo si se pide, y no se guarda nada. Borrar el historial las deja todas como leídas.
+- **El lector** (`lib/noticias.dash`) recorre las etiquetas, sin árbol: CDATA, entidades dobles, juegos de letras, fechas RFC 822 e ISO 8601 con su zona.
+  30 noticias por web, y no más de 3 MB de RSS. Los textos se guardan ya como HTML con solo ASCII y sin etiquetas, y los enlaces, solo http y https:
+  un RSS no puede meter nada en una página de Tachyon. El botón Seguir solo vale en la página que se ha hecho con ese mismo RSS (`destino_permitido`).
+- Una web que no dice las fechas (amiga-news.de): las primeras van sin fecha y repartidas, para no tapar a las demás; las que lleguen luego, de cuando
+  llegaron.
+- PROGDIR:Tachyon.noticias: una línea por web y por noticia, con tabuladores. Se escribe a los 3 s y al salir.
+- Test: `test_noticias`. Textos 700-725, en los nueve idiomas. Probado en Linux y en el Amiga emulado con MUI 3.8 y MUI 5, con OSnews, amiga-news.de,
+  freemem.space y las versiones de Tachyon en GitHub: 78 noticias, la página en 0,34 s en el Amiga.
+- **Código de la página, en el Amiga**: con una de 417 KB la ventana se quedaba parada más de 20 s. El analizador (`_h5_juntar`, `src_c/tachyon.c`)
+  copia el texto entero con cada trozo, y hay uno por entidad: 16 KB de código, 1677 ms. En un `<span>` por KB (`_codigo_trozos`), 212 ms.
+  Le pasa a cualquier página con un texto largo y entidades: queda para el motor.
+- **Sin probar todavía** (82p, 82l y 82k): Windows, DashOS, AmigaOS 4 y un Amiga de verdad. Antes de la versión en la que entren.
+- **Encima de la 0.14.4**: `Tachyon.sitios` y `Tachyon.noticias`, solo para su dueño, como los demás (`lib/privado.dash`). Se borran al quedarse
+  vacíos y se vuelven a crear, así que los permisos se ponen al escribirlos, no en `datos_privados`. Batería de Linux: 456 de 476, los 20 de siempre.
+
+### 2026-12-27 — Mezclas con lo de detrás: mix-blend-mode, background-blend-mode y backdrop-filter
+
+- Con `maqueta_grupos` (Linux y Windows). El elemento es un grupo (D_GIRADO) con `mezcla` o `telon` en su `Giro`; la pantalla no se
+  lee: `maqueta_telon` junta en otro grupo los dibujos de antes que tocan su sitio (desde la última caja opaca que lo tapa entero) y
+  `_giro_sobre` lo compone, lo filtra y mezcla los colores (`capa_tinte`: la opacidad del elemento no cambia y después se pinta
+  encima como siempre). La imagen se guarda con las dos claves, la suya y la de lo de detrás.
+- Hasta dónde se mira: para mix-blend-mode, el contexto de apilado donde está (`_contexto_de`); el blanco de la ventana no cuenta
+  si la página no dice su fondo (`Pagina.con_fondo`). Para backdrop-filter, `_raiz_de_telon` (opacity, filter, máscaras, will-change).
+- `backdrop-filter: blur()` no trae nada de fuera de su caja: los bordes se repiten en espejo (`capa_espejo`). Sin contenido, un
+  dibujo D_NADA hace sitio en el grupo. Con transform (suyo o de uno de fuera), sube al grupo girado y lo recorta su silueta
+  (`telon_forma`, `_subir_mezcla`).
+- `background-blend-mode`: cada capa en su grupo, y todas en otro que no mira fuera (`_mezclar_fondos`).
+- El degradado de una caja con borde y esquinas redondas llevaba el radio de fuera en la caja de dentro: asomaba el color.
+- Contra Chrome: 61 casillas nuevas, 7 distintas (letras y puntos del borde). WPT: css/compositing/mix-blend-mode 1 → 20 de 41,
+  filter-effects +29 en los primeros 80. Quedan: filtros de SVG en backdrop-filter, iframe y canvas dentro del grupo, y
+  opacity/filter en `<html>`. Test: `test_mezclas`.
+
+### 2026-12-27 — `<canvas>` 2D entero: src_c/lienzo.c, lienzo_js.c y lienzo_letras.c
+
+- El contexto 2D completo: rellenos por cobertura (16 subfilas, nonzero y evenodd), los 26 modos de globalCompositeOperation,
+  degradados (lineal, radial y cónico), patrones, sombras con desenfoque, trazos con uniones, puntas y rayas, clip con save/restore,
+  drawImage con cualquier matriz, texto por contornos (fillText, strokeText, measureText, espaciados, versalitas), Path2D con arcos
+  de SVG, roundRect, ImageBitmap, OffscreenCanvas (en la página, no en un Worker) y DOMMatrix.
+- `lienzo_fino(1)`: en Linux y Windows. En el Amiga y en los tests, 0: lo sencillo (color liso, sin sombra ni recorte) va por el
+  camino de antes, sin suavizar y a media resolución si es grande; lo demás usa el motor nuevo igual.
+- Los bordes de un trazo curvo salen de la bisectriz de cada vértice y, en las puntas de un arco, de la tangente: con la cuerda, un
+  arco muy grueso dejaba huecos y se salía de su sector.
+- Las letras: el fichero de `maqueta_letra_fichero` con una copia estática de stb_truetype. Medidas de hhea, o de OS/2 con
+  USE_TYPO_METRICS; las líneas base hanging e ideographic, de la tabla BASE. Sin TTF, la fuente de puntos abierta.
+- `document.fonts.ready`, `document.fonts.load()` y `FontFace.load()` esperan de verdad a que lleguen las letras (3 s como mucho).
+- Dos `@font-face` con el mismo fichero y otro nombre: solo se registraba el primero (`_imagenes_letra_gemela`). Y una familia
+  genérica sin comillas (`serif`) ya no casa con un `@font-face` que se llame igual.
+- Una imagen de otro sitio ensucia el lienzo: getImageData y toDataURL dan SecurityError.
+- WPT html/canvas/element: 1067 de 1261. Quedan: `filter`, layers, color-type y wide-gamut, `lang`, los TextMetrics por letra y los
+  objetos de color de Typed OM. No se declaran `filter`, `lang` ni `fontStretch`: no se pintan. Test: `test_lienzo_fino`.
+
+### 2026-12-27 — `filter`: validado, calculado y en el canvas; figuras de SVG
+
+- `filter` y `backdrop-filter` se comprueban y se escriben en su forma (`filtroCanon`, en el preludio) y `getComputedStyle`
+  da los números, las medidas en px y el color de la sombra delante (`filtroDe`). `CSS.supports` y `@supports` dicen que sí a
+  `backdrop-filter` solo donde se pinta (`css_con_telon`, con `maqueta_grupos`). WPT css/filter-effects/parsing: 151 → 314 de
+  322; lo que queda es `color-interpolation-filters`, que solo se lee como atributo de SVG.
+- `ctx.filter`: el dibujo va a una imagen aparte, se filtra con las cuentas de `src_c/capas.c` y esa imagen se pinta con su
+  sombra, su modo y su recorte (`_lz_pintar_filtrado`). `globalAlpha` va antes del filtro, como en Chrome. `url()` se acepta y
+  no hace nada. `CanvasFilter` y las capas (`beginLayer`) no están: son propuestas.
+- SVG: `rx` y `ry` en `auto` en `<ellipse>`, `url(#...)` con `%XX`, un `viewBox` de ancho o alto 0 no dibuja, y un `width` o
+  `height` que no vale deja mandar al `viewBox`. WPT svg/shapes/reftests: 2 → 5 de 5; svg/coordinate-systems: 4 → 8 de 10.
+- Falta en SVG: `<foreignObject>` e `<image>` dentro de un `<svg>` (no se pintan), `text-shadow` en `<text>` y el trazo que no
+  escala cuando la escala no es igual a lo ancho que a lo alto.
+
+### 2026-12-27 — `<foreignObject>`, `<image>` y los atributos de presentación de SVG
+
+- **`<foreignObject>`** (`lib/maqueta.dash`, `_svg_ajeno`): lo de dentro se maqueta como un bloque de la página, en su sitio, con el
+  `viewBox`, `preserveAspectRatio`, los `transform` y los `<svg>` anidados de fuera (`_svg_textos_de` lleva la matriz entera, y los
+  `<text>` también la usan). Es la caja de sus absolutos y un contexto de apilado.
+- **`<image>`** por el mismo camino: tamaño de `width`/`height` o el suyo, `preserveAspectRatio` como `object-fit` y
+  `object-position`, giro, opacidad y máscara. Si es lo primero que dibuja su `<svg>` va debajo del dibujo; si no, encima
+  (`_svg_debajo`): entre dos formas aún no se puede.
+- **Atributos de presentación** (`lib/estilo.dash`, `_pistas_svg`): en los elementos de SVG (`Nodo.en_svg`) llegan al estilo por debajo
+  de las reglas, así que se heredan, los ve `getComputedStyle` y `mask`, `clip-path` o `opacity` valen en lo que pone la maqueta.
+- **Cambios por JavaScript** dentro de un `<svg>`: los que tocan un `<text>`, un `<image>` o un `<foreignObject>` piden maqueta (la del
+  `<svg>`, si puede ir sola); antes solo se rehacía el dibujo y lo demás se quedaba como estaba. Lo que solo cambia formas, igual que antes.
+- `dom_hay_ajenos`: los recorridos de imágenes entran en los `<svg>` solo si la página tiene algo de esto.
+- WPT: foreignObject 5 → 15 de 18, svg/styling 19 → 91 de 133, svg/text 5 → 6 de 12, clip-path 45 → 46 de 70. Se pierde
+  will-change-in-foreign-object-paint-order (el orden entre formas y `<foreignObject>`, que antes acertaba por no pintar nada).
+- Pruebas: `test_svg_ajeno`; `test_svg_imagen_dentro` mira solo el fichero del `<svg>` (el de la imagen va aparte).
+
+### 2026-12-27 — SVG para el JavaScript y para el ratón
+
+- **Nombres** (`lib/dom.dash`, `dom_nombre_svg` y `dom_atributo_svg`): dentro van en minúsculas como los de HTML; `tagName`,
+  `localName`, `attributes`, `innerHTML`, `outerHTML` y `XMLSerializer` dan los suyos (`svg`, `linearGradient`, `viewBox`). Antes un
+  `<svg>` decía "SVG" y lo que una página exportaba salía con `viewbox`, que no vale en un fichero SVG. `Nodo.ns_svg` lo ponen
+  `createElementNS` (1) y un `createElement("svg")`, que es de HTML (-1).
+- **Atributos como objetos** (`lib/jsdom_preludio.js`): `SVGLength`, `SVGLengthList`, `SVGNumberList`, `SVGPointList`,
+  `SVGTransformList`, `SVGAnimatedRect`... leen y escriben en el atributo. `getBBox`, `getCTM`, `getScreenCTM` y
+  `getBoundingClientRect` salen de la geometría (viewBox, transform, `<use>`, `<svg>` anidados), no de la caja del `<svg>`.
+- **La forma bajo el ratón** (`lib/svg_punto.dash`): un clic, `:hover` y `elementFromPoint` daban el `<svg>` entero. Ahora, la forma
+  de encima, con su relleno (`fill-rule`), su trazo, `pointer-events` y `visibility`; de lo de un `<use>`, el `<use>`. Las
+  formas ya leídas se guardan en `Pagina.svg_formas` mientras no cambie el DOM ni la medida. No cuenta con `clip-path`.
+- **`<switch>`, `systemLanguage` y `requiredExtensions`** (`dom_svg_vale`): en el dibujo, los textos y el ratón. El idioma, `dom_idioma`.
+- `createElementNS` con SVG deja el nombre tal cual ("SVG" no es "svg").
+- WPT: svg/types 64 → 99 de 99, svg/struct 5 → 37 de 39, svg/geometry 33 → 49 de 77, svg/pservers 1 → 8 de 8, svg/styling 91 → 94
+  de 133, elementsFromPoint-svg 6 de 6. Los dibujos, iguales.
+- Pruebas: `test_jsdom_svg_nombres` y `test_svg_switch`; en `test_js_crypto`, tras `consolidate()` la lista tiene uno.
+
+### 2026-12-27 — Los enlaces a un ancla (`#algo`) y `:target`
+
+- Un clic en `<a href="#x">` solo movía la página: `location.hash` no cambiaba, no había `hashchange` ni entrada en el historial, y
+  la barra de direcciones se quedaba igual. Una web que cambia de sección con `#/seccion` no hacía caso a sus propios enlaces. Y
+  `href="#"` cargaba la página otra vez.
+- Ahora `ir_al_ancla` (`src/dashweb.dash`) pasa por `__dashweb_ancla` del preludio, el mismo camino que `location.hash = ...`: la
+  dirección, una entrada sin `state`, la página en su sitio y después `popstate` y `hashchange`, como en los navegadores. Sin
+  JavaScript, lo mismo en Dash (`entrada_misma_pagina`, `entrada_ver`): atrás y adelante no cargan nada y vuelven a donde se estaba.
+- **`:target`** (`dom_objetivo`, `Nodo.objetivo`): antes no se cumplía nunca. También en `:has()`, y al abrir una dirección con ancla.
+- `dom_del_fragmento`: por id, por `<a name>` y deshaciendo los `%XX`; "top" y "" son arriba del todo.
+- Se siguen los enlaces `<a>` de dentro de un `<svg>`, también con `xlink:href`.
+- `history.go(n)` cuenta desde donde se esté al hacerlo; `scrollIntoView` va por la caja de borde.
+- WPT: scroll-to-fragid 9 → 17 de 32, the-history-interface (0-20) 44 → 47 de 56, selectors/invalidation (60-140) 131 → 132 de 144.
+- Prueba: `test_jsdom_ancla`.
+
+### 2026-12-27 — El cursor de los campos de texto, y los sucesos del ratón y del teclado que faltaban
+
+- **En un campo solo se escribía y se borraba al final.** Ahora tiene su cursor (`Nodo.cursor`, un `CampoSel`; lib/formularios.dash),
+  en letras del valor: se pone donde se pulsa, se mueve con las flechas, Inicio y Fin (con Ctrl por palabras; con Alt hasta la punta,
+  que el teclado del Amiga no tiene esas teclas) y en un `<textarea>` también por líneas. Con Mayúsculas o tirando del ratón se marca;
+  doble clic, la palabra; triple, todo; Ctrl o Amiga-A, todo. Escribir y pegar cambian lo marcado; copiar y cortar cogen lo marcado,
+  o todo si no hay nada. Supr borra hacia delante.
+- `selectionStart`, `setSelectionRange`, `select()` y `setRangeText` son ese mismo cursor (`__dashweb_cursor`): antes la página llevaba
+  su cuenta y Tachyon no la miraba. `focus()` lo deja al principio de lo que ya trae el campo y Tab lo marca entero, como en Chrome.
+- **`readonly`** se podía escribir: ya no; sí mover el cursor y copiar.
+- Un campo sin el foco enseña el principio de su texto (enseñaba el final), y `text-align` vale dentro del campo.
+- Un `<textarea>` perdía los espacios del principio de una línea larga.
+- El pintado y el clic salen de la misma cuenta (`_campo_hueco`, `pintor_campo_letra`). En la pantalla va en Latin-1, donde "…" son
+  tres letras: `formulario_a_pintado` y `formulario_de_pintado` pasan de una a otra.
+- Sucesos: `dblclick` y `detail` (los clics seguidos), `beforeinput` (la página puede no dejar escribir), y `keyup` detrás de todas
+  las teclas (faltaba con Return, las flechas y las que no escriben).
+- Falta: `contextmenu` (el botón derecho lo abre el sistema sin avisar).
+- WPT: textfieldselection 501 → 502 de 525. Prueba: `test_formularios_cursor`.
+
+### 2026-12-27 — El foco y el teclado entre marcos, sombras y listas
+
+- **Nada de dentro de un `<iframe>` podía tener el foco** para la página: sus teclas iban al documento de fuera. Ahora hay un solo
+  foco (`activo()`, lib/jsdom_preludio.js) que puede estar en cualquier marco, y cada documento dice en `activeElement` lo que ve de
+  él. En la ventana, `control_en` busca el dibujo de un campo también en los marcos: ahí **las listas `<select>` no se abrían** y el
+  cursor no iba donde se pulsaba.
+- **Tab** (`tabulables`) recorre por ámbitos: cada sombra, slot y marco, en su sitio y con sus `tabindex`. Antes solo los elementos
+  sueltos de la página: en un formulario hecho con componentes no entraba. Sigue desde donde se pulsó, o desde donde estaba lo que
+  se quitó (`rastro`).
+- `delegatesFocus` (`paraFoco`), `:focus` en el anfitrión de una sombra, el foco que se pierde al desactivar un control, y de un
+  `<details>` solo su primer `<summary>`. Un clic en lo repartido a un slot da el foco a lo que lo envuelve en lo que se pinta.
+- `focus()` deja el elemento a la vista (salvo `preventScroll`, y mientras la página se carga).
+- Las flechas, Inicio, Fin y las letras eligen en un `<select>` con el foco; las flechas, en un grupo de opciones.
+- `getModifierState()` en los sucesos del ratón y del teclado.
+- tools/wpt_js.py: Tab, flechas y modificadores en `send_keys` y `action_sequence`.
+- WPT: shadow-dom/focus 32 → 97 de 109, html/interaction/focus 54 → 58 de 62, uievents 61 → 71 de 174, popovers (20-40) 39 → 45 de 80.
+- Falta: marcar texto repartido a un slot.
+- Prueba: `test_jsdom_foco_ambitos`.
+
+### 2026-12-27 — Deshacer en los campos
+
+- Amiga-Z (Ctrl-Z en Linux y Windows) deshace lo último que se escribió, borró, cortó o pegó, palabra a palabra; con Mayúsculas o
+  Amiga-Y, rehace. `formulario_deshacer` (lib/formularios.dash), hasta 50 pasos por campo. Si la página cambia el valor, se olvida.
+- Son también los atajos de reabrir pestaña y del historial: con el foco en un campo que tiene algo que deshacer gana el campo; si
+  no, el menú de siempre (`campo_deshacer`, src/dashweb.dash).
+- La página recibe `beforeinput` e `input` con `historyUndo` y `historyRedo`, y ahora también `insertFromPaste` al pegar desde el
+  menú.
+- Return o la barra espaciadora abren la lista de un `<select>` con el foco.
+- Prueba: `test_formularios_cursor`.
+
+### 2026-12-27 — Los sucesos, como en WebIDL
+
+- Los campos de cada clase de suceso son accesores de su prototipo (`campoEv`, lib/jsdom_preludio.js): `'clientX' in
+  MouseEvent.prototype` es cierto, ponerles un valor no los cambia y `Object.prototype.toString` dice `[object MouseEvent]`. Lo que
+  lleva cada uno va en `_c`; lo de dentro que lo cambia, por `evPon`. Los valores se pasan al tipo de su campo.
+- `createEvent('MouseEvents')` da un `MouseEvent` (y así las demás), con sus `init*` en su interfaz; `TextEvent` y
+  `initCompositionEvent`; las constantes `DOM_KEY_LOCATION_*` y `DOM_DELTA_*`.
+- Crear y despachar cuesta lo mismo que antes (20 000 de cada, en Linux).
+- WPT: uievents 71 → 172 de 174, dom/nodes (0-60) 2686 → 2725 de 2897.
+
+### 2026-12-27 — Apretar y soltar el ratón, `:active` y arrastrar
+
+- **El clic entero iba al apretar el botón**: `mousedown`, `mouseup` y `click` seguidos. Nada de lo que se arrastra en una web
+  funcionaba (deslizadores, mapas, dibujar, paneles que se estiran). En una página con JavaScript, ahora `apretar` manda
+  `pointerdown` y `mousedown`; `apretado_seguir`, los movimientos con `buttons: 1`, también fuera de la página; y `soltar`,
+  `pointerup`, `mouseup` y `click`, en lo más hondo que lleva dentro los dos sitios. El enlace, el botón de enviar y lo demás, al
+  soltar. Sin JavaScript, los `<select>`, los deslizadores y los vídeos siguen yendo al apretar (`clic_al_apretar`).
+- `preventDefault` de `mousedown` deja sin foco y sin marcar texto.
+- `setPointerCapture` de verdad, con `gotpointercapture` y `lostpointercapture`.
+- **`:active`** (`dom_apretar`, lib/dom.dash). Como `:hover` y `:focus-within`, no pasa de un `<dialog>` o un popover abierto.
+- Con JavaScript, el foco del campo solo lo pone él: un botón que lleva el foco a un campo lo perdía en el mismo clic.
+- Cuándo se suelta (`boton_apretado`): en el Amiga, el lienzo avisa si se ha movido; si no, `mouse_button(0)`. Con un ratón USB no se
+  ve apretado: el clic es en el momento, como antes. En Linux y Windows el lienzo de Dash no avisa: quieto lo dice
+  `mui_canvas_button`; tras arrastrar, se nota al mover el puntero otra vez.
+- WPT: css/selectors +60 (0-24 167 → 186 de 272, 24-48 99 → 133, 90-180 336 → 343 de 364), popovers (0-40) 1150 → 1171.
+- Falta: el botón derecho (`contextmenu`), el del medio, y arrastrar y soltar de HTML (`draggable`).
+- Prueba: `test_jsdom_apretar`.
+
+### 2026-12-27 — Hasta dónde se desplaza una caja, y líneas más bajas que su letra
+
+- Una caja que recorta guarda al maquetarse el alto de lo suyo en el flujo (`Nodo.caja_dentro`): `scrollHeight` y el
+  tope de su barra lo usan, con su relleno de abajo detrás de la última línea. Antes el texto suelto no contaba el
+  relleno y la última línea quedaba a medias al llegar al final. En una caja sin ancho sigue sin contar.
+- El blanco del final de una línea ya no ocupa (`_poner_linea`): ni la caja de su elemento ni `scrollWidth` lo cuentan.
+- `scrollHeight` de un `<textarea>`: todas sus líneas (`pintor_textarea_alto`), no solo lo que se ve.
+- Con un `line-height` más bajo que la letra, lo de abajo puede quedar por encima de la línea base: la línea mide lo que
+  dice (0 incluido) y no lo que sobraba de la letra.
+- Ratón de verdad en el Amiga (FS-UAE con XTest, camino de `mouse_button(0)`): apretar, arrastrar con una parada y
+  soltar llegan a la página. Con el robot de input.device, el clic en un enlace también.
+- WPT: css-overflow JS 45-90 221 -> 233/320; dibujos CSS2/linebox (nueva) 98 -> 110/160 y 24/28.
+
+### 2026-12-27 — Las líneas de texto: vertical-align, márgenes negativos y el blanco de fuera
+
+- `vertical-align: top` y `bottom` de un elemento en línea: lo suyo va con la línea entera (`Pieza.va` 3 y `va_de`,
+  `_va_grupos`), que crece si no cabe. `text-top` y `text-bottom`: su caja, con su `line-height`, con el borde de la letra
+  del padre (`_alzado`).
+- Márgenes negativos a los lados de un elemento en línea: el hueco mide menos de 0 y lo que sigue se monta.
+- El blanco entre dos elementos en línea no es del primero: iba pegado a su texto, y su fondo, su borde y su
+  `getBoundingClientRect` lo cubrían. Ahora va delante de lo siguiente (`m.blanco`), con la letra de fuera.
+- `line-height: +96px` y `-0px` valen; uno negativo se descarta, y `font-size` negativo también.
+- WPT: CSS2/linebox 134 -> 167/188 dibujos.
+- Falta en linebox: un elemento en línea vacío con `line-height` hace línea (empty-inline-003), `ex` con la altura de
+  verdad de la x, y una caja en línea dentro de un inline-block con line-height más bajo que su letra.
+- Prueba: `test_maqueta_linea_vertical`.
+
+### 2026-12-27 — Unidades de la letra y calc() con % donde faltaba
+
+- `ch`, `ex`, `cap`, `lh` y las de `<html>` (`rch`, `rex`, `rcap`, `rlh`) salen de su letra: el ancho del 0, las alturas de la x y
+  de las mayúsculas (tabla OS/2 si la fuente es de la web; si no, las de Arial, Times y Courier) y su `line-height`. La maqueta
+  las pone con `cuentas_letra` para un valor (`_px` de `lib/maqueta.dash`) y lo ya calculado de `calc()` no se guarda con ellas.
+  `rch` se leía como `ch` y daba la décima parte. Un `font-size` en esas unidades usa medidas fijas de la letra del padre, porque
+  el estilo se calcula antes de abrir las fuentes.
+- `calc()` con % y px a la vez: en las paradas de un degradado (clase `DG_MEZCLA`), en `min-height` y `max-height` para lo que
+  ven los de dentro, en `top`/`bottom` relativos sin alto conocido (no cuentan) y en las celdas de una tabla automática (como
+  `auto`; `calc(50%)` es `50%`). Los radios con una división dentro (`calc(1/32 * 100%)`) se partían por la barra.
+- Un elemento vacío que entra con JavaScript después de medir sale con su `width` y sus topes, no con el ancho del padre.
+- WPT, dibujos: css-values 71 → 77 de 148, CSS2/linebox 167 → 172 de 188, css-position 65 → 66 de 92. `calc-ch-ex-lang` pasa a
+  fallar por 1 px con la letra fija del corredor. Falta `attr()` con tipos, que es el grupo más grande que queda en css-values.
+
+### 2026-12-27 — Flotantes, blancos del final y lo que no vale en CSS 2
+
+- Una tabla va al lado de un flotante si su ancho mínimo cabe en el hueco (se encogía mal la cuenta y bajaba debajo). Lo que no
+  cabe a la altura en que está prueba más abajo, donde acaba cada flotante. Con `height` en px se mira toda su altura.
+- `@supports` y `CSS.supports` admiten `NOT`, `AND` y `OR` en mayúsculas.
+- Una línea se aparta de los flotantes que tocan toda su altura, no solo su borde de arriba (`_hueco_de`, `_baja_hasta_caber`).
+  Una pieza más alta que lo que lleva la línea vuelve a mirar el hueco, y si ya no cabe va en la siguiente.
+- El blanco del final de una línea cuelga también al medir una celda con bloques dentro, que salía un blanco más ancha. Lo que
+  se sale de un bloque con `width` no ensancha la celda. Con `pre` ocupa siempre y con `pre-wrap`, en lo más ancho.
+- `word-spacing` se pinta. Un borde admite unidades de letra (`border-top: 1ex`), y el tamaño y el sitio de un fondo también.
+- Se descartan un nombre de color que no existe (la lista está ahora en `lib/css.dash`, `css_color_nombre`), un grosor de borde
+  que no vale y un `text-decoration` con palabras desconocidas.
+- Los campos no heredan `text-align`, `word-spacing`, `text-indent` ni `text-shadow`. Un `<textarea>` pinta su `text-align`, con
+  el cursor y el ratón en su sitio, y sus blancos del final cuelgan.
+- WPT, dibujos: CSS2/floats 58 → 75 de 94, css1 108 → 112 de 156, white-space 170 → 190 de 355, css-tables 80 → 81 de 116,
+  floats-clear 147 → 155 de 186.
+- Falta: el blanco de dentro de un elemento en línea con su fondo, `break-spaces`, y los márgenes de un contexto aparte junto a
+  un flotante (new-fc-*).
+- Prueba: `test_css2_medidas`.
+
+### 2026-12-27 — text-align: justify, el blanco de dentro de un elemento en línea, e imágenes en bloque junto a un flotante
+
+- `text-align: justify` (y `align=justify`): lo que sobra de la línea se reparte entre los blancos (`_justificar`), con
+  `text-align-last` y `text-justify: none`. Cada palabra va en su dibujo; el subrayado y el tachado siguen de una a otra.
+- En `x<b> y </b>z`, el blanco de delante es de `<b>` y lo cubren su fondo y su caja (`Pieza.suyo`); uno solo (`<b> </b>`) con
+  fondo también se pinta. El borde o el relleno de un elemento en línea no separa dos blancos: cuentan como uno.
+- La línea no se corta entre un texto y el relleno de un elemento sin blanco en medio (`_pegado_a`), y sí detrás de `y </b>`. El
+  blanco del final cuelga aunque detrás quede ese relleno (`_ultima_de_verdad`).
+- Una imagen o un campo en bloque va al lado de un flotante si cabe con su ancho, y sus % son del contenedor. El margen de lo que
+  va al lado se monta sobre el flotante; con `width`, el de la derecha no cuenta. El sitio se busca donde cae el borde de
+  arriba con su margen ya junto.
+- WPT, dibujos: css1 112 → 116 de 156, CSS2/floats 75 → 77 de 94, floats-clear 155 → 156 de 186, text-align 40 → 45 de 70,
+  CSS2/text 89 → 90 de 100.
+- Falta: `word-spacing` y `letter-spacing` en %, `word-spacing` con espacios duros, `text-align: match-parent` y `justify-all`,
+  y en una línea justificada el hueco que crece dentro del fondo de un elemento que empieza en blanco.
+- Pruebas: `test_maqueta_junto_flotante`, `test_maqueta_justificada`.
+
+### 2026-12-27 — Las rayas del texto, el espaciado en % y el corte de las palabras largas
+
+- Subrayado, tachado y raya de encima (`overline`, que no se pintaba) salen de `_raya_leer`: su color, su forma y su grueso son
+  los de quien los pone, y sin decirlo miden una décima parte de su letra, como en los navegadores. Los de un bloque toman la
+  letra del bloque de dentro (`_raya_tam`), y un `vertical-align` de dentro no los sube. También sobre letras transparentes, si
+  la raya tiene color. El retoque de `:hover` usa la misma cuenta.
+- `text-decoration-line` con una palabra repetida no vale, y un `display: contents` no subraya.
+- `letter-spacing` y `word-spacing` en % (de su letra); `word-spacing` también en los espacios duros; `text-align: match-parent`.
+- Las palabras se parten al llenar la línea y no antes (`_como_se_parte`, `_corta_atras`): vale para una palabra de varios
+  elementos, con sangría y al lado de un flotante, y manda el estilo del elemento de cada trozo. `word-break: break-all` llena
+  la línea y no corta delante de un signo de cierre; `line-break: anywhere` corta por cualquier sitio, y se hereda. `anywhere`
+  y `break-all` cuentan en el ancho mínimo (tablas, flex, `min-content`); `break-word`, no.
+- `max-width: 0` es un tope (`_tope_cero`); se tomaba como si no hubiera.
+- WPT, dibujos: overflow-wrap 29 → 43 de 49, word-break 13 → 42 de 85, line-break 9 → 41 de 84, white-space 0-120 67 → 103,
+  css-text-decor 67 → 73 de 256, text-align 45 → 48 de 70, word-spacing 1 → 3 de 9, letter-spacing 4 → 4 de 34.
+- Falta: marcas de énfasis (`text-emphasis`), dos subrayados a la vez sobre el mismo texto, `word-break: keep-all`, el corte
+  entre ideogramas.
+- Pruebas: `test_maqueta_rayas`, `test_maqueta_cortar_palabras`.
+
+### 2026-12-27 — Los tabuladores, con su sitio en la línea
+
+- Un tabulador de `pre`, `pre-wrap` o `break-spaces` es una pieza (`Pieza.tab`) cuyo ancho sale al llenar la línea o al medirla
+  (`_tab_poner`): llega a la parada siguiente, contada desde el borde de su bloque, y a la otra si está a menos de medio "0".
+  Antes se cambiaba por espacios contando letras, y con letra proporcional o tras una sangría no cuadraba.
+- La parada es el `tab-size` del elemento en espacios de la letra de su bloque, con su `letter-spacing` y su `word-spacing`.
+- En el dibujo es un blanco con `espaciado` (así valen la selección, la búsqueda y Range), con `MARCA_TAB` en `borde`: se copia
+  como tabulador. No lleva subrayado.
+- `letter-spacing` y `word-spacing` valen dentro de `<pre>`. En `pre-wrap`, los blancos del final cuelgan aunque sean varios
+  trozos.
+- WPT, dibujos: tab-size 8 → 14 de 16, white-space 228 → 232 de 355, text-indent 18 → 19 de 25, word-spacing 3 → 4 de 9.
+- Falta: `text-indent` al medir el contenido, y `::first-line`.
+- Prueba: `test_maqueta_tabuladores`.
+
+### 2026-12-27 — Listas vacías y anidadas, y valores que no valen
+
+- Un elemento de lista sin nada dentro ocupa la línea de su marca (antes, 0 de alto y la marca encima del siguiente).
+- `list-style-position: inside` con un bloque delante: la marca va sola en una línea y el bloque debajo, como en Chrome. Antes
+  se perdía en las listas anidadas.
+- `list-style`: lo que no se dice vuelve a su valor inicial, "none" es la marca solo si no hay otra, y con palabras de más no
+  vale entera (`_css_lista_vale`).
+- Si la imagen de `list-style-image` no se puede traer, sale la marca normal (`maqueta_marcas_mal`).
+- No valen un `border-width` negativo ni un `font-family` con nombres que no son identificadores (`_css_familias_valen`).
+- Al rehacer solo una caja, sus contornos (`outline`) y los de dentro se vuelven a poner: antes desaparecían.
+- WPT, dibujos: CSS2/lists 86 → 116 de 122, CSS2/borders 0-200 163 → 179 y 200-400 105 → 122 de 127, CSS2/fonts 74 → 79 de 101.
+- Prueba: `test_maqueta_listas_vacias`.
+
+### 2026-12-27 — Cajas ajustadas a su contenido con flotantes dentro
+
+- Una caja que se ajusta a su contenido (flotante, absoluta, `inline-block`...) con flotantes dentro se medía maquetándola y
+  contando lo que se salía de ellos: no valían su `width` ni su `max-width`. Ahora se suma lo que mide cada uno
+  (`_ancho_con_flotantes`): a lo más ancho, uno al lado de otro y el texto detrás, con otra fila en cada `clear`; a lo más
+  estrecho, el mayor. Con bloques entre ellos sigue como antes.
+- Un `<iframe>` absoluto con `top` y `bottom` no se estira.
+- La imagen de `content: url(...)` que no está o no ha llegado no ocupa sitio ni pinta un marco.
+- WPT, dibujos: CSS2/floats-clear 156 → 160 de 186, CSS2/positioning 0-200 172 → 174, CSS2/generated-content 0-200 176 → 179.
+- Prueba: `test_maqueta_ancho_flotantes`.
+
+### 2026-12-27 — Lo que va suelto y lo que flota: margen, display y `clip`
+
+- El `margin-top` de un absoluto que va antes del primer bloque se perdía: se daba por absorbido por su padre
+  (`_margen_absorbido`). El de uno que flota, igual.
+- Una celda, una fila o un grupo de filas con `position: absolute`, `fixed` o `float` es un bloque, y una `inline-table`, una
+  tabla (`_tabla_suelta`, CSS 2.1 9.7); también lo dice `getComputedStyle`. Los que van entre las filas o las celdas de una
+  tabla no salían.
+- En un `relative` con `left` y `right`, en RTL manda `right`.
+- Una caja absoluta de 0x0 no se maquetaba, por si era el texto para lectores de pantalla: ahora hace falta que además no
+  enseñe lo que se sale (`overflow`), o que `clip` o `clip-path` no dejen nada (`_oculto_a_la_vista`).
+- `clip: rect(...)` recorta (`_recortar_rect`, después de los filtros); antes escondía el elemento entero. No vale con unas
+  comas sí y otras no.
+- El fondo de un elemento en línea que flota o va suelto se pintaba dos veces: en su caja y detrás del texto.
+- WPT, dibujos: CSS2/positioning 354 → 409 de 431, css-masking/clip 8 → 27 de 27, CSS2/floats-clear 160 → 163 de 186.
+- Prueba: `test_maqueta_posicion_estatica`.
+
+### 2026-12-27 — Selectores y sintaxis de CSS 2.1
+
+- `::first-letter`: la puntuación que va con la letra, la tabla entera de Unicode (`_letra_tramos`, en tramos y leída la primera
+  vez que hace falta); la que abre (Ps) y los guiones (Pd) no van detrás.
+- Una pseudoclase que no existe anula la regla entera (`_css_pseudo_clase_vale`, con las que conocen los navegadores aunque
+  aquí no se cumplan).
+- `[lang=ES]`, `[type=TEXT]` y los demás atributos de HTML que no distinguen mayúsculas (`_atributo_sin_caja`), salvo con la
+  bandera `s`; `:lang()` mira también `xml:lang`.
+- `/*` dentro de unas comillas o de un `url()` sin ellas no empieza un comentario, y un comentario entre dos nombres separa.
+- No valen: una medida con dos valores o entre comillas (`width: 1 0px`), `200px !otra-cosa`, ni un `url()` sin comillas con
+  blancos dentro.
+- Medidas con exponente (`2e1px`, `1.2e-7px`).
+- Un `<![CDATA[ ]]>` de XHTML fuera de `<style>` y `<script>` es texto.
+- WPT, dibujos: CSS2/selectors 165 → 415 de 426, CSS2/syntax 52 → 58 de 111 (casi todo lo que falta son hojas en Shift-JIS y
+  UTF-16). Medidas por primera vez: bidi-text 60/105, sec5 22/23, values 8/18, zindex 10/10, ui 8/10, visufx 5/6, box 2/9,
+  cascade 5/8, stacking-context 0/3, colors 16/17.
+- Prueba: `test_css_sintaxis`.
+
+### 2026-12-27 — Bloques dentro de un elemento en línea, contornos hacia dentro y will-change
+
+- Un bloque dentro de un elemento en línea lleva la opacidad de este, y va en su capa si es relative, sticky o hace
+  contexto (`_dar_opacidad`, `_bloque_de_ya`).
+- Contornos: con `outline-offset` negativo nunca bajan de sus dos rayas y van centrados; `outline-offset: inset`; el de
+  color automático, con `accent-color`; el de quien no pinta nada más lo recorta el primero de fuera que recorta; los de
+  puntos y rayas, con los lados de esquina a esquina.
+- `will-change`: hace contexto de apilado con lo que lo haría (opacity, position, z-index, mask, clip-path...) y caja de los
+  absolutos con position; de los fixed, con contain y offset-path (`_cambiara` mira nombres enteros).
+- `float` y `clear` con `inline-start` e `inline-end`: el lado se resuelve en el estilo con el direction del de fuera; lo que
+  se lee con getComputedStyle va en `-dw-l-float` y `-dw-l-clear`.
+- `box-sizing: border-box` con menos ancho que sus bordes: mide lo que ellos (se tomaba por auto).
+- El `background` del `style` de la raíz de un SVG de fichero: un `<rect>` debajo de todo.
+- WPT: css-ui 67 → 104 de 120, css-will-change 23 → 41 de 45, css-logical 1 → 5 de 5, stacking-context 0 → 2 de 3. Medidas
+  por primera vez, sin tocar: css-shapes (shape-outside no está), css-properties-values-api 126/785, css-easing 62/156.
+- Analizar hojas de 38 y 144 KB tarda lo mismo que antes de los cambios de sintaxis de hoy.
+- Un `!important` de la página gana a la animación (las propiedades que lo llevan se apuntan en `-dw-imp` y
+  `estilo_cuadros` las quita de los fotogramas), y uno dentro de `@keyframes` no cuenta.
+- `@import "x.css"` con la condición en otra línea: la dirección acaba en la comilla que cierra.
+- WPT: css-cascade 35 → 37 de 49, css-animations (JavaScript, 0-40) 176 → 179 de 241.
+- Tests: `test_maqueta_contorno_capas`, `test_css_importante_anima`.
+
+### 2026-12-27 — Curvas y tiempos de las animaciones
+
+- Tiempos con `calc()` en animation-delay y animation-duration, sueltos y en el atajo (`_ms_calc`, lib/mezcla.dash), y con
+  `var()` también en una animación en pausa (`_animacion_pausada` va antes de calcular el estilo). Las animaciones
+  escalonadas con `calc(var(--i) * 100ms)` salían todas a la vez.
+- `steps()` con jump-both y jump-none, y el primer paso de `start` y `step-start` desde el principio.
+- `linear()` con sus puntos, en las hojas y en `element.animate`.
+- Una curva que se pasa por debajo de cero deja width, height, padding... en 0 (daba un valor que no valía).
+- Una curva mal escrita anula la declaración (`_css_curvas_valen`).
+- WPT: css-easing 62 → 112 de 156.
+- Test: `test_animacion_curvas`.
+
+### 2026-12-27 — Las animaciones que mueven la maqueta, el reloj de cada una y las --x registradas
+
+- `@property` y `CSS.registerProperty` completos: la sintaxis y los valores se miran en `lib/sintaxis_css.dash` (nuevo), una
+  regla mal escrita no cuenta, y getComputedStyle da el valor calculado (px, rgb, s, deg). registerProperty añade su
+  `@property` a la hoja escondida de las adoptadas.
+- Cada animación cuenta desde que su elemento la recibe, no desde la carga de la página (`Nodo.animas`,
+  `animacion_reloj`): un aviso o un menú que entran más tarde nacían acabados. En pausa se quedan donde estaban y luego
+  siguen; al esconderse o quitar la clase, empiezan de nuevo.
+- Punto 4 de la 31q, solo fuera del Amiga (`estilo_anima_viva`): lo que no se pinta encima de lo colocado (width, left,
+  margin, background-position, border-radius, rotate, una `--x` registrada...) pone su punto de ahora en el estilo y
+  `documento_animar_vivas` lo rehace en cada fotograma, con el mismo freno que las demás. En el Amiga, el estado final,
+  como hasta ahora.
+- `pause()`, `play()`, `cancel()`, `currentTime` y `effect` de una animación de las hojas se notan en lo pintado
+  (`animacion_mandar`), y el script la encuentra por donde va (`@lleva`).
+- WPT: css-properties-values-api 126 → 557 de 789, css-animations (0-50) 227 → 233 de 294.
+- Test: `test_animacion_viva`.
+
+### 2026-12-27 — Las transiciones se ven
+
+- `transition` en lo pintado, fuera del Amiga (`lib/transicion.dash`, nuevo; `estilo_transiciones`): al cambiar el estilo de
+  un elemento ya puesto, lo que nombra su transition sale del valor que se ve y va al nuevo, en sus `::before` y `::after`
+  también. Hasta ahora saltaba al final. En el Amiga, igual que antes.
+- Si cambia otra vez a medias, sale de donde está, y si vuelve al valor de partida tarda solo lo que llevaba.
+- `none` frente a un transform o un filtro es el mismo con sus números neutros; una sombra que no está, la otra
+  transparente; un cero toma la unidad del otro (de 0 a 100 %). Lo que no se mezcla, de golpe.
+- Con más de 200 elementos a la vez (un cambio de tema), de golpe.
+- `offsetWidth` y `getBoundingClientRect` dan lo que se ve en ese momento; el JavaScript lee en el estilo el valor final
+  (`transicion_final`) y lleva su propia cuenta para getComputedStyle, como antes.
+- Un elemento corrido por su transform sin rehacer la maqueta conserva su caja sin transform (`caja_mov`): offsetLeft daba
+  la corrida.
+- Los fotogramas fuera del Amiga, cada 33 ms (`anima_paso`); en el Amiga siguen a 66.
+- WPT: css-transitions (30-60) 1195 → 1434 de 2128.
+- Test: `test_transicion`.
+- La caja de un elemento vacío (sin ningún dibujo) también se mueve con su transform y con los de fuera: al maquetar entero
+  se quedaba en su sitio, y `elementFromPoint` y el ratón no lo encontraban donde está (`CajaNodo.tx`).
+
+### 2026-12-27 — `element.animate()` se ve
+
+- El JavaScript ya llevaba la cuenta para getComputedStyle; ahora manda además en cada fotograma (33 ms) lo que toca a cada
+  elemento (`pintaAhora` del preludio, `'@pinta'`) y `web_estilo` (`lib/transicion.dash`) lo pone encima de su estilo. Hasta
+  ahora solo se veía el final. Fuera del Amiga (`estilo_transiciones`).
+- Lo que dice el estilo sin ello queda en `Nodo.web_de`: es lo que lee getComputedStyle y lo que miran las transiciones.
+- `pause()`, `currentTime`, `cancel()` y `fill`, también en lo pintado.
+- Lo que heredan los de dentro de algo que transita o se anima es lo de ese momento (`her` = 0: no sale de lo guardado).
+- Donde se animan (escritorio), un giro con hijos y una escala entre 0,9 y 1,1 rehacen la maqueta: por el camino corto, lo
+  girado se quedaba girado al quitarle el transform. En el Amiga siguen dejándose pasar.
+- Test: `test_transicion` (`web_poner`).
+- Con `fill: forwards`, el valor final ya no se escribe en el atributo `style` (salvo en el Amiga): se queda en lo pintado,
+  y sigue contando si luego cambian los fotogramas, el valor de debajo o la animación.
+- Las abreviadas (`margin`, `border`, `background`...) y las lógicas se abren en sus partes al pintar y en `commitStyles`,
+  que ahora fija también lo de una animación acabada sin fill, con las medidas calculadas.
+- `iterationComposite: accumulate`; `composite: accumulate` de brightness, contrast, saturate y opacity (parten de 1).
+- Las animaciones que acaban a la vez acaban juntas, y la que otra tapa del todo se quita (`replaceState`) antes de avisar.
+- Curvas: `steps(2, end)` se escribe `steps(2)`; `linear()` calculada, con el sitio de cada punto; `cubic-bezier` y `steps`
+  siguen fuera de 0 a 1.
+- WPT: css-easing 112 → 152 de 156. web-animations por subcarpetas (medido por primera vez): keyframe-effects 55 → 94 de
+  102, interfaces/Animation 83 → 104 de 153, KeyframeEffect 297 → 351 de 384, animation-types 2123 → 2188 de 2317.
+- Segunda vuelta de Web Animations: una propiedad que lleva un `animate()` no empieza transición; `animate()` sobre
+  `::before` y `::after` se lee en getComputedStyle (aún no se pinta); variables (`--x`) animadas; `getAnimations` con
+  `pseudoElement`, en sombras y sin las que ya no se van a notar; línea de tiempo nula; la hora se conserva al cambiar el
+  ritmo o la duración de una acabada; `commitStyles` no toca lo que ya está igual.
+- WPT: interfaces/Animation 104 → 133 de 153, KeyframeEffect 351 → 373 de 384, AnimationEffect 94 → 109 de 109,
+  Animatable 173 → 181 de 194, DocumentOrShadowRoot 11 de 11, timing-model/animations 169 → 176 de 181.
+- `animate()` sobre `::before` y `::after` también se pinta (`Nodo.web_a`, `Nodo.web_d`).
+
+### 2026-12-27 — Geometry Interfaces
+
+- DOMMatrix y DOMMatrixReadOnly completas, de 4x4: giros en 3D, inversa, `fromMatrix`, `setMatrixValue`, y de un texto de CSS
+  solo lo que no depende de la página. `Matriz(...)` es la de dentro, con sus seis números. WebKitCSSMatrix, la misma.
+- DOMRect, DOMPoint y DOMQuad con sus propiedades en el prototipo; los de solo lectura no se dejan cambiar.
+- `structuredClone` copia los de geometría, y `MessagePort.postMessage` manda una copia de los datos, no el mismo objeto.
+- WPT css/geometry, medido por primera vez: 520 → 1188 de 1203.
+
+### 2026-12-27 — scroll-margin, scroll-padding y scroll-snap
+
+- Al saltar a un ancla, con `scrollIntoView()` y al poner el foco cuentan el `scroll-margin` del elemento y el
+  `scroll-padding` de la caja o de la raíz: el título no queda debajo de una cabecera fija. Sin JavaScript, en
+  `documento_y_de`; con él, en el preludio (`conMargen`, `rellenoRodar`).
+- scroll-snap (`encaja`, en el preludio): lo que desplaza el JavaScript se queda en la posición que toca, con
+  `scroll-snap-stop` y `mandatory` o `proximity`. No está: encajar al mover con la rueda o la barra, ni al colocar la página.
+- WPT css/css-scroll-snap 60 → 116 de 223; su `parsing`, 216 → 427 de 439.
+
+### 2026-12-27 — FontFace y document.fonts
+
+- `document.fonts` lleva también los `@font-face` de las hojas, cada uno con su FontFace; los descriptores se comprueban y
+  se guardan en su forma corta, y cambiarlos cambia la regla. Eventos `loading` y `loadingdone`, y otro `ready` cada vez.
+- Una FontFace hecha con los datos (ArrayBuffer) se pinta: va como `data:`. Un `src` sin `format()` ni extensión conocida se
+  prueba, y las `data:` también; antes se descartaban.
+- `__dashweb_letra_pide` con el peso en negativo solo mira si la letra está: no la baja.
+- WPT css/css-font-loading 44 → 118 de 216. Lo que falta: lo de los workers.
+
+### 2026-12-27 — `<ruby>`: la lectura, encima de su base
+
+- `_ruby_columnas` (lib/maqueta.dash): cada base con su `<rt>` encima, centradas, en una caja en línea que no se parte. Varias
+  `<rb>` seguidas van cada una con su `<rt>`; un `<rtc>` es otra fila más arriba, o una sola lectura para todas.
+- La lectura no cuenta para el alto de la línea (`_ruby_baja`): en la primera sale por encima, y en las demás baja solo lo
+  que no cabe en el aire de la línea de antes. Medido contra Chrome.
+- Hubbub no conocía `<rb>`, `<rp>`, `<rt>` ni `<rtc>`: se cierran solos como manda HTML. Y el cierre genérico
+  (`process_0generic_in_body`) ya no se lleva el `<p>` de fuera al cerrar uno de los que se cierran solos.
+- WPT css/css-ruby: dibujos, 31 de 131, igual (casi todo lo que falta lleva letras japonesas o `ruby-overhang: spaces`);
+  JavaScript, 14 → 20 de 51.
+
+### 2026-12-27 — La rejilla: `auto-fit`, huecos, imágenes estiradas y línea base
+
+- `repeat(auto-fit, …)`: las pistas vacías se quitan estén donde estén, también en filas, y su hueco con ellas
+  (`_grid_sin_vacias`; antes, solo las columnas del final). Para lo absoluto se vuelven a poner, de ancho 0. Cuántas caben en
+  `auto-fit` y `auto-fill` descuenta las demás pistas de la lista.
+- `_grid_colocar`: `center` y `end` se salen por delante si no cabe (con `safe`, no), y los repartos `space-*` van al píxel
+  más cercano en vez de perder uno en cada hueco.
+- `grid-row-gap` y `grid-column-gap`, los nombres de antes, no se leían sueltos. Un `row-gap` en % va con el alto.
+- Una imagen con `stretch` en un solo eje saca el otro de su proporción (`_grid_media`).
+- `align-items: baseline` y `last baseline` (`_grid_bases`). No está: `align-content: baseline`, la línea base entre una
+  rejilla y su subgrid, ni `justify-items: baseline`.
+- WPT: css-grid/alignment 55 → 100 de 125; css-grid/grid-definition 10 → 17 de 27; subgrid 44 → 43 (subgrid-baseline-003 salía
+  bien de casualidad).
+
+### 2026-12-27 — La rejilla: altos en % y de derecha a izquierda
+
+- Un alto en % de un elemento va con el alto de su fila si es fijo, y si no, cuenta como `auto` hasta saberlo
+  (`GridHijo.fila_mide`). Antes iba con el de toda la rejilla: dos filas de `1fr` con un `height: 100%` dentro salían desiguales.
+- `direction: rtl`: las columnas van en espejo, también lo absoluto que se coloca por líneas. Medido contra Chrome.
+- WPT: css-grid/grid-items 95 → 101 de 120, css-grid (raíz) 42 → 44 de 54, abspos 74 → 76 de 131, layout-algorithm 28 → 29 de 41;
+  subgrid 43 → 42: falta pasar el alto fijo de la fila a través de varias subgrid anidadas al medir el ancho.
+
+### 2026-12-27 — La rejilla: `fr` sin perder píxeles y pistas que se salen
+
+- Las columnas `fr` y las `auto` que se estiran llenan justo el ancho (`_reparte_hasta`): cada una llega hasta donde caería su
+  borde sin redondear. Antes se cortaban los decimales y siete columnas en 200 px dejaban 4 px libres a la derecha.
+- Las `fr` que suman menos de 1 no llenan el sitio, y `minmax(50px, 25px)` cuenta 50 en `repeat(auto-fill, …)`.
+- Las pistas que se salen de una rejilla con `overflow` cuentan en `scrollWidth`/`scrollHeight` y sacan su barra, aunque no
+  haya nadie en ellas (`_grid_se_sale`: un D_NADA hasta donde llegan). Comprobado contra Chrome.
+- WPT: css-grid/grid-model 42 → 48 de 53, layout-algorithm 29 → 30, raíz 44 → 45, abspos 76 → 77. En grid-definition entra
+  grid-auto-repeat-minmax y sale grid-item-grid-container-percentage-rows-002 (medio píxel entre dos rejillas anidadas).
+
+### 2026-12-27 — Los campos y botones con el ancho en `calc()`, `min()` o `clamp()`
+
+- `width: calc(100% - 20px)` en un `<input>`, `<button>`, `<select>`, `<textarea>`, `<progress>` o casilla se perdía (salía su
+  ancho de fábrica) y `min(100%, 250px)` daba 8 px. Ahora cuenta como cualquier %, en bloque, absoluto, flex y rejilla.
+- En un flex o una rejilla el % se aplicaba dos veces, y sin su relleno ni su borde: la caja anónima del control lleva ahora la
+  medida entera (`-dw-llena`) y el control la llena. También se nota con % normales.
+- Test: `test_maqueta_campo_calc`, con las cifras de Chrome. WPT: css-position 66 → 69 de 92.
+- Queda: un elemento de rejilla con `width: 100%` y relleno (content-box) no se sale de su celda, y debería.
+
+### 2026-12-27 — El flex y los porcentajes
+
+- Un elemento de un flex con `margin` o `padding` en % se medía con el % del sitio de mentira con que se mide lo más ancho: con
+  `margin-left: 30%` un texto de 8 px ocupaba 272. Ahora van con el ancho del flex (`FlexHijo.cien`).
+- `max-width` y `min-width` en % de un campo, un botón o un `<select>` en una fila flex van a su caja anónima, que es el elemento
+  (`-dw-llena` = 2), y el control la llena. Antes ocupaba su ancho entero aunque se viera más estrecho.
+- `min-width` con `calc()`, `min()` o `clamp()` en un control se perdía también fuera del flex.
+- Rejilla: con `justify-self: center` o `end`, lo que no cabe en su celda se sale por los dos lados o por la izquierda.
+- Comparadas con Chrome 476 medidas (17 piezas, 7 valores, en bloque, flex, inline-flex y rejilla): quedan los `<svg>` con ancho
+  en % en un flex, `text-indent` en el ancho de un elemento flex, y los `<iframe>` sin `src`, que no se muestran.
+- WPT: css-flexbox entra gap-010-ltr y dynamic-isize-change-004; nada perdido.
+
+### 2026-12-27 — `max-width` en rejillas y columnas, y palabras que no valen
+
+- En una rejilla, un elemento estirado llega hasta su `max-width` (antes, la celda entera); en una columna flex, también una tabla o
+  la caja de un campo (`_hasta_su_max`).
+- `padding: 0 auto`, `max-width: auto`, `margin: none` y `width: none` no valen y sigue la declaración de antes, como en los
+  navegadores (`_css_palabras_de_medida`). Antes la primera quitaba el relleno y la segunda dejaba un campo en 8 px.
+- `margin: 0 auto` en un campo o un botón dentro de un flex o una rejilla: se centra (el margen va a su caja).
+- Al medir lo que pide un flex que encoge, sus % cuentan 0 en vez de ir con un ancho de mentira.
+- Otras 2304 medidas comparadas con Chrome (8 piezas, 8 contenedores, 36 medidas): de 277 distintas a 164. Lo que queda: márgenes y
+  rellenos en % en los campos, `height` de un campo que tiene que encoger en una columna, tablas en un inline-flex.
+- WPT: css-flexbox entra percentage-padding-002.
+
+### 2026-12-27 — Sitio de campos, tablas y cajas con `max-width`
+
+- Los campos, botones, listas y casillas en línea hacen caso a `position: relative` con `left` y `top` (`_relativo`, como las imágenes).
+- Una caja con `max-width` y solo `margin-left: auto` va a la derecha; dentro de `align=center` o `<center>`, al centro; y en una
+  página de derecha a izquierda, a la derecha. Lo mismo una tabla sin ancho.
+- De derecha a izquierda, las imágenes, los campos y las cajas en línea se ordenan al revés, con sus huecos (`_linea_rtl`).
+- El `clear` del primer hijo solo impide que se junten los márgenes si antes hay algún flotante (`_flotante_antes`; mira como mucho 300
+  elementos). Antes, una caja con `clear: both` y margen en una página sin flotantes bajaba de más.
+- Una tabla no baja de lo que piden sus filas con `max-height`, y una flotante hace caso a `max-width`.
+- `width: min-content`, `max-content` y `fit-content` en un campo: lo suyo de siempre (salía de 8 px). `min-height` en %, también.
+- 2500 medidas de posición comparadas con Chrome (5 piezas, 5 contenedores, 4 formas de colocar, 25 medidas): de 844 distintas a unas
+  450, de las que casi todas son 1 o 2 px del ancho de una letra.
+- WPT: css-tables 81 → 83. Test nuevo: tests/test_maqueta_sitio.dash.
+
+### 2026-12-27 — La caja de una letra mide lo que sube más lo que baja, como en los navegadores
+
+- El alto que da el sistema a una letra (`font_height()`) pasa 1 o 2 px del de los navegadores, que redondean por separado lo
+  que sube y lo que baja (Arial de 16: 14 + 3 = 17, y no 19). `_resto_letra` lo quita de la caja de los `<span>`, sus fondos y
+  el reparto del `line-height`; lo pintado sigue midiendo lo de la letra (`Dibujo.resto`, `sube` y `pie`).
+- `font_baseline()` es la última fila con tinta, no la línea base: va 1 px por encima. Las cajas se colocan ya con la base de
+  verdad y la tinta no se mueve (la última fila de tinta coincide con Chrome en 5 letras por 11 tamaños).
+- Con una letra de la web, lo que dice su fichero: `fuente_web_medidas` lee `hhea` (u `OS/2`, si pide USE_TYPO_METRICS) y la
+  cabecera. `line-height: normal` suma también su hueco entre líneas.
+- `em` y `%` del tamaño de letra, de los márgenes de arriba y abajo y de `vertical-align`, al píxel más cercano
+  (`estilo_em_medio`): el `h3` de 18.72px era de 18. `smaller` y `larger`, 5/6 y 6/5.
+- La `<legend>` se coloca con el `text-align` que hereda y con sus márgenes `auto`.
+- WPT: linebox 173 -> 175 (vertical-align-baseline-004a/005a), CSS2/text 90 -> 91 (text-indent-012); lo demás, igual.
+- Test nuevo: `test_maqueta_caja_letra`.
+
+### 2026-12-27 — `copy`, `cut` y `paste` llegan a la página
+
+- Al copiar, cortar o pegar con el teclado o el menú, la página recibe primero el suceso (de confianza, en lo que tiene el foco o,
+  sin foco, donde está lo marcado) y puede encargarse ella con `preventDefault`: es lo que usan los editores web. Después van
+  `beforeinput` y el cambio, como en Chrome. `pagina_portapapeles`, `pagina_pegar` y `campo_cortar` (src/dashweb.dash); los avisos
+  `campo:copiar`, `campo:cortar` y `campo:pegar:TEXTO` del preludio.
+- Lo que hay en el portapapeles solo lo ve la página en `paste`, cuando pega quien usa el navegador. `navigator.clipboard.readText()`
+  sigue denegado.
+- Cortar sin nada marcado no hace nada (vaciaba el campo). Copiar sin nada marcado sigue cogiendo el campo entero.
+- WPT: clipboard-apis/events 0 -> 1 de 1. Test nuevo: `test_jsdom_portapapeles`.
+
+### 2026-12-27 — La caja de lo que va en línea (getBoundingClientRect)
+
+- Un elemento en línea mide lo que su letra (más relleno y borde), lleve lo que lleve dentro: `<a>` con una imagen, un
+  `inline-block`, un botón, un campo, un `<svg>` o letra de otro tamaño. Con solo un `inline-block` medía 0.
+  `_cajas_en_linea`, `_en_linea_mide` y `_caja_sumar` (lib/maqueta.dash): cada pieza suma su ancho a los elementos en línea
+  en que va, y el alto lo pone cada uno desde la línea base (`CajaNodo.pie`, `Dibujo.pie` con `sube == 1` en las imágenes).
+- Un bloque dentro de un elemento en línea: la caja de este llega de lado a lado del bloque que los lleva (`_cajas_partidas`).
+- La línea crece con la letra de los elementos en línea aunque solo lleven una imagen (`_puntales`; en modo quirks, no).
+- `<br>`: sin ancho, al final de su línea, con el alto de su letra (`_caja_de_salto`), y offset* a 0.
+- Uno vacío (`<a name>`, `<span></span>`): `cajaVacia` en lib/jsdom_preludio.js, con la medida de su letra
+  (`maqueta_letra_mide`, `__dashweb_letras(el, 1)`).
+- WPT css/cssom-view 80-119: 356 -> 374 de 562. Los dibujos de linebox, css-inline, fonts, positioning, multicol y ruby, igual.
+- Falta: el alto de línea que pide un elemento vacío de letra más grande, offsetHeight de los vacíos (0; Chrome, el de su
+  letra), getClientRects con un trozo por línea cuando hay un bloque dentro, y el `<br>` en RTL y en vertical.
+- Test: test_jsdom_cajas_linea.
+
+### 2026-12-27 — `<svg>` en los flex y `text-indent` al medir
+
+- Un `<svg>` hijo de un flex o una rejilla es él el elemento, como una imagen (iba en una caja aparte y su `width: 50%` era de
+  esa caja): `_flex_hijos`, `_flex_base_imagen`. Sin `overflow: visible`, su mínimo automático es 0 (los navegadores le ponen
+  `overflow: hidden`); solo con `viewBox`, no pide ancho al medir un `inline-flex` (`_svg_con_medida`).
+- `text-indent` cuenta en lo que ocupa una caja que encoge (flex, `inline-block`, flotantes, absolutos): el texto se salía de
+  ella. Negativo, resta; en %, 0. `_sangria_contar`. Las tablas no lo heredan, como en Chrome.
+- WPT: svg-root-as-flex-item-003 y text-indent-min-max-content-001; el resto de css-flexbox, css-sizing, CSS2/text y
+  grid-items, igual.
+- Visto y sin hacer: `aspect-ratio` en campos y botones, y `<iframe>` sin `src` (Chrome le deja 300x150 en blanco; aquí, nada).
+- Test: test_maqueta_svg_flex.
+
+### 2026-12-27 — Cajas que encogen con bloques y flotantes dentro
+
+- Una caja absoluta, fija o flotante con algo centrado y algo con `float: right` medía hasta el centro de la ventana: sin cuenta
+  propia, se maquetaba a todo lo ancho y se medía lo dibujado. Ahora `_ancho_bloques_y_flotantes` (lib/maqueta.dash) lo cuenta
+  sin maquetar, como Chrome: los flotantes se suman a las líneas y a los bloques que se apartan de ellos, y a los demás no.
+- Era la barra de compartir de amigatronics.com, que salía encima del texto en cuanto la página la tocaba.
+- WPT CSS2: floats, floats-clear, positioning, visudet y css-sizing, igual. Test: test_maqueta_encoge_flotantes.
+
+### 2026-12-27 — text-transform como en Chrome
+
+- `letras_transformar` (lib/letras.dash), en un solo sitio para el texto corriente, el de `<pre>` y el de fuera de Latin-1:
+  la "ß" en mayúsculas son dos letras ("STRASSE"); `capitalize` cambia la primera letra aunque la palabra lleve signos
+  delante ("«Hola»"), parte por guiones, barras y puntos, y no por el apóstrofo; y no toca la letra de en medio cuando una
+  etiqueta parte la palabra ("W<b>wide</b>", `_sigue_palabra` en lib/maqueta.dash). En `<pre>` no se hacía nunca.
+- WPT css-text/text-transform: 60 -> 65 de 103. Test: test_letras_transformar.
+
+### 2026-12-28 — La raya entre columnas
+
+- `column-rule`: la raya del último tramo llega hasta donde acaba la caja si tiene `height` o `min-height` (`_col_rayas` en
+  lib/maqueta.dash); antes, hasta donde llegaba el texto. Con `max-height`, o si acaba en un `column-span: all`, no.
+- Una caja con `height` y poco dentro ocupa también las columnas de lo que le queda vacío. Con un hueco que no deja sitio a
+  las columnas, cada una cae donde toca (ancho 0, no 1).
+- `outline` y `column-rule` con una palabra que no vale, o con dos veces lo mismo, no valen enteras.
+- WPT css-multicol: 221 -> 228 de 413. Queda: `column-span: all` dentro de otra caja (solo parte las columnas si es hijo
+  directo), columnas dentro de columnas, `column-height`/`column-wrap`. Test: test_maqueta_columnas_raya.
+- Apuntado: una letra de 16,8 px se pone a 17, y con una fuente de ancho fijo cada letra ocupa medio píxel de más (los dos
+  botones de dash.freemem.space no caben en una fila).
+
+### 2026-12-27 — Los vídeos de YouTube, otra vez en todas las máquinas
+
+- YouTube casi nunca da ya el MP4 único de 360p (itag 18). La imagen (H.264) y el sonido (AAC) se piden por separado al cliente de
+  visionOS también en el Amiga, no solo en el escritorio: hasta 360p allí (`youtube_alto`) y solo lo que quepa en la memoria
+  (`youtube_tope`, la libre menos 24 MB). El MP4 único queda para cuando no se puede.
+- La primera petición sin "visitor data" suele volver vacía, pero lo trae: la segunda va con él. Ya no hace falta la página (1,4 MB).
+- Uno de cada cuatro "visitor data" es malo, siempre él: las direcciones que da solo sirven el primer minuto del vídeo, y pedir más
+  allá es un 403 (medido: 16 de 60; el bueno lo es para todos los vídeos). Con un 403 se pide otro, hasta tres veces
+  (`youtube_otra_vez`), antes del MP4 único; y el bueno se guarda, solo en memoria, para los vídeos siguientes (`youtube_visitante`).
+  Al borrar los datos de navegación se olvida.
+- En la página de un vídeo, YouTube pone encima de su reproductor "Your browser can't play this video": la maqueta colocaba lo
+  absoluto de dentro de un vídeo, un `<canvas>` o un `<svg>`, que no se ve nunca. Tapaba el vídeo, que sonaba debajo.
+- En los cortos (`/shorts/`) el reproductor es `div#shorts-player`, no `#movie_player`: también se maqueta como un vídeo.
+- Con algo delante del vídeo, cada imagen repintaba a la vista la página entera de esa zona, fondo incluido: parpadeaba y no pasaba de
+  2-3 imágenes/s. Ahora se empieza por el vídeo y se pinta en el búfer del lienzo (`mui_canvas_update_area`, `pintor_videos_zona`): 25.
+  "Delante" cuenta con el recorte de cada dibujo y con lo que se mueve una cabecera fija (`pintor_tapado`): el brillo de los botones de
+  YouTube contaba sin tocarlo. En el escritorio, donde nadie recorta, las letras que asomaban por el borde salían en negrita.
+- `background: red pink` (dos colores en una capa) no vale y se queda el de antes: la barbilla de Acid2.
+- Medido, emulado: 25 imágenes/s en el 68040 con JIT; en AmigaOS 4, 59; en MorphOS, 16.
+  En máquinas reales, sin medir. Tests: test_youtube, test_video_tapado, test_maqueta_flex_tope, test_css_valores_validos.
+
+### 2026-12-28 — Una web que se descolocaba al agrandar la ventana
+
+- Una `inline-table` con `width` más estrecho que lo de dentro ocupa en su línea lo que pide lo de dentro (`_pieza_caja` en
+  lib/maqueta.dash): se dibujaba ensanchada, pero se centraba con el `width`, y morphos-team.net salía corrida a la derecha.
+  Sin texto, su línea base es donde acaba lo de dentro. Test: test_maqueta_inline_table_ancho.
+- Al cambiar de lado un `@media` con la ventana, el estilo se rehace y sus fondos se piden otra vez (`documento_maquetar`): los
+  de un `style=""` con dirección relativa dejaban de pintarse. Test: test_documento_fondo_ancho.
+- Queda: una tabla flotante con `width` más estrecho que lo de dentro reserva solo su `width`.
+- Si la última versión publicada no trae el fichero de este sistema, "Buscar versiones nuevas" lo dice (texto 726) en vez de
+  "está al día" (`actualizar_sin_fichero`). Comprobado con la 0.14.4 de AmigaOS 4 desde su icono: pide Tachyon-os4.gz y su
+  firma, nunca Tachyon.gz, y lo instalado es PowerPC.
+
+### 2026-12-27 — Estilos, maqueta y lectura del HTML: menos trabajo repetido
+
+Medido en Linux con las 40 webs guardadas y comprobado en CoffinOS (Amiberry con JIT). En segundos, dev del 27 por la tarde y con
+esto, las dos versiones alternadas y con el PC tranquilo:
+
+| | entera | deja de trabajar |
+|---|---|---|
+| Wikipedia (España) | 12,1 -> 8,9 | 26,0 -> 18,7 |
+| Amazon (búsqueda) | 18,1 -> 16,7 | más de 150 -> 33,0 |
+| Reddit | 14,6 -> 15,6 | 24,5 -> 22,6 |
+| BBC | 12,9 -> 12,3 | 16,1 -> 16,2 |
+
+Estilos (`lib/estilo.dash`):
+
+- Al cambiar una clase, un id, un atributo o el ratón encima, a cada elemento de dentro se le pregunta si alguna regla que nombra lo
+  cambiado puede tocarle (`Filtro`, `_filtro_casa`). Antes bastaba con que tuviera la clave de la regla: `.client-nojs a.x + a` deja
+  solo la clave `a`, y en Wikipedia, al cambiar una clase de `<html>`, se rehacían 4.675 elementos; ahora, 147.
+- Una `--x` que cambia, o que estrena un `style`, ya no pide el estilo entero: se rehace lo que la nombra
+  (`_estilo_vars_estrena`), también con hojas que entran o salen a la vez, hasta 160 `--x`. Lo mismo un `:has()` que nombra algo que
+  casi nadie lleva, y las hojas con `::part()`. Reddit hacía 3 estilos enteros al cargar; ahora, ninguno.
+- Un componente (sombra) que cambia: se rehacen él, su sombra y, de lo que le puso la página, solo lo que hereda
+  (`_estilo_anfitrion_solo`). Antes, todo lo de dentro: en Reddit, la página entera.
+- Una `--x` que solo usa la hoja de un componente que llega después, o que solo declara uno (`:host`, `::slotted()`), se quedaba sin
+  su valor (`_vars_de_sombras`, `_anfitriones_que_declaran`). También las de un `style` de dentro de una sombra.
+- `.b:not(.a *)`: al cambiar la clase `.a` de un elemento, los de dentro no se enteraban. Salió con 400 páginas al azar
+  (`test_estilo_azar`, que ahora lleva también clases juntas y paréntesis con varios elementos).
+- Prueba nueva, `test_estilo_azar_sombra`: páginas al azar con componentes, comparando el estilo por partes con el entero. Con 1.200
+  páginas de 12 pasos, ninguna distinta; sin componentes, 2.000 páginas y solo cambia el orden de una lista interna.
+
+JavaScript y el documento (`lib/dom.dash`, `lib/jsdom.dash`, `lib/jsdom_preludio.js`):
+
+- `getElementsByClassName` guarda lo encontrado mientras no cambie la clase de nadie (`dom_sin_clase`, `dom_version_clases`): antes
+  valía con que cambiara cualquier atributo. `styleSheets` y `cssRules`, mientras la página no cambie.
+- Lo leído de `getComputedStyle` vale de una tarea para otra si nada ha cambiado (`calcLeer`). Amazon lo pide 48.000 veces.
+
+Maqueta (`lib/maqueta.dash`): el orden de pintado se hace de una pasada para la capa de los más (`_por_clave`); numerar, mirar qué va
+con la ventana y si algo lleva opacidad no se repite para cada caja (`_numerar`, `_en_fijo_ya`, `_sin_opacar`). El suelo de la maqueta
+baja un 31 % en Wikipedia y un 30 % en Amazon.
+
+Lectura del HTML (`lib/html5.dash`, `src_c/tachyon.c`): los trozos seguidos de un texto se juntan al llegar (`_h5_juntar`), y lo que es
+ASCII se sabe sin volver a mirar sus letras (`_h5_ascii`). Wikipedia, un 26 % menos.
+
+QuickJS: puntos 22 a 24 de `docs/quickjs_amiga.md`.
+
+Las pruebas de Linux (`tools/tests_nativo.py`) pasan todas. Había 20 que fallaban siempre y tapaban a las demás: 11 por
+los acentos (el Amiga los escribe en Latin-1), 6 porque la imagen de la prueba es un IFF y en Linux no hay datatypes, y 3 con un
+resultado propio de Linux. Directivas nuevas: `# linux-out:`, `# linux-latin1` y `# linux-lib:`. Una era un fallo de verdad, el de la
+memoria llena.
+
+### 2026-12-27 — Una imagen que no llega enseña su `alt`
+
+Una `<img>` que falla se pinta como en Chrome: su `alt` en la línea, como un texto más; con `alt=""`, nada; con medidas, su caja con el
+texto dentro; y sin `alt`, el hueco de 16x16. Antes quedaba siempre un hueco vacío. `Nodo.alt_visto` y `alt_dentro` (lib/dom.dash) lo
+apuntan al fallar (`_documento_alts`), la maqueta pregunta con `dom_img_vista` y al cambiar `src` o `srcset` se borra. Prueba:
+`test_imagen_alt`.
+
+### 2026-12-27 — La primera pantalla, antes que la página entera
+
+La primera maqueta de una página que va a costar (100 ms o más de estilo) llega solo un poco más abajo de la ventana
+(`documento_maquetar_primero`, `maqueta_corte`): se pinta, y la entera se hace justo después, o cuando un script mide algo
+(`_documento_entera`: con la corta no se contesta ninguna medida). Se corta entre bloques, entre los hijos de una columna flex, entre
+las líneas de una fila que se parte, entre las filas de una rejilla o de una tabla y al bajar los flotantes. No se corta donde el sitio
+de una cosa sale del alto de las demás: columnas de texto, filas con algo centrado y cajas en línea.
+
+En las 40 webs guardadas, lo que se ve con la corta es lo mismo que con la entera, salvo un fondo que sigue más abajo o una imagen
+que acaba de llegar. En CoffinOS, la primera maqueta de Wikipedia (España) hace 1.329 bloques en vez de 4.201, y la de Amazon, 1.641 en vez de 13.282.
+Con una dirección con `#sitio` se hace la entera, que hay que saber dónde está. Prueba:
+`test_maqueta_corta`, con 16 páginas al azar (con 1.000, 33 distintas, todas de lo que se coloca según el conjunto).
+
+La primera pantalla en CoffinOS: Wikipedia (España), de 9,1 s a 4,7; Amazon, de 8,6 a 6,4; BBC, de 3,0 a 2,5 (con el PC cargado: valen
+para comparar, no como tiempos). El total de Amazon y Reddit bailó tanto con la carga que está por medir otra vez.
+
+### 2026-12-28 — Lo que se mueve sin maquetar, comparado con la maqueta entera
+
+El carrusel de 20minutos.es se quedaba en blanco al correrse. Lo que el JavaScript mueve con `transform` (o con `left` y `top`) no pide
+maqueta, solo se corren sus dibujos, y con ellos se corría el recorte del `overflow: hidden` de fuera. Una prueba con páginas al azar,
+que compara cada movimiento con la maqueta entera, sacó otros cinco fallos de la misma vía o de al lado:
+
+- El recorte de las cajas de fuera se queda quieto y el de las de dentro va con lo que se mueve. Los dibujos solo guardan lo que sale de
+  los dos: se comprueba que es el de las cajas de la página (`maqueta_recortes_cuadran`) y se rehace con ellas ya movidas
+  (`maqueta_recortes_rehacer`). Si no cuadra (un `clip-path`, unas esquinas que habría que recortar), se maqueta.
+- Un cambio de color a la vez que un `transform` (un botón que al pasar el ratón cambia de color y sube 2 px) dejaba el fondo en el
+  sitio de antes (`maqueta_retoque_mover`). Y el mismo color escrito de otra forma ya no cuenta como otro.
+- El hueco de una caja con barra que va dentro de lo que se mueve se quedaba atrás: al desplazarla, lo suyo se recortaba ahí
+  (`maqueta_rodillos_mover`).
+- Al ganar o perder el `transform`, un elemento pasa a ser, o deja de ser, la caja de los fijos y absolutos que lleva dentro: si lleva
+  alguno, se maqueta (`maqueta_cambia_colgados`).
+- Un `position: fixed` salía recortado por el `overflow: hidden` de fuera: no es su caja, que es la ventana (`_fijo_de_dentro`). Un
+  menú o un aviso dentro de una página envuelta en uno no se veía.
+- Un recorte sin nada dentro, en algo con `transform`, se daba la vuelta y enseñaba lo que tapaba.
+
+Con 1.041 movimientos, quedan distintos el orden de lo que gana o pierde el `transform` (deja de ir en su contexto; solo se nota si se
+pisa con algo) y 3 en cajas a las que les aparece una barra. Prueba: `test_documento_mover_recortado`.
+
+Y las líneas de texto que el borde de la ventana deja a medias se pintan, solo lo que se ve de ellas (lib/pintor.dash): antes no salían,
+y en una página sin márgenes con una letra más alta que su línea no se veía la primera. En una pantalla de pocos colores,
+donde no se componen imágenes, su tinta va a tramos con el lápiz (`_capa_a_tramos`): ahí tampoco salían las que corta una caja con barra.
+Prueba: `test_pintor_linea_cortada`.
+
+### 2026-12-28 — Lo fijo dentro de algo que se coloca aparte
+
+- Un `position: fixed` dentro de un elemento de flex o de grid, una celda, un inline-block o un bloque relativo se movía con la
+  caja que lo lleva dentro, después de puesto ya en la ventana: la cabecera de un canal de YouTube caía sobre los vídeos.
+  Ahora se queda quieto en los ejes con `left`/`right` o `top`/`bottom` (`_mover_en` para los dibujos; `m.fijos` y
+  `_fijos_quietos` para las cajas sin dibujo).
+- La caja que lo lleva dentro ya no toma como referencia un dibujo suyo (`_dibujo_de_caja`): sin eso, medía 0,0.
+- Comprobado con Chrome en 22 casos. Test: test_maqueta_fijo_dentro.
+- Queda: `content-visibility: auto` no hace de caja de lo fijo de dentro.
+- La barra de estado del vídeo salía siempre en español: `videos_estado` devuelve ahora qué hace y sus cifras (`VideoEstado`), y
+  los textos se ponen en src/dashweb.dash (`dw_video_estado`, 727-731), en los nueve catálogos.
+- En Linux los catálogos salen siempre en español, diga lo que diga LANG: Dash (`_dash_dashos_languages`, compiler/codegen.py)
+  solo mira DASH_LANGUAGE y, sin él, pone "español". Hay que probar el paquete de escritorio con LC_ALL=en_US.UTF-8 y
+  de_DE.UTF-8 antes de publicar.
+
+### 2026-12-28 — "Buscar versiones nuevas" tardaba hasta 30 segundos en empezar
+
+- Al elegirlo en el menú nadie programaba el siguiente tic. Con una conexión nueva da igual (la tarea de red despierta el bucle
+  al abrirla), pero si la de api.github.com seguía abierta de una búsqueda anterior, la petición no salía hasta el tic siguiente,
+  el de cada 30 s de una página quieta. Ahora se llama a `programar()` ahí y en el botón de actualizar. Pasaba en todos los
+  sistemas.
+- Medido en MorphOS emulado, seis búsquedas seguidas con pausas de 2 a 15 s: de 0,1-20,7 s a 0,2-0,4 s.
+- MorphOS: la actualización entera, probada contra un servidor local que hace de GitHub: pide Tachyon-mos.gz y su firma, instala
+  el fichero idéntico, guarda el de antes como Tachyon.old y reinicia. Si la versión no trae fichero para MorphOS, no baja nada.
+- El informe de fallos (tachyon:informe) dice "PowerPC" en AmigaOS 4 y MorphOS: contaba el 68k que emula el sistema.
+- "fallo al negociar TLS", que da la red de Dash, salía sin traducir: 732 en los nueve catálogos (`_http_error_red`).

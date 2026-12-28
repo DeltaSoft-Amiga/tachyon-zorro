@@ -15,6 +15,7 @@
 # proporción. Una imagen que no se puede traer o leer se queda como hueco (16x16 si no dice más).
 
 import "http.dash"
+import "url.dash"
 import "dom.dash"
 import "css.dash"
 import "imagen_dec.dash"
@@ -96,6 +97,9 @@ struct Imagenes
     de: String = "x"            # quién las pide, para las cookies (http_sitio_de de la página; http_de)
     uso_cache: Int = 0
     registradas: {String: String} = nil # las letras puestas ("familia|peso|estilo") -> su fichero
+    letras_ficheros: {String: String} = nil # la dirección de cada letra puesta -> su fichero
+    letras_gemelas: [String] = nil     # dirección y clave de las que comparten fichero con otra familia que aún no ha llegado
+    apagadas: Bool = false      # las de la red no se traen: apagadas en esta web (lib/sitios.dash); las letras, sí
     lisas: {String: Int} = nil  # src -> el color de una baldosa de un solo color (-1, no lo es); "alfa " + src, su alfa
 end
 
@@ -302,7 +306,13 @@ func _imagenes_pedir_fondo(im: Imagenes, n: Nodo, base: Url)
     end
     # (la viñeta de una lista: list-style-image)
     if n.tipo == DOM_ELEMENTO and n.estilo != nil and n.estilo.has("list-style-image") and n.estilo["display"] == "list-item"
-        _imagenes_pedir_de_estilo(im, n, base, _imagenes_en_estilo(n, base, "list-style-image"))
+        src = _imagenes_en_estilo(n, base, "list-style-image")
+        nueva = src != "" and not im.por_src.has(src)
+        _imagenes_pedir_de_estilo(im, n, base, src)
+        # (un fichero que no está: lo mismo que una que falla al bajar)
+        if nueva and im.por_src[src] == 0 and (im.cola.length == 0 or im.cola[im.cola.length - 1].src != src)
+            _imagen_avisar(im, src, 0)
+        end
     end
 end
 
@@ -518,6 +528,9 @@ end
 # primera maqueta (imagenes_saber_medidas) y no hay que hacerla otra vez al llegar. Primero, las que no dicen el suyo.
 # Aún no se decodifican: a qué tamaño lo dice el CSS (imagenes_pedir)
 func imagenes_pronto(im: Imagenes, doc: Nodo, base: String)
+    if im.apagadas
+        return
+    end
     var luego: [Pedida] = []
     _imagenes_pronto_en(im, doc, url_parse(base), luego)
     for p in luego
@@ -527,7 +540,13 @@ func imagenes_pronto(im: Imagenes, doc: Nodo, base: String)
 end
 
 func _imagenes_pronto_en(im: Imagenes, n: Nodo, base: Url, luego: [Pedida])
-    if n.nombre == "svg" or n.nombre == "template"
+    if n.nombre == "svg"
+        for h in dom_ajenos(n)
+            _imagenes_pronto_en(im, h, base, luego)
+        end
+        return
+    end
+    if n.nombre == "template"
         return
     end
     if dom_es_imagen(n)
@@ -574,7 +593,7 @@ func imagenes_bajar(im: Imagenes)
         if p.llegada or p.dec != nil
             continue
         end
-        if p.carga == nil and activas < imagenes_a_la_vez and p.fuente == "" and not p.de_fondo and not p.perezosa and p.desde == 0 and not http_frenado()
+        if p.carga == nil and activas < imagenes_a_la_vez and p.fuente == "" and not p.de_fondo and not p.perezosa and p.desde == 0 and not im.apagadas and not http_frenado()
             activas = activas + 1
             http_para_cache(im.sitio, im.uso_cache, "")
             http_de(_pedida_de(im, p), COOKIES_RECURSO)
@@ -653,7 +672,8 @@ func _imagenes_poner_medidas(im: Imagenes, n: Nodo, m: {String: Int}, contar: Bo
     end
     if dom_es_imagen(n)
         src = dom_img_src(n)
-        if m.has(src) and _imagen_tamano_de(n, m[src] / 65536, m[src] % 65536) and contar
+        cambia = m.has(src) and dom_alt_quitar(n)
+        if m.has(src) and (_imagen_tamano_de(n, m[src] / 65536, m[src] % 65536) or cambia) and contar
             im.cambiados = im.cambiados + 1
             if im.tocados == nil
                 var l: [Nodo] = []
@@ -665,10 +685,11 @@ func _imagenes_poner_medidas(im: Imagenes, n: Nodo, m: {String: Int}, contar: Bo
     for h in n.hijos
         _imagenes_poner_medidas(im, h, m, contar)
     end
-    for ps in [n.pseudo_antes, n.pseudo_despues]
-        if ps != nil
-            _imagenes_poner_medidas(im, ps, m, contar)
-        end
+    if n.pseudo_antes != nil
+        _imagenes_poner_medidas(im, n.pseudo_antes, m, contar)
+    end
+    if n.pseudo_despues != nil
+        _imagenes_poner_medidas(im, n.pseudo_despues, m, contar)
     end
     # (y lo de su sombra; tarea 81a)
     if n.sombra != nil
@@ -766,14 +787,16 @@ func _imagenes_pedir_suyas(im: Imagenes, n: Nodo, base: Url) -> Bool
     _imagenes_pedir_fondo(im, n, base)
     _imagenes_pedir_mascara(im, n, base)
     # (y los de sus ::before y ::after, que no son hijos suyos: el icono de Telegram de amigatronics.com)
-    for ps in [n.pseudo_antes, n.pseudo_despues]
-        if ps != nil
-            _imagenes_pedir_fondo(im, ps, base)
-            _imagenes_pedir_mascara(im, ps, base)
-            # (content: url(...))
-            for h in ps.hijos
-                if h.nombre == "img"
-                    _imagenes_pedir_en(im, h, base)
+    if n.pseudo_antes != nil or n.pseudo_despues != nil
+        for ps in [n.pseudo_antes, n.pseudo_despues]
+            if ps != nil
+                _imagenes_pedir_fondo(im, ps, base)
+                _imagenes_pedir_mascara(im, ps, base)
+                # (content: url(...))
+                for h in ps.hijos
+                    if h.nombre == "img"
+                        _imagenes_pedir_en(im, h, base)
+                    end
                 end
             end
         end
@@ -787,6 +810,9 @@ func _imagenes_pedir_suyas(im: Imagenes, n: Nodo, base: Url) -> Bool
     _imagenes_pedir_cartel(im, n, base)
     if n.tipo == DOM_ELEMENTO and n.nombre == "svg"
         _imagenes_svg(im, n)
+        for h in dom_ajenos(n)
+            _imagenes_pedir_en(im, h, base)
+        end
         return false
     end
     if dom_es_imagen(n)
@@ -913,6 +939,12 @@ func imagenes_avanzar(im: Imagenes, doc: Nodo) -> Int
             # (el servidor pidió esperar: http_frenada)
             i = i + 1
             continue
+        elif p.carga == nil and im.apagadas and p.fuente == ""
+            # (como si no se hubiera podido traer: queda su hueco, y su <img> recibe error)
+            im.por_src[p.src] = 0
+            im.cola.remove(i)
+            _imagen_avisar(im, p.src, 0)
+            continue
         elif p.carga == nil and (_imagen_aparcada(im, p) or _imagen_espera_scripts(im, p))
             i = i + 1
             continue
@@ -980,6 +1012,71 @@ func _imagenes_letra_puesta(im: Imagenes, p: Pedida)
         im.registradas = reg
     end
     im.registradas[p.fuente] = p.fichero
+    if im.letras_ficheros == nil
+        var ficheros: {String: String} = {}
+        im.letras_ficheros = ficheros
+    end
+    im.letras_ficheros[p.src] = p.fichero
+    if im.letras_gemelas != nil
+        i = 0
+        while i + 1 < im.letras_gemelas.length
+            if im.letras_gemelas[i] == p.src
+                clave = im.letras_gemelas[i + 1]
+                fuente_web_volver(clave, p.fichero)
+                im.registradas[clave] = p.fichero
+                im.letras_gemelas.remove(i + 1)
+                im.letras_gemelas.remove(i)
+                continue
+            end
+            i = i + 2
+        end
+    end
+end
+
+# Otra familia con el fichero de una ya pedida (dos @font-face con la misma dirección): no se baja otra vez. Si ya llegó,
+# a la cola como recién llegada, para que la página se maquete con ella
+func _imagenes_letra_gemela(im: Imagenes, src: String, clave: String)
+    if im.registradas != nil and im.registradas.has(clave)
+        return
+    end
+    familia = clave[:str_find(clave, "|") + 1]
+    if im.registradas != nil and im.letras_ficheros != nil and im.letras_ficheros.has(src)
+        fichero = im.letras_ficheros[src]
+        for k in im.registradas.keys()
+            if im.registradas[k] == fichero and str_starts(str_lower(k), str_lower(familia))
+                return
+            end
+        end
+        for p in im.cola
+            if p.fuente == clave
+                return
+            end
+        end
+        var sin: Carga = nil
+        pedida = Pedida(src, src, fichero, sin)
+        pedida.fuente = clave
+        pedida.llegada = true
+        im.cola.push(pedida)
+        return
+    end
+    for p in im.cola
+        if p.src == src and p.fuente != "" and str_starts(str_lower(p.fuente), str_lower(familia))
+            return
+        end
+    end
+    if im.letras_gemelas == nil
+        var gemelas: [String] = []
+        im.letras_gemelas = gemelas
+    end
+    i = 0
+    while i + 1 < im.letras_gemelas.length
+        if im.letras_gemelas[i] == src and im.letras_gemelas[i + 1] == clave
+            return
+        end
+        i = i + 2
+    end
+    im.letras_gemelas.push(src)
+    im.letras_gemelas.push(clave)
 end
 
 # Con imágenes decodificándose, lo que tarda suelta la CPU de vez en cuando (lib/ceder.dash) hasta medio segundo
@@ -1366,6 +1463,9 @@ func _imagenes_cara_de(im: Imagenes, k: String) -> CaraFuente
         return ninguna
     end
     for parte in css_partir(trozos[0], 44)
+        if fuente_web_generica(parte)
+            continue
+        end
         familia = str_lower(str_trim(str_replace(str_replace(parte, "\"", ""), "'", "")))
         cara = _imagenes_cara(im, familia, Int(trozos[1]), trozos[2], Int(trozos[3]))
         if cara != nil
@@ -1375,13 +1475,52 @@ func _imagenes_cara_de(im: Imagenes, k: String) -> CaraFuente
     return ninguna
 end
 
+# "familia|peso|estilo", y lo que sepa de pesos y anchos (fuente_web_registrar)
+func _imagenes_clave_letra(c: CaraFuente, caras: [CaraFuente]) -> String
+    # (una fuente variable, un fichero para varios pesos, dichos en un @font-face o en varios: del menor al mayor)
+    peso = c.peso
+    mayor = c.peso_max
+    for o in caras
+        if o.src == c.src and o.estilo == c.estilo and o.ancho == c.ancho
+            if o.peso < peso
+                peso = o.peso
+            end
+            if o.peso > mayor
+                mayor = o.peso
+            end
+            if o.peso_max > mayor
+                mayor = o.peso_max
+            end
+        end
+    end
+    r = c.familia + "|" + peso + "|" + c.estilo
+    if mayor > peso
+        r = r + "|" + mayor
+    end
+    if c.ancho > 0
+        if mayor <= peso
+            r = r + "|0"
+        end
+        hasta = c.ancho
+        if c.ancho_max > hasta
+            hasta = c.ancho_max
+        end
+        r = r + "|" + c.ancho + "|" + hasta
+    end
+    return r
+end
+
 # A la cola las de pedir que no lo estuvieran, hasta 8 (caras: todas las de la página)
 func _imagenes_encolar_fuentes(im: Imagenes, pedir: [CaraFuente], caras: [CaraFuente])
     n = 0
     iconos = 0
     for c in pedir
         src = css_fuente_src(c.src)
-        if src == "" or im.por_src.has(src)
+        if src == ""
+            continue
+        end
+        if im.por_src.has(src)
+            _imagenes_letra_gemela(im, src, _imagenes_clave_letra(c, caras))
             continue
         end
         # (las de iconos van aparte, hasta 4: en Xataka las 8 de letras dejaban fuera la de los favicons)
@@ -1399,36 +1538,7 @@ func _imagenes_encolar_fuentes(im: Imagenes, pedir: [CaraFuente], caras: [CaraFu
         var sin: Carga = nil
         pedida = Pedida(src, src, fichero, sin)
         pedida.de = im.de
-        # (una fuente variable, un fichero para varios pesos, dichos en un @font-face o en varios: del menor al mayor)
-        peso = c.peso
-        mayor = c.peso_max
-        for o in caras
-            if o.src == c.src and o.estilo == c.estilo and o.ancho == c.ancho
-                if o.peso < peso
-                    peso = o.peso
-                end
-                if o.peso > mayor
-                    mayor = o.peso
-                end
-                if o.peso_max > mayor
-                    mayor = o.peso_max
-                end
-            end
-        end
-        pedida.fuente = c.familia + "|" + peso + "|" + c.estilo
-        if mayor > peso
-            pedida.fuente = pedida.fuente + "|" + mayor
-        end
-        if c.ancho > 0
-            if mayor <= peso
-                pedida.fuente = pedida.fuente + "|0"
-            end
-            hasta = c.ancho
-            if c.ancho_max > hasta
-                hasta = c.ancho_max
-            end
-            pedida.fuente = pedida.fuente + "|" + c.ancho + "|" + hasta
-        end
+        pedida.fuente = _imagenes_clave_letra(c, caras)
         if url_es_data(src) and not _imagenes_data(im, pedida)
             continue
         end
@@ -1557,6 +1667,24 @@ func imagenes_faltan_fuentes(im: Imagenes) -> Bool
     return false
 end
 
+# ¿La cara que toca a esas familias está aún en la cola?
+func imagenes_letra_por_llegar(im: Imagenes, familias: String, peso: Int, estilo: String) -> Bool
+    if im.caras == nil
+        return false
+    end
+    cara = _imagenes_cara_de(im, familias + "|" + peso + "|" + estilo + "|100")
+    if cara == nil
+        return false
+    end
+    src = css_fuente_src(cara.src)
+    for p in im.cola
+        if p.fuente != "" and p.src == src
+            return true
+        end
+    end
+    return false
+end
+
 # Cuántas imágenes de lo que se ve faltan por llegar o por decodificar
 func imagenes_por_ver(im: Imagenes, y0: Int, y1: Int) -> Int
     if im.posiciones == nil
@@ -1632,6 +1760,9 @@ end
 func _imagenes_recorrer(im: Imagenes, n: Nodo, base: Url)
     if n.tipo == DOM_ELEMENTO and n.nombre == "svg"
         _imagenes_svg(im, n)
+        for h in dom_ajenos(n)
+            _imagenes_recorrer(im, h, base)
+        end
         return
     end
     if n.tipo == DOM_ELEMENTO and n.estilo != nil and n.estilo.has("background-capas") and str_find(n.estilo["background-capas"], "url(") >= 0
@@ -1691,10 +1822,11 @@ func _imagenes_recorrer(im: Imagenes, n: Nodo, base: Url)
     for h in n.hijos
         _imagenes_recorrer(im, h, base)
     end
-    for ps in [n.pseudo_antes, n.pseudo_despues]
-        if ps != nil
-            _imagenes_recorrer(im, ps, base)
-        end
+    if n.pseudo_antes != nil
+        _imagenes_recorrer(im, n.pseudo_antes, base)
+    end
+    if n.pseudo_despues != nil
+        _imagenes_recorrer(im, n.pseudo_despues, base)
     end
     # (y lo de su sombra; tarea 81a)
     if n.sombra != nil
@@ -1865,6 +1997,26 @@ func _cargar_a_de(src: String, f: String, w: Int, h: Int) -> Int
     return imagen_cargar_a(f, w, h)
 end
 
+# El fill (y fill-opacity) del fondo de color que dice el style de un <svg>, o ""
+func _svg_fondo_raiz(estilo: String) -> String
+    r = ""
+    for d in css_declaraciones(estilo)
+        if d.propiedad == "background-color" or d.propiedad == "background"
+            c = css_color_opaco(d.valor)
+            a = css_alfa(d.valor)
+            r = ""
+            if c >= 0 and a > 0
+                r = " fill=\"" + _hex6(c) + "\""
+                if a < 255
+                    mil = "" + (1000 + a * 1000 / 255)
+                    r = r + " fill-opacity=\"0." + mil[1:] + "\""
+                end
+            end
+        end
+    end
+    return r
+end
+
 # Si fichero es un SVG, se apunta (im.svg_ficheros), y si no dice su tamaño se copia en otro con el que le dan los
 # navegadores (CSS 2.1 10.3.2 y CSS Images 3, 4): 300 de ancho y el alto de su viewBox, o 300x150 sin él. nanosvg tomaba
 # las unidades del viewBox (un logotipo salía a 24x24), y sin viewBox no lo leía. Devuelve el fichero que vale
@@ -1904,6 +2056,7 @@ func _imagen_svg_medidas(im: Imagenes, src: String, fichero: String) -> String
     h = ""
     vb = ""
     resto = ""
+    fondo = ""
     sin_proporcion = false
     largo = t.length
     j = a + 4
@@ -1946,6 +2099,8 @@ func _imagen_svg_medidas(im: Imagenes, src: String, fichero: String) -> String
             resto = resto + " " + t[j:fin + 1]
             if nombre == "viewBox"
                 vb = valor
+            elif nombre == "style" and str_find(valor, "background") >= 0
+                fondo = _svg_fondo_raiz(valor)
             elif nombre == "preserveAspectRatio" and str_starts(valor, "none")
                 sin_proporcion = true
             end
@@ -1955,13 +2110,46 @@ func _imagen_svg_medidas(im: Imagenes, src: String, fichero: String) -> String
     if j >= largo
         return fichero
     end
-    if str_ends(w, "%") or w == "auto"
+    # (uno negativo no vale; y 0, con viewBox, no da proporción: manda la del viewBox)
+    if str_ends(w, "%") or w == "auto" or str_starts(w, "-") or (w == "0" and vb != "")
         w = ""
     end
-    if str_ends(h, "%") or h == "auto"
+    if str_ends(h, "%") or h == "auto" or str_starts(h, "-") or (h == "0" and vb != "")
         h = ""
     end
-    if w != "" and h != "" and (vb != "" or str_find(t, "%") < 0)
+    vacio = vb != "" and _svg_sin_sitio(vb)
+    if fondo != "" and not vacio and str_code(t, j - 1) != 47
+        # (el background de su <svg>, que nanosvg no pinta: un <rect> debajo de todo, con las medidas que se sepan)
+        medida = " width=\"100%\" height=\"100%\""
+        if vb != ""
+            var cuatro: [String] = []
+            for x in css_partir(str_replace(vb, ",", " "), 32)
+                if str_trim(x) != ""
+                    cuatro.push(str_trim(x))
+                end
+            end
+            if cuatro.length == 4
+                medida = " x=\"" + cuatro[0] + "\" y=\"" + cuatro[1] + "\" width=\"" + cuatro[2] + "\" height=\"" + cuatro[3] + "\""
+            end
+        elif w != "" and h != ""
+            medida = " width=\"" + w + "\" height=\"" + h + "\""
+        end
+        t = t[:j + 1] + "<rect" + medida + fondo + "/>" + t[j + 1:]
+        con = temporal_nuevo("img", "")
+        im.ficheros.push(con)
+        if file_write_text(con, t)
+            fichero = con
+            im.svg_ficheros[src] = con
+        end
+    end
+    if vacio
+        t = "<svg></svg>"
+        a = 0
+        j = 4
+        resto = " xmlns=\"http://www.w3.org/2000/svg\""
+        vb = ""
+    end
+    if w != "" and h != "" and not vacio and (vb != "" or str_find(t, "%") < 0)
         return fichero
     end
     vw = 0
@@ -2626,9 +2814,32 @@ end
 
 var _svg_raiz_ahora: Nodo = nil
 
+# url(#%66oo) nombra a "foo": el nombre, sin sus %xx (nanosvg lo busca tal cual)
+func _svg_id_llano(v: String) -> String
+    if not str_starts(v, "url(") or str_find(v, "%") < 0
+        return v
+    end
+    q = str_find(v, ")")
+    if q < 0
+        return v
+    end
+    return url_deshacer(v[:q]) + v[q:]
+end
+
+# ¿Un viewBox de ancho o alto 0? No se dibuja nada (SVG 2, 8.2; con uno negativo, como si no estuviera)
+func _svg_sin_sitio(vb: String) -> Bool
+    var r: [Double] = []
+    for t in css_partir(str_replace(str_replace(vb, ",", " "), "\n", " "), 32)
+        if str_trim(t) != ""
+            r.push(str_to_double(str_trim(t)))
+        end
+    end
+    return r.length == 4 and r[2] >= 0.0 and r[3] >= 0.0 and (r[2] == 0.0 or r[3] == 0.0)
+end
+
 # Un color de fill o stroke como lo lee nanosvg (#rrggbb); none, url(...) y lo que no sea un color, tal cual
 func _svg_color(dado: String) -> String
-    v = dado
+    v = _svg_id_llano(dado)
     t = str_lower(str_trim(v))
     if str_starts(t, "url(") and str_find(t, ")") > 0 and _svg_raiz_ahora != nil
         # (el color de reserva, si lo que nombra no está: "url(#a) lime"; sin él, nada)
@@ -3103,7 +3314,7 @@ func _svg_en_cien(n: Nodo, v: String) -> String
 end
 
 func _oculto_svg(n: Nodo) -> Bool
-    return n.estilo.has("display") and n.estilo["display"] == "none"
+    return (n.estilo.has("display") and n.estilo["display"] == "none") or not dom_svg_vale(n)
 end
 
 func _hex6(rgb: Int) -> String
@@ -3301,7 +3512,7 @@ func _svg_elemento(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
     if n.tipo != DOM_ELEMENTO or _oculto_svg(n)
         return ""
     end
-    # (<image>: el rasterizador no la pinta, y su data: puede ser de cientos de KB, copiados en cada cuadro de una
+    # (<image>: la pone la maqueta, _svg_ajeno, y su data: puede ser de cientos de KB, copiados en cada cuadro de una
     # animación de Lottie; en forocoches.com se iban 50 MB por segundo)
     if n.nombre == "image" or n.nombre == "filter" or n.nombre == "clippath" or n.nombre == "mask" or n.nombre == "symbol" or n.nombre == "marker" or n.nombre == "pattern" or n.nombre == "foreignobject"
         return ""
@@ -3383,6 +3594,12 @@ func _svg_escribir(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
     if n.nombre == "title" or n.nombre == "desc" or n.nombre == "script"
         return ""
     end
+    if (n.nombre == "svg" and _svg_sin_sitio(svg_viewbox(n))) or (usado != nil and (usado.nombre == "symbol" or usado.nombre == "svg") and _svg_sin_sitio(svg_viewbox(usado)))
+        if es_raiz
+            return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + w + "\" height=\"" + h + "\"></svg>"
+        end
+        return ""
+    end
     nombre = _svg_nombre(n.nombre)
     # (nanosvg no sabe de <use> ni de un <svg> dentro de otro: un grupo, en su sitio y a su escala)
     grupo = usado != nil or n.nombre == "symbol" or (n.nombre == "svg" and not es_raiz)
@@ -3440,6 +3657,15 @@ func _svg_escribir(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
             r = r + " preserveAspectRatio=\"xMidYMid yMid meet\""
         end
     end
+    a_medias = false
+    if n.nombre == "ellipse" and n.svg_sobre == nil
+        rx = str_trim(dom_atributo(n, "rx"))
+        ry = str_trim(dom_atributo(n, "ry"))
+        a_medias = (rx == "" or rx == "auto") != (ry == "" or ry == "auto")
+        if a_medias
+            r = r + " rx=\"" + str_from_double(_svg_radio(n, "rx"), 4) + "\" ry=\"" + str_from_double(_svg_radio(n, "ry"), 4) + "\""
+        end
+    end
     estilo = ""
     opacidad_attr = ""
     for a in n.atributos
@@ -3466,6 +3692,9 @@ func _svg_escribir(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
             continue
         end
         if recuadro != "" and (a.nombre == "x" or a.nombre == "y" or a.nombre == "width" or a.nombre == "height")
+            continue
+        end
+        if a_medias and (a.nombre == "rx" or a.nombre == "ry")
             continue
         end
         if str_starts(a.nombre, "on")
@@ -3509,7 +3738,8 @@ func _svg_escribir(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
     end
     # lo que le da el CSS de la página (con los guiones: la curva de trainalong.fit se dibuja con ellos)
     for p in ["fill", "stroke", "stroke-width", "fill-opacity", "stroke-opacity", "opacity", "fill-rule", "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset"]
-        if n.estilo.has(p)
+        # (lo de su atributo ya va escrito)
+        if n.estilo.has(p) and n.estilo[p] != str_lower(str_trim(dom_atributo(n, p)))
             v = n.estilo[p]
             if p == "fill" or p == "stroke"
                 opacidad = _svg_opacidad(v)
@@ -3855,6 +4085,22 @@ func _svg_num(n: Nodo, cual: String, lado: Int) -> Double
     return _svg_largo(str_replace(dom_atributo(n, cual), "px", ""), lado, 0.0)
 end
 
+# rx o ry de una <ellipse>: el que falta o es auto vale lo que el otro (SVG 2, 10.4)
+func _svg_radio(n: Nodo, cual: String) -> Double
+    x = str_trim(dom_atributo(n, "rx"))
+    y = str_trim(dom_atributo(n, "ry"))
+    de_x = cual == "rx"
+    if de_x and (x == "" or x == "auto")
+        de_x = false
+    elif not de_x and (y == "" or y == "auto")
+        de_x = true
+    end
+    if de_x
+        return _svg_num(n, "rx", _svg_vista[2])
+    end
+    return _svg_num(n, "ry", _svg_vista[3])
+end
+
 func _svg_d(n: Nodo) -> String
     if n.svg_sobre != nil and n.svg_sobre.has("@d")
         return n.svg_sobre["@d"]
@@ -3888,8 +4134,8 @@ func _svg_camino_de(n: Nodo) -> Camino
         w = _svg_num(n, "r", _svg_vista[2])
         h = w
         if n.nombre == "ellipse"
-            w = _svg_num(n, "rx", _svg_vista[2])
-            h = _svg_num(n, "ry", _svg_vista[3])
+            w = _svg_radio(n, "rx")
+            h = _svg_radio(n, "ry")
         end
         x = _svg_num(n, "cx", _svg_vista[2])
         y = _svg_num(n, "cy", _svg_vista[3])
@@ -4562,18 +4808,6 @@ func _svg_paso(h: Nodo, e: Double, todo_lineal: Bool) -> String
         end
     end
     return "\n" + que + "|" + letra + "|" + _svg_nombre_paso(dom_atributo(h, "in")) + "|" + _svg_nombre_paso(dom_atributo(h, "in2")) + "|" + _svg_nombre_paso(dom_atributo(h, "result")) + "|" + str_trim(datos)
-end
-
-# El número de una mezcla (capa_fundir); 0, normal
-func mezcla_modo(v: String) -> Int
-    i = 0
-    for m in ["normal", "multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn", "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color", "luminosity", "plus-lighter"]
-        if m == v
-            return i
-        end
-        i = i + 1
-    end
-    return 0
 end
 
 func _svg_nombre_paso(v: String) -> String

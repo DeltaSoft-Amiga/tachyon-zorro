@@ -82,6 +82,7 @@ struct Regla
     capa_nombre: String = ""    # su capa, con las de fuera ("a.b"); su puesto (capa) lo pone lib/estilo.dash al indexar
     ambitos: [Ambito] = nil     # los @scope que la rodean, de fuera adentro
     con_revert: Bool = false    # alguna de sus declaraciones es revert, revert-layer o revert-rule (al expandirlas)
+    con_vars: Int = -1          # 1 si declara alguna --x (lib/estilo.dash _regla_declara)
     cajas: [String] = nil       # los @container que la rodean, de fuera adentro: lo de detrás de la palabra
 end
 
@@ -196,6 +197,7 @@ end
 # Un fotograma de un @keyframes: su sitio (0-1000, por mil) y sus declaraciones
 # ¿Ha salido ya alguna transición? (getComputedStyle solo recuerda lo leído si las hay: lib/jsdom_preludio.js)
 var css_hay_transicion: Bool = false
+var css_hay_cuadros: Bool = false         # alguna hoja trae @keyframes
 var css_hay_margen_pc: Bool = false      # algún margin en % o con una cuenta (_contenedor_de_hijos, lib/maqueta.dash)
 var css_hay_envolver: Bool = false        # text-wrap o white-space-collapse (_envolver, lib/estilo.dash)
 var css_hay_eje_ancho: Bool = false     # alguna hoja nombra el eje wdth (font-variation-settings; _estiramiento, lib/maqueta.dash)
@@ -239,14 +241,61 @@ func css_sin_comentarios(s: String) -> String
     end
     r = ""
     desde = 0
+    # (dentro de unas comillas o de un url() sin ellas, /* es texto)
+    q = str_find_any(s, "\"'", 0)
+    u = str_find(s, "url(")
     while p >= 0
+        while (q >= 0 and q < p) or (u >= 0 and u < p)
+            f = 0
+            if q >= 0 and (u < 0 or q < u)
+                f = _css_comilla(s, str_code(s, q), q)
+                if f < 0
+                    f = q
+                end
+            else
+                f = u + 4
+                while f < s.length and str_code(s, f) <= 32
+                    f = f + 1
+                end
+                if f < s.length and (str_code(s, f) == 34 or str_code(s, f) == 39)
+                    f = f - 1
+                else
+                    f = str_find_from(s, ")", f)
+                    if f < 0
+                        f = s.length
+                    end
+                end
+            end
+            if q >= 0 and q <= f
+                q = str_find_any(s, "\"'", f + 1)
+            end
+            if u >= 0 and u <= f
+                u = str_find_from(s, "url(", f + 1)
+            end
+            if p <= f
+                p = str_find_from(s, "/*", f + 1)
+                if p < 0
+                    return r + s[desde:]
+                end
+            end
+        end
         r = r + s[desde:p]
         fin = str_find_from(s, "*/", p + 2)
         if fin < 0
             return r
         end
+        # (separa como un blanco: "1/**/0px" son dos)
+        if p > 0 and fin + 2 < s.length and _css_nombre(str_code(s, p - 1)) and _css_nombre(str_code(s, fin + 2))
+            r = r + " "
+        end
         desde = fin + 2
         p = str_find_from(s, "/*", desde)
+        if q >= 0 and q < desde
+            q = str_find_any(s, "\"'", desde)
+        end
+        if u >= 0 and u < desde
+            u = str_find_from(s, "url(", desde)
+        end
     end
     return r + s[desde:]
 end
@@ -483,6 +532,9 @@ func css_declaraciones(texto: String) -> [Declaracion]
                 if q >= 0 and str_lower(str_trim(valor[q + 1:])) == "important"
                     importante = true
                     valor = str_trim(valor[:q])
+                elif q >= 0 and not str_starts(propiedad, "--") and str_find_any(valor, "\"'(", 0) < 0
+                    # ("200px !lo-que-sea" no vale)
+                    valor = ""
                 end
             end
             if not css_colores_vivos and (str_find(valor, "(") >= 0 or str_starts(propiedad, "--")) and (str_find(valor, "ight-dark(") >= 0 or str_find(valor, "urrent") >= 0)
@@ -515,6 +567,8 @@ func css_declaraciones(texto: String) -> [Declaracion]
                     propiedad = "appearance"
                 elif propiedad == "word-wrap"
                     propiedad = "overflow-wrap"
+                elif propiedad == "grid-row-gap" or propiedad == "grid-column-gap"
+                    propiedad = propiedad[5:]
                 elif str_starts(propiedad, "-webkit-column") and propiedad != "-webkit-column-break-inside"
                     propiedad = propiedad[8:]
                 elif str_starts(propiedad, "-webkit-mask") and not str_starts(propiedad, "-webkit-mask-box")
@@ -658,6 +712,10 @@ func css_valor_valido(propiedad: String, valor: String) -> Bool
     if propiedad == "color" or propiedad == "background-color"
         return _css_color_valido(str_lower(str_trim(valor)))
     end
+    # (una medida es una sola, y sin comillas: "1 0px", "+ 10px" o "\"auto\"" no valen)
+    if str_find_any(valor, " \"'", 0) >= 0 and _css_una_medida(propiedad) and str_find(valor, "(") < 0
+        return false
+    end
     # (un tamaño o un relleno negativo no vale: "height: 0; height: -1%" se queda en 0; WPT height-089)
     c0 = str_code(valor, 0)
     if c0 == 45 and valor.length > 1 and _css_sin_negativos(propiedad)
@@ -674,6 +732,11 @@ func css_valor_valido(propiedad: String, valor: String) -> Bool
             end
         end
     end
+    # (ni una palabra que no es suya: "padding: 0 auto", "max-width: auto" o "margin: none" no valen, y sigue la de antes)
+    k0 = str_code(propiedad, 0)
+    if (k0 == 109 or k0 == 112 or (c0 | 32) == 110) and not _css_palabras_de_medida(propiedad, valor)
+        return false
+    end
     # (ni un radio)
     if str_ends(propiedad, "-radius") and str_find(valor, "-") >= 0 and str_find(valor, "(") < 0
         for t in css_partir(valor, 32)
@@ -683,7 +746,21 @@ func css_valor_valido(propiedad: String, valor: String) -> Bool
         end
     end
     if propiedad == "background" or propiedad == "background-image"
-        return _css_degradados_validos(valor)
+        return css_url_vale(valor) and _css_degradados_validos(valor) and (propiedad != "background" or _css_fondo_un_color(valor))
+    end
+    if str_ends(propiedad, "-width") and (str_starts(propiedad, "border") or propiedad == "outline-width")
+        return _css_grosores_valen(str_lower(str_trim(valor)))
+    elif propiedad == "font-family"
+        return _css_familias_valen(valor)
+    elif propiedad == "list-style"
+        return _css_lista_vale(str_lower(str_trim(valor)))
+    elif propiedad == "clip"
+        return _css_clip_vale(str_lower(str_trim(valor)))
+    end
+    if str_ends(propiedad, "-timing-function") and str_find(valor, "(") > 0
+        return _css_curvas_valen(str_lower(str_trim(valor)))
+    elif propiedad == "text-decoration" or propiedad == "text-decoration-line"
+        return _css_decoracion_vale(str_lower(str_trim(valor)))
     end
     if str_starts(propiedad, "column")
         return _css_columna_vale(propiedad, str_lower(str_trim(valor)))
@@ -720,6 +797,273 @@ func css_valor_valido(propiedad: String, valor: String) -> Bool
         return true
     end
     return vs.has(v)
+end
+
+func _css_de_todas(v: String) -> Bool
+    return v == "" or v == "inherit" or v == "initial" or v == "unset" or v == "revert" or v == "revert-layer" or str_find(v, "var(") >= 0
+end
+
+# border-width y los de cada lado: thin, medium, thick o una longitud ("50zu", "px" o "funny" no valen: se queda la de antes)
+func _css_grosores_valen(v: String) -> Bool
+    if _css_de_todas(v)
+        return true
+    end
+    for t in css_partir(v, 32)
+        # (un grosor negativo no vale)
+        if str_starts(t, "-") and not str_ends(t, ")") and str_to_double(t) < 0.0
+            return false
+        end
+        if t == "" or t == "thin" or t == "medium" or t == "thick" or str_ends(t, ")") or _css_es_numero(t)
+            continue
+        end
+        i = 0
+        while i < t.length and str_find("0123456789.+-", t[i:i + 1]) >= 0
+            i = i + 1
+        end
+        if i == 0 or str_find(" px pt pc in cm mm q em rem ex rex ch rch cap rcap ic ric lh rlh vw vh vi vb vmin vmax svw svh lvw lvh dvw dvh svmin svmax lvmin lvmax dvmin dvmax svi svb lvi lvb dvi dvb cqw cqh cqi cqb cqmin cqmax ", " " + t[i:] + " ") < 0
+            return str_code(t, i) == 101 and _css_es_numero(t)
+        end
+    end
+    return true
+end
+
+# font-family: cada nombre, entre comillas o hecho de identificadores ("test!foo", "5foo" o "foo(bar)" no lo son)
+func _css_familias_valen(v: String) -> Bool
+    if _css_de_todas(str_lower(v))
+        return true
+    end
+    for f in css_partir(v, 44)
+        t = str_trim(f)
+        if t == ""
+            return false
+        end
+        c = str_code(t, 0)
+        if c == 34 or c == 39
+            if t.length < 2 or str_find(t[1:], t[0:1]) != t.length - 2
+                return false
+            end
+            continue
+        end
+        if str_ends(t, ")") and str_starts(str_lower(t), "generic(")
+            continue
+        end
+        i = 0
+        principio = true
+        while i < t.length
+            c = str_code(t, i)
+            if c == 32 or (c >= 9 and c <= 13)
+                principio = true
+            elif c == 92
+                i = i + 1
+                principio = false
+            elif c == 45 and principio
+                # (tras un guion, tampoco una cifra)
+                if i + 1 >= t.length or (str_code(t, i + 1) >= 48 and str_code(t, i + 1) <= 57) or str_code(t, i + 1) == 32
+                    return false
+                end
+                principio = false
+            elif (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or c == 95 or c >= 128 or c < 0
+                principio = false
+            elif principio or not (c == 45 or (c >= 48 and c <= 57))
+                return false
+            end
+            i = i + 1
+        end
+    end
+    return true
+end
+
+# Una lista de curvas de tiempo: cubic-bezier() con cuatro números y las x de 0 a 1, steps() con un entero que dé algún
+# paso, y linear() con dos puntos o más (CSS Easing 2)
+func _css_curvas_valen(v: String) -> Bool
+    if str_find(v, "var(") >= 0 or str_find(v, "calc(") >= 0
+        return true
+    end
+    lista = css_partir(v, 44)
+    for uno in lista
+        c = str_trim(uno)
+        p = str_find(c, "(")
+        if p < 0
+            if c == "" or str_find(c, " ") >= 0 or (lista.length > 1 and _css_de_todas(c))
+                return false
+            end
+            continue
+        end
+        if not str_ends(c, ")")
+            return false
+        end
+        if str_find_from(c, "(", p + 1) > 0
+            # (min(), sign()...: se da por buena)
+            continue
+        end
+        args = css_partir(c[p + 1:c.length - 1], 44)
+        f = c[:p]
+        if f == "cubic-bezier"
+            if args.length != 4
+                return false
+            end
+            for k in (0..3)
+                t = str_trim(args[k])
+                if not _css_numero_solo(t)
+                    return false
+                end
+                if k % 2 == 0 and (str_to_double(t) < 0.0 or str_to_double(t) > 1.0)
+                    return false
+                end
+            end
+        elif f == "steps"
+            t = str_trim(args[0])
+            if args.length > 2 or not _css_numero_solo(t) or str_find(t, ".") >= 0
+                return false
+            end
+            minimo = 1
+            if args.length == 2
+                modo = str_trim(args[1])
+                if str_find(" start end jump-start jump-end jump-both jump-none ", " " + modo + " ") < 0
+                    return false
+                end
+                if modo == "jump-none"
+                    minimo = 2
+                end
+            end
+            if str_to_int(t, 0) < minimo
+                return false
+            end
+        elif f == "linear"
+            if args.length < 2
+                return false
+            end
+            for g in args
+                numeros = 0
+                cientos = 0
+                for t0 in css_partir(str_trim(g), 32)
+                    t = str_trim(t0)
+                    if t == ""
+                        continue
+                    elif str_ends(t, "%") and _css_numero_solo(t[:t.length - 1])
+                        cientos = cientos + 1
+                    elif _css_numero_solo(t)
+                        numeros = numeros + 1
+                    else
+                        return false
+                    end
+                end
+                if numeros != 1 or cientos > 2
+                    return false
+                end
+            end
+        end
+    end
+    return true
+end
+
+func _css_numero_solo(t: String) -> Bool
+    i = 0
+    if t.length > 0 and (str_code(t, 0) == 43 or str_code(t, 0) == 45)
+        i = 1
+    end
+    cifras = 0
+    puntos = 0
+    while i < t.length
+        c = str_code(t, i)
+        if c == 46
+            puntos = puntos + 1
+        elif c >= 48 and c <= 57
+            cifras = cifras + 1
+        else
+            return false
+        end
+        i = i + 1
+    end
+    return cifras > 0 and puntos < 2
+end
+
+# clip: auto o rect() con cuatro medidas o auto, todas con comas o todas sin ellas
+func _css_clip_vale(v: String) -> Bool
+    if v == "auto" or _css_de_todas(v) or str_find(v, "var(") >= 0
+        return true
+    end
+    if not str_starts(v, "rect(") or not str_ends(v, ")")
+        return false
+    end
+    dentro = v[5:v.length - 1]
+    comas = css_partir(dentro, 44)
+    if comas.length != 1 and comas.length != 4
+        return false
+    end
+    n = 0
+    for c in comas
+        en_esta = 0
+        for t in css_partir(str_trim(c), 32)
+            if t != ""
+                en_esta = en_esta + 1
+                k = str_code(t, 0)
+                # (sin %, y un número sin unidad solo si es cero)
+                if str_ends(t, "%") or (k >= 48 and k <= 57 and str_code(t, t.length - 1) <= 57 and str_to_double(t) != 0.0)
+                    return false
+                end
+            end
+        end
+        if en_esta == 0 or (comas.length == 4 and en_esta != 1)
+            return false
+        end
+        n = n + en_esta
+    end
+    return n == 4
+end
+
+# list-style: como mucho un sitio, una marca y una imagen, y los "none" que falten
+func _css_lista_vale(v: String) -> Bool
+    if _css_de_todas(v)
+        return true
+    end
+    sitios = 0
+    nadas = 0
+    marcas = 0
+    imagenes = 0
+    for t in css_partir(v, 32)
+        if t == ""
+            continue
+        elif t == "inside" or t == "outside"
+            sitios = sitios + 1
+        elif t == "none"
+            nadas = nadas + 1
+        elif css_marca_imagen(t)
+            imagenes = imagenes + 1
+        else
+            marcas = marcas + 1
+        end
+    end
+    return sitios <= 1 and marcas <= 1 and imagenes <= 1 and nadas + marcas + imagenes <= 2
+end
+
+# ¿Es una imagen esta palabra de list-style? (url(...) o un degradado; symbols() es una marca)
+func css_marca_imagen(t: String) -> Bool
+    return str_ends(t, ")") and not str_starts(str_lower(t), "symbols(")
+end
+
+# text-decoration: con una palabra que no es ni una raya, ni su forma, ni su grosor ni un color no vale entera
+func _css_decoracion_vale(v: String) -> Bool
+    if _css_de_todas(v)
+        return true
+    end
+    vistas = " "
+    for t in css_partir(v, 32)
+        if t != "" and str_find(vistas, " " + t + " ") >= 0
+            # (dos veces lo mismo, tampoco)
+            return false
+        end
+        vistas = vistas + t + " "
+        if t == "" or str_find(" none underline overline line-through blink spelling-error grammar-error solid double dotted dashed wavy auto from-font ", " " + t + " ") >= 0
+            continue
+        end
+        c = str_code(t, 0)
+        if (c >= 48 and c <= 57) or c == 46 or c == 45 or c == 43 or _css_color_valido(t) or str_ends(t, ")")
+            continue
+        end
+        return false
+    end
+    return true
 end
 
 # display con varias palabras (CSS Display 3, 2): una de fuera, una de dentro y list-item, cada una una vez como mucho
@@ -876,6 +1220,33 @@ func _css_largo(v: String) -> Bool
     return c >= 97 and c <= 122 or str_to_double(v) == 0.0
 end
 
+# ¿Está bien escrito cada url() sin comillas? (con un blanco en medio, comillas o un paréntesis, no)
+func css_url_vale(v: String) -> Bool
+    p = str_find(v, "url(")
+    while p >= 0
+        i = p + 4
+        while i < v.length and str_code(v, i) <= 32
+            i = i + 1
+        end
+        f = str_find_from(v, ")", i)
+        if i >= v.length or f < 0
+            return true
+        end
+        c = str_code(v, i)
+        if c != 34 and c != 39
+            while f > i and str_code(v, f - 1) <= 32
+                f = f - 1
+            end
+            j = str_find_any(v, " \t\n\"'(\\", i)
+            if j >= 0 and j < f and str_code(v, j) != 92
+                return false
+            end
+        end
+        p = str_find_from(v, "url(", f)
+    end
+    return true
+end
+
 # Los degradados de un fondo que un navegador no entiende: con prefijo (salvo -webkit-) o sin él con el lado a la antigua
 # ("linear-gradient(bottom, ...)"). La declaración no vale y sigue la de antes: morphos-team.net repite la suya con -ms- y
 # -o- detrás de la buena
@@ -901,12 +1272,82 @@ func _css_degradados_validos(valor: String) -> Bool
     return true
 end
 
+# Las palabras sueltas de un margen, un relleno, un tope o un tamaño
+func _css_palabras_de_medida(p: String, v: String) -> Bool
+    suyas = ""
+    if str_starts(p, "padding")
+        suyas = " "
+    elif str_starts(p, "margin") and p != "margin-trim"
+        suyas = " auto "
+    elif p == "max-width" or p == "max-height" or p == "max-inline-size" or p == "max-block-size"
+        suyas = " none min-content max-content fit-content stretch intrinsic min-intrinsic "
+    elif p == "width" or p == "height" or p == "min-width" or p == "min-height"
+        # (solo se llega con las que empiezan por n o con min-)
+        t = str_lower(str_trim(v))
+        return t != "none" and t != "normal"
+    end
+    if suyas == "" or str_find(v, "(") >= 0
+        return true
+    end
+    i = 0
+    while i < v.length
+        c = str_code(v, i) | 32
+        if c >= 97 and c <= 122
+            j = i
+            while j < v.length and str_code(v, j) > 32
+                j = j + 1
+            end
+            t = " " + str_lower(v[i:j]) + " "
+            if str_find(suyas, t) < 0 and str_find(" inherit initial unset revert revert-layer ", t) < 0
+                return false
+            end
+            i = j
+        else
+            while i < v.length and str_code(v, i) > 32
+                i = i + 1
+            end
+        end
+        while i < v.length and str_code(v, i) <= 32
+            i = i + 1
+        end
+    end
+    return true
+end
+
+func _css_una_medida(p: String) -> Bool
+    return p == "width" or p == "height" or p == "min-width" or p == "min-height" or p == "max-width" or p == "max-height" or p == "left" or p == "right" or p == "top" or p == "bottom" or p == "margin-left" or p == "margin-right" or p == "margin-top" or p == "margin-bottom" or p == "padding-left" or p == "padding-right" or p == "padding-top" or p == "padding-bottom" or p == "font-size" or p == "line-height"
+end
+
 func _css_sin_negativos(p: String) -> Bool
-    return p == "width" or p == "height" or p == "min-width" or p == "min-height" or p == "max-width" or p == "max-height" or p == "padding-top" or p == "padding-right" or p == "padding-bottom" or p == "padding-left" or p == "padding" or str_ends(p, "inline-size") or str_ends(p, "block-size") or str_starts(p, "padding-inline") or str_starts(p, "padding-block") or p == "flex-basis" or p == "flex-grow" or p == "flex-shrink"
+    return p == "width" or p == "height" or p == "min-width" or p == "min-height" or p == "max-width" or p == "max-height" or p == "padding-top" or p == "padding-right" or p == "padding-bottom" or p == "padding-left" or p == "padding" or str_ends(p, "inline-size") or str_ends(p, "block-size") or str_starts(p, "padding-inline") or str_starts(p, "padding-block") or p == "flex-basis" or p == "flex-grow" or p == "flex-shrink" or p == "line-height" or p == "font-size"
+end
+
+# ¿Cada capa de un background trae como mucho un color? ("background: red pink" no vale y sigue el de antes: Acid2)
+func _css_fondo_un_color(valor: String) -> Bool
+    if str_find(valor, " ") < 0 or str_find(valor, "var(") >= 0
+        return true
+    end
+    for capa in css_partir(valor, 44)
+        n = 0
+        for t in css_partir(str_lower(str_trim(capa)), 32)
+            if t != "" and (str_starts(t, "#") or str_starts(t, "rgb") or str_starts(t, "hsl") or t == "transparent" or t == "currentcolor" or css_color_nombre(t) >= 0)
+                n = n + 1
+            end
+        end
+        if n > 1
+            return false
+        end
+    end
+    return true
+end
+
+# ¿Vale v de color? (una palabra de outline o column-rule que no es ni ancho ni estilo)
+func css_color_valido(v: String) -> Bool
+    return _css_color_valido(str_lower(str_trim(v)))
 end
 
 # Un color que se puede leer (Acid3: "color: hsla(0, 0, 0, 1)" sin % y "color: -acid3-bogus" no valen y se queda el
-# de antes). Lo que no se sabe mirar aquí (un nombre, otras funciones) vale; lib/colores.dash lo lee después
+# de antes). Lo que no se sabe mirar aquí (otras funciones) vale; lib/colores.dash lo lee después
 func _css_color_valido(v: String) -> Bool
     if v == "" or str_find(v, "var(") >= 0 or v == "inherit" or v == "initial" or v == "unset" or v == "revert"
         return v != ""
@@ -963,6 +1404,10 @@ func _css_color_valido(v: String) -> Bool
             end
             return pc == 0 or pc == 3
         end
+    end
+    if p < 0 and str_find(v, "(") < 0
+        # (un nombre: de los que hay)
+        return v == "transparent" or v == "currentcolor" or v == "revert-layer" or css_color_nombre(v) >= 0
     end
     return true
 end
@@ -1136,7 +1581,10 @@ func css_desescapar(t: String) -> String
                 k = k + 1
             end
             if k == i + 1
-                r = r + t[i + 1:i + 2]
+                # (una barra y un salto de línea, dentro de unas comillas, no son nada)
+                if str_code(t, k) != 10
+                    r = r + t[i + 1:i + 2]
+                end
                 i = i + 2
             else
                 if k < n and (str_code(t, k) == 32 or str_code(t, k) == 9 or str_code(t, k) == 10)
@@ -1242,6 +1690,34 @@ func _css_anb(texto: String) -> String
         return ""
     end
     return r
+end
+
+# ¿Hay una pseudoclase que se llame así? (las que conocen los navegadores, se cumplan aquí o no: Selectors 4, 3.9)
+var _css_clases_seudo: {String: Bool} = nil
+
+func _css_pseudo_clase_vale(nombre: String) -> Bool
+    if _css_clases_seudo == nil
+        var m: {String: Bool} = {}
+        l = "hover active focus focus-within focus-visible target target-within target-current target-before target-after link visited any-link local-link root empty scope defined "
+        l = l + "first-child last-child only-child first-of-type last-of-type only-of-type nth-child( nth-last-child( nth-of-type( nth-last-of-type( "
+        l = l + "checked indeterminate default disabled enabled required optional valid invalid user-valid user-invalid in-range out-of-range read-only read-write placeholder-shown blank "
+        l = l + "open closed modal popover-open fullscreen picture-in-picture autofill playing paused seeking buffering stalled muted volume-locked "
+        l = l + "is( where( not( has( matches( lang( dir( host host( host-context( has-slotted state( heading heading( current past future current( "
+        l = l + "active-view-transition active-view-transition-type( interest-source interest-target xr-overlay "
+        l = l + "horizontal vertical start end increment decrement single-button double-button no-button corner-present window-inactive "
+        l = l + "first left right "
+        for t in str_split(l, " ")
+            m[t] = true
+        end
+        _css_clases_seudo = m
+    end
+    n = nombre
+    q = str_find(n, "(")
+    if q >= 0
+        n = n[:q + 1]
+    end
+    # (las propias de cada navegador: las de WebKit, que Chrome conoce, y las nuestras)
+    return _css_clases_seudo.has(n) or str_starts(n, "-webkit-") or str_starts(n, "-dashweb-") or str_starts(n, "-internal-")
 end
 
 # El argumento de :nth-child() y las demás: An+B, y en las dos primeras quizá "of" y una lista de selectores (Selectors 4);
@@ -1480,6 +1956,11 @@ func css_selector(texto: String) -> Selector
                 actual.pseudo_elemento = nombre
                 tipos = tipos + 1
             else
+                if not _css_pseudo_clase_vale(nombre)
+                    # (con una que no existe, la regla entera no vale)
+                    var no_clase: Selector = nil
+                    return no_clase
+                end
                 # (:host() y :host-context(): un solo compuesto)
                 if str_starts(nombre, "host(") or str_starts(nombre, "host-context(")
                     sh = css_selector(nombre[str_find(nombre, "(") + 1:nombre.length - 1])
@@ -1575,7 +2056,7 @@ end
 
 # [nombre], [nombre=valor], [nombre~="valor" i]...; uno que no vale (sin nombre, operador raro, valor sin comillas con
 # espacios) da op "!" y css_selector, nil. *|nombre y |nombre: los atributos de HTML no llevan espacio de nombres,
-# así que es el nombre. Con la bandera i, op lleva "i" detrás y valor va en minúsculas (_cumple_atributo).
+# así que es el nombre. Con la bandera i, op lleva "i" detrás y valor va en minúsculas (_cumple_atributo); con la s, "s".
 func _css_sel_atributo(t: String) -> SelAtributo
     t = str_trim(t)
     if str_starts(t, "*|")
@@ -1645,6 +2126,8 @@ func _css_sel_atributo(t: String) -> SelAtributo
     if bandera == "i"
         op = op + "i"
         valor = str_lower(valor)
+    elif bandera == "s"
+        op = op + "s"
     end
     return SelAtributo(nombre, op, valor)
 end
@@ -2058,7 +2541,7 @@ end
 # @supports: (propiedad: valor), not, and, or, paréntesis y selector(); una propiedad vale si dashweb la pinta
 func _css_soporta(condicion: String) -> Bool
     c = str_trim(condicion)
-    if str_starts(c, "not ") or str_starts(c, "not(")
+    if c.length > 3 and str_lower(c[:3]) == "not" and (str_code(c, 3) == 32 or str_code(c, 3) == 40)
         return not _css_soporta(c[3:])
     end
     resultado = false
@@ -2068,8 +2551,8 @@ func _css_soporta(condicion: String) -> Bool
         u = str_trim(t)
         if u == ""
             continue
-        elif u == "and" or u == "or"
-            op = u
+        elif u.length < 4 and (str_lower(u) == "and" or str_lower(u) == "or")
+            op = str_lower(u)
             continue
         end
         v = _css_soporta_uno(u)
@@ -2143,7 +2626,7 @@ func _css_soporta_uno(t: String) -> Bool
         return false
     end
     dentro = str_trim(t[1:t.length - 1])
-    if str_starts(dentro, "(") or str_starts(dentro, "not ") or str_starts(dentro, "not(") or str_starts(dentro, "selector(")
+    if str_starts(dentro, "(") or str_starts(str_lower(dentro[:4]), "not ") or str_starts(str_lower(dentro[:4]), "not(") or str_starts(dentro, "selector(")
         return _css_soporta(dentro)
     end
     p = str_find(dentro, ":")
@@ -2170,11 +2653,16 @@ func _css_soporta_uno(t: String) -> Bool
         end
         _css_conocidas = d
     end
+    if propiedad == "backdrop-filter" or propiedad == "-webkit-backdrop-filter"
+        return css_con_telon
+    end
     return _css_conocidas.has(propiedad) or str_starts(propiedad, "--")
 end
 
 var _css_conocidas: {String: Int} = nil
-const CSS_CONOCIDAS = "container container-name container-type overflow-clip-margin overflow-inline overflow-block -webkit-line-clamp border-inline border-inline-width border-inline-style border-inline-color border-inline-start border-inline-start-width border-inline-start-style border-inline-start-color border-inline-end border-inline-end-width border-inline-end-style border-inline-end-color border-block border-block-width border-block-style border-block-color border-block-start border-block-start-width border-block-start-style border-block-start-color border-block-end border-block-end-width border-block-end-style border-block-end-color border-start-start-radius border-start-end-radius border-end-start-radius border-end-end-radius counter-set margin-inline margin-block margin-inline-start margin-inline-end margin-block-start margin-block-end padding-inline padding-block padding-inline-start padding-inline-end padding-block-start padding-block-end inset-inline inset-block inset-inline-start inset-inline-end inset-block-start inset-block-end inline-size block-size min-inline-size max-inline-size min-block-size max-block-size grid-column-gap grid-row-gap grid-gap font-width backface-visibility transform-style color background background-color background-image background-size background-position background-repeat border border-top border-right border-bottom border-left border-width border-style border-color border-radius border-collapse border-spacing box-shadow box-sizing margin margin-top margin-right margin-bottom margin-left padding padding-top padding-right padding-bottom padding-left width height min-width min-height max-width max-height position top right bottom left inset z-index overflow overflow-x overflow-y float clear visibility opacity flex flex-direction flex-wrap flex-flow flex-grow flex-shrink flex-basis order justify-content align-items align-self align-content place-items place-content gap row-gap column-gap grid grid-template grid-template-columns grid-template-rows grid-template-areas grid-area grid-column grid-row grid-auto-flow grid-auto-rows grid-auto-columns aspect-ratio object-fit transform transform-origin translate rotate scale animation animation-name animation-duration animation-delay animation-timing-function animation-iteration-count animation-direction animation-fill-mode transition font font-family font-size font-weight font-style line-height letter-spacing word-spacing text-align text-decoration text-transform text-indent text-shadow text-overflow white-space overflow-wrap word-wrap word-break vertical-align list-style list-style-type content table-layout caption-side mask mask-image mask-size mask-position mask-repeat -webkit-mask -webkit-mask-image -webkit-mask-size -webkit-mask-position -webkit-mask-repeat border-top-color border-top-style border-top-width border-right-color border-right-style border-right-width border-bottom-color border-bottom-style border-bottom-width border-left-color border-left-style border-left-width border-top-left-radius border-top-right-radius border-bottom-left-radius border-bottom-right-radius border-image border-image-source border-image-slice border-image-width border-image-outset border-image-repeat background-attachment background-clip background-origin background-position-x background-position-y object-position outline outline-color outline-style outline-width outline-offset list-style-image list-style-position grid-row-start grid-row-end grid-column-start grid-column-end justify-items justify-self place-self text-align-last text-decoration-color text-decoration-line text-decoration-style text-decoration-thickness text-underline-offset clip clip-path columns column-count column-width counter-increment counter-reset cursor direction empty-cells filter contain isolation pointer-events quotes resize tab-size user-select will-change animation-play-state font-stretch font-variant"
+# backdrop-filter se pinta (con maqueta_grupos): @supports y CSS.supports dicen que sí
+var css_con_telon: Bool = false
+const CSS_CONOCIDAS = "scroll-margin scroll-margin-top scroll-margin-right scroll-margin-bottom scroll-margin-left scroll-margin-block scroll-margin-inline scroll-margin-block-start scroll-margin-block-end scroll-margin-inline-start scroll-margin-inline-end scroll-padding scroll-padding-top scroll-padding-right scroll-padding-bottom scroll-padding-left scroll-padding-block scroll-padding-inline scroll-padding-block-start scroll-padding-block-end scroll-padding-inline-start scroll-padding-inline-end scroll-snap-type scroll-snap-align scroll-snap-stop flood-color flood-opacity container container-name container-type overflow-clip-margin overflow-inline overflow-block -webkit-line-clamp border-inline border-inline-width border-inline-style border-inline-color border-inline-start border-inline-start-width border-inline-start-style border-inline-start-color border-inline-end border-inline-end-width border-inline-end-style border-inline-end-color border-block border-block-width border-block-style border-block-color border-block-start border-block-start-width border-block-start-style border-block-start-color border-block-end border-block-end-width border-block-end-style border-block-end-color border-start-start-radius border-start-end-radius border-end-start-radius border-end-end-radius counter-set margin-inline margin-block margin-inline-start margin-inline-end margin-block-start margin-block-end padding-inline padding-block padding-inline-start padding-inline-end padding-block-start padding-block-end inset-inline inset-block inset-inline-start inset-inline-end inset-block-start inset-block-end inline-size block-size min-inline-size max-inline-size min-block-size max-block-size grid-column-gap grid-row-gap grid-gap font-width backface-visibility transform-style color background background-color background-image background-size background-position background-repeat border border-top border-right border-bottom border-left border-width border-style border-color border-radius border-collapse border-spacing box-shadow box-sizing margin margin-top margin-right margin-bottom margin-left padding padding-top padding-right padding-bottom padding-left width height min-width min-height max-width max-height position top right bottom left inset z-index overflow overflow-x overflow-y float clear visibility opacity flex flex-direction flex-wrap flex-flow flex-grow flex-shrink flex-basis order justify-content align-items align-self align-content place-items place-content gap row-gap column-gap grid grid-template grid-template-columns grid-template-rows grid-template-areas grid-area grid-column grid-row grid-auto-flow grid-auto-rows grid-auto-columns aspect-ratio object-fit transform transform-origin translate rotate scale animation animation-name animation-duration animation-delay animation-timing-function animation-iteration-count animation-direction animation-fill-mode transition font font-family font-size font-weight font-style line-height letter-spacing word-spacing text-align text-decoration text-transform text-indent text-shadow text-overflow white-space overflow-wrap word-wrap word-break vertical-align list-style list-style-type content table-layout caption-side mask mask-image mask-size mask-position mask-repeat -webkit-mask -webkit-mask-image -webkit-mask-size -webkit-mask-position -webkit-mask-repeat border-top-color border-top-style border-top-width border-right-color border-right-style border-right-width border-bottom-color border-bottom-style border-bottom-width border-left-color border-left-style border-left-width border-top-left-radius border-top-right-radius border-bottom-left-radius border-bottom-right-radius border-image border-image-source border-image-slice border-image-width border-image-outset border-image-repeat background-attachment background-clip background-origin background-position-x background-position-y object-position outline outline-color outline-style outline-width outline-offset list-style-image list-style-position grid-row-start grid-row-end grid-column-start grid-column-end justify-items justify-self place-self text-align-last text-decoration-color text-decoration-line text-decoration-style text-decoration-thickness text-underline-offset clip clip-path columns column-count column-width counter-increment counter-reset cursor direction empty-cells filter contain isolation pointer-events quotes resize tab-size user-select will-change animation-play-state font-stretch font-variant"
 
 # Hoja de estilo de un texto CSS; orden: número de la primera regla (para la cascada)
 func css_leer(texto: String, orden: Int) -> HojaCSS
@@ -2744,7 +3232,12 @@ func css_fuente_src(src: String) -> String
             if q >= 0
                 sin = sin[:q]
             end
-            if str_ends(sin, ".ttf") or str_ends(sin, ".otf") or str_ends(sin, ".woff") or str_ends(sin, ".woff2")
+            # (sin format() se prueba: la que no se lee es la EOT o la SVG; una data: con sus datos vale)
+            if str_starts(sin, "data:")
+                if not str_starts(sin, "data:image/") and str_find(sin[:40], "fontobject") < 0
+                    return u
+                end
+            elif not str_ends(sin, ".eot") and not str_ends(sin, ".svg") and str_find(sin, ".svg#") < 0
                 return u
             end
         end
@@ -2773,7 +3266,13 @@ func _css_fotogramas(hoja: HojaCSS, cabeza: String, cuerpo: String)
             break
         end
         cierre = _css_cierre(cuerpo, llave)
-        var decl: [Declaracion] = css_declaraciones(cuerpo[llave + 1:cierre])
+        var decl: [Declaracion] = []
+        for d in css_declaraciones(cuerpo[llave + 1:cierre])
+            # (con !important no vale dentro de un fotograma: CSS Animations 1, 3)
+            if not d.importante
+                decl.push(d)
+            end
+        end
         for sel in css_partir(cuerpo[i:llave], 44)
             t = str_lower(str_trim(sel))
             pos = -1
@@ -2819,6 +3318,7 @@ func _css_fotogramas(hoja: HojaCSS, cabeza: String, cuerpo: String)
         hoja.cuadros = c
     end
     hoja.cuadros[nombre] = todos
+    css_hay_cuadros = true
 end
 
 # ¿Vale esta lista de medios para la pantalla? Se mira como la página de ahora (css_vista: ancho y alto en px, de la zona
@@ -3670,6 +4170,9 @@ func _css_url(t: String) -> String
             fin = v.length
         end
         v = str_trim(v[4:fin])
+    elif v.length > 1 and (str_code(v, 0) == 34 or str_code(v, 0) == 39) and str_find_from(v, v[:1], 1) > 0
+        # (entre comillas acaba en la que cierra: detrás puede venir un salto de línea o nada)
+        return v[1:str_find_from(v, v[:1], 1)]
     else
         sp = _css_buscar(v, 32, 0)
         if sp > 0
@@ -3730,4 +4233,49 @@ func css_selector_texto(sel: Selector) -> String
         end
     end
     return r
+end
+
+# Los nombres de color de CSS y sus 0xRRGGBB (los usan _css_color_valido y lib/color5.dash); -1 si no es ninguno
+var _css_colores: {String: Int} = nil   # nombre -> 0xRRGGBB (se llena la primera vez)
+
+func css_color_nombre(v: String) -> Int
+    if _css_colores == nil
+        var d: {String: Int} = {}
+        t = ""
+    t = t + "aliceblue f0f8ff antiquewhite faebd7 aqua 00ffff aquamarine 7fffd4 azure f0ffff beige f5f5dc bisque ffe4c4 black 000000 "
+    t = t + "blanchedalmond ffebcd blue 0000ff blueviolet 8a2be2 brown a52a2a burlywood deb887 cadetblue 5f9ea0 chartreuse 7fff00 chocolate d2691e "
+    t = t + "coral ff7f50 cornflowerblue 6495ed cornsilk fff8dc crimson dc143c cyan 00ffff darkblue 00008b darkcyan 008b8b darkgoldenrod b8860b "
+    t = t + "darkgray a9a9a9 darkgreen 006400 darkgrey a9a9a9 darkkhaki bdb76b darkmagenta 8b008b darkolivegreen 556b2f darkorange ff8c00 darkorchid 9932cc "
+    t = t + "darkred 8b0000 darksalmon e9967a darkseagreen 8fbc8f darkslateblue 483d8b darkslategray 2f4f4f darkslategrey 2f4f4f darkturquoise 00ced1 darkviolet 9400d3 "
+    t = t + "deeppink ff1493 deepskyblue 00bfff dimgray 696969 dimgrey 696969 dodgerblue 1e90ff firebrick b22222 floralwhite fffaf0 forestgreen 228b22 "
+    t = t + "fuchsia ff00ff gainsboro dcdcdc ghostwhite f8f8ff gold ffd700 goldenrod daa520 gray 808080 green 008000 greenyellow adff2f "
+    t = t + "grey 808080 honeydew f0fff0 hotpink ff69b4 indianred cd5c5c indigo 4b0082 ivory fffff0 khaki f0e68c lavender e6e6fa "
+    t = t + "lavenderblush fff0f5 lawngreen 7cfc00 lemonchiffon fffacd lightblue add8e6 lightcoral f08080 lightcyan e0ffff lightgoldenrodyellow fafad2 lightgray d3d3d3 "
+    t = t + "lightgreen 90ee90 lightgrey d3d3d3 lightpink ffb6c1 lightsalmon ffa07a lightseagreen 20b2aa lightskyblue 87cefa lightslategray 778899 lightslategrey 778899 "
+    t = t + "lightsteelblue b0c4de lightyellow ffffe0 lime 00ff00 limegreen 32cd32 linen faf0e6 magenta ff00ff maroon 800000 mediumaquamarine 66cdaa "
+    t = t + "mediumblue 0000cd mediumorchid ba55d3 mediumpurple 9370db mediumseagreen 3cb371 mediumslateblue 7b68ee mediumspringgreen 00fa9a mediumturquoise 48d1cc mediumvioletred c71585 "
+    t = t + "midnightblue 191970 mintcream f5fffa mistyrose ffe4e1 moccasin ffe4b5 navajowhite ffdead navy 000080 oldlace fdf5e6 olive 808000 "
+    t = t + "olivedrab 6b8e23 orange ffa500 orangered ff4500 orchid da70d6 palegoldenrod eee8aa palegreen 98fb98 paleturquoise afeeee palevioletred db7093 "
+    t = t + "papayawhip ffefd5 peachpuff ffdab9 peru cd853f pink ffc0cb plum dda0dd powderblue b0e0e6 purple 800080 rebeccapurple 663399 "
+    t = t + "red ff0000 rosybrown bc8f8f royalblue 4169e1 saddlebrown 8b4513 salmon fa8072 sandybrown f4a460 seagreen 2e8b57 seashell fff5ee "
+    t = t + "sienna a0522d silver c0c0c0 skyblue 87ceeb slateblue 6a5acd slategray 708090 slategrey 708090 snow fffafa springgreen 00ff7f "
+    t = t + "steelblue 4682b4 tan d2b48c teal 008080 thistle d8bfd8 tomato ff6347 turquoise 40e0d0 violet ee82ee wheat f5deb3 "
+    t = t + "white ffffff whitesmoke f5f5f5 yellow ffff00 yellowgreen 9acd32 canvas ffffff canvastext 000000 linktext 0000ee visitedtext 551a8b "
+    t = t + "activetext ff0000 buttonface efefef buttontext 000000 buttonborder 767676 field ffffff fieldtext 000000 graytext 808080 highlight 3399ff "
+    t = t + "highlighttext ffffff mark ffff00 marktext 000000 accentcolor 0075ff accentcolortext ffffff selecteditem 3399ff selecteditemtext ffffff "
+    # (los de antes: CSS Color 4, apéndice A)
+    t = t + "activeborder 767676 inactiveborder 767676 threeddarkshadow 767676 threedhighlight 767676 threedlightshadow 767676 threedshadow 767676 windowframe 767676 activecaption ffffff appworkspace ffffff background ffffff inactivecaption ffffff "
+    t = t + "infobackground ffffff menu ffffff scrollbar ffffff window ffffff buttonhighlight efefef buttonshadow efefef threedface efefef captiontext 000000 infotext 000000 menutext 000000 windowtext 000000 inactivecaptiontext 808080 "
+        partes = css_partir(t, 32)
+        i = 0
+        while i + 1 < partes.length
+            d[partes[i]] = str_to_int(partes[i + 1], 16)
+            i = i + 2
+        end
+        _css_colores = d
+    end
+    if _css_colores.has(v)
+        return _css_colores[v]
+    end
+    return -1
 end

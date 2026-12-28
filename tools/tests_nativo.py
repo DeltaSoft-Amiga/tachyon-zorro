@@ -6,8 +6,12 @@ regresiones antes de la batería del Amiga, que es la que manda (el producto es 
 Uso: tools/tests_nativo.py [FILTRO...] [-j N] [-v] [--dash RUTA] [--guardar]
 
 Compara la salida con las líneas "# expect-out:" (sin la de memcheck, que solo da el Amiga). Arranca los servidores de
-"# emu-server:" como run.py. Los que piden algo del Amiga ("# emu-needs:", "# emu-config:" o "# solo-amiga") se
-saltan. Lo que falla aquí puede ser propio de Linux: se mira en el Amiga antes de darlo por roto.
+"# emu-server:" como run.py. Los que piden algo del Amiga ("# emu-needs:", "# emu-config:" que no sea solo memoria, o
+"# solo-amiga") se saltan. Lo que falla aquí puede ser propio de Linux: se mira en el Amiga antes de darlo por roto.
+Una línea de la salida vale en UTF-8 y en Latin-1 (Tachyon guarda los textos en Latin-1 y el Amiga los escribe así). En un
+test, "# linux-out: 3 texto" es lo que se espera aquí en la línea 3 si aquí es otra cosa, y "# linux-latin1" pide que
+los acentos de sus propios textos vayan en Latin-1, como los de una página (en el Amiga van siempre así). Con
+"# linux-lib: SDL3" se enlaza además esa biblioteca (el sonido de los vídeos, en un test sin ventana ni sonido propios).
 
 Los tests/test_*.py prueban el navegador entero, sin pantalla: lo compilan ellos y dicen con su código si pasan.
 
@@ -15,11 +19,14 @@ Los ejecutables van a ~/.cache/tachyon/tests_nativo_* (no a /tmp, que va en RAM:
 al acabar; con --guardar se quedan y se dice dónde."""
 import argparse
 import os
+import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -32,6 +39,61 @@ DASH_DEF = next((d for d in (Path.home() / "Projects/dash/dash", Path.home() / "
 def directives(src: Path, key: str):
     tag = f"# {key}:"
     return [l.split(tag, 1)[1].strip() for l in src.read_text().splitlines() if l.strip().startswith(tag)]
+
+
+def solo_memoria(t: Path) -> bool:
+    """¿Lo que pide del emulador es solo más memoria? Aquí sobra"""
+    piezas = [x.strip() for c in directives(t, "emu-config") for x in c.replace("\\n", ";").split(";")]
+    return all(not x or x.split("=")[0].strip() in ("fast_memory", "zorro_iii_memory", "chip_memory", "slow_memory") for x in piezas)
+
+
+def en_latin1(texto: str) -> str:
+    """Los acentos de los textos entre comillas, con str_char: así no pasan por UTF-8"""
+    def uno(m):
+        s = m.group(0)
+        if s.isascii():
+            return s
+        return "(" + re.sub(r"[\x80-\xff]", lambda x: '" + str_char(%d) + "' % ord(x.group(0)), s) + ")"
+    r = []
+    for linea in texto.splitlines():
+        r.append(linea if linea.lstrip().startswith("#") else re.sub(r'"(?:[^"\\]|\\.)*"', uno, linea))
+    return "\n".join(r) + "\n"
+
+
+def carpeta(salida: Path) -> Path:
+    """tests/ tal cual, con enlaces, salvo cuadro.iff, que es la misma imagen en PNG con su nombre: en el Amiga los IFF los
+    abre el sistema (datatypes) y aquí no hay quien; lo que miran las pruebas (tamaños, carga, fondos) es lo mismo"""
+    d = salida / "tests"
+    (d / "pages").mkdir(parents=True)
+    for f in (ROOT / "tests").iterdir():
+        if f.name == "servers":       # (sirven los ficheros de ../pages: los de aquí)
+            shutil.copytree(f, d / f.name, ignore=shutil.ignore_patterns("__pycache__"))
+        elif f.name != "pages":
+            (d / f.name).symlink_to(f)
+    for f in (ROOT / "tests" / "pages").iterdir():
+        if f.name != "cuadro.iff":
+            (d / "pages" / f.name).symlink_to(f)
+    b = (ROOT / "tests" / "pages" / "cuadro.iff").read_bytes()    # (8x4, un plano, dos colores)
+    colores, puntos = b[b.index(b"CMAP") + 8:][:6], b[b.index(b"BODY") + 8:]
+
+    def trozo(tipo, datos):
+        return struct.pack(">I", len(datos)) + tipo + datos + struct.pack(">I", zlib.crc32(tipo + datos))
+    filas = b"".join(bytes([0, puntos[y * 2]]) for y in range(4))
+    (d / "pages" / "cuadro.iff").write_bytes(b"\x89PNG\r\n\x1a\n" + trozo(b"IHDR", struct.pack(">IIBBBBB", 8, 4, 1, 3, 0, 0, 0))
+                                            + trozo(b"PLTE", colores) + trozo(b"IDAT", zlib.compress(filas)) + trozo(b"IEND", b""))
+    return d
+
+
+def lineas(b: bytes):
+    r = []
+    for x in b.replace(b"\r", b"").split(b"\n"):
+        try:
+            r.append(x.decode("utf-8"))
+        except UnicodeDecodeError:
+            r.append(x.decode("latin-1"))
+    if r and r[-1] == "":
+        r.pop()
+    return r
 
 
 def main():
@@ -62,6 +124,7 @@ def main():
 def _correr(args, t0, tests, salida):
     resultados = {}
     pendientes = []
+    aqui = carpeta(salida)
     enteros = [t for t in tests if t.suffix == ".py"]
     for t in tests:
         if t in enteros:
@@ -70,15 +133,33 @@ def _correr(args, t0, tests, salida):
         esperado = [e for e in directives(t, "expect-out") if not e.startswith("memcheck:")]
         if not esperado:
             continue
-        if directives(t, "emu-needs") or directives(t, "emu-config") or "# solo-amiga" in texto:
+        if directives(t, "emu-needs") or not solo_memoria(t) or "# solo-amiga" in texto:
             resultados[t.stem] = ("SALTA", "pide algo del Amiga")
             continue
+        for d in directives(t, "linux-out"):
+            n, _, otra = d.partition(" ")
+            esperado[int(n) - 1] = otra
         pendientes.append((t, esperado))
 
     def compilar(par):
         t, _ = par
         exe = salida / t.stem
-        r = subprocess.run([args.dash, "--linux", str(t), "-o", str(exe)], capture_output=True, text=True, cwd=ROOT)
+        fuente = t
+        texto, libs = t.read_text(), directives(t, "linux-lib")
+        if "# linux-latin1" in texto or libs:
+            fuente = t.with_name(f"zz_nativo_{os.getpid()}_{t.name}")   # (al lado: sus import son relativos)
+            if "# linux-latin1" in texto:
+                texto = en_latin1(texto)
+            if libs:
+                pide = salida / f"{t.stem}_libs.c"
+                pide.write_text("".join(f'#pragma comment(lib, "{x}")\n' for x in libs))
+                texto = texto.replace("\nimport ", f'\n@link "{pide}"\nimport ', 1)
+            fuente.write_text(texto)
+        try:
+            r = subprocess.run([args.dash, "--linux", str(fuente), "-o", str(exe)], capture_output=True, text=True, cwd=ROOT)
+        finally:
+            if fuente != t:
+                fuente.unlink()
         return r.returncode == 0 and exe.exists(), (r.stdout + r.stderr)[-600:]
 
     with ThreadPoolExecutor(args.j) as ex:
@@ -88,8 +169,8 @@ def _correr(args, t0, tests, salida):
     for (t, _), (ok, _) in zip(pendientes, compilados):
         if ok:
             for d in directives(t, "emu-server"):
-                servidores.append(subprocess.Popen([sys.executable, str(ROOT / "tests" / "servers" / d.split()[0])] + d.split()[1:],
-                                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=ROOT / "tests"))
+                servidores.append(subprocess.Popen([sys.executable, str(aqui / "servers" / d.split()[0])] + d.split()[1:],
+                                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=aqui))
     if servidores:
         time.sleep(1)
 
@@ -108,17 +189,16 @@ def _correr(args, t0, tests, salida):
             return t.stem, ("FAIL", "no compila\n" + msg)
         env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", PATH=str(falsos) + os.pathsep + os.environ.get("PATH", ""))
         try:
-            r = subprocess.run([str(salida / t.stem)], capture_output=True, text=True, timeout=args.timeout, cwd=ROOT / "tests",
-                               env=env, errors="replace")
+            r = subprocess.run([str(salida / t.stem)], capture_output=True, timeout=args.timeout, cwd=aqui, env=env)
         except subprocess.TimeoutExpired:
             return t.stem, ("FAIL", "TIMEOUT")
-        got = [g for g in r.stdout.replace("\r", "").splitlines() if not g.startswith("memcheck:")]
+        got = [g for g in lineas(r.stdout) if not g.startswith("memcheck:")]
         if got == esperado and r.returncode == 0:
             return t.stem, ("PASS", "")
         diff = [f"  línea {i + 1}: esperaba {e!r}, sale {g!r}"
                 for i, (e, g) in enumerate(zip(esperado + [None] * len(got), got + [None] * len(esperado)))
                 if e != g and not (e is None and g is None)]
-        return t.stem, ("FAIL", f"RC={r.returncode}\n" + "\n".join(diff[:8]) + ("\n" + r.stderr[-400:] if args.v else ""))
+        return t.stem, ("FAIL", f"RC={r.returncode}\n" + "\n".join(diff[:8]) + ("\n" + r.stderr[-400:].decode(errors="replace") if args.v else ""))
 
     try:
         with ThreadPoolExecutor(args.j) as ex:
