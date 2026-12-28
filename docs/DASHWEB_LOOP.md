@@ -13307,3 +13307,14 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 - `dash_shot` tarda varios fotogramas en leer la pantalla: un vídeo con fundidos sale con franjas. Para verlo, `import` sobre el
   Xvfb del emulador.
 - Prueba: `test_youtube_ligera`.
+
+### 2026-12-28 — La 0.16.0-beta: el tope del JavaScript en Linux y Windows
+
+- YouTube (la página entera de un vídeo) pasa de 256 MB de JavaScript: en un PC con 62 GB libres, Tachyon decía "Poca memoria: parte de
+  la página no funcionará" y QuickJS daba "out of memory". Pasaba también en la 0.15.0. `JS_MEMORIA_MAX` (`src_c/tachyon.c`) es 1 GB
+  fuera del Amiga, AmigaOS 4 y MorphOS; en ellos sigue en 256 MB. El tope de cada página sigue siendo, como mucho, dos tercios de lo libre.
+- Con la misma página, 25 segundos después: 662 MB todo el programa y ningún fallo de memoria.
+- Los paquetes se hacen en copias limpias del mismo commit y con un Dash fijo (61fde643), no con el de trabajo.
+- El LEEME y el README de MorphOS dicen OpenSSL y no AmiSSL (`tools/textos_ppc.py`; lo vio la sesión de MorphOS).
+- Pendiente: si se pulsa el icono verde para reiniciar mientras aún bajan los catálogos de la versión nueva, los que faltan se quedan en
+  la anterior (`versiones_clic`: que espere a `versiones_catalogo`). Visto en AmigaOS 4; pasa en todos y no es nuevo.
