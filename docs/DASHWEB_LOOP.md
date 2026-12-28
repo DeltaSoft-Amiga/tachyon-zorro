@@ -13270,3 +13270,12 @@ En CoffinOS con 256 MB: la primera pintada, de 1.583 a 99 ms; la segunda, de 1.1
 - El LEEME y el README de MorphOS dicen OpenSSL y no AmiSSL (`tools/textos_ppc.py`; lo vio la sesión de MorphOS).
 - Pendiente: si se pulsa el icono verde para reiniciar mientras aún bajan los catálogos de la versión nueva, los que faltan se quedan en
   la anterior (`versiones_clic`: que espere a `versiones_catalogo`). Visto en AmigaOS 4; pasa en todos y no es nuevo.
+- Publicada el 2026-12-28 a las 20:10: PR #63, main 3c600ce6, etiqueta v0.16.0-beta, 21 ficheros (bajados otra vez y comparados).
+  Baterías: 595 de 595 en el Amiga con JIT y 580 de 580 en Linux. Vídeo con la página ligera en CoffinOS (Amiberry), con el programa
+  publicado: uno largo a 26 imágenes por segundo y un corto a 25.
+- Actualizar desde la 0.15.0-beta publicada, contra GitHub: en AmigaOS 3.2 con MUI 3.8 y en AmigaOS 4 el programa queda idéntico al
+  publicado. En MorphOS se probó antes de publicar, con un servidor propio.
+- La batería del Amiga en varias partes a la vez: `build/pegamento-lib` se compila antes, una vez. Si no, las partes se pisan.
+- `tools/medir_visor.py --maquina coffin` con `--segundos 115` tarda más de cinco minutos en total: un límite de 170 s lo corta sin datos.
+- Sin probar: ningún Amiga de verdad, ni el sonido.
+- Web: novedades y agradecimientos de la 0.16.0-beta (webs-freemem d4afcb8). Aminet sigue con la versión anterior.
