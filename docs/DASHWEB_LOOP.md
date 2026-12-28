@@ -13082,3 +13082,42 @@ correo sale bien, y con la ventana a 480 la página no se corre.
 
 Por hacer: el cuarto de procesador que queda es la cuadrícula del fondo, un SVG de 1184x825 en el que solo cambian ocho cuadraditos de 10
 puntos. Se podría dibujar solo la zona que cambia (con `_svg_sale` se recorta) y pintarla encima.
+
+### Menos memoria en las hojas, las variables y el texto de la página (2026-12-28)
+
+Censo de la memoria viva (en Linux, recorriendo los objetos de Dash y pasando su tamaño al del 68k). En la portada de github.com, 25,7 MB
+antes de maquetar, y casi todo repetido. En Amazon, 34,6. Lo que se ha quitado:
+
+- **Las hojas se leen sin montar sus selectores.** Una regla guarda dónde está en el texto de su hoja (`CssTexto`, uno para todas) y sus
+  selectores se leen cuando sale en la página un elemento con la clase de su última parte (`css_regla_claves`, `Luego`, `_pend_sacar`). Los
+  bloques de `@media`, `@layer`, `@supports` y `@container` se leen en su sitio, sin copiar su texto. Leer las hojas de Amazon: de 15,2 a
+  1,6 MB; las de github.com, de 14,2 a 4,8; las de YouTube, de 17,9 a 2,1.
+- **Una hoja repetida con `@layer`** se guarda una vez, como las demás: su sitio de antes queda vacío pero con sus capas, que es el que
+  manda en el orden. Con una capa sin nombre, no: cada copia es otra (`_estilo_repetida`). El nombre de la capa, compartido.
+- **Un tema dentro del mismo tema** vuelve a declarar todas sus variables: github.com guardaba veinte listas iguales de 1.500. Lo que ya dice
+  la base no se apunta (`vars_poner`), y si no queda nada propio valen las del padre.
+- **El texto de la página**, cuatro veces en memoria mientras se leía (9 MB en Amazon). Ahora una, y se suelta antes de hacer el árbol
+  (`documento_empezar`, `dom_desde_html5_suelto`). El que se guarda para ver el código o grabar la página, hasta la sesenta y cuatroava parte de la
+  memoria (`_documento_fuente_max`).
+- **La primera maqueta, sin memoria a la mitad y casi sin nada que pintar**: se quita un tercio de la página, del final, y otra vez
+  (`_documento_mas_corta`). Pasa con cajas flex unas dentro de otras, que miden lo de dentro antes de ponerlo.
+
+Memoria libre mínima en el Amiga emulado, con 128 MB:
+
+| | antes | ahora |
+|---|---|---|
+| github.com (copia de la portada) | 83,9 | 104,8 |
+| Amazon | 34,5 | 47,0 |
+| YouTube | 82,2 | 96,8 |
+| AEMET | 95,9 | 102,1 |
+| Wikipedia "España" | 58,5 | 63,9 |
+| DuckDuckGo | 78,1 | 81,9 |
+
+Con 32 MB, github.com sale entera (antes, menos de la mitad), Wikipedia llega más abajo (13.900 dibujos, antes 8.500) y Amazon sale con sus estilos,
+aunque más corta. El tiempo no cambia (40 webs: -0,1 %), salvo github.com, que en el Amiga carga en 8,6 s en vez de 10.
+
+Pruebas: `test_estilo_sin_repetir`, `test_memoria_texto`.
+
+Por hacer, según el censo: los textos son entre un tercio y la mitad de todo, y solo uno de cada diez es distinto (encargado a Dash:
+compartirlos). Un nodo ocupa 340 bytes y la mitad son textos, que no usan ni la cuarta parte de sus campos. Y los bloques guardados copian los
+dibujos en cada nivel: Amazon tiene 26.800 para una página de 3.300.

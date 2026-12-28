@@ -458,11 +458,13 @@ end
 struct Hojas
     lista: [HojaCSS]
     autor: [Bool]
-    traidas: {String: String} = nil    # textos de hojas ya traídos (lib/recursos.dash): no se piden otra vez
+    traidas: {String: CssTexto} = nil  # textos de hojas ya traídos (lib/recursos.dash): no se piden otra vez
     sitio: String = "x"                # de quién son (estilo_sitio)
     # (al hacerlas, los textos que se usan como hoja: luego traidas se queda solo con ellos; con todo lo traído, el
     # script de 10,8 MB de YouTube seguía en memoria mientras la página estaba abierta; tarea 38c6)
-    traidas_usadas: {String: String} = nil
+    traidas_usadas: {String: CssTexto} = nil
+    # (al hacerlas la primera vez, lo que trajo lib/recursos.dash; al leer una, su texto se va de ahí y queda ESTILO_YA)
+    crudas: {String: String} = nil
     letras: Int = 0          # lo que suman los textos de las leídas
     traidas_nombres: {String: Int} = nil
     # las hojas ya leídas, por su dirección (o el texto de un <style> grande): las de las hojas de antes se usan otra
@@ -555,6 +557,7 @@ struct Hojas
     # las reglas cuyo último elemento lleva una clase, sin preparar: se hace la primera vez que sale un elemento con ella
     # (_pend_sacar). De las 8000 de GitHub, la página usa una de cada diez
     pend: {String: [Entrada]} = nil
+    luego: Luego = nil
     # las reglas de las que falta mirar qué nombran sus selectores (estilo_usos_listos). Las de pend no están: mientras no
     # salga ningún elemento con su clase no cambian nada de nadie (en GitHub, nueve de cada diez). usos_hechos: ya se miró
     # alguna vez, y las que salen de pend se miran al salir
@@ -678,9 +681,41 @@ func estilo_hojas(doc: Nodo, base: String) -> Hojas
 end
 
 # Lo mismo con las hojas externas ya traídas (dirección -> texto en Latin-1); las que falten se piden
+# (y sus textos se quitan de traidas según se leen: se quedan en Hojas.traidas. Si se vuelve a pasar la misma lista, las de
+# antes tienen que ser estilo_vecinas)
 func estilo_hojas_con(doc: Nodo, base: String, traidas: {String: String}) -> Hojas
     var ninguna: Hojas = nil
-    return _estilo_hojas(doc, base, traidas, ninguna)
+    var textos: {String: CssTexto} = {}
+    _estilo_crudas = traidas
+    h = _estilo_hojas(doc, base, textos, ninguna)
+    return h
+end
+
+const ESTILO_YA = "\x01"
+var _estilo_crudas: {String: String} = nil
+
+func _traida_hay(h: Hojas, d: String) -> Bool
+    return h.traidas.has(d) or (h.crudas != nil and h.crudas.has(d))
+end
+
+func _traida_de(h: Hojas, d: String) -> CssTexto
+    if h.traidas.has(d)
+        return h.traidas[d]
+    end
+    if h.crudas == nil or not h.crudas.has(d)
+        return CssTexto("")
+    end
+    if h.crudas[d] == ESTILO_YA
+        v = estilo_vecinas
+        if v == nil or v.traidas == nil or not v.traidas.has(d)
+            return CssTexto("")
+        end
+        h.traidas[d] = v.traidas[d]
+    else
+        h.traidas[d] = CssTexto(h.crudas[d])
+        h.crudas[d] = ESTILO_YA
+    end
+    return h.traidas[d]
 end
 
 # Las hojas otra vez, porque el JavaScript metió, quitó o cambió un <style> o <link>: las que siguen igual no se
@@ -689,7 +724,7 @@ end
 func estilo_hojas_otra_vez(doc: Nodo, base: String, antes: Hojas) -> Hojas
     traidas = antes.traidas
     if traidas == nil
-        var vacias: {String: String} = {}
+        var vacias: {String: CssTexto} = {}
         traidas = vacias
     end
     return _estilo_hojas(doc, base, traidas, antes)
@@ -698,13 +733,16 @@ end
 # De quién son las hojas que se hagan ahora: el sitio de su página (http_sitio_de), por si hay que pedir alguna que falte
 var estilo_sitio: String = "x"
 
-func _estilo_hojas(doc: Nodo, base: String, traidas: {String: String}, antes: Hojas) -> Hojas
+func _estilo_hojas(doc: Nodo, base: String, traidas: {String: CssTexto}, antes: Hojas) -> Hojas
     var lista: [HojaCSS] = [estilo_hoja_navegador()]
     var autor: [Bool] = [false]
     h = Hojas(lista, autor)
     h.sitio = estilo_sitio
     estilo_sitio = "x"
     h.traidas = traidas
+    var sin_crudas: {String: String} = nil
+    h.crudas = _estilo_crudas
+    _estilo_crudas = sin_crudas
     var leidas: {String: HojaCSS} = {}
     h.leidas = leidas
     if antes != nil
@@ -723,18 +761,18 @@ func _estilo_hojas(doc: Nodo, base: String, traidas: {String: String}, antes: Ho
     # suya y se quitan los que sobran: copiarlos todos en cada <style> del JavaScript eran 3 MB en github.com)
     # (las de una sombra salen de la lista del documento, que no se toca)
     if antes == nil or antes.traidas == nil or antes.traidas != traidas
-        var usadas: {String: String} = {}
+        var usadas: {String: CssTexto} = {}
         h.traidas_usadas = usadas
     end
     var nombres: {String: Int} = {}
     h.traidas_nombres = nombres
     h.base = base
-    _estilo_traer(traidas, doc, url_parse(base), h.sitio)
+    _estilo_traer(h, doc, url_parse(base), h.sitio)
     _estilo_recoger(h, doc, url_parse(base))
     h.previas = nil
     if h.traidas_usadas != nil
         h.traidas = h.traidas_usadas
-        var nada: {String: String} = nil
+        var nada: {String: CssTexto} = nil
         h.traidas_usadas = nada
     else
         for k in h.traidas.keys()
@@ -745,15 +783,16 @@ func _estilo_hojas(doc: Nodo, base: String, traidas: {String: String}, antes: Ho
     end
     var sin_nombres: {String: Int} = nil
     h.traidas_nombres = sin_nombres
+    h.crudas = sin_crudas
     return h
 end
 
 # Las hojas de fuera que faltan en traidas, todas a la vez y por las conexiones ya abiertas (lib/recursos.dash), antes de
 # leerlas: _estilo_cargar pedía cada una al llegar a ella, con una conexión nueva, y las 14 que mete el JavaScript de
 # github.com iban en fila
-func _estilo_traer(traidas: {String: String}, doc: Nodo, base: Url, sitio: String)
+func _estilo_traer(h: Hojas, doc: Nodo, base: Url, sitio: String)
     var faltan: [String] = []
-    _estilo_faltan(traidas, doc, base, faltan)
+    _estilo_faltan(h, doc, base, faltan)
     if faltan.length == 0
         return
     end
@@ -769,7 +808,7 @@ func _estilo_traer(traidas: {String: String}, doc: Nodo, base: Url, sitio: Strin
         recursos_esperar(r)
     end
     for d in r.traidos.keys()
-        traidas[d] = r.traidos[d]
+        h.traidas[d] = CssTexto(r.traidos[d])
     end
     if traza_activa
         traza("" + faltan.length + " hojas que faltaban, en " + (time_ms() - t0) + " ms")
@@ -777,7 +816,7 @@ func _estilo_traer(traidas: {String: String}, doc: Nodo, base: Url, sitio: Strin
 end
 
 # (los mismos <link> y <style> que mira _estilo_recoger)
-func _estilo_faltan(traidas: {String: String}, n: Nodo, base: Url, r: [String])
+func _estilo_faltan(ho: Hojas, n: Nodo, base: Url, r: [String])
     if n.tipo == DOM_ELEMENTO
         if n.nombre == "template" or ((n.nombre == "style" or n.nombre == "link") and dom_tiene_atributo(n, "disabled"))
             return
@@ -786,7 +825,7 @@ func _estilo_faltan(traidas: {String: String}, n: Nodo, base: Url, r: [String])
             texto = _estilo_su_texto(n)
             if str_find(texto, "@import") >= 0
                 for imp in css_importes(texto)
-                    _estilo_falta(traidas, url_resolve(base, imp), r)
+                    _estilo_falta(ho, url_resolve(base, imp), r)
                 end
             end
             return
@@ -794,13 +833,13 @@ func _estilo_faltan(traidas: {String: String}, n: Nodo, base: Url, r: [String])
         if estilo_link_de_hoja(n)
             href = dom_atributo(n, "href")
             if not url_es_data(href)
-                _estilo_falta(traidas, url_resolve(base, href), r)
+                _estilo_falta(ho, url_resolve(base, href), r)
             end
             return
         end
     end
     for hijo in n.hijos
-        _estilo_faltan(traidas, hijo, base, r)
+        _estilo_faltan(ho, hijo, base, r)
     end
 end
 
@@ -830,12 +869,12 @@ func _estilo_texto_en(traidas: {String: String}, n: Nodo, base: Url) -> Int
     return r
 end
 
-func _estilo_falta(traidas: {String: String}, u: Url, r: [String])
+func _estilo_falta(h: Hojas, u: Url, r: [String])
     if u.esquema != "http" and u.esquema != "https"
         return
     end
     d = url_text(u)
-    if not traidas.has(d)
+    if not _traida_hay(h, d)
         r.push(d)
     end
 end
@@ -876,7 +915,7 @@ var estilo_vecinas: Hojas = nil
 var estilo_num: Int = 0
 var estilo_compartidas: Int = 0
 
-func _estilo_de_vecina(h: Hojas, k: String, t: String) -> HojaCSS
+func _estilo_de_vecina(h: Hojas, k: String, tx: CssTexto) -> HojaCSS
     var ninguna: HojaCSS = nil
     v = estilo_vecinas
     if v == nil or k == "" or v.leidas == nil or not v.leidas.has(k)
@@ -888,10 +927,19 @@ func _estilo_de_vecina(h: Hojas, k: String, t: String) -> HojaCSS
         if fin > 0
             direccion = k[1:fin]
         end
-        if v.traidas == nil or v.traidas.get(direccion, "") != t
+        if v.traidas == nil or not v.traidas.has(direccion)
             return ninguna
         end
-    elif str_find(t, "url(") >= 0
+        suyo = v.traidas[direccion]
+        if suyo != tx and suyo.t != tx.t
+            return ninguna
+        end
+        # (uno de los dos sobra)
+        h.traidas[direccion] = suyo
+        if h.traidas_usadas != nil
+            h.traidas_usadas[direccion] = suyo
+        end
+    elif str_find(tx.t, "url(") >= 0
         return ninguna
     end
     hoja = v.leidas[k]
@@ -911,8 +959,8 @@ func estilo_delante(h: Hojas)
         _estilo_ordenar(hoja, k * ESTILO_ORDEN_HOJA)
         if hoja.con_capas
             for regla in hoja.reglas
-                if regla.capa_nombre != ""
-                    regla.capa = _capa_puesto(h, regla.capa_nombre)
+                if regla.capa_en != nil
+                    regla.capa = _capa_puesto(h, regla.capa_en.t)
                 end
             end
         end
@@ -973,8 +1021,8 @@ func _estilo_leer(h: Hojas, clave: String, t: String) -> HojaCSS
     return _estilo_leer_de(h, clave, t, "")
 end
 
-const ESTILO_LEIDA = 7        # lo que ocupa una hoja leída, en veces su texto (las de Amazon: 2,3 MB, 16)
-const ESTILO_INDICE = 1       # y lo que ocupará en el índice, que se hace con todas (las de Amazon: 2,3)
+const ESTILO_LEIDA = 2        # lo que ocupa una hoja leída, en veces su texto (con él: las de Amazon y github.com, 1,7)
+const ESTILO_INDICE = 2       # y en el índice, que se hace con todas, con los selectores que se leen (Amazon, 2,3; github.com, 1,3)
 
 # (traida: su texto está en h.traidas con esa dirección, y solo se saca de ahí si hay que leerlo)
 func _estilo_leer_de(h: Hojas, clave: String, t: String, traida: String) -> HojaCSS
@@ -1003,9 +1051,11 @@ func _estilo_leer_de(h: Hojas, clave: String, t: String, traida: String) -> Hoja
         k = k + "\n+"
     end
     hoja = _estilo_previa(h, k)
+    var tx: CssTexto = nil
     ocupa = t.length
     if traida != ""
-        ocupa = h.traidas[traida].length
+        tx = _traida_de(h, traida)
+        ocupa = tx.t.length
     end
     if hoja == nil and memoria_libre() < memoria_para_hojas() + ocupa * ESTILO_LEIDA + (h.letras + ocupa) * ESTILO_INDICE
         # (no cabe: la página, sin ella)
@@ -1013,17 +1063,22 @@ func _estilo_leer_de(h: Hojas, clave: String, t: String, traida: String) -> Hoja
         return css_leer("", h.lista.length * ESTILO_ORDEN_HOJA)
     end
     if hoja == nil
-        if traida != ""
-            t = h.traidas[traida]
+        if tx == nil
+            tx = CssTexto(t)
+        end
+        if str_find(tx.t, "/*") >= 0
+            tx = CssTexto(css_sin_comentarios(tx.t))
         end
         h.letras = h.letras + ocupa
-        hoja = _estilo_de_vecina(h, k, t)
+        hoja = _estilo_de_vecina(h, k, tx)
     end
     if hoja == nil
         if imp != nil
-            hoja = css_leer_en(t, h.lista.length * ESTILO_ORDEN_HOJA, imp.capa, imp.medios, imp.ambitos)
+            hoja = css_leer_de(tx, h.lista.length * ESTILO_ORDEN_HOJA, imp.capa, imp.medios, imp.ambitos)
         else
-            hoja = css_leer(t, h.lista.length * ESTILO_ORDEN_HOJA)
+            var sin_medios: [String] = nil
+            var sin_ambitos: [Ambito] = nil
+            hoja = css_leer_de(tx, h.lista.length * ESTILO_ORDEN_HOJA, "", sin_medios, sin_ambitos)
         end
     end
     if h.leidas != nil and k != ""
@@ -1033,11 +1088,19 @@ func _estilo_leer_de(h: Hojas, clave: String, t: String, traida: String) -> Hoja
 end
 
 # Otra vez el mismo texto (cada copia de un componente trae su <style>): manda la última, así que basta con ella en el
-# sitio de esta, y en el suyo queda una vacía. nil si no se puede: con capas cuenta el primer sitio
+# sitio de esta, y en el suyo queda una vacía, con sus capas: el puesto de una capa lo da el primer sitio en que sale.
+# nil si no se puede: una capa sin nombre es otra en cada copia
 func _estilo_repetida(h: Hojas, k: String) -> HojaCSS
     var no: HojaCSS = nil
     hoja = h.leidas[k]
-    if hoja.capas != nil or hoja.con_capas or hoja.importes_con != nil or hoja.con_raiz or hoja.importada or _estilo_importe != nil
+    if hoja.capas != nil
+        for cv in hoja.capas
+            if cv.hoja != nil or str_find(cv.nombre, "#") >= 0
+                return no
+            end
+        end
+    end
+    if hoja.importes_con != nil or hoja.con_raiz or hoja.importada or _estilo_importe != nil
         return no
     end
     for i in (0..h.lista.length - 1)
@@ -1050,6 +1113,7 @@ func _estilo_repetida(h: Hojas, k: String) -> HojaCSS
             if hueco == nil
                 hueco = css_leer("", 0)
             end
+            hueco.capas = hoja.capas
             _estilo_ordenar(hueco, i * ESTILO_ORDEN_HOJA)
             h.leidas[kv] = hueco
             h.lista[i] = hueco
@@ -1235,8 +1299,15 @@ func _estilo_agregar(h: Hojas, hoja: HojaCSS, base: Url, nivel: Int)
         end
         for regla in hoja.reglas
             if regla.declaraciones == nil
-                if str_find(regla.texto, "url(") >= 0
-                    regla.texto = _css_absolutas(regla.texto, base)
+                if not hoja.con_url
+                    break
+                end
+                cuerpo = css_regla_cuerpo(regla)
+                if str_find(cuerpo, "url(") >= 0
+                    entero = _css_absolutas(cuerpo, base)
+                    if entero != cuerpo
+                        css_regla_cuerpo_poner(regla, entero)
+                    end
                 end
             else
                 for d in regla.declaraciones
@@ -1422,9 +1493,9 @@ func _estilo_cargar(h: Hojas, direccion: String, nivel: Int)
     end
     u = url_parse(direccion)
     texto = ""
-    if h.traidas != nil and h.traidas.has(direccion)
+    if h.traidas != nil and _traida_hay(h, direccion)
         if h.traidas_usadas != nil
-            h.traidas_usadas[direccion] = h.traidas[direccion]
+            h.traidas_usadas[direccion] = _traida_de(h, direccion)
         elif h.traidas_nombres != nil
             h.traidas_nombres[direccion] = 1
         end
@@ -1437,7 +1508,7 @@ func _estilo_cargar(h: Hojas, direccion: String, nivel: Int)
         if r.error != "" or r.estado != 200
             return
         end
-        texto = texto_decodificar_css(r.cuerpo, r.juego)
+        texto = css_sin_comentarios(texto_decodificar_css(r.cuerpo, r.juego))
     else
         ruta = url_fichero(direccion)
         leido = file_read_text(ruta)
@@ -1446,13 +1517,13 @@ func _estilo_cargar(h: Hojas, direccion: String, nivel: Int)
         end
         texto = texto_css(leido)
     end
+    h.traidas[direccion] = CssTexto(texto)
     if h.traidas_usadas != nil
-        h.traidas_usadas[direccion] = texto
+        h.traidas_usadas[direccion] = h.traidas[direccion]
     elif h.traidas_nombres != nil
         h.traidas_nombres[direccion] = 1
-        h.traidas[direccion] = texto
     end
-    _estilo_agregar(h, _estilo_leer(h, "l" + direccion, texto), u, nivel)
+    _estilo_agregar(h, _estilo_leer_de(h, "l" + direccion, "", direccion), u, nivel)
 end
 
 # === Selectores ===
@@ -2982,8 +3053,88 @@ func _pend_meter(h: Hojas, c: String, e: Entrada)
     end
 end
 
+# Las reglas con los selectores aún sin leer (css_regla_claves), por la clase que les hace falta: donde dice la última de
+# cada clase, y sig, la anterior (0: no hay más). cual: el sitio del selector en su regla, por dos, y uno más si es de la página
+struct Luego
+    donde: {String: Int}
+    reglas: [Regla]
+    nums: [Int]
+    cuales: [Int]
+    sig: [Int]
+end
+
+func _luego_nuevo() -> Luego
+    var donde: {String: Int} = {}
+    var reglas: [Regla] = [nil]
+    return Luego(donde, reglas, [0], [0], [0])
+end
+
+func _luego_meter(l: Luego, c: String, regla: Regla, num: Int, cual: Int, autor: Bool)
+    l.sig.push(l.donde.get(c, 0))
+    l.donde[c] = l.reglas.length
+    l.reglas.push(regla)
+    l.nums.push(num)
+    if autor
+        l.cuales.push(cual * 2 + 1)
+    else
+        l.cuales.push(cual * 2)
+    end
+end
+
+# Las de una hoja que ya no está
+func _luego_quitar(l: Luego, desde: Int, hasta: Int)
+    var ninguna: Regla = nil
+    alguna = false
+    for i in (1..l.reglas.length - 1)
+        if l.nums[i] > desde and l.nums[i] <= hasta and l.reglas[i] != nil
+            l.reglas[i] = ninguna
+            alguna = true
+        end
+    end
+    if not alguna
+        return
+    end
+    for c in l.donde.keys()
+        i = l.donde[c]
+        while i > 0 and l.reglas[i] == nil
+            i = l.sig[i]
+        end
+        if i == 0
+            l.donde.remove(c)
+        else
+            l.donde[c] = i
+        end
+    end
+end
+
+func _pend_hay(h: Hojas, c: String) -> Bool
+    return h.pend.has(c) or h.luego.donde.has(c)
+end
+
 # Las reglas de los elementos de clase c, a punto: la primera vez que sale uno
 func _pend_sacar(h: Hojas, c: String)
+    if h.luego.donde.has(c)
+        l = h.luego
+        i = l.donde[c]
+        l.donde.remove(c)
+        var ninguna: Regla = nil
+        while i > 0
+            r = l.reglas[i]
+            if r != nil
+                l.reglas[i] = ninguna
+                sels = css_regla_selectores(r)
+                if sels.length > 0
+                    en = Entrada(sels[l.cuales[i] / 2], r, l.cuales[i] % 2 == 1)
+                    en.num = l.nums[i]
+                    _pend_meter(h, c, en)
+                end
+            end
+            i = l.sig[i]
+        end
+        if not h.pend.has(c)
+            return
+        end
+    end
     clave = "." + c
     for e in h.pend[c]
         if not e.solo_usos and (e.sel.sencillo or estilo_puede_cumplirse(e.sel))
@@ -3393,7 +3544,7 @@ func estilo_vars_seguir(hojas: Hojas, antes: Hojas)
         if de_antes and not hojas.vars_nuevas_todo
             for regla in hoja.reglas
                 if _regla_declara(regla, nuevas)
-                    for sel in regla.selectores
+                    for sel in css_regla_selectores(regla)
                         si = sel.partes[sel.partes.length - 1].simple
                         if si.etiqueta != "html" and not _pseudo_root(si)
                             if sel.partes.length == 1 and si.etiqueta == "" and si.id == "" and si.clases.length == 0 and si.atributos.length == 0
@@ -3521,7 +3672,7 @@ end
 
 # ¿Es solo de <html>? Las de los temas, que declaran las --x por cientos, casi siempre
 func _regla_de_raiz(regla: Regla) -> Bool
-    for sel in regla.selectores
+    for sel in css_regla_selectores(regla)
         si = sel.partes[sel.partes.length - 1].simple
         if si.etiqueta != "html" and not _pseudo_root(si)
             return false
@@ -3538,18 +3689,19 @@ func _regla_declara(regla: Regla, nombres: [String]) -> Bool
         return false
     end
     if regla.declaraciones == nil
+        t = css_regla_cuerpo(regla)
         for k in nombres
-            i = str_find(regla.texto, k)
+            i = str_find(t, k)
             while i >= 0
                 # (una declaración: el nombre entero y luego ":", y no dentro de un var())
                 j = i + k.length
-                while j < regla.texto.length and str_code(regla.texto, j) == 32
+                while j < t.length and str_code(t, j) == 32
                     j = j + 1
                 end
-                if j < regla.texto.length and str_code(regla.texto, j) == 58
+                if j < t.length and str_code(t, j) == 58
                     return true
                 end
-                i = str_find_from(regla.texto, k, i + k.length)
+                i = str_find_from(t, k, i + k.length)
             end
         end
         return false
@@ -3569,17 +3721,18 @@ end
 # 1 si declara alguna --x (las que solo las usan son casi todas, y buscar en su texto cada nombre era lo más caro)
 func _regla_con_vars(regla: Regla) -> Int
     if regla.declaraciones == nil
-        i = str_find(regla.texto, "--")
+        t = css_regla_cuerpo(regla)
+        i = str_find(t, "--")
         while i >= 0
             # (lo de antes: nada, "{", ";" o blancos; en un var() es un paréntesis)
             j = i - 1
-            while j >= 0 and str_code(regla.texto, j) <= 32
+            while j >= 0 and str_code(t, j) <= 32
                 j = j - 1
             end
-            if j < 0 or str_code(regla.texto, j) == 59 or str_code(regla.texto, j) == 123 or str_code(regla.texto, j) == 47 or str_code(regla.texto, j) == 125
+            if j < 0 or str_code(t, j) == 59 or str_code(t, j) == 123 or str_code(t, j) == 47 or str_code(t, j) == 125
                 return 1
             end
-            i = str_find_from(regla.texto, "--", i + 2)
+            i = str_find_from(t, "--", i + 2)
         end
         return 0
     end
@@ -3679,8 +3832,8 @@ func _estilo_vars_estrena(doc: Nodo, hojas: Hojas, toques: [Toque]) -> Bool
     var sels: [Selector] = []
     for hoja in hojas.lista
         for regla in hoja.reglas
-            if not _regla_de_raiz(regla) and _regla_declara(regla, nuevas)
-                for sel in regla.selectores
+            if _regla_declara(regla, nuevas) and not _regla_de_raiz(regla)
+                for sel in css_regla_selectores(regla)
                     si = sel.partes[sel.partes.length - 1].simple
                     if si.etiqueta != "html" and not _pseudo_root(si)
                         if sel.partes.length == 1 and si.etiqueta == "" and si.id == "" and si.clases.length == 0 and si.atributos.length == 0
@@ -4730,6 +4883,7 @@ func _indice_vacio(h: Hojas)
     h.indice = indice
     var pend: {String: [Entrada]} = {}
     h.pend = pend
+    h.luego = _luego_nuevo()
     var up: [Selector] = []
     h.usos_pend = up
     var ua: [UsoRegla] = []
@@ -4835,13 +4989,9 @@ func _indexar_hoja(h: Hojas, k: Int)
     hoja_k = h.lista[k]
     if hoja_k.num_base == 0
         hoja_k.num_base = _estilo_num_sig
-        total = 1
-        for rr in hoja_k.reglas
-            total = total + rr.selectores.length
-        end
-        _estilo_num_sig = _estilo_num_sig + total
+        _estilo_num_sig = _estilo_num_sig + hoja_k.n_sel + 1
     end
-    numero = hoja_k.num_base
+    var claves: [String] = []
     autor = h.autor[k]
     # (las reglas de un mismo @media llevan la misma lista: se mira una vez)
     var medios_ult: [String] = nil
@@ -4852,17 +5002,29 @@ func _indexar_hoja(h: Hojas, k: Int)
             medios_vale = css_regla_vale(regla)
         end
         if not medios_vale
-            numero = numero + regla.selectores.length
             continue
         end
-        if regla.capa_nombre != ""
-            regla.capa = _capa_puesto(h, regla.capa_nombre)
+        numero = hoja_k.num_base + regla.num0
+        if regla.capa_en != nil
+            regla.capa = _capa_puesto(h, regla.capa_en.t)
         end
-        for sel in regla.selectores
-            numero = numero + 1
-            if regla.cajas != nil
-                h.con_cajas = true
+        if regla.cajas != nil
+            h.con_cajas = true
+        end
+        if regla.selectores == nil and css_regla_claves(regla, claves)
+            if css_claves_foco
+                estilo_usa_foco = true
+                estilo_usa_foco_dentro = estilo_usa_foco_dentro or css_claves_foco_dentro
             end
+            cual = 0
+            for c in claves
+                _luego_meter(h.luego, c, regla, numero + cual + 1, cual, autor)
+                cual = cual + 1
+            end
+            continue
+        end
+        for sel in css_regla_selectores(regla)
+            numero = numero + 1
             if sel.sencillo and regla.ambitos == nil
                 ult = sel.partes[sel.partes.length - 1].simple
                 if ult.id == "" and ult.clases.length > 0
@@ -4994,7 +5156,7 @@ func _indexar_hoja(h: Hojas, k: Int)
     for regla in hoja_k.reglas
         # (sin leer sus declaraciones: los var() de su texto)
         if regla.declaraciones == nil
-            _vars_nombradas(regla.texto, h.vars_usadas)
+            _vars_nombradas(css_regla_cuerpo(regla), h.vars_usadas)
         else
             for d in regla.declaraciones
                 _vars_nombradas(d.valor, h.vars_usadas)
@@ -5067,6 +5229,7 @@ func _indice_crecer(h: Hojas) -> Bool
     h.estados = v.estados
     h.indice = v.indice
     h.pend = v.pend
+    h.luego = v.luego
     h.usos_pend = v.usos_pend
     h.usos_amb = v.usos_amb
     h.usos_hechos = v.usos_hechos
@@ -5117,6 +5280,7 @@ func _indice_quitar(h: Hojas, hoja: HojaCSS)
     for k in sobran
         h.pend.remove(k)
     end
+    _luego_quitar(h.luego, desde, hasta)
     sobran.clear()
     for k in h.indice_pe.keys()
         _entradas_quitar(h.indice_pe[k], desde, hasta)
@@ -5220,7 +5384,13 @@ func estilo_hojas_seguir(h: Hojas, v: Hojas) -> Bool
             # (::part() casa con lo de dentro de las sombras, que esa pasada no recorre: _partes_bajar. Un ::slotted() en una
             # hoja del documento no casa con nada)
             for regla in hoja.reglas
-                for sel in regla.selectores
+                if regla.selectores == nil
+                    tx = regla.de
+                    if str_find(tx.t[regla.s0:regla.c0], "part(") < 0
+                        continue
+                    end
+                end
+                for sel in css_regla_selectores(regla)
                     raro = sel.partes[sel.partes.length - 1].simple.raro
                     if str_starts(raro, "part(")
                         if movidas > 0
@@ -5677,11 +5847,7 @@ func _nv_de_otras(num: Int) -> Bool
 end
 
 func _hoja_num_fin(hoja: HojaCSS) -> Int
-    hasta = hoja.num_base
-    for regla in hoja.reglas
-        hasta = hasta + regla.selectores.length
-    end
-    return hasta
+    return hoja.num_base + hoja.n_sel
 end
 
 # ¿Alguna de las que cumple es de una hoja que se movió? (_ganadoras_reordenar ya cambió el orden en lo guardado)
@@ -8166,9 +8332,9 @@ func _sombra_hojas(r: Nodo, hojas: Hojas) -> Hojas
     return sh
 end
 
-func _sombra_traidas(hojas: Hojas) -> {String: String}
+func _sombra_traidas(hojas: Hojas) -> {String: CssTexto}
     if hojas.traidas == nil
-        var t: {String: String} = {}
+        var t: {String: CssTexto} = {}
         hojas.traidas = t
     end
     return hojas.traidas
@@ -8938,7 +9104,7 @@ func _estilo_toque(t: Toque, hojas: Hojas) -> Bool
         propio = t.nombre == "style" or (css_attr_nombres != nil and (css_attr_nombres.has(t.nombre) or css_attr_nombres.has("*"))) or t.nombre == ":anima" or str_find(" align background bgcolor border cellspacing cellpadding height text valign width hidden ", " " + t.nombre + " ") >= 0 or _pseudo_dice(n.raro.pseudo_antes, t.nombre) or _pseudo_dice(n.raro.pseudo_despues, t.nombre) or (n.raro.en_svg and (_svg_es_pista(t.nombre) or t.nombre == "preserveaspectratio"))
         if t.nombre == "class"
             for c in _estilo_clases_distintas(t.antes, t.despues)
-                if hojas.clases_usadas.has(c) or hojas.pend.has(c)
+                if hojas.clases_usadas.has(c) or _pend_hay(hojas, c)
                     rasgos.push("." + c)
                 end
             end
@@ -9973,7 +10139,7 @@ func _vj_en_pseudos(hojas: Hojas) -> [String]
         for e in hojas.indice_pe[k]
             nombra = false
             if e.regla.declaraciones == nil
-                nombra = _vj_nombra(e.regla.texto)
+                nombra = _vj_nombra(css_regla_cuerpo(e.regla))
             else
                 for d in e.regla.declaraciones
                     nombra = nombra or _vj_nombra(d.valor)
@@ -10522,11 +10688,11 @@ func _cumplidas_del_indice(n: Nodo, hojas: Hojas, cumplidas: [Entrada])
         end
     end
     for c in dom_clases(n)
-        if hojas.pend.has(c)
+        if _pend_hay(hojas, c)
             _pend_sacar(hojas, c)
         end
         # (mirando solo hojas nuevas: las reglas que traen para c también esperan en las de la página)
-        if _nv_todas != nil and hojas == _nv_hojas and _nv_todas.pend.has(c)
+        if _nv_todas != nil and hojas == _nv_hojas and _pend_hay(_nv_todas, c)
             _pend_sacar(_nv_todas, c)
         end
         suya = hojas.indice.get("." + c, nil)
@@ -12586,6 +12752,10 @@ func _calcular_vars_de(prep: PrepGan, ganadoras: {String: Candidata}, padre: {St
             end
         end
     end
+    if propias and vars_calcadas(vars, padre_vars)
+        # (todas dicen lo que ya decían)
+        return padre_vars
+    end
     return vars
 end
 
@@ -13533,7 +13703,7 @@ end
 func _regla_con_content(r: Regla) -> Bool
     if r.con_content < 0
         r.con_content = 0
-        if r.declaraciones != nil or str_find(r.texto, "content") >= 0
+        if r.declaraciones != nil or str_find(css_regla_cuerpo(r), "content") >= 0
             for d in css_regla_declaraciones(r)
                 if d.propiedad == "content"
                     r.con_content = 1

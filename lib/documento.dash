@@ -162,6 +162,15 @@ const DOCUMENTO_CARO = 150
 # Hasta cuánto se guarda lo que llegó de una página (YouTube: unos 300 KB de HTML); lo de más, se baja otra vez
 const DOCUMENTO_FUENTE_MAX = 2097152
 
+# (en una máquina con menos de 128 MB, el que le toque: con 32, medio)
+func _documento_fuente_max() -> Int
+    toca = mem_fast_total() / 64
+    if toca > 0 and toca < DOCUMENTO_FUENTE_MAX
+        return toca
+    end
+    return DOCUMENTO_FUENTE_MAX
+end
+
 # === Maquetar al pedir una medida (tarea 38c5) ===
 # Un navegador maqueta en cuanto el JavaScript pide la medida de algo que cambió; aquí el JavaScript ve la última
 # maqueta. Cuando mide un elemento que no estaba en ella (lo escondido que se acaba de enseñar: el diálogo de cookies
@@ -1132,6 +1141,7 @@ func _documento_apagado(d: Documento)
     documento_sin_imagenes = false
 end
 
+# (r.cuerpo sale vacío: el texto de la página se suelta en cuanto está leído. Había cuatro copias a la vez, 9 MB en Amazon)
 func documento_empezar(direccion: String, r: Respuesta) -> Documento
     t0 = time_ms()
     var nadie: Nodo = nil
@@ -1139,20 +1149,28 @@ func documento_empezar(direccion: String, r: Respuesta) -> Documento
     var sin_pagina: Pagina = nil
     d = Documento(direccion, "", 0, nadie, sin_hojas, imagenes_nuevas(), 0, 0, sin_pagina, 0, "", 0)
     texto = ""
+    cuerpo = ""
+    utf8 = false
     if r.error != ""
         d.error = r.error
         texto = documento_propio(http_error_html(r.error))
+        d.bytes = texto.length
     else
         d.direccion = r.url
         d.refresco_cabecera = _refresco_de_respuesta(r)
         d.vez = r.vez
         d.sin_guardar = str_find(str_lower(r.cabeceras.get("cache-control", "")), "no-store") >= 0
-        texto = _documento_de_tipo(r)
-        if r.cuerpo.length <= DOCUMENTO_FUENTE_MAX
-            d.fuente = r.cuerpo
+        utf8 = _documento_html_utf8(r)
+        cuerpo = r.cuerpo
+        if not utf8
+            texto = _documento_de_tipo(r)
+        end
+        r.cuerpo = ""
+        d.bytes = cuerpo.length
+        if cuerpo.length <= _documento_fuente_max()
+            d.fuente = cuerpo
         end
     end
-    d.bytes = texto.length
     d.recursos = recursos_nuevos()
     # (antes de adelantar las hojas, que también miran la caché)
     d.recursos.sitio = cache_sitio(d.direccion)
@@ -1165,17 +1183,23 @@ func documento_empezar(direccion: String, r: Respuesta) -> Documento
     documento_uso_cache = CACHE_NORMAL
     if r.error == "" and (str_starts(str_lower(r.tipo), "text/html") or str_starts(str_lower(r.tipo), "application/xhtml+xml"))
         # (sus hojas, pedidas ya: llegan mientras se lee el HTML)
-        recursos_adelantar(d.recursos, r.cuerpo, r.url)
+        recursos_adelantar(d.recursos, cuerpo, r.url)
     end
-    cuerpo = r.cuerpo
     if r.error == "" and str_starts(str_lower(str_trim(r.tipo)), "application/xhtml+xml")
         # (XHTML: como lo dejaría el analizador XML; lib/html5.dash)
         cuerpo = xhtml_a_html(cuerpo)
         texto = xhtml_a_html(texto)
     end
-    if r.error == "" and _documento_html_utf8(r)
+    if utf8
         # a Hubbub, los bytes UTF-8 tal cual: los scripts en línea conservan sus caracteres (tarea 37a4)
-        d.doc = dom_desde_html5_utf8(texto_a_utf8(cuerpo, r.juego))
+        suelto = PaginaTexto("")
+        if r.juego == "" or str_lower(r.juego) == "utf-8"
+            suelto.t = cuerpo
+        else
+            suelto.t = texto_a_utf8(cuerpo, r.juego)
+        end
+        cuerpo = ""
+        d.doc = dom_desde_html5_suelto(suelto, true)
     elif r.error == "" and documento_exacto and texto_occidental_fuera(cuerpo, r.juego)
         # (Windows-1252 o ISO-8859-15 con comillas tipográficas, rayas, el euro...: no caben en Latin-1)
         d.doc = dom_desde_html5_utf8(texto_occidental_a_utf8(cuerpo, r.juego))
@@ -1707,12 +1731,41 @@ func _documento_cajas(d: Documento) -> Bool
     return true
 end
 
+# La primera, sin memoria a la mitad: vale si llega hasta donde pudo (Wikipedia), pero en una página de cajas flex dentro de
+# otras se queda casi vacía, que lo de dentro se mide antes de ponerlo (Amazon con 32 MB: 95 dibujos de 3.300). Entonces,
+# fuera un tercio de la página, del final, y otra vez
+func _documento_mas_corta(d: Documento, ancho: Int)
+    var ninguna: Pagina = nil
+    veces = 0
+    while d.pagina.sin_memoria and veces < 3
+        nodos = dom_cuantos(d.doc)
+        cuerpo = dom_buscar(d.doc, "body")
+        if cuerpo == nil or d.pagina.dibujos.length * 12 > nodos
+            return
+        end
+        d.pagina = ninguna
+        maqueta_olvidar(d.doc)
+        fuera = dom_recortar(cuerpo, nodos / 3)
+        mem_trim()
+        traza("se queda a medias: " + fuera + " nodos de " + nodos + " fuera, del final (" + memoria_libre() / 1024 + " KB libres)")
+        d.pagina = maquetar(d.doc, ancho)
+        veces = veces + 1
+    end
+end
+
 # La maqueta de ahora. Si no cabe en la memoria que queda, la que había: a medias se vería menos que con la de antes
 func _documento_otra(d: Documento, ancho: Int) -> Pagina
     antes = d.pagina
     if antes == nil or antes.corta or d.ancho != ancho
         d.no_cabe = 0
-        return maquetar(d.doc, ancho)
+        # (en d.pagina, y sin la corta: nadie más la sujeta si hay que soltarla)
+        var ninguna_ya: Pagina = nil
+        antes = ninguna_ya
+        d.pagina = maquetar(d.doc, ancho)
+        if d.pagina.sin_memoria and d.js == 0
+            _documento_mas_corta(d, ancho)
+        end
+        return d.pagina
     end
     libre = memoria_libre()
     if memoria_falta(MEMORIA_MAQUETA) or (d.no_cabe > 0 and libre < d.no_cabe + 1048576)
