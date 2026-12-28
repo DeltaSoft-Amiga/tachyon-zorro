@@ -392,6 +392,7 @@ func letras_fuente_borrar(fichero: String)
         suyos.push(fichero)
         for s in suyos
             p = 0
+            _letras_no_estan.remove(s)
             while p < _letras_de.length
                 k = s + "|" + p
                 if _letras_ficheros.has(k)
@@ -406,6 +407,44 @@ func letras_fuente_borrar(fichero: String)
         end
     end
     fuente_web_pesos_borrar(fichero)
+end
+
+# === Las vectoriales del Amiga, ya dibujadas, en disco (src_c/letras_disco.c) ===
+@extern("fuente") func letra_de_disco(fichero: String, origen: String) -> Int
+@extern("fuente") func letra_a_disco(letra: Int, fichero: String, origen: String) -> Int
+# Las leídas del disco, fuera: con las ventanas ya cerradas
+@extern("fuente") func letras_disco_soltar()
+
+var letras_cajon: String = ""              # dónde se guardan; "": no se guardan
+var letras_cajon_lee: Bool = false         # solo leer las que haya (la ventana privada)
+const LETRAS_CUESTA = 15                   # (ms: abrir una de mapa de bits cuesta menos, y esas no se guardan)
+
+# La letra vectorial nombre (CGTriumvirate) a tam: la guardada, o la del sistema, que se guarda para la vez siguiente
+func letra_vectorial(nombre: String, tam: Int) -> Int
+    fichero = ""
+    origen = "FONTS:" + nombre + ".otag"
+    if letras_cajon != ""
+        fichero = letras_cajon + "/" + nombre + "." + tam
+        h = letra_de_disco(fichero, origen)
+        if h != 0
+            return h
+        end
+    end
+    t0 = time_ms()
+    h = font_open(nombre + ".font", tam)
+    if h == 0
+        return 0
+    end
+    cuesta = time_ms() - t0
+    if traza_activa and cuesta >= LETRAS_CUESTA
+        traza("letra " + nombre + " a " + tam + ": el sistema tarda " + cuesta + " ms en hacerla")
+    end
+    if fichero != "" and not letras_cajon_lee and cuesta >= LETRAS_CUESTA
+        if letra_a_disco(h, fichero, origen) == 0 and not file_exists(letras_cajon) and dir_create(letras_cajon)
+            letra_a_disco(h, fichero, origen)
+        end
+    end
+    return h
 end
 
 # Las copias, fuera (al acabar)
@@ -531,6 +570,70 @@ func _letras_sub4(b: Int, largo: Int, c: Int) -> Int
         i = i + 1
     end
     return 0
+end
+
+# Las letras de Latin-1 que no tiene la fuente f, si es de la página (una de iconos no suele traer el guion, el punto ni el
+# espacio duro); "" si las tiene todas o no se sabe. Los navegadores las ponen con la siguiente letra de font-family
+var _letras_no_estan: {String: String} = {}       # por fichero
+func letras_que_faltan(f: Int) -> String
+    fichero = fuente_web_fichero_de(f)
+    if fichero == ""
+        return ""
+    end
+    if not _letras_no_estan.has(fichero)
+        _letras_no_estan[fichero] = _letras_mirar(fuente_web_ttf(fichero))
+    end
+    return _letras_no_estan[fichero]
+end
+
+# (de un TrueType, leyendo solo su cmap)
+func _letras_mirar(fichero: String) -> String
+    if fichero == ""
+        return ""
+    end
+    f = file_open(fichero, 1005)
+    if f == 0
+        return ""
+    end
+    r = ""
+    donde = 0
+    largo = 0
+    b = buffer_alloc(12 + 40 * 16)
+    if b != 0
+        leido = file_read(f, b, 12 + 40 * 16)
+        i = 0
+        while i < 40 and 28 + i * 16 <= leido and i < buffer_get_word(b, 4)
+            if str_from_buffer(b, 12 + i * 16, 4) == "cmap"
+                donde = buffer_get_long(b, 20 + i * 16)
+                largo = buffer_get_long(b, 24 + i * 16)
+            end
+            i = i + 1
+        end
+        buffer_free(b)
+    end
+    if donde > 0 and largo >= 28 and largo <= 300000
+        # (la tabla, a partir del byte 12: _letras_sub4 cuenta con la cabecera del fichero delante)
+        b = buffer_alloc(largo + 14)
+        if b != 0
+            file_seek(f, donde, 0 - 1)
+            sub = 0
+            if file_read(f, b + 12, largo) == largo
+                sub = _letras_sub4(b, largo + 12, 12)
+            end
+            if sub > 0
+                c = 33
+                while c < 256
+                    if (c < 127 or c >= 160) and c != 173 and _letras_glifo(b, largo + 12, sub, c) == 0
+                        r = r + str_char(c)
+                    end
+                    c = c + 1
+                end
+            end
+            buffer_free(b)
+        end
+    end
+    file_close(f)
+    return r
 end
 
 # El glifo de un código en la subtabla de formato 4 que empieza en s (0: no lo tiene)

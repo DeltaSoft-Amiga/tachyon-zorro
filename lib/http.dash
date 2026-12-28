@@ -26,6 +26,7 @@
 #   c = http_empezar(...)
 
 import "url.dash"
+import "referente.dash"
 import "idioma.dash"
 import "red.dash"
 import "texto.dash"
@@ -72,6 +73,7 @@ struct Respuesta
     # pedida como un módulo de JavaScript, con los filtros de fetch, y la página que la pidió la puede leer
     # (lib/recursos.dash, recursos_pedir_modulo)
     permitida: Bool = false
+    referente: String = "" # al ir a una página, el Referer con el que se pidió (document.referrer)
 end
 
 func respuesta_vacia(url: String) -> Respuesta
@@ -92,14 +94,18 @@ end
 func _http_get(direccion: String, espera_ms: Int, fichero: String) -> Respuesta
     de = _http_de
     como = _http_como
+    ref = _http_ref
     _http_de = ""
     _http_como = COOKIES_IR
+    _http_ref = ""
     actual = url_parse(direccion)
     for vuelta in (0..HTTP_MAX_REDIRECCIONES)
         _http_pide_de = de
         _http_pide_como = como
+        _http_pide_ref = ref
         r = _http_una(actual, espera_ms, fichero)
         _http_pide_de = ""
+        _http_pide_ref = ""
         if r.error != ""
             return r
         end
@@ -301,6 +307,12 @@ func _http_peticion_con(u: Url, metodo: String, cuerpo: String, largo: Int, tipo
     if http_idiomas != ""
         peticion = peticion + "\r\nAccept-Language: " + http_idiomas
     end
+    if _http_pide_ref != ""
+        referente = referente_para(_http_pide_ref, u)
+        if referente != ""
+            peticion = peticion + "\r\nReferer: " + referente
+        end
+    end
     galletas = ""
     if not _http_sin_galletas
         galletas = cookies_para_de(u, _http_pide_de, _http_pide_como)
@@ -415,6 +427,7 @@ var _http_sin_galletas: Bool = false
 # Quién hace la petición que se escribe ahora (Carga.de y su como)
 var _http_pide_de: String = ""
 var _http_pide_como: Int = 1
+var _http_pide_ref: String = ""
 
 # Yendo a una página (y no pidiendo algo de ella), si es con un POST: tras un 302 ya va con GET
 func _carga_como(c: Carga) -> Int
@@ -442,10 +455,12 @@ func _carga_enviar(c: Carga) -> Bool
     _http_sin_galletas = not _carga_galletas(c)
     _http_pide_de = c.de
     _http_pide_como = _carga_como(c)
+    _http_pide_ref = c.ref
     ok = _carga_enviar_ya(c)
     _http_sin_galletas = false
     _http_pide_de = ""
     _http_pide_como = COOKIES_IR
+    _http_pide_ref = ""
     return ok
 end
 
@@ -890,6 +905,7 @@ struct Carga
     # ella; COOKIES_IR, ir a esa dirección). Lo dicen http_para_cache y http_de
     de: String = ""
     como: Int = 1
+    ref: String = ""       # el referente de la página que la pide (lib/referente.dash; http_desde)
     cabecera: Int = -1     # bytes de la línea de estado y las cabeceras, cuando ya llegaron (http_parcial)
     enviada: Bool = false  # la petición ya salió por la conexión
     reusada: Bool = false  # la conexión venía de otra respuesta (si resulta cerrada, se abre otra)
@@ -919,6 +935,7 @@ struct Carga
     por_mirar: EnCache = nil
     por_validar: EnCache = nil
     vez: Int = 0           # la http_vez de cuando empezó
+    respaldo: Bool = false # su conexión no se abría y ya se ha pedido otra (_carga_cambiar_libre)
 end
 
 const HTTP_TROZO = 1048576
@@ -1067,6 +1084,14 @@ var _http_como: Int = 1
 func http_de(sitio: String, como: Int)
     _http_de = sitio
     _http_como = como
+    _http_ref = ""
+end
+
+# La página de la que viene lo que se empiece ahora (referente_de), para su Referer. Tras http_de; sin decirlo, no lleva
+var _http_ref: String = ""
+
+func http_desde(ref: String)
+    _http_ref = ref
 end
 
 # El sitio de una página, para http_de: el suyo, "" si es una de Tachyon (sus marcadores, su historial: lo elige quien lo
@@ -1091,6 +1116,8 @@ func _carga_cache_de(c: Carga)
     c.vez = http_vez
     c.de = _http_de
     c.como = _http_como
+    c.ref = _http_ref
+    _http_ref = ""
     _http_de = ""
     _http_como = COOKIES_IR
     c.sitio = _http_cache_sitio
@@ -1541,6 +1568,57 @@ func http_fase(c: Carga) -> String
     return f
 end
 
+# Una conexión que no acaba de abrirse (se perdió su primer paquete, y no se repite hasta pasado un segundo, y luego tres): si otra
+# al mismo servidor queda libre, la petición sale por ella; y si tarda, se abre otra de respaldo, que se queda en las libres, y
+# sale por la que antes se abra. Una de cada tres conexiones con amigaworld.net tarda entre 1 y 2,5 segundos
+const HTTP_TARDA_ABRIR = 400
+const HTTP_TARDA_TLS = 1500      # (con la TLS a medias, bastante más: aquí el saludo puede ser lento sin que falle nada)
+
+func _carga_cambiar_libre(c: Carga) -> Bool
+    if not http_seguir or c.nueva or c.enviada or c.cuerpo != "" or (c.metodo != "GET" and c.metodo != "HEAD")
+        return false
+    end
+    lleva = time_ms() - c.conexion.empezada
+    if lleva < HTTP_TARDA_ABRIR or c.conexion.fase == 3 or (c.conexion.fase == 2 and (lleva < HTTP_TARDA_TLS or lleva < http_tls_ms * 3))
+        return false
+    end
+    u = c.actual
+    libre = _http_libre_de(u.host, url_port(u), u.esquema == "https", true)
+    if libre == nil
+        # (buscando el nombre, otra no ayuda)
+        if not c.respaldo and c.conexion.fase == 1 and c.conexion.t_dns >= 0 and lleva - c.conexion.t_dns >= HTTP_TARDA_ABRIR
+            c.respaldo = true
+            _http_respaldo(u)
+        end
+        return false
+    end
+    if traza_activa
+        traza("no se abre en " + lleva + " ms (" + red_fase(c.conexion) + "): por otra " + url_text(u))
+    end
+    red_cerrar(c.conexion)
+    c.conexion = libre
+    c.reusada = true
+    c.ultimo = time_ms()
+    return true
+end
+
+# Otra conexión con ese servidor, en las libres
+func _http_respaldo(u: Url)
+    if _http_libres == nil
+        var nuevas: [Conexion] = []
+        _http_libres = nuevas
+    end
+    if _http_libres.length >= HTTP_LIBRES_MAX
+        return
+    end
+    x = red_abrir_empezar(u.host, url_port(u), u.esquema == "https", 15000)
+    if x.cerrada or x.fase == 3
+        red_cerrar(x)
+        return
+    end
+    _http_libres.push(x)
+end
+
 # Lee lo que haya llegado sin esperar; true cuando la respuesta está entera (o hubo error) en c.respuesta
 func http_avanzar(c: Carga) -> Bool
     if c.hecha
@@ -1569,6 +1647,9 @@ func http_avanzar(c: Carga) -> Bool
             _http_cerrar_una_libre()
         end
         abierta = red_abrir_avanzar(c.conexion)
+        if abierta == 0 and _carga_cambiar_libre(c)
+            return false
+        end
         if abierta == 0
             # (abriéndose: el nombre, la conexión o la TLS que no acaban en la tarea de red no tenían tope y la hoja
             # o el script se quedaba ahí, "1 left", para siempre; tarea 68. Esperando sitio en la tabla, el suyo)
@@ -1740,6 +1821,9 @@ func _carga_acabar(c: Carga, de_cache: Bool) -> Bool
     end
     c.hecha = true
     r.vez = c.vez
+    if c.como == COOKIES_IR and c.ref != ""
+        r.referente = referente_para(c.ref, c.actual)
+    end
     http_apuntar(c, r.cuerpo.length + r.bytes)
     if traza_activa and de_cache
         traza("de la caché " + url_text(c.actual) + ": " + r.estado + ", " + (r.cuerpo.length + r.bytes) + " bytes")
@@ -2081,6 +2165,11 @@ end
 
 # Una conexión libre a ese servidor que siga abierta (se saca de la lista), o nil
 func _http_libre(host: String, puerto: Int, con_tls: Bool) -> Conexion
+    return _http_libre_de(host, puerto, con_tls, false)
+end
+
+# abierta: solo una abierta del todo
+func _http_libre_de(host: String, puerto: Int, con_tls: Bool, abierta: Bool) -> Conexion
     var nada: Conexion = nil
     if _http_libres == nil
         return nada
@@ -2093,7 +2182,7 @@ func _http_libre(host: String, puerto: Int, con_tls: Bool) -> Conexion
             _http_libres.remove(i)
             continue
         end
-        if x.host == host and x.puerto == puerto and x.con_tls == con_tls
+        if x.host == host and x.puerto == puerto and x.con_tls == con_tls and (not abierta or red_abrir_avanzar(x) != 0)
             _http_libres.remove(i)
             # (una adelantada que aún se abre, http_preconectar: vale, y quien la toma la termina de abrir)
             if x.fase != 0 and red_abrir_avanzar(x) >= 0

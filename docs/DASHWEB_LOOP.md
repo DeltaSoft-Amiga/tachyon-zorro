@@ -13238,6 +13238,112 @@ de 61 millones.
 
 En CoffinOS con 256 MB: la primera pintada, de 1.583 a 99 ms; la segunda, de 1.100 a 118. La página se ve a los 1,65 segundos en vez de a los 3,0.
 
+### Lo que gira por un guion se ve girado también en el Amiga (2026-12-28)
+
+En el Amiga, un `rotate` o un `skew` que ponía el JavaScript o el `:hover` en algo con contenido no se veía nunca: la flecha de un menú, una tarjeta, una aguja. Era del
+tiempo en que solo se sabía girar una barra, y se dejó así por las páginas que giran cosas a cada fotograma, que pedían una maqueta cada vez.
+
+Ahora el primer giro se pinta al momento, y también el de un clic. Los que siguen esperan ocho veces lo que costaron la última maqueta y su pintada (un segundo como poco): así
+una página que gira sin parar gasta en eso, como mucho, una novena parte del tiempo. El último se pinta siempre, aunque ya no cambie nada (`_documento_giros`). Una escala entre
+0,9 y 1,1 se sigue dejando pasar. Las animaciones CSS que giran (`@keyframes` con `rotate`, como la rueda de "cargando") siguen quietas en el Amiga. Lo fija `test_documento_giro`.
+
+### Los dibujos ya hechos, con un tope de memoria y no de cuántos (2026-12-28)
+
+El fondo de Indie Retro News es un degradado radial de toda la página. Se guarda ya pintado, en bandas de 256 filas, y en una ventana de 1280 cada banda son
+1,2 MB. El tope eran 32 bandas (40 MB). Cada vez que la página cambiaba de alto se hacían otras y las de antes se quedaban: 3,8 MB por vez, tres veces en cada
+carga. No se soltaban ni al irse a otra página. Lo girado, mezclado y borroso tenía lo mismo: 48 dibujos, del tamaño que fueran.
+
+`lib/guardados.dash` los guarda todos juntos, con un tope de KB según la memoria: 8 MB con 128, 2 como poco, 64 en un PC. Al pasarlo se suelta lo que hace más
+que no se pinta, y nunca lo de la pintada de ahora. Se vacía al cerrar una página, y la línea "entera en" de la traza dice cuánto ocupan. Indie Retro News, con las dos
+versiones a la vez en CoffinOS: 3,8 MB más libres. Lo fija `test_guardados`.
+
+De la 0.14.3 a ahora, las dos a la vez en CoffinOS, desde que se pide la página hasta que se ve:
+
+| | 0.14.3 | ahora | mínimo libre, antes y ahora |
+|---|---|---|---|
+| Wikipedia (Amiga), 128 MB | 4,2 s | 2,1 | 46 y 49 MB |
+| Aminet, 128 MB | 2,4 | 1,2 | 72 y 75 |
+| Indie Retro News, 128 MB | 4,0 | 1,5 | 52 y 39 (antes de este arreglo) |
+| AmigaWorld, 128 MB | 4,0 | 3,3 (2,2 esperando a su servidor) | 77 y 74 |
+| GitHub, 256 MB | 16,0 | 4,1 | 12 y 136 |
+| Reddit, 256 MB | sale, con 22 MB libres, y se queda parada | 2,6 | 22 y 64 |
+
+El programa ocupa 2,8 MB más que en la 0.14.3 (código, de 5,7 a 8,2 MB; `lib/maqueta.dash` casi se ha doblado).
+
+### Los dibujos hechos punto a punto, entre dos y tres veces más baratos (2026-12-28)
+
+Reddit tenía en el Amiga una pintada de 0,9 a 1,3 s: el fondo borroso de las fotos y las capas con `transform` y esquinas redondas (`src_c/capas.c`).
+Cada punto preguntaba si lo cubre la caja y hacía de cuatro a diez divisiones. Ahora:
+
+- `_cap_tramo` da el trozo de cada fila que la caja cubre entero; solo las esquinas se miran punto a punto. El hueco de un borde y lo que tapa la caja de una sombra se saltan de una vez.
+- `_cap_sobre`, encima de algo opaco, no divide. `capa_imagen` avanza por la imagen sumando, y con un solo punto de origen lo copia.
+- `_cap_media` (el desenfoque) lleva dos canales en cada palabra.
+- `capa_plano`, sin perspectiva (`scale`, `skew`, `matrix`), calcula una vez lo que es igual en todos los puntos.
+
+Lo que se dibuja es igual, bit a bit: 14.000 casos al azar contra las funciones de antes, en 64 y en 32 bits, sin ninguno distinto. Esa pintada de Reddit, con las dos
+versiones a la vez en CoffinOS: de 901 a 393 ms. Lo fija `test_capas`, con las mismas sumas en Linux y en el Amiga.
+
+`test_capas` encontró además un fallo del gcc del Amiga: en `capa_plano` ponía a cero el registro que señalaba la matriz y leía de la dirección 8, sin avisar. La
+función trabaja ahora con una copia, y `tools/mira_cero.py`, que llama `tools/build_pegamento.sh`, busca eso mismo en cada compilación. En lo que ya había (QuickJS,
+imágenes, vídeo y pegamento) no hay ningún caso. La causa, encontrada en Dash: la pasada "b" de `-fbbb`, solo con `-m68881`. Quitada en `build_pegamento.sh`,
+`build_img.sh` y `build_qjs.sh`; no cuesta nada (64 bytes de 212.000 en el pegamento; QuickJS sale igual).
+
+Una letra de `font-size: 0` no se ve: ya no se le pide al sistema (84 ms en GitHub).
+
+Primera vista en CoffinOS, desde que arranca el programa y con sus letras ya guardadas: Wikipedia 2,1 s, Aminet 1,9, Indie Retro News 2,4, Reddit 3,1 y GitHub 5,1. Comprobado también
+en el Amiga que `img.onerror` salta con un certificado caducado, autofirmado o de otro nombre.
+
+### Las letras vectoriales del Amiga, ya dibujadas, en disco (2026-12-28)
+
+Al abrir una letra vectorial (CGTriumvirate, CGTimes, LetterGothic) a un tamaño, el sistema dibuja sus 256 letras: entre 80 y 220 ms en el Amiga
+emulado. En la biblioteca de Python eran seis tamaños, 780 de los 1.094 ms de la primera maqueta (138 bloques). En Linux esa maqueta cuesta 8 ms, y por
+esa desproporción apareció.
+
+`letra_vectorial` (`lib/letras.dash`) guarda cada una tal como queda en memoria en `PROGDIR:Tachyon.letras` (de 4 a 11 KB por fichero), con
+`src_c/letras_disco.c`. La vez siguiente se lee y no se le pide al sistema. El fichero apunta el tamaño y la fecha del `.otag` del que salió: con otra
+letra instalada con ese nombre se vuelve a hacer. Se guardan las que tardan más de 15 ms; las de mapa de bits, no. La ventana privada lee las que haya y no
+guarda ninguna. "Borrar datos", con los scripts guardados, las quita. En OS4 y MorphOS no se usa: sus letras llevan grises.
+
+Segunda sesión, misma página: la primera maqueta, de 1.094 a unos 280 ms (868 con el PC tres veces más cargado), y la pantalla sale igual. Lo guarda
+`test_letras_disco`: la letra leída mide lo mismo y, guardada otra vez, da los mismos bytes.
+
+Wikipedia (Amiga), CoffinOS con 128 MB, de llegar la página a verla: 1.265 ms haciendo las letras y 932 con ellas guardadas, a la misma carga del PC. La
+maqueta de lo que se ve, de 424 a 211 ms; la entera, de 1.318 a 892. Desde que arranca el programa, 2,1 s.
+
+Para probarlo, `--semillas` de `tools/medir_visor.py` admite también cajones, que van junto al programa.
+
+### Una página larga se ve antes: primero, solo su principio (2026-12-28)
+
+La primera maqueta ya se paraba un poco por debajo de la ventana, pero antes se daba estilo a la página entera, y una tabla medía todas sus celdas para
+saber el ancho de sus columnas: la portada de Aminet (14.000 nodos) daba estilo y medía 425 filas para enseñar 30.
+
+`documento_podar` deja el árbol un momento con sus primeros 2.400 nodos y, de lo que va detrás de cada caja abierta ahí, con hasta ocho cajas y su
+principio (300 nodos de cada una): la columna del otro lado, el pie. Es la página como si el resto aún estuviera llegando. Con eso se da estilo, se maqueta
+hasta la ventana y se pinta. El resto vuelve en cuanto se acaba de pintar (`documento_completar`, con la maqueta entera), o antes de los scripts, que ven
+siempre la página completa.
+
+- Solo si la página tiene más de 7.200 nodos y leerla costó más de 100 ms. En Linux casi nunca hace falta; se prueba con `CORTA=1`.
+- Si lo primero no llena la ventana (un menú escondido muy largo), se completa y se maqueta como antes, sin pintar a medias.
+- No con poca memoria, ni con `#algo` en la dirección, ni con sombras.
+
+De llegar la página a verla, en Linux con `CORTA=1`: Wikipedia "España" de 290 a 140 ms, Amazon de 378 a 219, la biblioteca de Python de 189 a 103,
+la portada de Aminet de 122 a 50. En el Amiga (CoffinOS), Aminet de 1.136 a 817 ms y Wikipedia "España" de 4,4 a unos 3 segundos (con el PC cargado:
+proporción a lo que tardó en leer el HTML). Las fotos finales de 16 webs son iguales con y sin recorte. Lo guarda `test_documento_poda`.
+
+De paso, en Linux, leer una página cuesta casi la mitad: miraba la memoria libre cada 64 nodos, y allí eso es abrir y leer un fichero. Con más de dos
+gigas libres ya no se pregunta.
+
+### Una conexión que no se abre (2026-12-28)
+
+El servidor de amigaworld.net deja sin contestar el primer paquete de una de cada tres conexiones, y el sistema no lo repite hasta pasado un
+segundo o más. La página esperaba así su hoja de estilos 2,5 segundos, con otra conexión ya abierta y sin usar.
+
+Si una petición lleva 0,4 segundos sin que su conexión se abra (`_carga_cambiar_libre`), sale por otra del mismo servidor que haya quedado libre. Si no
+hay ninguna, se abre otra de respaldo y sale por la primera que se abra. Con la TLS a medias se espera más: 1,5 segundos y tres veces lo que cuesta
+aquí un saludo. Solo GET y HEAD sin cuerpo.
+
+Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 a 1,5 segundos. Lo guarda `test_http_tarda_abrir`.
+
 ### 2026-12-28 — La rueda llega al JavaScript, y una caja en su tope no arrastra la página
 
 - YouTube, 0.15.0-beta: tras aceptar o rechazar las cookies, la portada quedaba en blanco (lo contó Miguel, C= Amiga Factory).
@@ -13260,6 +13366,36 @@ En CoffinOS con 256 MB: la primera pintada, de 1.583 a 99 ms; la segunda, de 1.1
   Xvfb del emulador.
 - Prueba: `test_youtube_ligera`.
 
+### 2026-12-28 — La cabecera Referer
+
+- Tachyon no la mandaba nunca, y hay webs que sin ella no sirven sus fotos: Hall of Light (amiga.abime.net) contestaba 403 a las
+  14 de su portada; con ella, 200.
+- `lib/referente.dash`: las ocho reglas de Referrer Policy. La de siempre es la de los demás navegadores
+  (`strict-origin-when-cross-origin`): la dirección entera en la misma web, solo el origen hacia otra, nada de https a http.
+  Se mira contra cada destino, también tras un salto. No salen nunca el usuario y la clave, lo de tras `#`, los ficheros ni las
+  páginas de Tachyon.
+- La regla sale de la cabecera `Referrer-Policy`, de `<meta name="referrer">` (del texto: las hojas se piden antes de tener el
+  árbol), del `referrerpolicy` de `<img>`, `<a>`, `<area>` y `<form>`, de `rel="noreferrer"` y del `referrerPolicy` de `fetch`.
+- La llevan hojas, scripts, módulos, letras, imágenes, vídeos, `fetch`/XHR, enlaces, formularios y descargas (`http_desde`, tras
+  `http_de`). Un marco aparte, ninguna. Lo que se escribe o se elige de los menús, tampoco. `document.referrer` ya la dice.
+- Sin hacer: el `referrerpolicy` de `<script>`, `<link>` e `<iframe>`; las hojas pedidas a mano (`_estilo_hojas`); la dirección
+  puesta con `pushState`; reanudar una descarga.
+- Prueba: `test_referente`.
+
+### 2026-12-28 — if() en los valores de CSS
+
+- `if()` (CSS Values 5): el valor de la primera rama que se cumple, con `style()`, `media()`, `supports()`, `not`, `and`, `or` y
+  comparaciones (`style(1 < --x <= 3)`). Vale en cualquier propiedad, dentro de otro valor y en los atajos.
+- Va por el camino de `attr()`: al leer la hoja, `if(…)` pasa a `var(--@if …)` (`css_if_poner`, lib/css.dash) y el valor lo elige el
+  estilo de cada elemento (`_if_valor`, lib/estilo.dash). Las `--x` registradas se comparan ya calculadas (1em con 30px).
+- Los ciclos se ven al calcular (`_if_var`), no antes: una rama que no se usa no hace ciclo. Una condición con `attr()` no puede
+  elegir una dirección que se pida.
+- Con algún `if()` en la página, las `--x` que lo llevan no se comparten entre elementos y un cambio de ancho recalcula el estilo.
+  Sin ninguno no cuesta nada.
+- WPT css-values: `if-conditionals` de 0 a 201 de 203, `if-cycle` de 10 a 46 de 46.
+- Sin hacer: `random()` y `revert-rule` dentro de un `if()`; que lo que sale de un `attr()` siga marcado al pasar por otra `--x`.
+- Prueba: `test_css_if`.
+
 ### 2026-12-28 — La 0.16.0-beta: el tope del JavaScript en Linux y Windows
 
 - YouTube (la página entera de un vídeo) pasa de 256 MB de JavaScript: en un PC con 62 GB libres, Tachyon decía "Poca memoria: parte de
@@ -13270,3 +13406,50 @@ En CoffinOS con 256 MB: la primera pintada, de 1.583 a 99 ms; la segunda, de 1.1
 - El LEEME y el README de MorphOS dicen OpenSSL y no AmiSSL (`tools/textos_ppc.py`; lo vio la sesión de MorphOS).
 - Pendiente: si se pulsa el icono verde para reiniciar mientras aún bajan los catálogos de la versión nueva, los que faltan se quedan en
   la anterior (`versiones_clic`: que espere a `versiones_catalogo`). Visto en AmigaOS 4; pasa en todos y no es nuevo.
+- Publicada el 2026-12-28 a las 20:10: PR #63, main 3c600ce6, etiqueta v0.16.0-beta, 21 ficheros (bajados otra vez y comparados).
+  Baterías: 595 de 595 en el Amiga con JIT y 580 de 580 en Linux. Vídeo con la página ligera en CoffinOS (Amiberry), con el programa
+  publicado: uno largo a 26 imágenes por segundo y un corto a 25.
+- Actualizar desde la 0.15.0-beta publicada, contra GitHub: en AmigaOS 3.2 con MUI 3.8 y en AmigaOS 4 el programa queda idéntico al
+  publicado. En MorphOS se probó antes de publicar, con un servidor propio.
+- La batería del Amiga en varias partes a la vez: `build/pegamento-lib` se compila antes, una vez. Si no, las partes se pisan.
+- `tools/medir_visor.py --maquina coffin` con `--segundos 115` tarda más de cinco minutos en total: un límite de 170 s lo corta sin datos.
+- Sin probar: ningún Amiga de verdad, ni el sonido.
+- Web: novedades y agradecimientos de la 0.16.0-beta (webs-freemem d4afcb8). Aminet sigue con la versión anterior.
+
+### 2026-12-28 — Lo que no tiene una letra de la página
+
+- sansilvestredonostiarra.com pone texto dentro de sus iconos (`<i class="fa">&nbsp;6.000</i>`) y Font Awesome no trae el guion, el
+  punto, la coma ni el espacio duro: salían recuadros con un aspa. En todos los sistemas (lo contó Javier de las Rivas).
+- `letras_que_faltan` (lib/letras.dash) lee la `cmap` de la letra de la página una vez por fichero y dice qué letras de Latin-1 no
+  tiene. La palabra que lleve alguna se parte (`_con_otra`, lib/maqueta.dash, como las versalitas) y esas van con la siguiente de
+  `font-family`, o con la del sistema.
+- Sin hacer: el texto de `<pre>`, los controles y las letras en WOFF 1 (su `cmap` va comprimida).
+- Prueba: `test_letras_que_faltan`.
+
+### Para la próxima versión
+
+- AmigaOS 4: la rueda del ratón mueve las páginas (lo contó Javier de las Rivas). Es de Dash: el paquete se compila con 7a0a98d1 (PR 356)
+  o posterior. Antes de publicar, probarla con Tachyon en una página (`input_key(0x7B, 0)` la gira): solo se ha visto en un programa
+  pequeño, en el emulador.
+
+### 2026-12-28 — Animaciones entre unidades distintas, enteros y NaN
+
+- Una animación o una transición de `0px` a `100vw` (o de `1em` a `40px`) saltaba a la mitad en vez de moverse: `animacion_mezcla` solo
+  mezcla valores con las mismas unidades. `mezcla_casar` (lib/mezcla.dash) las iguala antes: un cero toma la unidad del otro y lo demás
+  pasa a px. Un % contra px sigue saltando (haría falta un `calc()`).
+- `estilo_vw`, `estilo_vh` y `estilo_rem` pasan a lib/cuentas.dash, para que los vea lib/mezcla.dash.
+- `order`, `z-index`, `orphans` y `widows` no aceptan `1e1` ni `10.1`. `image-set()` escribe sus cuentas como las demás, y un ángulo NaN
+  sale `NaN` y no `nan`.
+- WPT css-values: `viewport-units-keyframes` de 0 a 24 de 24, `calc-infinity-nan-serialize-resolution` de 0 a 29 de 29, `-angle` de 13 a
+  30 de 30, `acos-asin-atan-atan2-serialize` de 44 a 62 de 62, `calc-rounds-to-integer` de 87 a 95 de 104.
+- `properties-value-001` (css-transitions) depende del reloj: con el mismo programa da entre 444 y 464 de 580.
+- A propósito: `width: calc(infinity * 1px)` se queda en lo que cabe en la ventana.
+- Prueba: `test_animacion_unidades`.
+
+### 2026-12-28 — Versión 0.17.0-beta, y el C del Amiga sin la pasada "p" de -fbbb
+
+- `-fbbb` sin la "p" en `build_img.sh`, `build_pegamento.sh` y `build_qjs.sh`. El fallo lo encontró DeltaSoft-Amiga (issue 54): si un bucle
+  lee con `(a1)+` y la cuenta de letras se hace con el puntero al salir, sale uno de más o cero. Su ejemplo falla también con el gcc
+  20260819. En el C de Tachyon la pasada solo tocaba cuatro sitios (`js_parse_skip_parens_token`, tres; `src_c/tachyon.c`, uno) y otro
+  sin salida a medias (`lossless.c` de libwebp): mirados en el ensamblador, los cuatro estaban bien, así que la 0.16.0 no lo tiene.
+- Los paquetes, con Dash 7a0a98d1 (la rueda del ratón de AmigaOS 4).
