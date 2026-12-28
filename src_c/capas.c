@@ -792,11 +792,64 @@ LONG capa_parada(LONG i, LONG pos, LONG rgb, LONG alfa)
     return 0;
 }
 static void _ric_poner(UBYTE *p, LONG i) { p[0] = (_ric_c[i] >> 16) & 255; p[1] = (_ric_c[i] >> 8) & 255; p[2] = _ric_c[i] & 255; p[3] = _ric_a[i]; }
+/* Dónde cambia el color: desde _ric_t0[i] (en la escala de t), el tono _ric_m[i]. En una fila hay pocos cambios, y rellenar los
+   tramos cuesta mucho menos que una raíz por punto: el fondo de una página entera, en el Amiga, 1,6 segundos */
+static LONG _ric_cambios; static float _ric_t0[1026]; static UWORD _ric_m[1026];
+static void _ric_buscar_cambios(float a, float esc)
+{
+    LONG m, v = 0, n = 1;
+    _ric_m[0] = 0;
+    for (m = 1; m <= 1025; m++) {
+        if (esc <= 0 && m < 1025) continue;
+        if (_ric_tono[m][0] == _ric_tono[v][0] && _ric_tono[m][1] == _ric_tono[v][1] && _ric_tono[m][2] == _ric_tono[v][2]
+            && _ric_tono[m][3] == _ric_tono[v][3]) continue;
+        _ric_t0[n] = esc <= 0 ? a : a + (m - 1) / esc; _ric_m[n++] = (UWORD)m; v = m;
+    }
+    _ric_cambios = n;
+}
+static void _ric_llenar(UBYTE *d, LONG n, LONG k, const UBYTE *o)
+{
+    if (n <= 0) return;
+    if (k == 4) { ULONG v, *q = (ULONG *)d; memcpy(&v, o, 4); while (n-- > 0) *q++ = v; }
+    else { UBYTE r = o[0], g = o[1], z = o[2]; while (n-- > 0) { d[0] = r; d[1] = g; d[2] = z; d += 3; } }
+}
+static LONG _ric_tope(float x, LONG w) { return x <= 0 ? 0 : x >= w ? w : (LONG)x; }
+/* Los puntos 0..w - 1 de una fila (el primero, a x0 del centro), por tramos. radial: t = raíz((x p)2 + (y q)2); si no, x p + y q + 1/2 */
+static void _ric_fila(UBYTE *d, LONG w, LONG k, LONG radial, float x0, float y, float p, float q)
+{
+    LONG i = 0, de = 0, izq = w, der = 0, medio = 0, n = _ric_cambios;
+    float v = radial ? y * y * q * q : y * q + 0.5f;
+    if (radial) { medio = _ric_tope((float)ceil(-x0), w); izq = medio; der = medio; }
+    if (!radial && p == 0) {
+        while (i + 1 < n && v >= _ric_t0[i + 1]) i++;
+        _ric_llenar(d, w, k, _ric_tono[_ric_m[i]]);
+        return;
+    }
+    /* [izq, medio) y [medio, der): lo que ya está; de: el color de lo que sigue */
+    for (i = 1; i <= n; i++) {
+        LONG a = 0, b = w; const UBYTE *o = _ric_tono[_ric_m[de]];
+        if (i < n) {
+            float x, t = _ric_t0[i];
+            if (radial) {
+                if (t <= 0 || t * t <= v) { de = i; continue; }
+                x = (float)sqrt(t * t - v) / p;
+                b = _ric_tope((float)ceil(x - x0), w); a = _ric_tope((float)floor(-x - x0) + 1, w);
+            } else {
+                x = (t - v) / p - x0;
+                if (p > 0) b = _ric_tope((float)ceil(x), w); else a = _ric_tope((float)floor(x) + 1, w);
+            }
+        }
+        if (radial || p > 0) { _ric_llenar(d + der * k, b - der, k, o); if (b > der) der = b; }
+        if (radial || p < 0) { _ric_llenar(d + a * k, izq - a, k, o); if (a < izq) izq = a; }
+        if (radial ? der >= w && izq <= 0 : p > 0 ? der >= w : izq <= 0) return;
+        de = i;
+    }
+}
 LONG capa_rica(LONG b, LONG w, LONG h, LONG k, LONG fila, LONG tipo, LONG repite, LONG cx16, LONG cy16, LONG p16, LONG q16,
     LONG sw, LONG sh, LONG ox, LONG oy, LONG rep)
 {
     float cx = cx16 / 256.0f, cy = cy16 / 256.0f, p = p16 / 16777216.0f, q = q16 / 16777216.0f, a, z, esc;
-    LONG i, j, m, c;
+    LONG i, j, m, c, tramos;
     if (_ric_n < 2 || sw < 1 || sh < 1 || w < 1) return 0;
     a = _ric_en[0]; z = _ric_en[_ric_n - 1];
     /* los colores del tramo, ya mezclados: 0, antes del primero; 1025, desde el último */
@@ -813,7 +866,9 @@ LONG capa_rica(LONG b, LONG w, LONG h, LONG k, LONG fila, LONG tipo, LONG repite
         for (c = 0; c < 3; c++) o[c] = (UBYTE)((((_ric_c[i - 1] >> (16 - 8 * c)) & 255) * u + ((_ric_c[i] >> (16 - 8 * c)) & 255) * v) / s + 0.5f);
         o[3] = (UBYTE)(s + 0.5f);
     }
-    ox %= sw; if (ox > 0 && (rep & 1)) ox -= sw;
+    if (rep & 1) { ox %= sw; if (ox > 0) ox -= sw; }
+    if (!repite) _ric_buscar_cambios(a, esc);
+    tramos = !repite && tipo != 2 && !(ox && (rep & 1)) && _ric_cambios < sw / 2 && (tipo == 0 || (p > 0 && q > 0));
     for (j = 0; j < h; j++) {
         UBYTE *d = (UBYTE *)b + j * w * k;
         LONG ty = fila + j - oy; float y;
@@ -822,6 +877,17 @@ LONG capa_rica(LONG b, LONG w, LONG h, LONG k, LONG fila, LONG tipo, LONG repite
             ty %= sh; if (ty < 0) ty += sh;
         } else if (ty < 0 || ty >= sh) { for (i = w * k; i > 0; i--) *d++ = 0; continue; }
         y = ty + 0.5f - cy;
+        if (tramos) {
+            LONG de = ox > 0 ? ox : 0, a1 = ox + sw < w ? ox + sw : w;
+            if (de > w) de = w;
+            if (a1 < de) a1 = de;
+            for (i = de * k; i > 0; i--) *d++ = 0;
+            _ric_fila(d, a1 - de, k, tipo, de - ox + 0.5f - cx, y, p, q);
+            d += (a1 - de) * k;
+            if (rep & 1) for (i = (w - a1) * k; i > 0; i--, d++) *d = d[-sw * k];
+            else for (i = (w - a1) * k; i > 0; i--) *d++ = 0;
+            continue;
+        }
         for (i = 0; i < w; i++, d += k) {
             LONG tx = i - ox; float x, t; const UBYTE *o;
             if (rep & 1) { if (i >= sw) { const UBYTE *de = d - sw * k; for (c = 0; c < k; c++) d[c] = de[c]; continue; } if (tx >= sw) tx -= sw; }

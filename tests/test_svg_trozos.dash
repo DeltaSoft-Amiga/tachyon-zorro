@@ -1,0 +1,198 @@
+# Un <svg> grande en el que se animan unas pocas figuras: solo se rasterizan sus sitios (la portada de github.com gastaba 0,25 s
+# por fotograma en el Amiga para cuatro cuadraditos). Lo de cada trozo tiene que ser lo mismo que hay ahí en la imagen entera.
+# memcheck
+# expect-out: trozos: 2, de 400x300: 111 113 157 147; 181 61 219 99
+# expect-out: iguales: true
+# expect-out: con otro color y otra opacidad: true
+# expect-out: con el viewBox a otra escala y centrado: true
+# expect-out: con algo quieto encima: true, de una pieza
+# expect-out: con sus px justos: true
+# expect-out: con medidas en %: entero
+# expect-out: con un <use>: entero
+# expect-out: con un recorte: entero
+# expect-out: uno pequeño: entero
+# expect-out: casi todo cambia: entero
+# expect-out: algo suelto dentro de defs: entero
+# expect-out: memcheck: vivos 0 objetos y 0 strings (escapados 0 y 0), errores 0
+import "../lib/documento.dash"
+import "../lib/imagenes.dash"
+import "../lib/imagen_dec.dash"
+import "../lib/dom.dash"
+import "../lib/temporal.dash"
+
+func sobre(n: Nodo, cual: String, v: String)
+    var s: {String: String} = {}
+    s[cual] = v
+    raro_svg_sobre(n, s)
+end
+
+func de_clase(n: Nodo, clase: String, r: [Nodo])
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO
+            if dom_atributo(h, "class") == clase
+                r.push(h)
+            end
+            de_clase(h, clase, r)
+        end
+    end
+end
+
+func rejilla(dentro: String, atr: String) -> Documento
+    h = "<style>.f{fill:none;stroke:#c04010;stroke-width:.2px}</style><body><div id=a><svg " + atr + "><defs><linearGradient id=g x1=0 x2=0 y1=0 y2=1><stop offset=0 stop-color=#4060ff stop-opacity=.8 /><stop offset=50% stop-color=#ffffff stop-opacity=0 /></linearGradient></defs>"
+    h = h + "<rect width=40 height=30 fill=#f0e8d0 /><path class=f d='M0 3H40M0 6H40M0 9H40M0 12H40M3 0V30M6 0V30M9 0V30M33 0V30' /><rect width=40 height=30 fill=url(#g) />"
+    h = h + dentro + "</svg></div>"
+    d = documento_html("http://x/", h)
+    documento_maquetar(d, 600)
+    return d
+end
+
+func trozos(d: Documento) -> SvgTrozos
+    n = dom_por_id(d.doc, "a").hijos[0]
+    var ns: [Nodo] = []
+    de_clase(n, "x", ns)
+    return svg_en_trozos(n, ns, n.caja_w, n.caja_h)
+end
+
+func dibujado(texto: String) -> Int
+    f = temporal_nuevo("svg", ".svg")
+    file_write_text(f, texto)
+    d = image_decode(f, -1280, -1024)
+    file_delete(f)
+    return d
+end
+
+func pixel(d: Int, x: Int, y: Int) -> Int
+    k = 3
+    if image_decoded_alpha(d)
+        k = 4
+    end
+    p = image_decoded_pixels(d) + (y * image_decoded_width(d) + x) * k
+    r = buffer_get_byte(p, 0) * 65536 + buffer_get_byte(p, 1) * 256 + buffer_get_byte(p, 2)
+    if k == 4 and buffer_get_byte(p, 3) < 255
+        r = r + (255 - buffer_get_byte(p, 3)) * 16777216
+    end
+    return r
+end
+
+# ¿Más de 3 de 255 en algún color? (el redondeo de un degradado o de un borde cambia uno o dos)
+func lejos(a: Int, b: Int) -> Bool
+    k = 0
+    while k < 4
+        c = (a >> (k * 8) & 255) - (b >> (k * 8) & 255)
+        if c > 3 or c < -3
+            return true
+        end
+        k = k + 1
+    end
+    return false
+end
+
+# El color a de encima sobre el b: de los dos, sus tres colores y lo que les falta para ser opacos
+func encima(a: Int, b: Int) -> Int
+    falta = a >> 24 & 255
+    r = 0
+    k = 0
+    while k < 3
+        r = r + (((a >> (k * 8) & 255) * (255 - falta) + (b >> (k * 8) & 255) * falta + 127) / 255 << (k * 8))
+        k = k + 1
+    end
+    return r
+end
+
+# ¿Lo de cada trozo (lo quieto y, encima, lo que se anima) es lo que hay en su sitio de la imagen entera?
+func iguales(t: SvgTrozos) -> Bool
+    todo = dibujado(svg_trozo_texto(t, -1, SVG_TODO))
+    malos = 0
+    k = 0
+    while k < t.imgs.length
+        fondo = 0
+        b = 0
+        if t.fondos != nil
+            fondo = dibujado(svg_trozo_texto(t, k, SVG_QUIETO))
+            b = dibujado(svg_trozo_texto(t, k, SVG_MOVIDO))
+        else
+            b = dibujado(svg_trozo_texto(t, k, SVG_TODO))
+        end
+        x0 = t.cajas[k * 4]
+        y0 = t.cajas[k * 4 + 1]
+        w = t.cajas[k * 4 + 2] - x0
+        h = t.cajas[k * 4 + 3] - y0
+        if b == 0 or image_decoded_width(b) != w or image_decoded_height(b) != h
+            malos = malos + 1000000
+        else
+            y = 0
+            while y < h
+                x = 0
+                while x < w
+                    c = pixel(b, x, y)
+                    if fondo != 0
+                        c = encima(c, pixel(fondo, x, y))
+                    end
+                    if lejos(c, pixel(todo, x0 + x, y0 + y))
+                        malos = malos + 1
+                    end
+                    x = x + 1
+                end
+                y = y + 1
+            end
+        end
+        if b != 0
+            image_decoded_free(b)
+        end
+        if fondo != 0
+            image_decoded_free(fondo)
+        end
+        k = k + 1
+    end
+    image_decoded_free(todo)
+    if malos > 0
+        Print "distintos: " + malos
+    end
+    return malos == 0
+end
+
+func como(dentro: String, atr: String) -> String
+    d = rejilla(dentro, atr)
+    t = trozos(d)
+    r = "entero"
+    if t != nil
+        r = "" + iguales(t)
+        if t.fondos == nil
+            r = r + ", de una pieza"
+        end
+    end
+    documento_liberar(d)
+    return r
+end
+
+Main
+    esquina = "<g transform='translate(12.3 12.5)'><rect class=x width=1 height=1 fill=#208040 /><rect class=x x=1.2 width=1 height=1 fill=#2040a0 opacity=.4 /></g>"
+    bola = "<circle class=x cx=20 cy=8 r=1.5 fill=#ff8000 stroke=#000000 stroke-width=.2 />"
+    normal = "width=400 height=300 viewBox='0 0 40 30'"
+    d = rejilla(esquina + bola, normal)
+    t = trozos(d)
+    s = ""
+    k = 0
+    while k < t.cajas.length
+        if k > 0 and k % 4 == 0
+            s = s + ";"
+        end
+        s = s + " " + t.cajas[k]
+        k = k + 1
+    end
+    Print "trozos: " + t.imgs.length + ", de " + t.w + "x" + t.h + ":" + s
+    Print "iguales: " + iguales(t)
+    sobre(t.nodos[0], "opacity", "0.35")
+    sobre(t.nodos[2], "fill", "#00ffff")
+    Print "con otro color y otra opacidad: " + iguales(t)
+    documento_liberar(d)
+    Print "con el viewBox a otra escala y centrado: " + como(esquina + bola, "width=500 height=333 viewBox='3 2 40 30'")
+    Print "con algo quieto encima: " + como(bola + "<rect x=19 y=7 width=2 height=2 fill=#ffffff opacity=.5 />", normal)
+    Print "con sus px justos: " + como(esquina + bola, "width=330 height=333 viewBox='0 0 40 30' shape-rendering=crispEdges")
+    Print "con medidas en %: " + como(bola + "<rect width=100% height=2 />", normal)
+    Print "con un <use>: " + como(bola + "<use href=#b />", normal)
+    Print "con un recorte: " + como("<clipPath id=c><rect width=10 height=10 /></clipPath><g clip-path=url(#c)>" + bola + "</g>", normal)
+    Print "uno pequeño: " + como(bola, "width=40 height=30 viewBox='0 0 40 30'")
+    Print "casi todo cambia: " + como("<rect class=x width=36 height=28 />", normal)
+    Print "algo suelto dentro de defs: " + como("<defs>" + bola + "</defs>", normal)
+end

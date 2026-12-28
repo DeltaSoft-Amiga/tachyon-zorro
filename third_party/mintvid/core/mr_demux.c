@@ -346,6 +346,11 @@ int mr_demux_can_seek(const mr_demux *d)
     return d && d->kind == MR_CONTAINER_MOV && !mr_source_is_streaming(d->owned_source);
 }
 
+size_t mr_demux_pending(const mr_demux *d, int f)
+{
+    return d && d->kind == MR_CONTAINER_MOV ? mr_mov_pending(&d->u.mov, f) : 0;
+}
+
 mr_status mr_demux_seek(mr_demux *d, uint64_t target_us, uint64_t *out_us)
 {
     if (!mr_demux_can_seek(d)) return MR_EUNSUPPORTED;

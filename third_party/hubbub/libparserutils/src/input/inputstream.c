@@ -472,10 +472,14 @@ parserutils_error parserutils_inputstream_refill_buffer(
 		return error;
 
 	/* Remove the raw data we've processed from the raw buffer */
-	error = parserutils_buffer_discard(stream->raw, 0, 
-			stream->raw->length - raw_length);
-	if (error != PARSERUTILS_OK)
-		return error;
+	/* (dashweb: si solo quedaba lo del filtro no hay nada que quitar, y quitar nada de un buffer vacio es un error: se
+	   perdia el documento entero) */
+	if (stream->raw->length > raw_length) {
+		error = parserutils_buffer_discard(stream->raw, 0, 
+				stream->raw->length - raw_length);
+		if (error != PARSERUTILS_OK)
+			return error;
+	}
 
 	/* Fix up the utf8 buffer information */
 	stream->public.utf8->length = 

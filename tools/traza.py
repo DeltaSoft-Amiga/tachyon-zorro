@@ -12,6 +12,9 @@ _DASH_DIRS = [Path.home() / "Projects" / d for d in ("dash", "FreeMEMLang")]
 DASH = Path(os.environ.get("DASH", next((d for d in _DASH_DIRS if (d / "dash").exists()), _DASH_DIRS[0])))
 sys.path.insert(0, str(DASH / "tools"))
 from emu_run import run_programs
+import limpia_tmp
+
+limpia_tmp.preparar()
 
 pagina, ancho, niveles = sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else "940", sys.argv[3] if len(sys.argv) > 3 else "6"
 servidor = None

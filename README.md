@@ -11,7 +11,7 @@ It is also Dash's testbed: a large, demanding program that forces the language, 
 performance to grow.
 
 **Download:** beta release
-[v0.15.0-beta](https://github.com/FreeMEM/tachyon/releases/tag/v0.15.0-beta): `tachyon.lha` for AmigaOS 3 (68020 or
+[v0.16.0-beta](https://github.com/FreeMEM/tachyon/releases/tag/v0.16.0-beta): `tachyon.lha` for AmigaOS 3 (68020 or
 better, with FPU), `tachyon-os4.lha` for AmigaOS 4.1 (PowerPC; HTTPS needs AmiSSL 6.2 or later), `tachyon-mos.lha` for
 MorphOS 3.20 or later (these two have not been tested on a real machine yet), and packages for Linux (x64 and ARM64) and Windows. It is
 in beta:
@@ -51,6 +51,8 @@ stylesheets and scripts in parallel); links, anchors, forms (GET and POST). Plan
 - Images: JPEG, PNG, GIF, BMP, WebP and SVG with its own decoders in a separate process (the window doesn't stall),
   with transparency; ILBM and the rest via datatypes. Inline SVG in the page (icons and sprites with `<use>`).
 - Video: `<video>` and YouTube videos (MintVID), which start playing while they download, full screen.
+- Light YouTube pages: search, pick and watch a video without running the 14 MB of JavaScript of the real one (idea and
+  recipe by DeltaSoft-Amiga).
 - JavaScript with QuickJS (ES2023+, with FPU) and `Math.*` from fdlibm: DOM (`getElementById`, `querySelector(All)`,
   `innerHTML`, creating and moving nodes, added scripts...), events (mouse events too), `setTimeout`/
   `setInterval`, `fetch` and `XMLHttpRequest`, `TextEncoder`/`TextDecoder`, `crypto` (SHA-256, `randomUUID`),

@@ -1005,6 +1005,20 @@ mr_status mr_mov_next_packet(mr_mov *m, mr_packet *pkt)
 
 void mr_mov_rewind(mr_mov *m) { m->cursor = 0; }
 
+size_t mr_mov_pending(const mr_mov *m, int f)
+{
+    uint32_t i;
+    size_t base, end;
+    if (f < 0 || f >= m->nfile) return 0;
+    base = m->file[f].base;
+    end = m->file[f].end;
+    for (i = m->cursor; i < m->nsamples; i++) {
+        size_t o = m->samples[i].off;
+        if (o >= base && o < end) return o - base;
+    }
+    return m->file[f].next - base;
+}
+
 /* Seek to the nearest video keyframe at or before target_ms. m->samples[] is
  * sorted ascending by decode-time (t_ms), video-track order preserved within
  * that, so a linear scan back from the first sample at/after target_ms finds

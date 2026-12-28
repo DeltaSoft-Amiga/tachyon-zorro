@@ -15,8 +15,8 @@ los acentos de sus propios textos vayan en Latin-1, como los de una página (en 
 
 Los tests/test_*.py prueban el navegador entero, sin pantalla: lo compilan ellos y dicen con su código si pasan.
 
-Los ejecutables van a ~/.cache/tachyon/tests_nativo_* (no a /tmp, que va en RAM: cada pasada son ~700 MB) y se borran
-al acabar; con --guardar se quedan y se dice dónde."""
+Los ejecutables van a ~/.cache/tachyon/tests_nativo/ (no a /tmp, que va en RAM: cada pasada son ~700 MB) y se borran
+al acabar o, si se cortó, en la pasada siguiente; con --guardar se quedan y se dice dónde."""
 import argparse
 import os
 import re
@@ -30,9 +30,11 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import limpia_tmp
+
 ROOT = Path(__file__).resolve().parent.parent
-# Dash 3 (./dash --linux): el main de ~/Projects/dash; donde siga aparte, el worktree dash3 de ~/Projects/FreeMEMLang
-DASH_DEF = next((d for d in (Path.home() / "Projects/dash/dash", Path.home() / "Projects/FreeMEMLang/.worktrees/dash3/dash")
+# Dash 3 (./dash --linux): ~/Projects/dash; donde aún tiene su nombre de antes, ~/Projects/FreeMEMLang
+DASH_DEF = next((d for d in (Path.home() / "Projects/dash/dash", Path.home() / "Projects/FreeMEMLang/dash")
                  if d.exists()), Path.home() / "Projects/dash/dash")
 
 
@@ -111,7 +113,8 @@ def main():
         tests = [t for t in tests if any(f in t.stem for f in args.filtros)]
     cache = Path.home() / ".cache" / "tachyon"
     cache.mkdir(parents=True, exist_ok=True)
-    salida = Path(tempfile.mkdtemp(prefix="tests_nativo_", dir=cache))
+    # (1 GB: en el disco, y también cuando se corta la tanda hay que borrarla)
+    salida = Path(tempfile.mkdtemp(prefix="tests_nativo_", dir=cache) if args.guardar else limpia_tmp.carpeta(cache / "tests_nativo"))
     try:
         return _correr(args, t0, tests, salida)
     finally:
@@ -231,4 +234,5 @@ def _correr(args, t0, tests, salida):
 
 
 if __name__ == "__main__":
+    limpia_tmp.preparar()
     sys.exit(main())

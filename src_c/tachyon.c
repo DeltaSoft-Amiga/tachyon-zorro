@@ -158,6 +158,63 @@ LONG privado_poner(const char *nombre, LONG crear) {
 #endif
 }
 
+/* ==== lib/datos.dash ==== */
+/* Can this drawer be written? On the Amiga, what its disk says of itself (Info): only write-protected is no; a full one or
+   one still validating is yes. On Linux and macOS, the permissions and the mount; Windows only knows by trying */
+LONG cajon_escribible(const char *cajon) {
+#ifdef __amigaos__
+    struct InfoData *id;
+    LONG bien = 0;
+    BPTR l = Lock((CONST_STRPTR)cajon, ACCESS_READ);
+    if (!l) return 0;
+    /* (InfoData, on a multiple of 4) */
+    id = (struct InfoData *)AllocVec(sizeof *id, MEMF_PUBLIC | MEMF_CLEAR);
+    if (id) {
+        bien = !Info(l, id) || id->id_DiskState != ID_WRITE_PROTECTED;
+        FreeVec(id);
+    }
+    UnLock(l);
+    return bien;
+#elif defined(_WIN32)
+    char f[600];
+    size_t n = strlen(cajon);
+    BPTR fh;
+    if (!n || n > sizeof f - 40) return 0;
+    sprintf(f, "%s%sTachyon-%lu.tmp", cajon, cajon[n - 1] == ':' || cajon[n - 1] == '/' ? "" : "/",
+            (unsigned long)GetCurrentProcessId());
+    fh = Open((CONST_STRPTR)f, MODE_NEWFILE);
+    if (!fh) return 0;
+    Close(fh);
+    DeleteFile((CONST_STRPTR)f);
+    return 1;
+#else
+    char real[1024];
+    LONG bien;
+    BPTR l = Lock((CONST_STRPTR)cajon, ACCESS_READ);
+    if (!l) return 0;
+    bien = NameFromLock(l, (STRPTR)real, sizeof real) && access(real, W_OK) == 0;
+    UnLock(l);
+    return bien;
+#endif
+}
+/* Is this drawer on the same volume as RAM:? (Amiga; elsewhere, no) */
+LONG cajon_en_ram(const char *cajon) {
+#ifdef __amigaos__
+    LONG si = 0;
+    BPTR r = Lock((CONST_STRPTR)"RAM:", ACCESS_READ), l;
+    if (!r) return 0;
+    l = Lock((CONST_STRPTR)cajon, ACCESS_READ);
+    if (l) {
+        si = SameLock(l, r) != LOCK_DIFFERENT;
+        UnLock(l);
+    }
+    UnLock(r);
+    return si;
+#else
+    return 0;
+#endif
+}
+
 #include "fuente_var.c"
 
 /* ==== lib/js.dash ==== */
@@ -230,7 +287,12 @@ void _js_aserto(const char *e, const char *fichero, int linea) {
    never less than JS_MEMORIA nor more than JS_MEMORIA_MAX (QuickJS needs ~60 MB just to parse YouTube's 10.8 MB
    script: with 48 it ran out of memory and said "unexpected end of comment"; tarea 38a) */
 #define JS_MEMORIA (48L * 1024 * 1024)
+#ifdef __amigaos__
 #define JS_MEMORIA_MAX (256L * 1024 * 1024)
+#else
+/* (Linux and Windows: a YouTube video page goes past 256 MB, and Tachyon said "low memory" on a PC with 62 GB) */
+#define JS_MEMORIA_MAX (1024L * 1024 * 1024)
+#endif
 static size_t _js_memoria_tope(void) {
     ULONG libre = AvailMem(MEMF_ANY), tope = libre / 3 * 2;
     if (tope < (ULONG)JS_MEMORIA) tope = JS_MEMORIA;
@@ -344,6 +406,8 @@ static ULONG _js_cedido = 0;
 static void (*_js_red_tic)(void) = 0;
 static int _js_red = 0;
 static ULONG _js_red_t = 0;
+static ULONG _js_margen_t = 0;
+static void _js_margen(JSRuntime *rt);
 #if defined(JS_PERFIL) && !defined(__amigaos__)
 static void _jp_mirar(JSRuntime *rt);
 #endif
@@ -366,9 +430,13 @@ static int _js_interrumpir(JSRuntime *rt, void *o) {
             _js_red_t = _js_ms();
         }
     }
+    t = _js_ms();
+    if (t - _js_margen_t >= 250UL) {
+        _js_margen_t = t;
+        _js_margen(rt);
+    }
     if (_js_tope <= 0 && !_js_pedido)
         return 0;
-    t = _js_ms();
     if (_js_avisado) {
         if (t - _js_corte <= 5000UL)
             return 0;
@@ -535,15 +603,21 @@ static void _jm_sano(APTR pool) {
 }
 #endif
 static ULONG _jm_reserva = 0, _jm_desde = 0;
+/* (la chip no cuenta, si hay fast: es de la pantalla y del sonido; como memoria_libre de lib/memoria.dash) */
+static ULONG _jm_cual = MEMF_ANY;
 static int _jm_hay(size_t n) {
     if (_jm_reserva == 0) {
-        ULONG r = AvailMem(MEMF_ANY | MEMF_TOTAL) / 16;
+        ULONG r;
+#ifdef __amigaos__
+        if (AvailMem(MEMF_FAST | MEMF_TOTAL) > 0) _jm_cual = MEMF_FAST;
+#endif
+        r = AvailMem(_jm_cual | MEMF_TOTAL) / 16;
         _jm_reserva = r < 512UL * 1024 ? 512UL * 1024 : r > 6UL * 1024 * 1024 ? 6UL * 1024 * 1024 : r;
     }
     _jm_desde += n;
     if (_jm_desde < 64UL * 1024 && n < 16UL * 1024) return 1;
     _jm_desde = 0;
-    return AvailMem(MEMF_ANY) > _jm_reserva + n;
+    return AvailMem(_jm_cual) > _jm_reserva + n;
 }
 /* Dos pools por motor: el de siempre (charcos de 512 KB) y, si un charco nuevo de esos ya no cabe seguido (la memoria
    del Amiga troceada: con YouTube, 57 MB libres pero ningún bloque de más de ~800 KB, y QuickJS daba decenas de "out
@@ -552,7 +626,18 @@ static int _jm_hay(size_t n) {
 #define _JM_CHARCO_CHICO (64UL * 1024)
 #define _JM_SOLO_CHICO (16UL * 1024)
 /* (estado: el JSMallocState de su motor, el último que pasó QuickJS; js_memoria lee de ahí lo que lleva) */
-typedef struct { APTR grande, chico; JSMallocState *estado; } _JmPools;
+typedef struct {
+    APTR grande, chico;
+    JSMallocState *estado;
+    size_t maximo;          /* lo más que ha llevado: lo que suelta QuickJS se queda casi todo en los charcos (js_hueco) */
+} _JmPools;
+/* La basura espera a que el motor crezca la mitad de lo que lleva. Con 30 MB eran 15 más, y con poca memoria se paraba el
+   JavaScript de la página sin haberla recogido: como mucho, un cuarto de lo que queda libre */
+static void _js_margen(JSRuntime *rt) {
+    ULONG libre = AvailMem(_jm_cual), m;
+    m = libre > _jm_reserva ? (libre - _jm_reserva) / 4 : 0;
+    JS_SetGCMargin(rt, m < 512UL * 1024 ? 512UL * 1024 : m);
+}
 static APTR _jm_pool_crear(void) {
     _JmPools *p = (_JmPools *)AllocVec(sizeof(_JmPools), MEMF_ANY | MEMF_CLEAR);
     if (!p) return NULL;
@@ -591,8 +676,12 @@ static size_t _jm_tamano(const void *p) { return p ? ((const size_t *)((const ch
    los 24 MB con los que dashweb suelta el JavaScript de la página, dw_js_minima), el tope sube lo justo, sin pasar
    de JS_MEMORIA_MAX. */
 #define _JM_HOLGURA (32UL * 1024 * 1024)
+/* (js_fallar, para las pruebas: una de cada tantas peticiones de QuickJS, como si no cupiera) */
+static ULONG _jm_falla = 0, _jm_falla_n = 0;
+void js_fallar(LONG cada, LONG desde) { _jm_falla = cada > 0 ? (ULONG)cada : 0; _jm_falla_n = desde > 0 ? (ULONG)desde : 0; }
 static int _jm_cabe(JSMallocState *s, size_t n) {
     ULONG libre;
+    if (_jm_falla && ++_jm_falla_n % _jm_falla == 0) return 0;
     if (s->malloc_size + n <= s->malloc_limit) return 1;
     /* (un tope impar es de js_limite, puesto a mano: ese no se mueve; los de _js_memoria_tope son pares) */
     if ((s->malloc_limit & 1) || s->malloc_size + n > JS_MEMORIA_MAX) return 0;
@@ -626,6 +715,7 @@ static void *_jm_malloc(JSMallocState *s, size_t n) {
     s->malloc_count++;
     s->malloc_size += n + _JM_CABECERA;
     ((_JmPools *)s->opaque)->estado = s;
+    if (s->malloc_size > ((_JmPools *)s->opaque)->maximo) ((_JmPools *)s->opaque)->maximo = s->malloc_size;
     return (char *)p + _JM_CABECERA;
 }
 static void _jm_free(JSMallocState *s, void *q) {
@@ -1298,6 +1388,12 @@ static int _jsc_escritos = 0;          /* desde el �ltimo repaso de la carpeta *
 LONG js_cache_leidos(void) { return _js_cache_js_leidos; }
 /* Ni leerla ni escribirla (la ventana privada, tarea 82i: sus ficheros dicen qu� webs se vieron) */
 void js_cache_apagar(void) { _jsc_estado = 0; }
+/* Otra carpeta para ella (lib/datos.dash: junto al programa no se puede escribir), antes de usarla */
+static char _jsc_carpeta[80] = "PROGDIR:Tachyon.js";
+void js_cache_en(const char *carpeta)
+{
+    if (strlen(carpeta) < sizeof(_jsc_carpeta)) strcpy(_jsc_carpeta, carpeta);
+}
 /* (por palabras de 32 bits, no por bytes: el texto de YouTube son 1,8 MB y en un 68020 cada vuelta cuenta) */
 static ULONG _jsc_suma(const char *t, size_t n)
 {
@@ -1316,8 +1412,8 @@ static int _jsc_lista(void)
         BPTR l;
         _jsc_estado = 0;
         if (getenv("TACHYON_SIN_CACHE_JS")) return 0;
-        l = Lock((STRPTR)"PROGDIR:Tachyon.js", ACCESS_READ);
-        if (!l) l = CreateDir((STRPTR)"PROGDIR:Tachyon.js");
+        l = Lock((STRPTR)_jsc_carpeta, ACCESS_READ);
+        if (!l) l = CreateDir((STRPTR)_jsc_carpeta);
         if (l) { UnLock(l); _jsc_estado = 1; }
     }
     return _jsc_estado;
@@ -1327,12 +1423,12 @@ static void _jsc_fichero(char *f, const char *url, ULONG suma)
     ULONG h = suma;
     const char *p;
     for (p = url; *p; p++) h = h * 33 + (unsigned char)*p;
-    sprintf(f, "PROGDIR:Tachyon.js/%08lx.bc", (unsigned long)h);
+    sprintf(f, "%s/%08lx.bc", _jsc_carpeta, (unsigned long)h);
 }
 /* El script de esa direcci�n, ya compilado (una funci�n para JS_EvalFunction), o JS_UNDEFINED */
 static JSValue _jsc_leer(JSContext *ctx, const char *url, const char *fuente, size_t n, ULONG suma)
 {
-    char f[64];
+    char f[112];
     BPTR fh;
     ULONG cab[6];
     size_t lu = strlen(url);
@@ -1380,7 +1476,7 @@ static void _jsc_recortar(void)
     tope = (ULONG)mb * 1048576UL;
     e = (struct Fichero *)malloc(sizeof(*e) * (_JSC_FICHEROS * 2));
     fib = (struct FileInfoBlock *)AllocDosObject(DOS_FIB, NULL);
-    l = Lock((STRPTR)"PROGDIR:Tachyon.js", ACCESS_READ);
+    l = Lock((STRPTR)_jsc_carpeta, ACCESS_READ);
     if (e && fib && l && Examine(l, fib)) {
         while (k < _JSC_FICHEROS * 2 && ExNext(l, fib)) {
             size_t n = strlen((const char *)fib->fib_FileName);
@@ -1398,7 +1494,7 @@ static void _jsc_recortar(void)
     quedan = k;
     while (e && (total > tope || quedan > _JSC_FICHEROS)) {
         int viejo = -1;
-        char nom[48];
+        char nom[112];
         for (i = 0; i < k; i++) {
             if (e[i].fuera) continue;
             if (viejo < 0 || e[i].f.ds_Days < e[viejo].f.ds_Days || (e[i].f.ds_Days == e[viejo].f.ds_Days
@@ -1409,8 +1505,7 @@ static void _jsc_recortar(void)
         e[viejo].fuera = 1;
         total -= e[viejo].tam;
         quedan--;
-        strcpy(nom, "PROGDIR:Tachyon.js/");
-        strcat(nom, e[viejo].n);
+        sprintf(nom, "%s/%s", _jsc_carpeta, e[viejo].n);
         DeleteFile((STRPTR)nom);
     }
     if (fib) FreeDosObject(DOS_FIB, fib);
@@ -1420,7 +1515,7 @@ static void _jsc_recortar(void)
 static void _jsc_guardar(_JscPendiente *p)
 {
     JSContext *ctx = p->ctx;
-    char nom[64], nuevo[72];
+    char nom[112], nuevo[120];
     size_t largo = 0, lu = strlen(p->url);
     uint8_t *b;
     BPTR fh;
@@ -1768,6 +1863,58 @@ LONG js_memoria(LONG js)
     JS_ComputeMemoryUsage(m->rt, &u);
     return (LONG)u.malloc_size;
 }
+/* js_recoger(js): la basura del motor, ya; los bytes que ha soltado */
+LONG js_recoger(LONG js)
+{
+    _JsMotor *m = (_JsMotor *)js;
+    size_t tope, antes, ahora;
+    ULONG libre;
+    if (!m) return 0;
+    libre = AvailMem(_jm_cual);
+    JS_GetMemoryLimit(m->rt, &tope, &antes);
+    JS_RunGC(m->rt);
+    JS_GetMemoryLimit(m->rt, &tope, &ahora);
+#ifndef _JS_GUARDAS
+    if (m->pool) {
+        /* (los charcos que han quedado vacíos ya son del sistema) */
+        _JmPools *p = (_JmPools *)m->pool;
+        ULONG mas = AvailMem(_jm_cual);
+        mas = mas > libre ? mas - libre : 0;
+        p->maximo = p->maximo > ahora + mas ? p->maximo - mas : ahora;
+    }
+#endif
+    _js_margen(m->rt);
+    return ahora < antes ? (LONG)(antes - ahora) : 0;
+}
+/* js_apretar(js, bytes): aprieta los textos de los scripts hasta soltar esos bytes; los que ha soltado, que casi todos vuelven
+   al sistema (son bloques grandes, sin charco) */
+LONG js_apretar(LONG js, LONG bytes)
+{
+    _JsMotor *m = (_JsMotor *)js;
+    LONG n;
+    if (!m || bytes <= 0) return 0;
+    n = (LONG)JS_PackSources(m->rt, (size_t)bytes);
+#ifndef _JS_GUARDAS
+    if (m->pool && n > 0) {
+        _JmPools *p = (_JmPools *)m->pool;
+        p->maximo = p->maximo > (size_t)n ? p->maximo - n : 0;
+        if (p->estado && p->maximo < p->estado->malloc_size) p->maximo = p->estado->malloc_size;
+    }
+#endif
+    return n;
+}
+/* js_hueco(js): los bytes que el motor puede volver a pedir sin quitárselos al sistema (más o menos) */
+LONG js_hueco(LONG js)
+{
+    _JsMotor *m = (_JsMotor *)js;
+#ifndef _JS_GUARDAS
+    if (m && m->pool && ((_JmPools *)m->pool)->estado) {
+        _JmPools *p = (_JmPools *)m->pool;
+        return p->maximo > p->estado->malloc_size ? (LONG)(p->maximo - p->estado->malloc_size) : 0;
+    }
+#endif
+    return 0;
+}
 void js_limite(LONG js, LONG bytes)
 {
     _JsMotor *m = (_JsMotor *)js;
@@ -1797,6 +1944,27 @@ void js_parar(void)
 LONG js_faltas_memoria(void)
 {
     return (LONG)_jm_sin_memoria;
+}
+/* El JSON de t[desde:fin], en UTF-8, a la variable global "nombre" (de DeltaSoft-Amiga, tachyon-zorro). JS_ParseJSON
+   quiere un cero al final: va una copia */
+LONG js_json(LONG js, STRPTR nombre, STRPTR t, LONG desde, LONG fin)
+{
+    _JsMotor *m = (_JsMotor *)js;
+    JSValue v, g;
+    char *c;
+    if (!m || !t || desde < 0 || fin <= desde || (size_t)fin > strlen((const char *)t)) return 0;
+    c = (char *)malloc((size_t)(fin - desde) + 1);
+    if (!c) return 0;
+    memcpy(c, (const char *)t + desde, (size_t)(fin - desde));
+    c[fin - desde] = 0;
+    _js_empieza();
+    v = JS_ParseJSON(m->ctx, c, (size_t)(fin - desde), "<json>");
+    free(c);
+    if (JS_IsException(v)) { JS_FreeValue(m->ctx, JS_GetException(m->ctx)); return 0; }
+    g = JS_GetGlobalObject(m->ctx);
+    JS_SetPropertyStr(m->ctx, g, (const char *)nombre, v);
+    JS_FreeValue(m->ctx, g);
+    return 1;
 }
 STRPTR js_error(LONG js)
 {
@@ -2849,13 +3017,39 @@ static JSValue _jsdom_set_innerHTML(JSContext *ctx, JSValueConst this_val, JSVal
     return JS_UNDEFINED;
 }
 
+/* El valor de un atributo de n, en su sitio y sin copiarlo (NULL: no lo tiene). Por Dash eran dos llamadas (si lo tiene y
+   cuál es), con el nombre en minúsculas cada vez y una copia del valor: buscar un teclado en Amazon lee 13.000 atributos de
+   6 KB de media, 83 MB de copias */
+static STRPTR _jsdom_atr_de(_Dash_Nodo *n, const char *a) {
+    char b[64];
+    LONG i, k = n->atributos ? DashArray_length(n->atributos) : 0;
+    if (!k) return NULL;
+    for (i = 0; a[i]; i++) {
+        if (i == 63 || (unsigned char)a[i] >= 0x80) return jsdom_tiene_atributo(n, (STRPTR)a) ? jsdom_atributo(n, (STRPTR)a) : NULL;
+        b[i] = a[i] >= 'A' && a[i] <= 'Z' ? a[i] + 32 : a[i];
+    }
+    b[i] = 0;
+    for (i = 0; i < k; i++) {
+        _Dash_Atributo *at = (_Dash_Atributo *)DashArray_get(n->atributos, i);
+        const char *t = (const char *)at->nombre;
+        if (t && t[0] == b[0] && !strcmp(t, b)) return at->valor ? at->valor : (STRPTR)"";
+    }
+    return NULL;
+}
+
+/* ¿El atributo a de n vale k? */
+static int _jsdom_atr_es(_Dash_Nodo *n, const char *a, const char *k) {
+    STRPTR v = _jsdom_atr_de(n, a);
+    return v && !strcmp((const char *)v, k);
+}
+
 /* un atributo de n: como lleg�, en UTF-8, si algo no cabe en Latin-1 (Nodo.unicode de lib/dom.dash) */
 static JSValue _jsdom_atributo_js(JSContext *ctx, _Dash_Nodo *n, const char *a) {
     if (n->unicode) {
         STRPTR u = jsdom_atributo_unicode(n, (STRPTR)a);
         if (u && *u) return JS_NewString(ctx, (const char *)u);
     }
-    return _jsdom_cadena(ctx, jsdom_atributo(n, (STRPTR)a));
+    return _jsdom_cadena(ctx, _jsdom_atr_de(n, a));
 }
 
 /* id and className: getters and setters of an attribute (magic 0: id, 1: class) */
@@ -2967,7 +3161,11 @@ static JSValue _jsdom_getAttribute(JSContext *ctx, JSValueConst this_val, int ar
     JSValue v;
     _JSDOM_ESTE;
     a = _jsdom_arg(ctx, argc, argv, 0);
-    v = a && jsdom_tiene_atributo(n, (STRPTR)a) ? _jsdom_atributo_js(ctx, n, a) : JS_NULL;
+    v = JS_NULL;
+    if (a) {
+        STRPTR t = _jsdom_atr_de(n, a);
+        if (t) v = n->unicode ? _jsdom_atributo_js(ctx, n, a) : _jsdom_cadena(ctx, t);
+    }
     _jsdom_soltar(a);
     return v;
 }
@@ -2977,7 +3175,7 @@ static JSValue _jsdom_hasAttribute(JSContext *ctx, JSValueConst this_val, int ar
     BOOL r;
     _JSDOM_ESTE;
     a = _jsdom_arg(ctx, argc, argv, 0);
-    r = a && jsdom_tiene_atributo(n, (STRPTR)a);
+    r = a && _jsdom_atr_de(n, a) != NULL;
     _jsdom_soltar(a);
     return JS_NewBool(ctx, r);
 }
@@ -3190,7 +3388,8 @@ typedef struct {
     LONG version;        /* -1: sin lista */
     LONG version_uno;    /* la versión en que se ha buscado solo el primero (_col_leer) */
     int arbol;           /* 1: solo depende de los hijos que entran o salen (dom_version_arbol; tarea 76a);
-                            2: y de las clases (dom_version_clases) */
+                            2: y de las clases (dom_version_clases);
+                            3: y de los name e id (dom_version_nombres) */
     _Dash_Nodo **nodos;
     JSValue *objs;       /* el objeto de JS de cada uno, al pedirlo (JS_UNDEFINED hasta entonces) */
     uint32_t n, cap;
@@ -3246,7 +3445,7 @@ static JSValue _col_obj(JSContext *ctx, _JsCol *c, uint32_t i) {
 
 /* la versión de lo que mira la colección: los hijos (children, getElementsByTagName) o cualquier cambio */
 static LONG _col_version(_JsCol *c) {
-    return c->arbol == 2 ? dom_version_clases() : c->arbol ? dom_version_arbol_actual() : dom_version_actual();
+    return c->arbol == 3 ? dom_version_nombres() : c->arbol == 2 ? dom_version_clases() : c->arbol ? dom_version_arbol_actual() : dom_version_actual();
 }
 
 /* la lista al día; -1 si falla (excepción puesta) */
@@ -3335,9 +3534,7 @@ static _Dash_Nodo *_col_por_nombre(JSContext *ctx, _JsCol *c, const char *k) {
     if (!k[0] || c->tipo == 3 || c->tipo == 9) return NULL;
     for (i = 0; i < c->n; i++) {
         _Dash_Nodo *nd = c->nodos[i];
-        if ((jsdom_tiene_atributo(nd, (STRPTR)"id") && !strcmp((const char *)jsdom_atributo(nd, (STRPTR)"id"), k))
-            || (jsdom_tiene_atributo(nd, (STRPTR)"name") && !strcmp((const char *)jsdom_atributo(nd, (STRPTR)"name"), k)
-                && _col_de_html(ctx, nd)))
+        if (_jsdom_atr_es(nd, "id", k) || (_jsdom_atr_es(nd, "name", k) && _col_de_html(ctx, nd)))
             return nd;
     }
     return NULL;
@@ -3354,7 +3551,7 @@ static JSValue _col_valor(JSContext *ctx, _JsCol *c, _Dash_Nodo *nd, JSAtom prop
     k = _js_texto(ctx, v);
     for (i = 0; k && i < c->n; i++) {
         _Dash_Nodo *x = c->nodos[i];
-        if (!strcmp((const char *)jsdom_atributo(x, (STRPTR)"name"), k) || !strcmp((const char *)jsdom_atributo(x, (STRPTR)"id"), k)) n++;
+        if (_jsdom_atr_es(x, "name", k) || _jsdom_atr_es(x, "id", k)) n++;
     }
     if (k) _jsdom_soltar(k);
     if (n > 1) {
@@ -3508,9 +3705,10 @@ static int _col_nombres(JSContext *ctx, JSPropertyEnum **ptab, uint32_t *plen, J
             const char *at = m ? "name" : "id";
             JSValue s;
             JSAtom x;
-            if (!jsdom_tiene_atributo(nd, (STRPTR)at) || !((const char *)jsdom_atributo(nd, (STRPTR)at))[0]) continue;
+            STRPTR de = _jsdom_atr_de(nd, at);
+            if (!de || !((const char *)de)[0]) continue;
             if (m && !_col_de_html(ctx, nd)) continue;
-            s = _jsdom_cadena(ctx, jsdom_atributo(nd, (STRPTR)at));
+            s = _jsdom_cadena(ctx, de);
             x = JS_ValueToAtom(ctx, s);
             JS_FreeValue(ctx, s);
             for (j = n; j < k && t[j].atom != x; j++) ;
@@ -3698,6 +3896,8 @@ static JSValue _forma_col(JSContext *ctx, JSValueConst obj, _Dash_Nodo *n) {
     if (JS_IsException(o)) return o;
     g = JS_GetGlobalObject(ctx);
     pt = JS_GetPropertyStr(ctx, g, "__dashweb_protos");
+    /* (document.algo y window.algo: con cualquier atributo que cambiara se recorría la página entera) */
+    if (tipo == 8) ((_JsCol *)JS_GetOpaque(o, _col_clase))->arbol = 3;
     if (tipo != 8 && JS_IsObject(pt)) {
         p = JS_GetPropertyStr(ctx, pt, tipo == 5 ? "#campos" : "#opciones");
         if (JS_IsObject(p)) JS_SetPrototype(ctx, o, p);
@@ -3966,16 +4166,16 @@ static JSValue _jsdom_caja(JSContext *ctx, JSValueConst this_val, int argc, JSVa
     JS_SetPropertyUint32(ctx, a, 1, JS_NewInt32(ctx, jsdom_caja_libre(n, 1)));
     JS_SetPropertyUint32(ctx, a, 2, JS_NewInt32(ctx, jsdom_caja_libre(n, 2)));
     JS_SetPropertyUint32(ctx, a, 3, JS_NewInt32(ctx, jsdom_caja_libre(n, 3)));
-    JS_SetPropertyUint32(ctx, a, 4, JS_NewBool(ctx, n->caja_fija));
+    JS_SetPropertyUint32(ctx, a, 4, JS_NewBool(ctx, n->raro->caja_fija));
     {
         /* el sticky más cercano hacia fuera (él incluido): [5..7] = su sitio, su top y lo más abajo que va */
         _Dash_Nodo *p = n;
         LONG pase = doc->caja_pase;
-        while (p && p->pg_pase != pase) p = p->padre;
+        while (p && p->raro->pg_pase != pase) p = p->padre;
         if (p) {
-            JS_SetPropertyUint32(ctx, a, 5, JS_NewInt32(ctx, p->pg_y0));
-            JS_SetPropertyUint32(ctx, a, 6, JS_NewInt32(ctx, p->pg_top));
-            JS_SetPropertyUint32(ctx, a, 7, JS_NewInt32(ctx, p->pg_fin));
+            JS_SetPropertyUint32(ctx, a, 5, JS_NewInt32(ctx, p->raro->pg_y0));
+            JS_SetPropertyUint32(ctx, a, 6, JS_NewInt32(ctx, p->raro->pg_top));
+            JS_SetPropertyUint32(ctx, a, 7, JS_NewInt32(ctx, p->raro->pg_fin));
         }
         /* [8]: los que llevan transform, de el hacia fuera (getBoundingClientRect les aplica la matriz) */
         p = jsdom_girado(n);
@@ -4483,6 +4683,19 @@ static JSValue _jsdom_oculto_js(JSContext *ctx, JSValueConst this_val, int argc,
     return JS_NewBool(ctx, jsdom_oculto(n, argc > 1 && JS_ToBool(ctx, argv[1])));
 }
 
+/* __dashweb_se_ve(elemento, que): Element.checkVisibility() (lib/jsdom.dash jsdom_se_ve); que: 1, opacity; 2, visibility */
+static JSValue _jsdom_se_ve_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL;
+    int32_t que = 0;
+    if (!n) return JS_NewInt32(ctx, 0);
+    if (argc > 1) JS_ToInt32(ctx, &que, argv[1]);
+    if (jsdom_al_pedir_estilo) {
+        _JsDom *d = _jsdom_de(ctx);
+        if (d && d->doc) jsdom_al_pedir_estilo(jsdom_doc_de_caja(n, d->doc), n);
+    }
+    return JS_NewInt32(ctx, jsdom_se_ve(n, que & 1, (que & 2) != 0));
+}
+
 /* __dashweb_pide_modulo(direcci�n): el de un <link rel=modulepreload> que mete la p�gina, por adelantado */
 static JSValue _jsdom_pide_modulo(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     char *a = _jsdom_arg(ctx, argc, argv, 0);
@@ -4708,6 +4921,9 @@ static JSValue _jsdom_objetivo(JSContext *ctx, JSValueConst this_val, int argc, 
 static JSValue _jsdom_version(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     return JS_NewInt32(ctx, dom_version_actual());
 }
+
+/* __dashweb_hojas_num(): sube con cada cambio del texto de algún <style> */
+static JSValue _jsdom_hojas_num(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) { return JS_NewInt32(ctx, dom_version_de_hojas() & 0x3fffffff); }
 
 /* __dashweb_calc_num(): sube con todo lo que puede cambiar un estilo o una caja mientras corre un script (un cambio del DOM, una maqueta, o algo
    que se apunta como cambio sin tocarlo: el foco, lo marcado). getComputedStyle recuerda con el lo que ya calculo */
@@ -5374,6 +5590,7 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_traza", JS_NewCFunction(m->ctx, _jsdom_traza_js, "__dashweb_traza", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_version", JS_NewCFunction(m->ctx, _jsdom_version, "__dashweb_version", 0));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_calc_num", JS_NewCFunction(m->ctx, _jsdom_calc_num, "__dashweb_calc_num", 0));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_hojas_num", JS_NewCFunction(m->ctx, _jsdom_hojas_num, "__dashweb_hojas_num", 0));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_url_facil", JS_NewCFunction(m->ctx, _jsdom_url_facil, "__dashweb_url_facil", 4));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_galletas", JS_NewCFunction(m->ctx, _jsdom_galletas, "__dashweb_galletas", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_desborde", JS_NewCFunction(m->ctx, _jsdom_desborde, "__dashweb_desborde", 2));
@@ -5407,6 +5624,7 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_letra_pide", JS_NewCFunction(m->ctx, _lz_letra_pide, "__dashweb_letra_pide", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_puntos", JS_NewCFunction(m->ctx, _lzi_de_puntos, "__dashweb_puntos", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_png", JS_NewCFunction(m->ctx, _jsdom_png, "__dashweb_png", 3));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_se_ve", JS_NewCFunction(m->ctx, _jsdom_se_ve_js, "__dashweb_se_ve", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_oculto", JS_NewCFunction(m->ctx, _jsdom_oculto_js, "__dashweb_oculto", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_pide_modulo", JS_NewCFunction(m->ctx, _jsdom_pide_modulo, "__dashweb_pide_modulo", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_calculado", JS_NewCFunction(m->ctx, _jsdom_calculado, "__dashweb_calculado", 2));
@@ -5666,6 +5884,17 @@ struct _Dash_Nodo * jsdom_envio(LONG js)
 #include <hubbub/parser.h>
 #include <hubbub/tree.h>
 /* lib/html5.dash: the tree Hubbub builds, as numbered nodes (1 = the document) */
+/* Los nombres y los valores de los atributos se repiten sin parar (Wikipedia: 40.000 atributos): cada texto distinto,
+   una vez, con su numero; lib/html5.dash hace asi un solo texto de Dash de cada uno */
+typedef struct _H5Cadena {
+    struct _H5Cadena *sig;
+    ULONG suma;
+    LONG num;                /* desde 1, por orden de llegada */
+    LONG largo;
+    BOOL ascii;
+    char s[1];
+} _H5Cadena;
+
 typedef struct {
     short tipo;              /* DOM_ELEMENTO 1, DOM_TEXTO 3, DOM_COMENTARIO 8, DOM_DOCUMENTO 9, doctype 10 */
     char *nombre;            /* element: its name in lower case */
@@ -5674,7 +5903,7 @@ typedef struct {
     LONG form;               /* un campo: el <form> abierto al llegar el */
     LONG *hijos;
     LONG nh, ch;
-    char **an, **av;         /* attributes: names (lower case) and values */
+    _H5Cadena **at;          /* attributes: name (lower case) and value, one after another */
     LONG na, ca;
     LONG lt, ct;             /* de un texto: lo que mide y lo que cabe en su sitio (_h5_juntar) */
 } _H5Nodo;
@@ -5682,6 +5911,8 @@ typedef struct {
 typedef struct {
     _H5Nodo *n;
     LONG cuantos, cap;
+    _H5Cadena **cadenas;     /* por su suma */
+    LONG ncad, ccad;
     char *doctype;
     BOOL mal;                /* out of memory */
     int modo;                /* hubbub_quirks_mode: 0 no-quirks, 1 limited, 2 quirks */
@@ -5694,6 +5925,51 @@ static char *_h5_copia(const uint8_t *p, size_t len, BOOL minusculas) {
     for (i = 0; i < len; i++) r[i] = (minusculas && p[i] >= 'A' && p[i] <= 'Z') ? p[i] + 32 : p[i];
     r[len] = 0;
     return r;
+}
+
+static _H5Cadena *_h5_cadena(_H5 *h, const uint8_t *p, size_t len, BOOL minusculas) {
+    ULONG suma = 5381;
+    unsigned char o = 0;
+    size_t i;
+    _H5Cadena *c, **sitio;
+    for (i = 0; i < len; i++) {
+        uint8_t k = (minusculas && p[i] >= 'A' && p[i] <= 'Z') ? p[i] + 32 : p[i];
+        suma = suma * 33 + k;
+        o |= k;
+    }
+    if (h->ncad >= h->ccad) {
+        LONG cap = h->ccad ? h->ccad * 4 : 1024, j;
+        _H5Cadena **t = (_H5Cadena **)calloc(cap, sizeof(_H5Cadena *));
+        if (!t) { h->mal = TRUE; return NULL; }
+        for (j = 0; j < h->ccad; j++) {
+            while ((c = h->cadenas[j]) != NULL) {
+                h->cadenas[j] = c->sig;
+                c->sig = t[c->suma & (ULONG)(cap - 1)];
+                t[c->suma & (ULONG)(cap - 1)] = c;
+            }
+        }
+        free(h->cadenas);
+        h->cadenas = t;
+        h->ccad = cap;
+    }
+    sitio = &h->cadenas[suma & (ULONG)(h->ccad - 1)];
+    for (c = *sitio; c; c = c->sig) {
+        if (c->suma != suma || c->largo != (LONG)len) continue;
+        if (!minusculas) { if (!memcmp(c->s, p, len)) return c; continue; }
+        for (i = 0; i < len && c->s[i] == (char)((p[i] >= 'A' && p[i] <= 'Z') ? p[i] + 32 : p[i]); i++) ;
+        if (i == len) return c;
+    }
+    c = (_H5Cadena *)malloc(sizeof(_H5Cadena) + len);
+    if (!c) { h->mal = TRUE; return NULL; }
+    for (i = 0; i < len; i++) c->s[i] = (minusculas && p[i] >= 'A' && p[i] <= 'Z') ? p[i] + 32 : p[i];
+    c->s[len] = 0;
+    c->suma = suma;
+    c->largo = (LONG)len;
+    c->ascii = o < 128;
+    c->num = ++h->ncad;
+    c->sig = *sitio;
+    *sitio = c;
+    return c;
 }
 
 static LONG _h5_nuevo(_H5 *h, int tipo) {
@@ -5754,22 +6030,21 @@ static void _h5_atributo(_H5 *h, LONG id, const hubbub_attribute *a) {
        DOM en su nombre; el prefijo sigue delante en el texto. WPT dom/nodes Attr-prefix) */
     size_t pre = a->ns == HUBBUB_NS_XLINK ? 6 : a->ns == HUBBUB_NS_XML ? 4
                : a->ns == HUBBUB_NS_XMLNS && !(a->name.len == 5 && !memcmp(a->name.ptr, "xmlns", 5)) ? 6 : 0;
-    char *nombre = _h5_copia(a->name.ptr - pre, a->name.len + pre, TRUE);
+    _H5Cadena *nombre = _h5_cadena(h, a->name.ptr - pre, a->name.len + pre, TRUE), *valor;
     LONG i;
-    if (!nombre) { h->mal = TRUE; return; }
-    for (i = 0; i < x->na; i++) if (!strcmp(x->an[i], nombre)) { free(nombre); return; }
+    if (!nombre) return;
+    for (i = 0; i < x->na; i++) if (x->at[i * 2] == nombre) return;
+    valor = _h5_cadena(h, a->value.ptr, a->value.len, FALSE);
+    if (!valor) return;
     if (x->na + 1 > x->ca) {
         LONG ca = x->ca ? x->ca * 2 : 4;
-        char **an = (char **)realloc(x->an, ca * sizeof(char *)), **av;
-        if (!an) { free(nombre); h->mal = TRUE; return; }
-        x->an = an;
-        av = (char **)realloc(x->av, ca * sizeof(char *));
-        if (!av) { free(nombre); h->mal = TRUE; return; }
-        x->av = av;
+        _H5Cadena **at = (_H5Cadena **)realloc(x->at, ca * 2 * sizeof(_H5Cadena *));
+        if (!at) { h->mal = TRUE; return; }
+        x->at = at;
         x->ca = ca;
     }
-    x->an[x->na] = nombre;
-    x->av[x->na] = _h5_copia(a->value.ptr, a->value.len, FALSE);
+    x->at[x->na * 2] = nombre;
+    x->at[x->na * 2 + 1] = valor;
     x->na++;
 }
 
@@ -5895,8 +6170,8 @@ static LONG _h5_clonar(_H5 *h, LONG id, BOOL hondo) {
         hubbub_attribute a;
         o = _H5N(h, id);
         a.ns = HUBBUB_NS_NULL;
-        a.name.ptr = (const uint8_t *)o->an[i]; a.name.len = strlen(o->an[i]);
-        a.value.ptr = (const uint8_t *)o->av[i]; a.value.len = o->av[i] ? strlen(o->av[i]) : 0;
+        a.name.ptr = (const uint8_t *)o->at[i * 2]->s; a.name.len = o->at[i * 2]->largo;
+        a.value.ptr = (const uint8_t *)o->at[i * 2 + 1]->s; a.value.len = o->at[i * 2 + 1]->largo;
         _h5_atributo(h, c, &a);
     }
     if (hondo) {
@@ -5956,17 +6231,18 @@ static hubbub_error _h5_juego(void *ctx, const char *e) { return HUBBUB_OK; }
 static hubbub_error _h5_script(void *ctx, void *s) { return HUBBUB_OK; }
 
 static void _h5_liberar_todo(_H5 *h) {
-    LONG i, k;
+    LONG i;
+    _H5Cadena *c;
     if (!h) return;
     for (i = 1; i <= h->cuantos; i++) {
         _H5Nodo *x = &h->n[i];
         free(x->nombre);
         free(x->texto);
         free(x->hijos);
-        for (k = 0; k < x->na; k++) { free(x->an[k]); free(x->av[k]); }
-        free(x->an);
-        free(x->av);
+        free(x->at);
     }
+    for (i = 0; i < h->ccad; i++) while ((c = h->cadenas[i]) != NULL) { h->cadenas[i] = c->sig; free(c); }
+    free(h->cadenas);
     free(h->n);
     free(h->doctype);
     _BAJO_FREE(h);
@@ -6076,11 +6352,27 @@ LONG _h5_natributos(LONG h, LONG id)
 }
 STRPTR _h5_atr_nombre(LONG h, LONG id, LONG i)
 {
-    return (STRPTR)_H5N((_H5 *)h, id)->an[i];
+    return (STRPTR)_H5N((_H5 *)h, id)->at[i * 2]->s;
 }
 STRPTR _h5_atr_valor(LONG h, LONG id, LONG i)
 {
-    return _h5_dar(_H5N((_H5 *)h, id)->av[i]);
+    _H5Cadena *c = _H5N((_H5 *)h, id)->at[i * 2 + 1];
+    _h5_es_ascii = c->ascii;
+    return _dash_str_dup((STRPTR)c->s, TRUE);
+}
+LONG _h5_ncadenas(LONG h)
+{
+    return ((_H5 *)h)->ncad;
+}
+LONG _h5_atr_num(LONG h, LONG id, LONG i)
+{
+    return _H5N((_H5 *)h, id)->at[i * 2]->num;
+}
+/* (el de su valor; 0 si no es ASCII, que segun el atributo pasa a Latin-1 de una manera o de otra) */
+LONG _h5_atr_valor_num(LONG h, LONG id, LONG i)
+{
+    _H5Cadena *c = _H5N((_H5 *)h, id)->at[i * 2 + 1];
+    return c->ascii ? c->num : 0;
 }
 STRPTR _h5_doctype_de(LONG h)
 {

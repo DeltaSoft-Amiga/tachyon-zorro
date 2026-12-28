@@ -25,6 +25,7 @@ import "fuente_web.dash"
 import "letras.dash"
 import "temporal.dash"
 import "svg_camino.dash"
+import "memoria.dash"
 
 # Una imagen de un fichero: decodificada aquí (lib/imagen_dec.dash, reducida a lo que cabe en una
 # pantalla grande) y, si no se puede (otro formato, AmigaOS 3.1), con los datatypes
@@ -44,6 +45,23 @@ func imagen_cargar_a(fichero: String, maxw: Int, maxh: Int) -> Int
     return img
 end
 
+# Un <svg> con animaciones en unas pocas figuras: lo que cambia va aparte, en imágenes que se pintan en lugar de su sitio en la
+# del <svg> (la rejilla de la portada de github.com: 980.000 px en cada fotograma para cuatro cuadraditos)
+struct SvgTrozos
+    svg: Nodo
+    nodos: [Nodo]       # los que se animan
+    w: Int              # la imagen entera
+    h: Int
+    m: [Double]         # de las unidades del viewBox a sus px
+    cajas: [Int]        # x0, y0, x1 e y1 de cada trozo (x1 e y1, ya fuera)
+    imgs: [Int]
+    textos: [String]    # lo que se rasterizó en cada uno: igual, no se repite
+    viejos: Bool = true
+    # si no hay nada quieto por encima de lo que se anima: lo quieto de cada trozo se rasteriza una vez, aquí, y en imgs va solo
+    # lo que se mueve, con su transparencia. nil: todo en imgs
+    fondos: [Int] = nil
+end
+
 struct Imagenes
     por_src: {String: Int}      # src del HTML -> imagen cargada (0: no se pudo, o aún no ha llegado)
     escaladas: {String: Int}    # "src ancho alto" -> copia a ese tamaño
@@ -58,6 +76,9 @@ struct Imagenes
     solo_vistas: Bool = false
     svg_ficheros: {String: String} = nil # src de una imagen SVG -> su fichero: se rasteriza otra vez si se ve mayor
     svg_luego: {String: Int} = nil # los <svg> de la página por rasterizar: al pintarlos (_svg_al_verlo)
+    svg_viejos: {String: Nodo} = nil # los que han cambiado por dentro desde que se rasterizaron: otra vez al pintarlos
+    svg_trozos: {String: SvgTrozos} = nil # los que se animan en unos pocos sitios: solo se rasterizan esos (imagenes_svg_por_trozos)
+    svg_enteros: {String: Int} = nil # los que se probaron por trozos y no valen
     y0: Int = 0                 # lo que se ve de la página (imagenes_hasta)
     y1: Int = 0
     tocados: [Nodo] = nil       # esos <img>
@@ -84,6 +105,11 @@ struct Imagenes
     # new Image() que pedía un formato que no hay no acababa nunca; html5test, tarea 76b)
     fallidas: {String: Bool} = nil
     sin_poner: {String: Int} = nil   # src -> tamaño de las llegadas en esta vuelta, por poner en sus <img>
+    imgs: [Nodo] = nil               # las de la página y su src, para no buscarlas con cada una (_imagenes_poner_pagina)
+    imgs_src: [String] = nil
+    weak imgs_de: Nodo = nil
+    imgs_arbol: Int = 0
+    imgs_version: Int = 0
     parte: Nodo = nil                # lo que se está pidiendo si no es la página (imagenes_pedir_de)
     # las pedidas nada más leer el HTML (imagenes_pronto), que aún no saben a qué tamaño se ven
     prontas: {String: Pedida} = nil
@@ -151,6 +177,7 @@ struct Pedida
     mirada: Bool = false        # (y si es un SVG: _imagen_svg)
     espera_v: Int = -1          # si espera a que la pidan (_imagen_aparcada), y la versión de lo que mira para saberlo
     espera: Bool = false
+    sin_sitio: Int = 0          # desde cuándo espera a que quepa (MEMORIA_IMAGENES)
 end
 
 # Una pequeña (un icono) se decodifica aquí, sin otro proceso: el PNG de 14x14 tarda 2-3 ms, y arrancarlo y esperar su
@@ -177,6 +204,7 @@ const IMAGEN_MAX_ALTO = 1024
 var imagenes_a_la_vez: Int = 6
 # Decodificando a la vez, cada una en su proceso (con una sola, freemem.space tardaba unos 5 s más)
 const IMAGENES_DECODIFICANDO = 4
+const IMAGENES_ESPERAN_SITIO = 3000
 # Las fuentes van aparte, con sus propias descargas: si no, las imágenes esperaban detrás (freemem.space: 4 pesos
 # de Inter de 325 KB y 4 de Font Awesome; las imágenes empezaban a bajarse a los 28 s)
 var fuentes_a_la_vez: Int = 4
@@ -661,35 +689,105 @@ func imagenes_saber_medidas(im: Imagenes, doc: Nodo, contar: Bool)
         end
     end
     if m.length > 0
-        _imagenes_poner_medidas(im, doc, m, contar)
+        _imagenes_poner_pagina(im, doc, m, contar)
     end
 end
 
-# (contar: los que no lo tenían, en im.cambiados y im.tocados, que cambian la maqueta ya hecha)
+# El tamaño de las de m, a todas las <img> de la página. Dónde están y qué imagen es cada una se recuerda mientras no cambie
+# el árbol ni un atributo de alguna: con cada una que llegaba se recorría la página entera y se elegía otra vez en cada srcset
+func _imagenes_poner_pagina(im: Imagenes, doc: Nodo, m: {String: Int}, contar: Bool)
+    if im.imgs == nil or im.imgs_de != doc or im.imgs_arbol != dom_version_arbol or im.imgs_version != dom_version_img
+        var l: [Nodo] = []
+        var s: [String] = []
+        im.imgs = l
+        im.imgs_src = s
+        _imagenes_apuntar_en(im, doc)
+        im.imgs_de = doc
+        im.imgs_arbol = dom_version_arbol
+        im.imgs_version = dom_version_img
+    end
+    i = 0
+    while i < im.imgs.length
+        n = im.imgs[i]
+        if im.imgs_src[i] == ""
+            # (la de su ::before o ::after: su nodo es otro con cada estilo)
+            _imagenes_poner_medidas(im, n.raro.pseudo_antes, m, contar)
+            _imagenes_poner_medidas(im, n.raro.pseudo_despues, m, contar)
+        elif m.has(im.imgs_src[i])
+            _imagen_poner_medida(im, n, m[im.imgs_src[i]], contar)
+        end
+        i = i + 1
+    end
+end
+
+func _imagenes_apuntar_en(im: Imagenes, n: Nodo)
+    if dom_es_imagen(n)
+        src = dom_img_src(n)
+        if src != ""
+            im.imgs.push(n)
+            im.imgs_src.push(src)
+        end
+    end
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO
+            _imagenes_apuntar_en(im, h)
+        end
+    end
+    if _imagen_en_pseudo(n.raro.pseudo_antes) or _imagen_en_pseudo(n.raro.pseudo_despues)
+        im.imgs.push(n)
+        im.imgs_src.push("")
+    end
+    # (y lo de su sombra; tarea 81a)
+    if n.sombra != nil
+        for h in n.sombra.hijos
+            _imagenes_apuntar_en(im, h)
+        end
+    end
+end
+
+func _imagen_en_pseudo(p: Nodo) -> Bool
+    if p == nil
+        return false
+    end
+    for h in p.hijos
+        if h.et == 1
+            return true
+        end
+    end
+    return false
+end
+
+# (contar: si no lo tenía, en im.cambiados y im.tocados, que cambian la maqueta ya hecha)
+func _imagen_poner_medida(im: Imagenes, n: Nodo, wh: Int, contar: Bool)
+    cambia = dom_alt_quitar(n)
+    if (_imagen_tamano_de(n, wh / 65536, wh % 65536) or cambia) and contar
+        im.cambiados = im.cambiados + 1
+        if im.tocados == nil
+            var l: [Nodo] = []
+            im.tocados = l
+        end
+        im.tocados.push(n)
+    end
+end
+
 func _imagenes_poner_medidas(im: Imagenes, n: Nodo, m: {String: Int}, contar: Bool)
     if n == nil
         return
     end
     if dom_es_imagen(n)
         src = dom_img_src(n)
-        cambia = m.has(src) and dom_alt_quitar(n)
-        if m.has(src) and (_imagen_tamano_de(n, m[src] / 65536, m[src] % 65536) or cambia) and contar
-            im.cambiados = im.cambiados + 1
-            if im.tocados == nil
-                var l: [Nodo] = []
-                im.tocados = l
-            end
-            im.tocados.push(n)
+        if m.has(src)
+            _imagen_poner_medida(im, n, m[src], contar)
         end
     end
     for h in n.hijos
         _imagenes_poner_medidas(im, h, m, contar)
     end
-    if n.pseudo_antes != nil
-        _imagenes_poner_medidas(im, n.pseudo_antes, m, contar)
+    if n.raro.pseudo_antes != nil
+        _imagenes_poner_medidas(im, n.raro.pseudo_antes, m, contar)
     end
-    if n.pseudo_despues != nil
-        _imagenes_poner_medidas(im, n.pseudo_despues, m, contar)
+    if n.raro.pseudo_despues != nil
+        _imagenes_poner_medidas(im, n.raro.pseudo_despues, m, contar)
     end
     # (y lo de su sombra; tarea 81a)
     if n.sombra != nil
@@ -787,8 +885,8 @@ func _imagenes_pedir_suyas(im: Imagenes, n: Nodo, base: Url) -> Bool
     _imagenes_pedir_fondo(im, n, base)
     _imagenes_pedir_mascara(im, n, base)
     # (y los de sus ::before y ::after, que no son hijos suyos: el icono de Telegram de amigatronics.com)
-    if n.pseudo_antes != nil or n.pseudo_despues != nil
-        for ps in [n.pseudo_antes, n.pseudo_despues]
+    if n.raro.pseudo_antes != nil or n.raro.pseudo_despues != nil
+        for ps in [n.raro.pseudo_antes, n.raro.pseudo_despues]
             if ps != nil
                 _imagenes_pedir_fondo(im, ps, base)
                 _imagenes_pedir_mascara(im, ps, base)
@@ -801,10 +899,10 @@ func _imagenes_pedir_suyas(im: Imagenes, n: Nodo, base: Url) -> Bool
             end
         end
     end
-    if n.letra_pe != nil and n.letra_pe.estilo.has("background-image")
+    if n.raro.letra_pe != nil and n.raro.letra_pe.estilo.has("background-image")
         # (la de ::first-letter: su nodo no está hasta maquetar)
         le = dom_nodo(DOM_ELEMENTO, "::first-letter", "")
-        le.estilo = n.letra_pe.estilo
+        le.estilo = n.raro.letra_pe.estilo
         _imagenes_pedir_fondo(im, le, base)
     end
     _imagenes_pedir_cartel(im, n, base)
@@ -903,6 +1001,22 @@ func imagenes_avanzar(im: Imagenes, doc: Nodo) -> Int
             i = i + 1
             continue
         elif p.llegada
+            if memoria_libre() < memoria_minimo(MEMORIA_IMAGENES) and p.maxw * p.maxh > IMAGEN_PEQUE_PIXELES
+                # (no cabe: queda su hueco, como si no se hubiera podido traer; pero antes se espera un poco, que el
+                # navegador va soltando otras cosas)
+                if p.sin_sitio == 0
+                    p.sin_sitio = time_ms()
+                end
+                if time_ms() - p.sin_sitio < IMAGENES_ESPERAN_SITIO
+                    i = i + 1
+                    continue
+                end
+                memoria_frenos = memoria_frenos + 1
+                im.por_src[p.src] = 0
+                im.cola.remove(i)
+                _imagen_avisar(im, p.src, 0)
+                continue
+            end
             _pedida_svg(im, p)
             aqui = _imagen_peque(p)
             if aqui and time_ms() - t0 > IMAGENES_AQUI_MS
@@ -995,7 +1109,7 @@ func imagenes_avanzar(im: Imagenes, doc: Nodo) -> Int
         i = i + 1
     end
     if im.sin_poner != nil and im.sin_poner.length > 0
-        _imagenes_poner_medidas(im, doc, im.sin_poner, true)
+        _imagenes_poner_pagina(im, doc, im.sin_poner, true)
         if im.parte != nil
             _imagenes_poner_medidas(im, im.parte, im.sin_poner, false)
         end
@@ -1822,11 +1936,11 @@ func _imagenes_recorrer(im: Imagenes, n: Nodo, base: Url)
     for h in n.hijos
         _imagenes_recorrer(im, h, base)
     end
-    if n.pseudo_antes != nil
-        _imagenes_recorrer(im, n.pseudo_antes, base)
+    if n.raro.pseudo_antes != nil
+        _imagenes_recorrer(im, n.raro.pseudo_antes, base)
     end
-    if n.pseudo_despues != nil
-        _imagenes_recorrer(im, n.pseudo_despues, base)
+    if n.raro.pseudo_despues != nil
+        _imagenes_recorrer(im, n.raro.pseudo_despues, base)
     end
     # (y lo de su sombra; tarea 81a)
     if n.sombra != nil
@@ -2303,7 +2417,7 @@ func _imagen_tamano_de(n: Nodo, rw: Int, rh: Int) -> Bool
         h = 0
     end
     # (una vez: la imagen guardada se reduce luego a como se ve; al cambiar src se olvida, lib/jsdom.dash)
-    if (w > 0 and h > 0) or (n.nat_w > 0 and n.nat_h > 0)
+    if (w > 0 and h > 0) or (n.raro.nat_w > 0 and n.raro.nat_h > 0)
         return false
     end
     src = dom_img_src(n)
@@ -2331,19 +2445,20 @@ func _imagen_tamano_de(n: Nodo, rw: Int, rh: Int) -> Bool
         h = rh * w / rw
     end
     dom_tocar(n)       # (lo medido en la maqueta anterior ya no vale; tarea 37e6)
-    n.nat_modo = 0
+    raro_nat_modo(n, 0)
     if _svg_modos != nil and _svg_modos.has(dom_img_src(n))
-        n.nat_modo = _svg_modos[dom_img_src(n)]
-        if n.nat_modo == 1 and not estilo_img_en_cien(n) and (dom_atributo(n, "width") != "" or dom_atributo(n, "height") != "")
-            n.nat_modo = 0
+        raro_nat_modo(n, _svg_modos[dom_img_src(n)])
+        if n.raro.nat_modo == 1 and not estilo_img_en_cien(n) and (dom_atributo(n, "width") != "" or dom_atributo(n, "height") != "")
+            raro_nat_modo(n, 0)
         end
     end
-    n.nat_w = w
-    n.nat_h = h
+    raro_nat_w(n, w)
+    raro_nat_h(n, h)
     return true
 end
 
 func _poner_atributo(n: Nodo, nombre: String, valor: String)
+    dom_version_img = dom_version_img + 1
     dom_tocar(n)       # (lo medido en la maqueta anterior ya no vale; tarea 37e6)
     for a in n.atributos
         if a.nombre == nombre
@@ -2635,11 +2750,22 @@ func imagenes_liberar(im: Imagenes)
         image_free(im.por_src[src])
     end
     im.por_src.clear()
+    if im.svg_viejos != nil
+        im.svg_viejos.clear()
+    end
+    if im.svg_trozos != nil
+        for src in im.svg_trozos.keys()
+            _svg_trozos_soltar(im.svg_trozos[src])
+        end
+        im.svg_trozos.clear()
+    end
     for f in im.ficheros
         letras_fuente_borrar(f)
         file_delete(f)
     end
     im.ficheros.clear()
+    var sin: [Nodo] = nil
+    im.imgs = sin
 end
 
 # La imagen ya cargada de src a su tamaño natural (0 si no está); para los fondos
@@ -2659,7 +2785,7 @@ end
 # como una imagen).
 
 func _imagenes_svg(im: Imagenes, n: Nodo)
-    if n.svg_fichero != "" or _oculto_svg(n)
+    if n.raro.svg_fichero != "" or _oculto_svg(n)
         return
     end
     raiz = n
@@ -2674,7 +2800,7 @@ func _imagenes_svg(im: Imagenes, n: Nodo)
     h = svg_alto(n)
     texto = _svg_elemento(n, raiz, true, w, h)
     texto = str_replace(str_replace(str_replace(texto, "currentColor", color), "currentcolor", color), "CurrentColor", color)
-    n.svg_fuera = ""
+    raro_svg_fuera(n, "")
     if im.svg_textos == nil
         var textos: {String: String} = {}
         im.svg_textos = textos
@@ -2686,7 +2812,7 @@ func _imagenes_svg(im: Imagenes, n: Nodo)
         igual = im.svg_textos[texto]
         im.svg_usos[igual] = im.svg_usos[igual] + 1
         dom_tocar(n)
-        n.svg_fichero = igual
+        raro_svg_fichero(n, igual)
         return
     end
     fichero = temporal_nuevo("svg", ".svg" + _svg_fin(texto))
@@ -2697,7 +2823,7 @@ func _imagenes_svg(im: Imagenes, n: Nodo)
     im.svg_textos[texto] = fichero
     im.svg_usos[fichero] = 1
     dom_tocar(n)
-    n.svg_fichero = fichero
+    raro_svg_fichero(n, fichero)
     # (se rasteriza al pintarlo, _svg_al_verlo: amigatronics.com trae 32, casi todos en cajas cerradas, y en el Amiga eran
     # 0,8 s antes de enseñar la página)
     if not im.por_src.has(fichero)
@@ -2710,8 +2836,28 @@ func _imagenes_svg(im: Imagenes, n: Nodo)
     end
 end
 
-# La imagen de un <svg> de la página que aún no se ha pintado nunca: ahora
+# La imagen de un <svg> de la página que aún no se ha pintado nunca, o que ha cambiado: ahora
 func _svg_al_verlo(im: Imagenes, src: String)
+    if im.svg_trozos != nil and im.svg_trozos.has(src)
+        # (quien lo pinta lo quiere de una pieza: un grupo girado, otro tamaño...)
+        n = im.svg_trozos[src].svg
+        if im.svg_enteros == nil
+            var enteros: {String: Int} = {}
+            im.svg_enteros = enteros
+        end
+        im.svg_enteros[src] = 1
+        _svg_sin_trozos(im, src)
+        if n.estilo != nil and n.raro.svg_fichero == src
+            imagenes_svg_rehacer(im, n)
+        end
+    end
+    if im.svg_viejos != nil and im.svg_viejos.has(src)
+        n = im.svg_viejos[src]
+        im.svg_viejos.remove(src)
+        if n.estilo != nil and n.raro.svg_fichero == src
+            imagenes_svg_rehacer(im, n)
+        end
+    end
     if im.svg_luego == nil or not im.svg_luego.has(src)
         return
     end
@@ -2719,13 +2865,52 @@ func _svg_al_verlo(im: Imagenes, src: String)
     im.por_src[src] = imagen_cargar_a(src, IMAGEN_MAX_ANCHO, IMAGEN_MAX_ALTO)
 end
 
+# Algo de dentro de un <svg> ya puesto ha cambiado: su imagen se rehace al pintarlo. Una animación de JavaScript que pide
+# medidas o estilos entre cambio y cambio lo rasterizaba en cada uno, aunque no se pintara (la mascota de github.com: medio
+# procesador en Linux). Con algo fuera de su caja, ya: la maqueta necesita saber cuánto
+func imagenes_svg_dejar(im: Imagenes, n: Nodo)
+    fichero = n.raro.svg_fichero
+    if fichero == "" or not im.por_src.has(fichero)
+        return
+    end
+    _svg_sin_trozos(im, fichero)
+    if n.estilo == nil or n.raro.svg_fuera != "" or (im.svg_usos != nil and im.svg_usos.has(fichero) and im.svg_usos[fichero] > 1) or (svg_grupos and str_find(_svg_valor(n, "overflow", "hidden"), "visible") >= 0)
+        imagenes_svg_rehacer(im, n)
+        return
+    end
+    if im.svg_viejos == nil
+        var viejos: {String: Nodo} = {}
+        im.svg_viejos = viejos
+    end
+    im.svg_viejos[fichero] = n
+    _svg_ya_no_es(im, fichero)
+end
+
+# Ese fichero ya no lleva el dibujo con el que se apuntó: otro <svg> como aquel no puede compartirlo
+func _svg_ya_no_es(im: Imagenes, fichero: String)
+    if im.svg_usos == nil or not im.svg_usos.has(fichero) or im.svg_usos[fichero] != 1
+        return
+    end
+    im.svg_usos[fichero] = 0
+    for t in im.svg_textos.keys()
+        if im.svg_textos[t] == fichero
+            im.svg_textos.remove(t)
+            break
+        end
+    end
+end
+
+var imagenes_svg_rehechos: Int = 0        # (para las pruebas)
+
 # Vuelve a escribir y rasterizar un <svg> ya puesto (un fotograma de las animaciones de lo de dentro, con sus
 # svg_sobre: tarea 37d4) y cambia su imagen por la nueva; false si no se pudo (se queda la que había)
 func imagenes_svg_rehacer(im: Imagenes, n: Nodo) -> Bool
-    fichero = n.svg_fichero
+    fichero = n.raro.svg_fichero
     if fichero == "" or not im.por_src.has(fichero)
         return false
     end
+    imagenes_svg_rehechos = imagenes_svg_rehechos + 1
+    _svg_sin_trozos(im, fichero)
     # (uno compartido con otros <svg> iguales: antes, el suyo, para no cambiar la imagen de los demás)
     if im.svg_usos != nil and im.svg_usos.has(fichero) and im.svg_usos[fichero] > 1
         suyo = temporal_nuevo("svg", ".svg" + _svg_fin(fichero))
@@ -2737,8 +2922,12 @@ func imagenes_svg_rehacer(im: Imagenes, n: Nodo) -> Bool
         im.svg_usos[suyo] = 1
         im.por_src[suyo] = imagen_cargar_a(suyo, IMAGEN_MAX_ANCHO, IMAGEN_MAX_ALTO)
         dom_tocar(n)
-        n.svg_fichero = suyo
+        raro_svg_fichero(n, suyo)
         fichero = suyo
+    end
+    _svg_ya_no_es(im, fichero)
+    if im.svg_viejos != nil and im.svg_viejos.has(fichero)
+        im.svg_viejos.remove(fichero)
     end
     raiz = n
     while raiz.padre != nil
@@ -2786,9 +2975,472 @@ func imagenes_svg_rehacer(im: Imagenes, n: Nodo) -> Bool
     return true
 end
 
+const SVG_TROZOS_MAX = 8
+
+func _svg_trozos_soltar(t: SvgTrozos)
+    for img in t.imgs
+        if img != 0
+            image_free(img)
+        end
+    end
+    t.imgs.clear()
+    if t.fondos != nil
+        for img in t.fondos
+            if img != 0
+                image_free(img)
+            end
+        end
+        t.fondos.clear()
+    end
+end
+
+# Ese <svg> vuelve a ser de una pieza (su imagen tiene los trozos como estaban al empezar: hay que rehacerla)
+func _svg_sin_trozos(im: Imagenes, fichero: String)
+    if im.svg_trozos != nil and im.svg_trozos.has(fichero)
+        _svg_trozos_soltar(im.svg_trozos[fichero])
+        im.svg_trozos.remove(fichero)
+    end
+end
+
+# Las animaciones de ese <svg> ya no son las mismas: entero al pintarlo, si iba por trozos
+func imagenes_svg_sin_trozos(im: Imagenes, n: Nodo)
+    if im.svg_trozos != nil and im.svg_trozos.has(n.raro.svg_fichero)
+        imagenes_svg_dejar(im, n)
+    end
+end
+
+# Un fotograma de un <svg> en el que solo cambian esos nodos, y solo su color, su opacidad o sus guiones: 1 si va por trozos (se
+# rasterizan al pintarlo), 0 si esta vez no (imagenes_svg_dejar) y -1 si no se puede
+func imagenes_svg_por_trozos(im: Imagenes, n: Nodo, nodos: [Nodo]) -> Int
+    fichero = n.raro.svg_fichero
+    if fichero == "" or not im.por_src.has(fichero)
+        return 0
+    end
+    if im.svg_trozos != nil and im.svg_trozos.has(fichero)
+        t = im.svg_trozos[fichero]
+        iguales = t.svg == n and t.nodos.length == nodos.length
+        k = 0
+        while iguales and k < nodos.length
+            iguales = nodos[k] == t.nodos[k]
+            k = k + 1
+        end
+        if iguales
+            t.viejos = true
+            return 1
+        end
+        return 0
+    end
+    if im.svg_enteros != nil and im.svg_enteros.has(fichero)
+        return -1
+    end
+    base = im.por_src[fichero]
+    if base == 0 or (im.svg_luego != nil and im.svg_luego.has(fichero)) or (im.svg_viejos != nil and im.svg_viejos.has(fichero)) or (im.svg_usos != nil and im.svg_usos.has(fichero) and im.svg_usos[fichero] > 1)
+        return 0
+    end
+    w = image_width(base)
+    h = image_height(base)
+    raiz = n
+    while raiz.padre != nil
+        raiz = raiz.padre
+    end
+    if n.caja_pase != raiz.caja_pase or n.caja_w != w or n.caja_h != h
+        return 0
+    end
+    if n.raro.svg_fuera != "" or str_ends(fichero, SVG_CAPAS)
+        return -1
+    end
+    t = svg_en_trozos(n, nodos, w, h)
+    if t == nil
+        return -1
+    end
+    if im.svg_trozos == nil
+        var todos: {String: SvgTrozos} = {}
+        im.svg_trozos = todos
+    end
+    im.svg_trozos[fichero] = t
+    _svg_ya_no_es(im, fichero)
+    return 1
+end
+
+# Los trozos de ese <svg>, a w x h, en los que se ven esos nodos; nil si no compensa o no se sabe
+func svg_en_trozos(n: Nodo, nodos: [Nodo], w: Int, h: Int) -> SvgTrozos
+    var nada: SvgTrozos = nil
+    if w * h < 10000
+        return nada
+    end
+    raiz = n
+    while raiz.padre != nil
+        raiz = raiz.padre
+    end
+    _svg_medir(n, raiz, w, h)
+    _svg_hondo = 0
+    _svg_con_capas = false
+    _svg_de_recorte = false
+    if _svg_buscar_recortes(n, raiz) or _svg_buscar_opacos(n) or _svg_no_se_parte(n)
+        return nada
+    end
+    m = _svg_a_px(n, w, h)
+    var cajas: [Int] = []
+    for q in nodos
+        if not _svg_trozo_de(n, q, raiz, m, w, h, cajas)
+            return nada
+        end
+    end
+    _svg_trozos_separar(cajas)
+    area = 0
+    k = 0
+    while k < cajas.length
+        area = area + (cajas[k + 2] - cajas[k]) * (cajas[k + 3] - cajas[k + 1])
+        k = k + 4
+    end
+    if area > w * h / 2
+        return nada
+    end
+    var imgs: [Int] = []
+    var textos: [String] = []
+    k = 0
+    while k < cajas.length
+        imgs.push(0)
+        textos.push("")
+        k = k + 4
+    end
+    t = SvgTrozos(n, nodos, w, h, m, cajas, imgs, textos)
+    if _svg_quieto_encima(n, nodos, 0) < 2
+        var fondos: [Int] = []
+        for i in imgs
+            fondos.push(0)
+        end
+        t.fondos = fondos
+    end
+    return t
+end
+
+func _svg_se_anima(n: Nodo, nodos: [Nodo]) -> Bool
+    for q in nodos
+        if q == n
+            return true
+        end
+    end
+    return false
+end
+
+# Por orden: 0, aún nada de lo que se anima; 1, ya ha salido algo; 2, y después una figura quieta, que se pinta encima
+func _svg_quieto_encima(n: Nodo, nodos: [Nodo], visto: Int) -> Int
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO and visto < 2
+            if _svg_se_anima(h, nodos)
+                visto = 1
+            elif _svg_figura(h.nombre)
+                visto = visto * 2
+            else
+                visto = _svg_quieto_encima(h, nodos, visto)
+            end
+        end
+    end
+    return visto
+end
+
+# Qué figuras se escriben: SVG_TODO, SVG_QUIETO (sin las que se animan) o SVG_MOVIDO (solo ellas)
+const SVG_TODO = 0
+const SVG_QUIETO = 1
+const SVG_MOVIDO = 2
+var _svg_cuales: Int = 0
+var _svg_animados: [Nodo] = nil
+
+# Lo que no se puede rasterizar a trozos: medidas en %, que nanosvg cuenta desde el viewBox (el del trozo es otro), y lo que se
+# pinta en más de un sitio
+func _svg_no_se_parte(n: Nodo) -> Bool
+    for h in n.hijos
+        if h.tipo != DOM_ELEMENTO
+            continue
+        end
+        if h.nombre == "use" or h.nombre == "switch"
+            return true
+        end
+        if h.nombre != "lineargradient" and h.nombre != "radialgradient"
+            for a in h.atributos
+                if str_ends(a.valor, "%") and a.nombre != "style"
+                    return true
+                end
+            end
+            if _svg_no_se_parte(h)
+                return true
+            end
+        end
+    end
+    return false
+end
+
+# De las unidades del viewBox a los px de una caja de w x h
+func _svg_a_px(n: Nodo, w: Int, h: Int) -> [Double]
+    m = matriz_nada()
+    v = _svg_cuatro(svg_viewbox(n))
+    if v.length == 4
+        var sx: Double = Double(w) / v[2]
+        var sy: Double = Double(h) / v[3]
+        par = str_lower(dom_atributo(n, "preserveaspectratio"))
+        if str_find(par, "none") < 0
+            if (sx < sy) == (str_find(par, "slice") < 0)
+                sy = sx
+            else
+                sx = sy
+            end
+            m[4] = _svg_hueco(par, "x", Double(w) - v[2] * sx)
+            m[5] = _svg_hueco(par, "y", Double(h) - v[3] * sy)
+        end
+        m[0] = sx
+        m[3] = sy
+        m[4] = m[4] - v[0] * sx
+        m[5] = m[5] - v[1] * sy
+    end
+    return m
+end
+
+# El sitio de q, uno de los nodos que se animan, a las cajas; false si no se sabe
+func _svg_trozo_de(n: Nodo, q: Nodo, raiz: Nodo, m: [Double], w: Int, h: Int, cajas: [Int]) -> Bool
+    # (los de fuera, de él al <svg>: solo grupos)
+    var camino: [Nodo] = []
+    a = q
+    while a != nil and a != n
+        if a != q and a.nombre != "g" and a.nombre != "a"
+            return false
+        end
+        camino.push(a)
+        a = a.padre
+    end
+    if a == nil or camino.length == 0
+        return false
+    end
+    k = camino.length - 1
+    while k >= 0
+        m = matriz_por(m, svg_matriz(_svg_transform(camino[k])))
+        k = k - 1
+    end
+    return _svg_trozo_en(q, raiz, m, w, h, cajas, 0)
+end
+
+func _svg_trozo_en(q: Nodo, raiz: Nodo, m: [Double], w: Int, h: Int, cajas: [Int], hondo: Int) -> Bool
+    if q.nombre == "g" or q.nombre == "a"
+        if hondo > 24
+            return false
+        end
+        for c in q.hijos
+            if c.tipo == DOM_ELEMENTO and not _svg_trozo_en(c, raiz, matriz_por(m, svg_matriz(_svg_transform(c))), w, h, cajas, hondo + 1)
+                return false
+            end
+        end
+        return true
+    end
+    if not _svg_figura(q.nombre)
+        return q.nombre == "title" or q.nombre == "desc"
+    end
+    if _svg_puntas(q, raiz) != ""
+        return false
+    end
+    c = _svg_camino_de(q)
+    if c.puntos.length == 0
+        return true
+    end
+    var caja: [Double] = []
+    caja_con(caja, c.puntos, m)
+    # (el trazo, aunque ahora no lo lleve, que puede ser lo que cambia; en las esquinas de un camino sale hasta cuatro veces)
+    var g: Double = _svg_largo(str_replace(_svg_valor(q, "stroke-width", "1"), "px", ""), _svg_vista[2], 1.0)
+    var e: Double = _svg_abs(m[0]) + _svg_abs(m[2])
+    if _svg_abs(m[1]) + _svg_abs(m[3]) > e
+        e = _svg_abs(m[1]) + _svg_abs(m[3])
+    end
+    if e > 1.0 or _svg_valor(q, "vector-effect", "") != "non-scaling-stroke"
+        g = g * e
+    end
+    if q.nombre == "path" or q.nombre == "polygon" or q.nombre == "polyline"
+        g = g * 2.0
+    end
+    x0 = maxi_svg(Int(caja[0] - g) - 2, 0)
+    y0 = maxi_svg(Int(caja[1] - g) - 2, 0)
+    x1 = 0 - maxi_svg(0 - (Int(caja[2] + g) + 2), 0 - w)
+    y1 = 0 - maxi_svg(0 - (Int(caja[3] + g) + 2), 0 - h)
+    if x0 < x1 and y0 < y1
+        _svg_trozo_meter(cajas, x0, y0, x1, y1)
+    end
+    return true
+end
+
+func _svg_abs(v: Double) -> Double
+    if v < 0.0
+        return 0.0 - v
+    end
+    return v
+end
+
+func maxi_svg(a: Int, b: Int) -> Int
+    if a > b
+        return a
+    end
+    return b
+end
+
+# Una caja más: con la que menos crece al juntarla, si es poco o ya hay muchas; si no, aparte
+func _svg_trozo_meter(cajas: [Int], x0: Int, y0: Int, x1: Int, y1: Int)
+    mejor = -1
+    mejor_sobra = 0
+    k = 0
+    while k < cajas.length
+        ax = 0 - maxi_svg(0 - cajas[k], 0 - x0)
+        ay = 0 - maxi_svg(0 - cajas[k + 1], 0 - y0)
+        bx = maxi_svg(cajas[k + 2], x1)
+        by = maxi_svg(cajas[k + 3], y1)
+        sobra = (bx - ax) * (by - ay) - (cajas[k + 2] - cajas[k]) * (cajas[k + 3] - cajas[k + 1]) - (x1 - x0) * (y1 - y0)
+        if mejor < 0 or sobra < mejor_sobra
+            mejor = k
+            mejor_sobra = sobra
+        end
+        k = k + 4
+    end
+    if mejor >= 0 and (mejor_sobra <= 1000 or cajas.length >= SVG_TROZOS_MAX * 4)
+        cajas[mejor] = 0 - maxi_svg(0 - cajas[mejor], 0 - x0)
+        cajas[mejor + 1] = 0 - maxi_svg(0 - cajas[mejor + 1], 0 - y0)
+        cajas[mejor + 2] = maxi_svg(cajas[mejor + 2], x1)
+        cajas[mejor + 3] = maxi_svg(cajas[mejor + 3], y1)
+        return
+    end
+    cajas.push(x0)
+    cajas.push(y0)
+    cajas.push(x1)
+    cajas.push(y1)
+end
+
+# Dos que se pisan, uno: lo de los dos se pintaría dos veces
+func _svg_trozos_separar(cajas: [Int])
+    i = 0
+    while i < cajas.length
+        j = i + 4
+        while j < cajas.length
+            if cajas[i] < cajas[j + 2] and cajas[j] < cajas[i + 2] and cajas[i + 1] < cajas[j + 3] and cajas[j + 1] < cajas[i + 3]
+                cajas[i] = 0 - maxi_svg(0 - cajas[i], 0 - cajas[j])
+                cajas[i + 1] = 0 - maxi_svg(0 - cajas[i + 1], 0 - cajas[j + 1])
+                cajas[i + 2] = maxi_svg(cajas[i + 2], cajas[j + 2])
+                cajas[i + 3] = maxi_svg(cajas[i + 3], cajas[j + 3])
+                k = 0
+                while k < 4
+                    cajas.remove(j)
+                    k = k + 1
+                end
+                # (ha crecido: otra vez desde el principio)
+                i = -4
+                j = cajas.length
+            else
+                j = j + 4
+            end
+        end
+        i = i + 4
+    end
+end
+
+# Los px de cada trozo de ese <svg>; nil si va entero
+func imagenes_svg_cajas(im: Imagenes, n: Nodo) -> [Int]
+    var nada: [Int] = nil
+    if im.svg_trozos == nil or not im.svg_trozos.has(n.raro.svg_fichero)
+        return nada
+    end
+    return im.svg_trozos[n.raro.svg_fichero].cajas
+end
+
+# El <svg> del trozo k, como está ahora (con -1, entero)
+func svg_trozo_texto(t: SvgTrozos, k: Int, cuales: Int) -> String
+    n = t.svg
+    raiz = n
+    while raiz.padre != nil
+        raiz = raiz.padre
+    end
+    color = "#000000"
+    if n.estilo.has("color") and css_color(n.estilo["color"]) >= 0
+        color = _hex6(css_color(n.estilo["color"]))
+    end
+    if k >= 0
+        x0 = t.cajas[k * 4]
+        y0 = t.cajas[k * 4 + 1]
+        x1 = t.cajas[k * 4 + 2]
+        y1 = t.cajas[k * 4 + 3]
+        var sale: [Int] = [0 - x0, 0 - y0, x1 - t.w, y1 - t.h, t.w, t.h]
+        _svg_sale_vista = str_from_double((Double(x0) - t.m[4]) / t.m[0], 6) + " " + str_from_double((Double(y0) - t.m[5]) / t.m[3], 6) + " " + str_from_double(Double(x1 - x0) / t.m[0], 6) + " " + str_from_double(Double(y1 - y0) / t.m[3], 6)
+        _svg_sale = sale
+    end
+    _svg_animados = t.nodos
+    _svg_cuales = cuales
+    texto = _svg_elemento(n, raiz, true, t.w, t.h)
+    _svg_cuales = SVG_TODO
+    _svg_animados = nil
+    _svg_sale = nil
+    return str_replace(str_replace(str_replace(texto, "currentColor", color), "currentcolor", color), "CurrentColor", color)
+end
+
+# Los trozos de esa imagen, al día, para pintarla a ese tamaño; nil si va entera
+func imagenes_svg_trozos(im: Imagenes, src: String, ancho: Int, alto: Int) -> SvgTrozos
+    var nada: SvgTrozos = nil
+    if im.svg_trozos == nil or not im.svg_trozos.has(src)
+        return nada
+    end
+    t = im.svg_trozos[src]
+    if t.w != ancho or t.h != alto
+        return nada
+    end
+    if not t.viejos
+        return t
+    end
+    if t.svg.estilo == nil or t.svg.raro.svg_fichero != src
+        return nada
+    end
+    cuales = SVG_TODO
+    if t.fondos != nil
+        cuales = SVG_MOVIDO
+    end
+    k = 0
+    while k < t.imgs.length
+        texto = svg_trozo_texto(t, k, cuales)
+        if t.imgs[k] == 0 or t.textos[k] != texto
+            nueva = _svg_trozo_imagen(t, k, src, texto)
+            if nueva == 0
+                return nada
+            end
+            if t.imgs[k] != 0
+                image_free(t.imgs[k])
+            end
+            t.imgs[k] = nueva
+            t.textos[k] = texto
+            imagenes_svg_trozos_hechos = imagenes_svg_trozos_hechos + 1
+        end
+        if t.fondos != nil and t.fondos[k] == 0
+            t.fondos[k] = _svg_trozo_imagen(t, k, src, svg_trozo_texto(t, k, SVG_QUIETO))
+            if t.fondos[k] == 0
+                return nada
+            end
+        end
+        k = k + 1
+    end
+    t.viejos = false
+    return t
+end
+
+# La imagen de un trozo con ese <svg>; 0 si no se pudo o no mide lo suyo
+func _svg_trozo_imagen(t: SvgTrozos, k: Int, src: String, texto: String) -> Int
+    temporal = src + ".t" + _svg_fin(texto)
+    img = 0
+    if file_write_text(temporal, texto)
+        img = imagen_cargar_a(temporal, IMAGEN_MAX_ANCHO, IMAGEN_MAX_ALTO)
+        file_delete(temporal)
+    end
+    if img != 0 and (image_width(img) != t.cajas[k * 4 + 2] - t.cajas[k * 4] or image_height(img) != t.cajas[k * 4 + 3] - t.cajas[k * 4 + 1])
+        image_free(img)
+        return 0
+    end
+    return img
+end
+
+var imagenes_svg_trozos_hechos: Int = 0   # (para las pruebas)
+
 # Un <svg> rasterizado a otro tamaño que el que tiene en la página (width en %): otra vez, a ese (tarea 37h)
 func imagenes_svg_a_tamano(im: Imagenes, n: Nodo) -> Bool
-    fichero = n.svg_fichero
+    fichero = n.raro.svg_fichero
     luego = im.svg_luego != nil and im.svg_luego.has(fichero)
     if fichero == "" or not im.por_src.has(fichero) or (im.por_src[fichero] == 0 and not luego)
         return false
@@ -3238,8 +3890,8 @@ end
 
 func _svg_giro(n: Nodo) -> String
     v = dom_atributo(n, "transform")
-    if n.svg_sobre != nil and n.svg_sobre.has("@transform")
-        v = n.svg_sobre["@transform"]
+    if n.raro.svg_sobre != nil and n.raro.svg_sobre.has("@transform")
+        v = n.raro.svg_sobre["@transform"]
     end
     if v == ""
         return ""
@@ -3517,6 +4169,19 @@ func _svg_elemento(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
     if n.nombre == "image" or n.nombre == "filter" or n.nombre == "clippath" or n.nombre == "mask" or n.nombre == "symbol" or n.nombre == "marker" or n.nombre == "pattern" or n.nombre == "foreignobject"
         return ""
     end
+    if _svg_cuales != SVG_TODO and not es_raiz
+        if _svg_se_anima(n, _svg_animados)
+            if _svg_cuales == SVG_QUIETO
+                return ""
+            end
+            _svg_cuales = SVG_TODO
+            r = _svg_elemento(n, raiz, false, w, h)
+            _svg_cuales = SVG_MOVIDO
+            return r
+        elif _svg_cuales == SVG_MOVIDO and _svg_figura(n.nombre)
+            return ""
+        end
+    end
     if not es_raiz and _svg_figura(n.nombre) and _svg_escondida(n)
         return ""
     end
@@ -3607,8 +4272,8 @@ func _svg_escribir(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
     if grupo
         nombre = "g"
         giro = dom_atributo(n, "transform")
-        if n.svg_sobre != nil and n.svg_sobre.has("@transform")
-            giro = n.svg_sobre["@transform"]
+        if n.raro.svg_sobre != nil and n.raro.svg_sobre.has("@transform")
+            giro = n.raro.svg_sobre["@transform"]
         end
         if usado != nil
             giro = str_trim(giro + " " + _svg_colocar(n, usado))
@@ -3658,7 +4323,7 @@ func _svg_escribir(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
         end
     end
     a_medias = false
-    if n.nombre == "ellipse" and n.svg_sobre == nil
+    if n.nombre == "ellipse" and n.raro.svg_sobre == nil
         rx = str_trim(dom_atributo(n, "rx"))
         ry = str_trim(dom_atributo(n, "ry"))
         a_medias = (rx == "" or rx == "auto") != (ry == "" or ry == "auto")
@@ -3701,8 +4366,8 @@ func _svg_escribir(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
             continue
         end
         v = a.valor
-        if n.svg_sobre != nil and n.svg_sobre.has("@" + a.nombre)
-            v = n.svg_sobre["@" + a.nombre]
+        if n.raro.svg_sobre != nil and n.raro.svg_sobre.has("@" + a.nombre)
+            v = n.raro.svg_sobre["@" + a.nombre]
         end
         v = estilo_resolver_var(v, n)
         if a.nombre == "href" and (n.nombre == "lineargradient" or n.nombre == "radialgradient")
@@ -3752,10 +4417,10 @@ func _svg_escribir(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
         end
     end
     # y lo de este fotograma de su animación (tarea 37d4)
-    if n.svg_sobre != nil
-        for k in n.svg_sobre.keys()
+    if n.raro.svg_sobre != nil
+        for k in n.raro.svg_sobre.keys()
             if not str_starts(k, "@")
-                estilo = estilo + ";" + k + ":" + n.svg_sobre[k]
+                estilo = estilo + ";" + k + ":" + n.raro.svg_sobre[k]
             end
         end
     end
@@ -3974,8 +4639,8 @@ func _svg_grupo_opaco(n: Nodo) -> Int
     if n.estilo != nil and n.estilo.has("opacity")
         v = n.estilo["opacity"]
     end
-    if n.svg_sobre != nil and n.svg_sobre.has("opacity")
-        v = n.svg_sobre["opacity"]
+    if n.raro.svg_sobre != nil and n.raro.svg_sobre.has("opacity")
+        v = n.raro.svg_sobre["opacity"]
     end
     v = str_trim(v)
     if v == "" or v == "1"
@@ -4043,8 +4708,8 @@ end
 func _svg_valor(n: Nodo, cual: String, siempre: String) -> String
     a = n
     while a != nil and a.tipo == DOM_ELEMENTO
-        if a.svg_sobre != nil and a.svg_sobre.has(cual)
-            return str_trim(a.svg_sobre[cual])
+        if a.raro.svg_sobre != nil and a.raro.svg_sobre.has(cual)
+            return str_trim(a.raro.svg_sobre[cual])
         end
         if a.estilo != nil and a.estilo.has(cual)
             return str_trim(a.estilo[cual])
@@ -4102,8 +4767,8 @@ func _svg_radio(n: Nodo, cual: String) -> Double
 end
 
 func _svg_d(n: Nodo) -> String
-    if n.svg_sobre != nil and n.svg_sobre.has("@d")
-        return n.svg_sobre["@d"]
+    if n.raro.svg_sobre != nil and n.raro.svg_sobre.has("@d")
+        return n.raro.svg_sobre["@d"]
     end
     return dom_atributo(n, "d")
 end
@@ -4244,8 +4909,8 @@ func _svg_caja_en(n: Nodo, raiz: Nodo, m: [Double], caja: [Double], hondo: Int)
 end
 
 func _svg_transform(n: Nodo) -> String
-    if n.svg_sobre != nil and n.svg_sobre.has("@transform")
-        return n.svg_sobre["@transform"]
+    if n.raro.svg_sobre != nil and n.raro.svg_sobre.has("@transform")
+        return n.raro.svg_sobre["@transform"]
     end
     return dom_atributo(n, "transform")
 end
@@ -5049,32 +5714,13 @@ func _svg_fuera_poner(im: Imagenes, n: Nodo, raiz: Nodo, color: String, w: Int, 
     if not svg_grupos or w <= 0 or h <= 0
         return
     end
-    antes = n.svg_fuera
+    antes = n.raro.svg_fuera
     if antes == "" and str_find(_svg_valor(n, "overflow", "hidden"), "visible") < 0
         return
     end
     _svg_medir(n, raiz, w, h)
     # (de las unidades de dentro a los px de la caja)
-    m = matriz_nada()
-    v = _svg_cuatro(svg_viewbox(n))
-    if v.length == 4
-        var sx: Double = Double(w) / v[2]
-        var sy: Double = Double(h) / v[3]
-        par = str_lower(dom_atributo(n, "preserveaspectratio"))
-        if str_find(par, "none") < 0
-            if (sx < sy) == (str_find(par, "slice") < 0)
-                sy = sx
-            else
-                sx = sy
-            end
-            m[4] = _svg_hueco(par, "x", Double(w) - v[2] * sx)
-            m[5] = _svg_hueco(par, "y", Double(h) - v[3] * sy)
-        end
-        m[0] = sx
-        m[3] = sy
-        m[4] = m[4] - v[0] * sx
-        m[5] = m[5] - v[1] * sy
-    end
+    m = _svg_a_px(n, w, h)
     var caja: [Double] = []
     _svg_caja_trazo = true
     if antes == ""
@@ -5110,10 +5756,10 @@ func _svg_fuera_poner(im: Imagenes, n: Nodo, raiz: Nodo, color: String, w: Int, 
     texto = _svg_elemento(n, raiz, true, w, h)
     _svg_sale = nil
     texto = str_replace(str_replace(str_replace(texto, "currentColor", color), "currentcolor", color), "CurrentColor", color)
-    n.svg_sale = sale
+    raro_svg_sale(n, sale)
     if antes == "" and im.svg_textos.has(texto)
-        n.svg_fuera = im.svg_textos[texto]
-        im.svg_usos[n.svg_fuera] = im.svg_usos[n.svg_fuera] + 1
+        raro_svg_fuera(n, im.svg_textos[texto])
+        im.svg_usos[n.raro.svg_fuera] = im.svg_usos[n.raro.svg_fuera] + 1
         return
     end
     fichero = antes
@@ -5133,7 +5779,7 @@ func _svg_fuera_poner(im: Imagenes, n: Nodo, raiz: Nodo, color: String, w: Int, 
                     im.svg_luego = luego
                 end
                 im.svg_luego[fichero] = 1
-                n.svg_fuera = fichero
+                raro_svg_fuera(n, fichero)
             end
             return
         end
@@ -5154,7 +5800,7 @@ func _svg_fuera_poner(im: Imagenes, n: Nodo, raiz: Nodo, color: String, w: Int, 
         image_free(im.por_src[fichero])
     end
     im.por_src[fichero] = nueva
-    n.svg_fuera = fichero
+    raro_svg_fuera(n, fichero)
 end
 
 func _svg_hueco(par: String, eje: String, sobra: Double) -> Double

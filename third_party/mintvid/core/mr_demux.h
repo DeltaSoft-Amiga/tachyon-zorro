@@ -123,6 +123,7 @@ void         mr_demux_rewind(mr_demux *d);
  * keyframe-indexed container (MOV/MP4 today). Streamed/live sources and
  * containers without a keyframe index (AVI, MKV, TS, PS, raw) return 0. */
 int          mr_demux_can_seek(const mr_demux *d);
+size_t       mr_demux_pending(const mr_demux *d, int f);   /* dashweb: mr_mov_pending; 0 if not a MOV */
 /* (Tachyon) the video frames of a MOV/MP4 from its index, for its duration; 0 if unknown */
 uint32_t     mr_demux_video_frames(const mr_demux *d);
 /* Tachyon (task 64g): the video's length in ms from the instant of its last frame in the MOV index (the index mixes

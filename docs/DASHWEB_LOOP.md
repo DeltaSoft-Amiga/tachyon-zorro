@@ -698,7 +698,8 @@ tarea, con el estilo de Dash.
 
 - [ ] 73. **Tachyon con PROGDIR: de solo lectura (geosian-7d, que lleva DashOS, 2026-11-15; Tachyon ya corre en la
       caja Amiga de DashOS con AmigaOS 3.2).** (a) Tachyon.cookies, prefs, marcadores, historial y Tachyon.bc van a
-      PROGDIR:; si no se puede escribir ahí (un disco del sistema o un paquete), a ENVARC:Tachyon/ (leer de los dos);
+      PROGDIR:; si no se puede escribir ahí (un disco del sistema o un paquete), a ENVARC:Tachyon/ (leer de los dos).
+      Hecho el 2026-12-28 (lib/datos.dash);
       (b) el temporal de las imágenes (T:dashweb_img0) falla sin aviso si no hay T:: decirlo. Nada urgente.
 - [x] 74. **Favicon (idea de Alex Agauser, grupo Dash Amiga, 2026-11-14: si Tachyon muestra el favicon en algún
       lado).** Hecho el 2026-12-27 (82h). No lo mostraba. Leer <link rel="icon"> (o /favicon.ico) y ponerlo junto a la dirección, en las pestañas o
@@ -11746,7 +11747,8 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
 - **Código de la página, en el Amiga**: con una de 417 KB la ventana se quedaba parada más de 20 s. El analizador (`_h5_juntar`, `src_c/tachyon.c`)
   copia el texto entero con cada trozo, y hay uno por entidad: 16 KB de código, 1677 ms. En un `<span>` por KB (`_codigo_trozos`), 212 ms.
   Le pasa a cualquier página con un texto largo y entidades: queda para el motor.
-- **Sin probar todavía** (82p, 82l y 82k): Windows, DashOS, AmigaOS 4 y un Amiga de verdad. Antes de la versión en la que entren.
+- **Sin probar todavía** (82p, 82l y 82k): un Amiga de verdad. Windows 11, AmigaOS 4 y DashOS (con dos cambios de prueba en su caja Amiga), el
+  2026-12-28.
 - **Encima de la 0.14.4**: `Tachyon.sitios` y `Tachyon.noticias`, solo para su dueño, como los demás (`lib/privado.dash`). Se borran al quedarse
   vacíos y se vuelven a crear, así que los permisos se ponen al escribirlos, no en `datos_privados`. Batería de Linux: 456 de 476, los 20 de siempre.
 
@@ -12551,3 +12553,720 @@ Prueba: `test_pintor_linea_cortada`.
   el fichero idéntico, guarda el de antes como Tachyon.old y reinicia. Si la versión no trae fichero para MorphOS, no baja nada.
 - El informe de fallos (tachyon:informe) dice "PowerPC" en AmigaOS 4 y MorphOS: contaba el 68k que emula el sistema.
 - "fallo al negociar TLS", que da la red de Dash, salía sin traducir: 732 en los nueve catálogos (`_http_error_red`).
+
+### 2026-12-28 — `column-span: all` dentro de otra caja, y `orphans` y `widows`
+
+- Un `column-span: all` que no es hijo directo de la caja de las columnas también las parte (`_col_a_todo_dentro`). La tira se
+  maqueta entera, con él al ancho de la caja, y `_col_tramo` la corta ahí: cada parte se reparte sola (`col_x`, `col_y`, `col_u` y
+  `col_todo`, de cada trozo). Dentro de algo con `transform`, `filter`, `contain`, `flow-root` u `overflow`, no.
+- Sus márgenes no se juntan con los de las columnas; los de dos seguidos, sí. La caja que lo lleva dentro abarca solo sus trozos.
+- `orphans` y `widows` no hacían nada desde que el segundo parámetro de `str_to_int` es la base (leía "2" en base 2: 0). Ahora,
+  como Chrome: juntos si caben; si empiezan la columna y no caben, se parten. Valen también puestos en el propio párrafo.
+- El borde y el relleno de abajo de una caja partida cuentan para igualar las columnas.
+- WPT css-multicol: 228 -> 239 de 413. Acid3, 100/100. Test: test_maqueta_columnas_dentro.
+- Queda: columnas dentro de columnas, `column-height`/`column-wrap`.
+
+### 2026-12-28 — `text-emphasis`, `ruby-position: under` y la lectura de `<ruby>` en modo estándar
+
+- `text-emphasis` (marca, color y posición): una marca por letra, la mitad de grande y centrada, encima o debajo de la línea, que
+  crece solo lo que no cabe (`_enfasis_*`, lib/maqueta.dash). No llevan los blancos ni la puntuación, menos #, %, &, @, § y ¶. En
+  vertical, `left` y `right`; sin decirlo, en chino van debajo. Sobre la base de un `<ruby>`, por fuera de la lectura. Sin
+  páginas que lo usen no cuesta nada: `css_hay_enfasis` lo enciende el analizador.
+- La lectura de un `<ruby>` se pintaba encima de su base con `<!DOCTYPE html>` y letras Liberation: a la línea de la lectura se le
+  sumaba el puntal del propio `<ruby>` (`_puntales`). La prueba que había iba en modo quirks, donde no hay puntales.
+- `ruby-position: under`: la lectura, bajo la base, y la línea crece por abajo.
+- tools/wpt_reftest.dash lee las páginas en UTF-8 como el navegador (`dom_desde_html5_utf8`): las letras que no hay en la fuente
+  conservan su código.
+- WPT, dibujos: css-text-decor 72 -> 164 de 256. Dejan de pasar cuatro que acertaban por no pintar marcas: dos de `::marker` con
+  marcas y dos de caracteres sin asignar o de control. css-inline, css-lists, css-multicol, css-overflow, css-ruby, css-text,
+  CSS2/normal-flow y CSS2/tables, igual.
+- Falta: marcas en `::marker`; el doble círculo y el trazo se pintan con el círculo y el acento, que las fuentes no los llevan.
+  Sin probar en el Amiga.
+
+### 2026-12-28 — Los menús nuevos, JavaScript por web y las noticias, en Windows 11 y AmigaOS 4
+
+- Probado en los dos con el ratón y desde el icono: menús Edición, Pestañas, Marcadores y Herramientas; JavaScript e imágenes por web y
+  su lista; código de la página; noticias (de esta web, seguir, quitar, importar y exportar, se conservan al reiniciar); ventana privada
+  (lo que se sigue ahí se olvida al cerrarla). Sin caídas.
+- `dw_estado` corta en 48 letras: 14 avisos no cabían en algún idioma (61 textos). Acortados, y el 162 y el 169 también en inglés.
+- Importar (marcadores y noticias) y "Abrir fichero..." empiezan, la primera vez, en el cajón de las descargas (`cajon_de_abrir`):
+  Exportar guardaba ahí e Importar abría la carpeta de Tachyon.
+- El menú Marcadores parecía no responder en AmigaOS 4: era `input_menu` de Dash para PowerPC, que suelta el botón en el margen del panel
+  (`x + 4`) si el título empieza ahí. Con el ratón en medio de la opción, las tres van bien.
+- Queda: "Marcar todo" marca la página aunque el cursor esté en la dirección. A Dash le falta una función para marcar el texto de un campo; con
+  el teclado (Ctrl-A en el escritorio) sí se marca.
+- Batería de Linux: 541 de 541.
+
+### 2026-12-28 — Tachyon en DashOS: se cierra al abrir, y es por su caja Amiga
+
+- Con DashOS de hoy (origin/main 47e2c26d), la 0.15.0-beta abre la ventana y se cierra. También la 0.14.4 y las de antes hasta la
+  0.13.6; la 0.13.3 y la 0.9.5 se quedan abiertas (0.13.4 y 0.13.5, sin probar). Dos causas, las dos de DashOS:
+  1. Su exec no llama a `tc_Switch` ni a `tc_Launch`. Dash, desde la 3.0, cambia con ellos el montón de cada tarea: al decodificar una
+     imagen en otra tarea, las dos usan el mismo y se pisan. En PC y en ARM.
+  2. En PC, su motor (RelevoJIT) imita un 68040 y manda a la excepción 11 `FINTRZ`, `FMOVECR` y las demás que ese chip no trae; en un
+     Amiga las pone la 68040.library. Vista en memoria: `f200 0003`.
+- Con un cambio de prueba para cada una (guardados fuera de este repositorio; los lleva la sesión de DashOS), en PC va todo lo nuevo: los
+  cuatro menús, duplicar y cerrar las demás, noticias de esta web, JavaScript por web y su lista, código de la página, ventana privada,
+  "Marcar todo", y webs por https. En ARM, con el primero, la página de inicio, los menús, las noticias y el JavaScript.
+- Allí el AmigaOS es de solo lectura y `PROGDIR:` no se puede escribir: los ajustes por web no se conservan al volver a abrir. Es la tarea
+  73 (a), en la entrada siguiente.
+- Cómo se vio: un programa de Dash que lanza Tachyon con `TRAZA=T:fichero`, manda el fichero por la red al PC y lee con `peek_word` la
+  instrucción que da la trampa.
+
+### 2026-12-28 — Tarea 73 (a): con el programa donde no se puede escribir, lo suyo a ENVARC:Tachyon/
+
+- `lib/datos.dash` (`datos_elegir`, al arrancar): junto al programa si se puede; si no, `ENVARC:Tachyon/`, y si no hay `ENVARC:` (la caja
+  Amiga de DashOS), `ENV:Tachyon/`. Lo que ya hubiera junto al programa se copia la primera vez y no se vuelve a pisar.
+- No se escribe nada para probar: en el Amiga lo dice el disco (`Info`: `ID_WRITE_PROTECTED`), en Linux los permisos (`access`); solo Windows
+  hace un fichero y lo quita. Un disco lleno o validándose sigue contando como escribible: mudar los datos parecería perderlos.
+- En el Amiga, las dos cachés (red y scripts compilados) se apagan en `ENVARC:`, que se copia entero a la memoria al arrancar, y en `ENV:` si
+  está en `RAM:` (`SameLock`). Con `cache_cajon=` en las preferencias, la de red va donde se diga.
+- Donde no se puede escribir, el icono de versión nueva abre la página de descargas, como en Linux y Windows, y no se baja el catálogo del idioma.
+- `Tachyon.sitios` y `Tachyon.noticias` no estaban en la lista de ficheros solo para su dueño (Linux). Ya están.
+- El aviso del registro de red cortaba el nombre del fichero en todos los idiomas menos en inglés: acortado.
+- Comprobado con el navegador entero en Linux, en Windows (Wine), en el Amiga (MUI 3.8, el programa en un disco de solo lectura) y en DashOS para
+  PC con los dos cambios de prueba en su caja: el JavaScript apagado de una web y las pestañas siguen ahí tras apagar y arrancar DashOS.
+- Pruebas: `test_datos` (Linux), `test_datos_amiga` (un disco de solo lectura en el emulador; `{tests}` en `# emu-config:` es nuevo) y un caso
+  en `test_navegador_datos.py`. Como root ninguna carpeta es de solo lectura: `unshare -rn` a secas las hace fallar.
+- Baterías: Linux, 542 de 542; Amiga con JIT, 557 de 557.
+
+### 2026-12-28 — Las pruebas no dejan restos en /tmp ni en ~/.cache
+
+- `TemporaryDirectory` no borra nada si al programa lo matan (`timeout`, una tarea parada): /tmp, que está en la memoria, llegó a
+  28 GB, y ~/.cache/tachyon tenía 35 carpetas de tools/tests_nativo.py sin dueño, 34 GB.
+- `tools/limpia_tmp.py`: `preparar()` pone en $TMPDIR la carpeta de la tanda (tools/temporales.py de Dash, con cerrojo), que se
+  borra al acabar, al pararla y, si murió con SIGKILL, en la tanda siguiente. `carpeta(cajón)` hace lo mismo en otro sitio: los
+  ejecutables de tests_nativo.py van ahora a ~/.cache/tachyon/tests_nativo/t-*. Con un Dash que no trae `temporales`, todo sigue
+  como antes.
+- `tools/chrome.sh`: Chrome sin ventana con un perfil que se borra siempre, también cortado. Con un $TMPDIR de más de 32 letras usa
+  /tmp: no le cabe el nombre de su socket y se cae al arrancar.
+- El servidor HTTPS de las pruebas borra su certificado en cuanto lo lee; build_ppc.sh y cmp_dash_c.sh, sus carpetas.
+
+### 2026-12-28 — Un color cambiado y preguntado, sin pintar la ventana entera
+
+Reddit no se quedaba quieto nunca en el escritorio: 0,35 s de CPU por segundo. Su rueda de cargando (`element.animate()` sobre el trazo
+de un `<circle>`) sigue corriendo escondida, y en cada fotograma se cambiaba su estilo, se preguntaba con `getComputedStyle` y se pintaba
+la ventana entera. Dos cosas:
+
+- Lo que cambia sin maquetar porque el JavaScript pregunta un estilo o una medida perdía qué trozo era, y el siguiente
+  `documento_al_dia` pedía pintarlo todo. Ahora los trozos se juntan (`_documento_pintar_luego`) y se pinta solo eso, o nada si no se ve.
+  Todo, si algo se maquetó o si se rodó en medio. Vale también para el Amiga. Prueba: `test_documento_zona_pedida`.
+- Un `element.animate()` que solo cambia colores, opacidad o trazos no se calcula mientras su elemento no tiene caja o está lejos de la
+  ventana (`fueraDeVista`, lib/jsdom_preludio.js); se mira cinco veces por segundo si ya se ve. En el Amiga esas animaciones no se
+  pintan, solo su final. Prueba: `test_jsdom_animate_escondida`.
+
+Reddit en reposo, en Linux: de 0,35 a 0,02 s de CPU por segundo. En CoffinOS, ya acabadas, Wikipedia gasta un 2 % del procesador, la BBC
+un 3 % y Amazon un 10-12 % (temporizadores de sus medidas); Reddit, nada.
+
+### 2026-12-28 — Un absoluto o fijo que entra se maqueta solo, y uno fijo queda en su sitio
+
+Un menú, un aviso o una capa que el JavaScript mete en la página no mueve nada de fuera, pero se maquetaba la página entera. Ahora se
+maqueta solo él, aunque no tuviera su límite apuntado (`maqueta_limite_suelto`), también si cambia de estilo, se esconde o sale. Lo que
+hacía falta: numerar el orden dejando huecos (`ORDEN_PASO`), quitar los dibujos de los que salieron (`maqueta_salidos`) y rehacer los
+rodillos, los pegajosos y el alto de la página (`maqueta_olvidar_sueltos`).
+
+De paso, un `position: fixed` dentro de un flex, un grid, un inline-block, una celda o algo `relative` o absoluto se corría con esa
+caja. Los de la ventana los coloca siempre `<html>` (`_abs_pend`, `_fijo_espera`); y si no dicen top ni bottom, van donde les tocaría en el
+flujo, movidos con su caja.
+
+Maquetas enteras repetidas, como en el Amiga: YouTube, de 34 a 18; Wikipedia (España), de 11 a 8; amiganews, de 3 a 1. Pruebas:
+`test_documento_suelto` y `test_documento_suelto_azar`.
+
+### 2026-12-28 — Las cajas con sombra también se maquetan solas
+
+Lo de dentro de una sombra (`attachShadow`: Reddit y archive.org se hacen con eso) no se maquetaba nunca solo: las cuentas subían por el
+árbol del documento, y lo que va en un `<slot>` se pinta en otro sitio. Ahora suben por el árbol pintado (`_pa`, `_ps`; `_pa` se salta
+además lo que lleva `display: contents`). Se comprueba con páginas al azar, con sombras y cambios en el flujo, contra la maqueta entera:
+de 6.000 cambios quedan 19 distintos, casi todos de cajas vacías o recortes de `clip-path`. Prueba: `test_documento_sombra_azar`. Lo que
+salió:
+
+- Lo guardado al medir no decía dos cosas: que una línea no cupo (`Medida.corte`) y que algo se estiró hasta el borde
+  (`Medida.estirado`). El ancho de una caja que encoge dependía de qué se hubiera medido antes.
+- Los márgenes guardados (`sg_*`) no caducaban al rehacer una caja sola.
+- Una caja con sombra, o con algo `sticky` o `relative` corrido dentro, se medía maquetándola entera. Ahora, sumando lo de sus hijos: es
+  más rápido y acierta más (el botón "Reset" de MDN había perdido su relleno).
+- Al bajar lo de después de una caja que crece: un `transform` también es la caja de sus absolutos, un `clip-path` fuera obliga a
+  maquetar, y un fijo sin top ni bottom también baja.
+- Con muchas cajas a la vez (docs.python.org, 400 cambios) se repasaban todos los dibujos una vez por caja. Ahora, una para todas
+  (`maqueta_apuntar`, `maqueta_salidos`).
+
+En archive.org, los bloques que se maquetan bajan de 12.000 a 4.300.
+
+### 2026-12-28 — Lo de dentro de un flex, un grid o algo en línea se maqueta solo
+
+Una caja dentro de un flex, un grid, un `inline-block`, un flotante o un absoluto sin `width` no se maquetaba sola si nada tenía el ancho
+puesto: lo de fuera podía cambiar de ancho según lo de dentro. Ahora se comprueba: los anchos que se le pidieron a esa caja en la última
+maqueta están guardados (`Nodo.af_lista`), se vuelven a medir con lo nuevo y, si dan lo mismo, nada de fuera se mueve (`_por_medir`,
+`_medidas_siguen`). Si alguno se midió con el estilo cambiado un momento o no cabía en la lista (`af_perdida`), la de fuera. Un bloque
+dentro de algo en línea (los elementos propios de archive.org) ocupa lo que su bloque de fuera; en un `inline-block`, además, el texto que
+da la línea base tiene que seguir en su sitio (`_base_sigue`).
+
+En las 40 webs del barrido, como en el Amiga: 315 maquetas enteras a 248. Archive.org, de 16 enteras y 4.315 bloques a 9 y 496; YouTube,
+de 16 a 7; Reddit, de 20 a 13; RTVE, de 21 a 12.
+
+Se comprueba con páginas al azar (`test_documento_ancla_azar`) contra la maqueta de nuevas, y ahora también la maqueta entera que
+aprovecha lo medido. De 12.000 cambios que se maquetan solos, 2 distintos; de 24.000 enteras, unas 55. Fallos que ya estaban y que salieron
+ahí (`test_documento_ancla`):
+
+- Un flotante a la derecha dentro de una caja que encoge: lo guardado al medir juntaba lo suyo, en el borde, con lo demás, y la caja
+  ocupaba todo el sitio según qué se hubiera medido antes (`Medida.trozos`).
+- La página salía más larga con un `inline-block` dentro de un absoluto: contaba las cajas de medirlo a 1 px de ancho.
+- Con un absoluto vacío delante, la página no llegaba hasta el final de sus flotantes.
+- Un absoluto dentro de algo en línea suelto en una tabla se pintaba dos veces.
+- Un bloque con `width: max-content` no se ensanchaba cuando cambiaba solo lo de dentro.
+- Un absoluto sin `left` ni `right` mide hasta el borde de su caja desde donde está, no el ancho entero.
+- Un absoluto dentro de algo en línea vacío quedaba debajo de los bloques de después.
+- Al esconder un absoluto que está entre dos textos de un flex, los dos textos pasan a ser uno.
+- Al enseñar algo escondido con un absoluto dentro, la página no contaba su alto.
+
+Quedan, de las enteras: absolutos vacíos en un flex que se maqueta dos veces, y flotantes con el ancho en % dentro de cajas que encogen.
+
+### 2026-12-28 — Un componente dentro de otro, y lo que va en línea alrededor de un `<slot>`
+
+A la cabecera de reddit.com le faltaban el logotipo, "Regístrate" e "Iniciar sesión", y a la de archive.org el buscador. Un componente
+(`rpl-tooltip`) mete su `<slot>` dentro de otro componente (`rpl-popper`), y a ese segundo `<slot>` le tocaba un `<slot>`, que no se abría.
+
+- Un `<slot>` que toca a otro enseña lo que le toca a él (`_dom_slot`, `_dom_slot_abrir`), y lo de dentro hereda el color y la letra a través
+  de los dos, también cuando cambian (`_slots_heredan`).
+- Un `<slot>` hace caja si su hoja le pone `display: flex`, `block`... (`_dom_slot_caja`); lo normal es que no.
+- La maqueta subía en 120 sitios por el padre del documento y no por el que pinta. Un `<span>` con fondo alrededor de un `<slot>` (la etiqueta
+  de muchos componentes) salía sin fondo ni subrayado, y sus absolutos en la esquina de la página. Ahora, `_ps`.
+- Un `<button>` propio de la página se mide por lo que lleva dentro, como cualquier caja, sin maquetarlo a 4.000 px: con un
+  `width: 100%` dentro ocupaba todo el sitio (la etiqueta "r/amiga" del buscador de Reddit).
+
+De paso, lo que salió al comparar lo que se maqueta solo con la maqueta entera (pasa de 1 distinto de cada 300 a 1 de cada 1.500):
+
+- Lo de después de una caja que crece no bajaba si se veía más arriba que ella: con `transform: translateY(-20px)`, un margen negativo o un
+  `relative`. Se compara dónde está en el flujo y no dónde se ve (`_correr_puede`).
+- Un recorte que acababa a la misma altura que el de una caja que crece, sin ser el suyo, crecía también (`_correr_recorta`).
+- Un absoluto vacío que entra tiene su sitio de verdad (`_vacia_lado`), y uno sin alto pegado abajo ya no alarga la página.
+
+Pruebas: `test_documento_slots`, `test_documento_slots_azar` y más casos en `test_documento_ancla`.
+
+### 2026-12-28 — `overflow-y: inherit` encima de `overflow: hidden`
+
+En html.duckduckgo.com (la búsqueda sin JavaScript) los resultados que caían por debajo de la ventana no se veían: su hoja pone
+`overflow: hidden` y luego `html, body { overflow-y: inherit }`. `overflow`, `transition` y `animation` se guardan sin partir, y una parte suya
+en `inherit`, `initial` o `unset` se quitaba sin más, con lo que volvía a valer lo de la abreviada. Se veía desde la 0.14.4, que aplica a la
+ventana el `overflow` de `<body>`.
+
+- Una parte que se queda en su valor inicial encima de su abreviada se escribe (`_poner_inicial`), y `overflow-x` y `overflow-y` heredan el
+  valor de verdad del padre, con su abreviada (`estilo_overflow`).
+- Al revés, con la abreviada detrás (`overflow-y: scroll; overflow: hidden`), gana la abreviada (`_tapada`): se quedaba el `scroll`.
+- `getComputedStyle` dice lo mismo. Comparado con Chrome en 195 combinaciones de abreviada, parte y palabra.
+
+Prueba: `test_estilo_abreviada_inicial`.
+
+### 2026-12-28 — Cajas flexibles, rejillas y absolutas anidadas con el mismo estilo
+
+- Dos elementos con las mismas reglas y la misma herencia comparten el estilo calculado (`_memo`, lib/estilo.dash). La maqueta le
+  pone a un elemento de flex o grid su ancho y su alto en ese estilo mientras lo coloca, así que otro igual de dentro los veía:
+  `<div class="d-flex"><div class="d-flex">` salía del doble de alto, y un `width: 50%` dentro de otro igual, tan ancho como él.
+  Ahora el de dentro lleva una copia (`_lo_lleva_uno_de_fuera`): solo si lo comparte con uno de fuera que es elemento de flex o
+  grid, o absoluto. Test: test_maqueta_flex_iguales.
+- WPT, dibujos: css-flexbox/auto-margins-001 pasa; catorce carpetas más, sin bajas. Sin medir en el Amiga lo que cuesta.
+
+### 2026-12-28 — `contain` y `attr()` con tipos
+
+- `contain` (lib/maqueta.dash, lib/estilo.dash): con cualquier valor en `<html>` o `<body>`, ni el fondo ni el `overflow` de `<body>`
+  pasan a la ventana (`_con_contain`). Con `style`, lo de dentro lee los contadores de fuera pero no los suma ni los pone: crea el suyo
+  (`_ct_base`), y las comillas vuelven al nivel que tenían (`_ct_nodo`). Con `layout`, la caja no tiene línea base (`_sin_base`):
+  inline-block, elementos de flex y grid, y celdas.
+- `attr()` con tipo, unidad o respaldo, en cualquier propiedad (CSS Values 5, 7.7). Al leer la declaración pasa a ser un `var()` con un
+  nombre que no puede ser de nadie, `var(--@attr nombre tipo, respaldo)` (`css_attr_poner`, lib/css.dash), y así los atajos, el respaldo y
+  lo que no vale al calcular van por donde ya iban. El valor lo pone `_attr_valor` (lib/estilo.dash) con el elemento que se calcula.
+  - Un elemento con `attr()` no comparte su estilo (`gan_clave`, `_memo`). `css_attr_nombres` guarda los atributos nombrados: al cambiar
+    uno se rehace el elemento. En una página sin ellos no se mira nada más.
+  - `content: attr(nombre)` a secas sigue por su camino de antes.
+  - Un atributo que se nombra a sí mismo no vale, y se toma el respaldo de fuera.
+  - Lo que sale de un atributo no llega a una dirección: ni `url()` ni el texto de `image-set()`, `src()` o `image()`. Es a bulto: en
+    una página con `attr()`, un `image-set()` con textos que llega por un `var()` no se pide aunque no salga de un atributo.
+- Un `var(` dentro de un texto entre comillas ya no se sustituye.
+- Pruebas: test_contain_estilo, test_estilo_attr. WPT, dibujos: css-contain 188 -> 227 de 300; css-values y css-variables, 19 más.
+  WPT con JavaScript, `attr-*` de css-values: 265 de 341 subpruebas.
+- Falta: `attr()` en `::part()` (lee el elemento y no su anfitrión), `::marker`, `::placeholder` y `::backdrop` al cambiar el atributo;
+  `contain: size` en imágenes y demás elementos reemplazados. Sin probar ni medir en el Amiga.
+
+### 2026-12-28 — Los % de margen y de relleno al ajustarse una caja a su contenido
+
+- Una caja que se ajusta a lo de dentro (flotante, absoluta, inline-block, celda, elemento de flex o grid) con un `margin-left: 50%` o un
+  `padding: 0 5%` dentro se iba a todo el ancho del sitio: al medir lo más ancho, con un sitio de mentira de 4000 px (`FLEX_GRANDE`),
+  ese % contaba como 2000. Ahora es de nada (CSS Sizing 3, 5.2.1), en bloques (`_ancho_flotante_medir`) y en línea (`_cien_linea`).
+- En una caja flex medida así, un elemento con `width` pide ese ancho, también con `flex: 1` (salía el de su texto), y una imagen el suyo
+  sin tener que maquetar la caja entera.
+- Prueba: test_maqueta_pc_encoge. Comparado con Chrome en 51 cajas: como mucho, 1 px. WPT, dibujos: ocho carpetas (flexbox, grid,
+  sizing, tables, position, CSS2 floats, floats-clear y tables), 1618 -> 1623, sin bajas. Sin probar ni medir en el Amiga.
+
+### 2026-12-28 — El ancho de una caja absoluta con el alto sabido
+
+- Con `top` y `bottom` puestos, o con `height` en %, el alto de una caja absoluta se sabe antes que su ancho. Una imagen con
+  `height: 100%` dentro se medía aun así con su tamaño natural, y la caja salía más estrecha que ella: `_absoluto` calcula ahora el alto
+  primero y mide el ancho con él, solo si algo de dentro mide un % del alto (`_flex_pide_alto`).
+- La columna `auto` de un grid con el alto puesto y una sola fila, cuando el elemento es la propia imagen con `height` en %: `_grid`
+  mide esa columna con el alto de la fila (`fila_mide`).
+- Prueba: test_absoluto_alto_ancho. Las 22 cajas de dos páginas iguales a Chrome, salvo 1 px de las letras. WPT, las mismas ocho carpetas:
+  1623 -> 1627, sin bajas; en positioning, images y align, igual (654). Sin probar ni medir en el Amiga.
+
+### 2026-12-28 — Lo de dentro de algo fijo, y las letras que llegan
+
+- Lo de dentro de una caja fija a la ventana se maqueta solo, si no cambia de alto; antes, siempre la fija entera, y si ella no podía, la
+  página (la cabecera de rtve.es: de 15 maquetas enteras a 7).
+- Al llegar unas letras de la página se rehacen solo las cajas de los que las usan, hasta 24 sitios (`maqueta_letras_nuevas`,
+  `_documento_letras_solas`): MDN, de 1.849 bloques a 8; 20minutos.es rehacía la página por la Open Sans de un anuncio, que no usa nadie.
+- La letra que se guarda por estilo (`_letras_de`) no valía de una caja suelta a otra si llegaban letras en medio.
+- Un absoluto que se quedó sin caja (la ventana de cookies de YouTube, sin sitio en su componente) contaba para el alto de la página con el
+  sitio de antes (`_alto_abs_pase`).
+- El `overflow-y: hidden` de la ventana recorta también lo que se maqueta solo (`_limite_corte`).
+
+Para comprobarlo en webs de verdad: una compilación que, tras cada maqueta de unas cajas o con lo guardado, hace la página entera nueva y
+compara dibujos y alto. En las 40 webs coincide todo, menos lo que espera a que llegue una imagen o una letra.
+
+Pruebas: `test_documento_letras_solas` y más casos en `test_documento_ancla`.
+
+### 2026-12-28 — El lector de HTML, por tiradas
+
+Contadas las copias de memoria de una carga de es.wikipedia.org (España): 1,6 millones, y 1,3 eran de una letra, las del lector de HTML.
+
+- Hubbub coge de una vez las letras corrientes seguidas (texto, nombres, atributos y comentarios; `tirada`), y lo que sale como entra (ASCII
+  y casi todo el UTF-8) no pasa letra a letra por los dos conversores (`filter_tirada`). El lector solo, de 2,5 a 3 veces más rápido.
+- Dos fallos suyos de siempre: la última letra de un documento sin cerrar se perdía si caía detrás de 64 justas, y si al acabar el texto solo
+  quedaba lo que no había cabido, daba error y la página se leía con el analizador ligero.
+- Al llegar cada imagen se buscaban todas las `<img>` de la página y se elegía otra vez en cada `srcset`: ahora se recuerdan mientras no
+  cambie el árbol ni un atributo suyo (`_imagenes_poner_pagina`, `dom_version_img`). Amazon, de 43 ms a 13 en el PC.
+- `window.algo`, si no existe, recorría la página tras cualquier atributo que cambiara; ahora solo tras un `name`, un `id` o un nodo que entra
+  o sale (`dom_version_nombres`).
+
+El lector nuevo da lo mismo que el viejo (con los dos fallos arreglados) en 13.000 documentos: 32 páginas de verdad y variaciones estropeadas
+al azar. La carga entera de ocho webs gasta en el PC un 2 % menos de procesador (Amazon y YouTube, un 4 %).
+
+Pruebas: `test_html5_fin_buffer`, `test_imagenes_recordadas` y `test_jsdom_ids_globales`.
+
+### 2026-12-28 — Copias de memoria: objetos nuevos, listas y atributos
+
+Con las copias de memoria contadas por quien las pide (Amazon y la BBC):
+
+- La forma de cada objeto nuevo se rehacía desde cero (146.000 y 254.000 copias) y las listas crecían de una en una al empezar (197.000 y
+  251.000 cambios de sitio): `docs/quickjs_amiga.md`.
+- Leer un atributo desde el JavaScript copiaba su texto dos veces, una al pasar por Dash (Amazon, 13.000 veces, 83 MB): el puente lo lee
+  ahora en el nodo (`_jsdom_atr_de`).
+
+Instrucciones de la carga entera de ocho webs en el PC, con lo de antes (el lector de HTML por tiradas): un 4,9 % menos la primera visita y
+un 4,0 % la segunda. Comprobado con 24.000 objetos al azar: el motor nuevo dice lo mismo que el de antes, sin avisos del sanitizador.
+
+### 2026-12-28 — `insertRule` escribe solo su trozo
+
+El perfil del JavaScript de bbc.com (`-DJS_PERFIL`): el 74 % no era suyo, sino del CSSOM del preludio. styled-components mete 513 reglas de
+una en una, y cada `insertRule` volvía a escribir el texto de todas, lo juntaba y cambiaba el `<style>` entero.
+
+- El `<style>` que toca el CSSOM lleva sus reglas en textos de unas 16 (`Hoja.__trozo`), y meter, quitar o cambiar una escribe solo el suyo.
+  El texto de cada regla se guarda hasta que alguien la toque (`__ct`). Ya no lo ve un `MutationObserver`, como en los navegadores.
+- Para saber si el texto de un `<style>` cambió por otro lado, `dom_version_de_hojas`: antes se leía entero tras cualquier cambio de la página.
+- El `style` de cada regla se hace cuando alguien lo pide.
+- Una hoja de `replaceSync` vale tal como llega si acaba con todo cerrado (`cerrada`); sus reglas se leen cuando alguien las pide. MDN y
+  archive.org ponen así la de cada componente y no las miran: un 7 y un 23 % menos de instrucciones.
+
+bbc.com, instrucciones de la carga entera en el PC: un 58 % menos la primera visita y un 64 % la segunda. En CoffinOS, entera de 12,2 a 7,5 s, y
+tranquila de 16,3 a 11,2.
+
+Prueba: `test_jsdom_cssom_trozos` (y 54.000 cambios al azar en el PC: lo escrito y las reglas dicen siempre lo mismo).
+
+### 2026-12-28 — Las hojas de iconos: openstreetmap.org, de 2,4 s a 0,9
+
+Las 40 webs, una a una en el banco del Amiga (Amiberry con JIT) y sumadas por fases. OpenStreetMap gastaba 1,5 s en "recursos", antes de
+leer ninguna hoja.
+
+- `texto_css` pasa a escapes de CSS los signos que no caben en Latin-1. Sumaba cada trozo al texto de antes, y con los 2.000 iconos de
+  Bootstrap Icons copiaba la hoja entera 2.000 veces. Ahora junta los trozos al final: la primera vista, de 2,36 s a 0,90.
+- De las hojas grandes con dos o tres signos solo mira lo de cerca de cada uno (`CSS_CERCA`), y no todas las variables. La de YouTube tiene
+  3,8 MB: unos 60 ms menos. `_utf8_decodificar` salta de una vez los tramos ASCII largos.
+
+En instrucciones de procesador casi no se veía (un 4 %): copiar memoria son pocas instrucciones y mucho tiempo. Hay que mirar también los
+milisegundos por fase.
+
+Comprobado: el texto de las 14 hojas con esos signos sale igual que antes, y el de 560 variaciones suyas estropeadas al azar también, menos
+una con unas comillas sin cerrar.
+
+Pruebas: más casos en `test_letras_css`.
+
+### 2026-12-28 — `:has()` dentro de `:is()` y `:not()`, y los bloques guardados: Amazon con 128 MB
+
+Una búsqueda de Amazon en el banco del Amiga: 113 puestas al día del estilo, y en cada una los de arriba de lo que cambiaba, enteros.
+
+- Un `:has()` metido en un `:is()`, un `:where()` o un `:not()` se apuntaba como si lo llevara el elemento de la última parte, sin clave: valía
+  cualquiera. Ahora se despliega cada alternativa (`_desplegar`) y se apunta la parte que lo lleva de verdad. `:where(#a, .b)` dentro de un
+  `:has()` cuenta como que nombra `#a` y `.b` (`_has_nombran`).
+- Con un `:has()` en medio del selector (`.a:has(.b) .c`) solo se rehacen los `.c` de debajo, y no todo lo de debajo del `.a`.
+- Al buscar a quién rehacer salieron cuatro casos que no se rehacían y estaban así de antes: lo que cambia en `.b` con `:is(.b + .a) .c`; un
+  `:first-child` o un `:nth-child()` dentro de un `:has()` cuando entra otro delante; un `:empty` dentro de un `:has()`; y las reglas como
+  `span .d` cuando un `style` nombra una `--x` que nadie usaba (`_vars_bajan`, sin los de encima contados).
+
+Poner al día el estilo, de 837 a 301 ms en el Amiga; la carga entera, un 34 % menos de instrucciones en el PC. En las demás webs, igual.
+
+- Un bloque guardado de la maqueta (`Guardado`) copia sus dibujos, y también sus cajas y sus recortes, que no se contaban al decidir si
+  compensa. Amazon tiene 3.300 dibujos y guardaba 29.000, con 61.000 cajas y 42.000 recortes: con 128 MB se quedaba sin memoria y su
+  JavaScript paraba. Contando la mitad de cada una (`GU_CAJAS`), la mínima libre pasa de 3,8 a 10,4 MB y el JavaScript acaba.
+  La versión de antes de estas tandas se para ahí con 128 MB, en el banco y en CoffinOS.
+
+CoffinOS, la página entera, dev contra esto: BBC 11,4 → 7,0 s; Amazon 15,2 → 11,9; OpenStreetMap 6,1 → 4,1; archive.org 16,0 → 15,7; MDN y
+Wikipedia, igual. Las 40 webs en el banco, 38 de ellas sumadas: 63,9 → 56,8 s.
+
+Comprobado con 6.000 páginas al azar (12 cambios en cada una) contra el estilo entero, con las reglas de arriba: antes salían 214 distintas;
+ahora, una que solo sale tras miles de páginas seguidas y otra en el `<head>`, que no se pinta.
+
+Pruebas: `test_estilo_has_dentro`, y más reglas en `test_estilo_azar`.
+
+### 2026-12-28 — El freno de memoria: la página que no cabe se queda a medias, y el Amiga sigue
+
+Un struct o un texto que no caben no dan un error en Dash: devuelven 0, el programa escribe en la dirección 0 y se para la máquina entera
+(doce líneas bastan: una lista enlazada hasta agotar la memoria). Ya había tope para el JavaScript, la red y los vídeos; nada paraba el
+árbol, las hojas, los estilos, la maqueta ni las imágenes.
+
+- `lib/memoria.dash`: `memoria_frenar(mínimo)` al empezar cada paso; `ceder()`, que ya se llama en cada bloque y en cada elemento, mira lo que
+  queda cada 64 llamadas; `memoria_corta` dice que se deje por donde va, y `memoria_soltar()` acaba. Los mínimos son los de un Amiga con 64 MB o
+  más: 3 MB para el árbol y la maqueta, 6 para los estilos, 8 para las hojas y 9 para las imágenes; con menos, a la parte.
+- El árbol se corta también si no va a caber lo suyo de después: sus estilos y su maqueta piden cuatro quintas partes de lo que ocupa él.
+- Una hoja se salta si no cabe leída (siete veces su texto). Un elemento sin estilo, cuando se acaba el sitio, queda sin caja.
+- Una maqueta que no cabe, o que se queda a medias, deja la que había (`_documento_otra`), y no se prueba otra hasta que haya más sitio.
+- Lo que la maqueta guarda para la siguiente (15 MB en Amazon) se suelta por debajo de 12 MB, y siempre antes que el JavaScript.
+- Una imagen que no cabe espera tres segundos, mientras el navegador suelta otras cosas; si no, queda su hueco.
+- La barra de estado lo dice: "Low memory: part of the page is missing" (740, en los nueve idiomas).
+
+En el banco del Amiga, el alto de la página que se ve con menos memoria. La versión de `dev` paraba la máquina en las tres primeras, con 64 MB
+y con 32:
+
+| | entera (256 MB) | 64 MB | 32 MB |
+|---|---|---|---|
+| Wikipedia, "España" | 80.072 px | 74.331 | 26.830 |
+| docs.python.org, stdtypes | 94.885 | 72.496 | 30.233 |
+| Amazon, "teclado" | 18.889 | 10.704 | 1.760 |
+| BBC News | 8.617 | 8.617 | 8.995 |
+
+CoffinOS entero con 128 MB: Amazon sale con todas sus fotos (sin JavaScript, que pide 24 MB libres); con 64 MB, a medias y con el aviso.
+
+Las pruebas: `test_memoria_freno` hace como si se acabara la memoria en cada una de las miradas, una por una. Y el banco, con "f" y una
+semilla, a ratos al azar: 760 cargas de las 40 webs, ninguna caída. En condiciones normales cuesta un 0,1 % de instrucciones.
+
+### 2026-12-28 — La dieta del árbol: las páginas grandes ocupan un 30 % menos
+
+Con el freno puesto, lo siguiente es que quepa más. En el Amiga un elemento eran unos 1.000 bytes y un texto, 931, casi todo campos que casi
+nadie usa.
+
+- `NodoRaro` (`lib/dom.dash`): 75 campos del nodo que solo llevan unos pocos (animaciones, marcos, vídeo, formularios...). Los nodos comparten
+  uno vacío, `raro_nada`; se lee `n.raro.campo` y se escribe `raro_campo(n, valor)`, que le hace el suyo solo si el valor no es el de siempre.
+  **Nunca se escribe `n.raro.campo = ...`**: cambiaría el de todos.
+- `DibujoRaro` (`lib/maqueta.dash`): lo mismo con 36 campos del dibujo; se escribe `dib_campo(d, valor)`.
+- Los textos y comentarios comparten las listas vacías de atributos y de hijos; los nombres de etiqueta, los de atributo, los valores repetidos
+  y las listas de clases son un solo texto para todos los que dicen lo mismo.
+- Hubbub da cada nombre y cada valor de atributo con un número (`_H5Cadena`), y a Dash llega una vez.
+
+Un texto queda en 482 bytes. `test_nodo_raro` mira que lo compartido siga intacto después de usar una página. En tiempo, igual dentro del
+ruido (+0,2 % de instrucciones en el PC).
+
+Lo que ocupa cada página en el banco del Amiga:
+
+| | antes | ahora |
+|---|---|---|
+| Amazon, "teclado" | 108,4 MB | 95,0 |
+| docs.python.org, stdtypes | 93,4 | 60,6 |
+| Wikipedia, "España" | 86,7 | 62,3 |
+| MDN, `<input>` | 53,7 | 43,5 |
+| Wikipedia en inglés | 34,6 | 26,6 |
+| rtve.es | 31,9 | 26,7 |
+| 20minutos.es | 29,3 | 24,0 |
+
+### 2026-12-28 — Al cerrar una página, su memoria vuelve
+
+Al medir la dieta salió esto: la página cerrada seguía entera en memoria hasta tener hecha la siguiente. La sujetaban variables globales (las
+hojas de la última puesta al día, el último maquetador, los lápices del pintor...). El navegador ya soltaba la de antes si quedaban menos de
+64 MB, pero así no servía de nada.
+
+`documento_liberar` llama ahora a `estilo_olvidar`, `maqueta_olvidar` y `pintor_olvidar`. Una variable global nueva que guarde nodos, páginas u
+hojas tiene que vaciarse ahí; `test_documento_cerrar` cuenta quién sujeta cada cosa.
+
+Wikipedia "España" cinco veces seguidas en el Amiga: tras cerrarla quedaban 49 MB y ahora 14; la segunda visita pedía 76 y ahora 54. BBC, de
+24,7 a 3,4; Amazon, de 72 a 13,5. Queda por mirar una pérdida de unos 0,2 MB en cada vuelta.
+
+### 2026-12-28 — `checkVisibility()` de una vez
+
+Una búsqueda de Amazon lo pregunta unas 3.000 veces, y el preludio pedía el estilo de cada elemento de fuera, uno a uno: 38.000 preguntas.
+`jsdom_se_ve` sube por el árbol en Dash. Con sombras, o dentro de un `<details>` o de un `content-visibility`, sigue como estaba. En
+instrucciones no se nota (menos de un 1 %, dentro del ruido). `test_jsdom_se_ve` lo compara con la manera de antes, también con cambios sin maquetar.
+
+### 2026-12-28 — QuickJS aguanta quedarse sin memoria
+
+Con el sitio justo, una de cada tres cargas de Amazon cerraba el navegador de golpe dentro de QuickJS. No era un fallo sino siete: sitios que
+seguían adelante después de una petición de memoria que no cupo.
+
+- El analizador no se enteraba de un búfer que no creció, y acababa en un `assert` o con saltos a ninguna parte. `JSMallocContext.fallos` cuenta
+  las peticiones fallidas y `js_falto_memoria` lo mira en cada pieza leída y antes de cada paso del compilador: "out of memory", y ese script
+  no se ejecuta.
+- Un script compilado a medias se guardaba en la caché del disco. Ya no se guarda si algo no cupo.
+- `resize_properties` sacaba la forma vieja de la tabla antes de tener la nueva; `build_backtrace` perdía el error que estaba contando;
+  `resolve_labels` soltaba dos veces los nombres al fallar.
+- La reserva de `_jm_hay` contaba la memoria chip como libre, y la fast podía llegar a cero.
+
+Para encontrarlos, `js_fallar(cada, desde)` hace fallar una de cada tantas peticiones: antes caían 19 de cada 360 cargas, y ahora ninguna
+de 960. `test_js_sin_memoria_azar` lo repite con 37 ritmos y 24 comienzos.
+
+### 2026-12-28 — Con 64 MB: sitio para los estilos y JavaScript
+
+- `memoria_para_hojas`: al leer hojas se deja libre lo que pedirán los estilos y la maqueta, según lo que ocupa el árbol, y el sitio de su
+  índice. Con 32 MB las hojas de Amazon se lo comían todo y la página salía en blanco.
+- `_documento_recortar`: si no van a caber las hojas, se quita lo del final de la página antes de leerlas. Si ni así caben, no se quita nada.
+- `memoria_mirar` pide a Dash lo que tenga suelto (`mem_trim`) antes de dar la página por corta.
+- El JavaScript se soltaba con menos de 24 MB libres, un tope puesto para YouTube con 256 MB. Un Amiga con 64 empieza con 39, así que
+  casi ninguna página lo tenía. Ahora es la décima parte de la memoria, entre 6 y 24 MB (`js_minima_de_aqui`), y no se pone en marcha si no
+  hay 8 MB más. Antes se arrancaba para soltarlo enseguida: MDN con 64 MB, 8 s de scripts para nada.
+
+En el banco del Amiga (con JavaScript), el alto de la página que se ve con poca memoria:
+
+| | entera (256 MB) | 64 MB | 32 MB | 32 MB, solo con el freno |
+|---|---|---|---|---|
+| Wikipedia, "España" | 80.072 px | 80.072 | ~35.000 | 26.830 |
+| docs.python.org, stdtypes | 94.885 | 94.885 | 52.618 | 30.233 |
+| Amazon, "teclado" | 18.889 | 18.923 | 17.892 | 1.760 |
+| BBC News | 8.617 | 8.617 | 8.617 | 8.995 |
+
+En CoffinOS, el navegador entero (al empezar, 39 MB libres de los 64, y 102 de los 128):
+
+| | 64 MB | 128 MB |
+|---|---|---|
+| Wikipedia, "España" | 2,5 s, sin JavaScript | 7,8 s, con JavaScript |
+| MDN, `<input>` | 3,0 s, sin JavaScript | 7,6 s, con JavaScript |
+| BBC News | 7,9 s, sin JavaScript | 8,2 s, con JavaScript |
+| Amazon, "teclado" | 8,2 s, sin JavaScript ni su hoja grande (16 MB leída) | 14 s; el JavaScript se suelta al acabar |
+
+### 2026-12-28 — La página ligera de YouTube (idea y receta de DeltaSoft-Amiga)
+
+La página de un vídeo de YouTube ejecuta 14 MB de JavaScript: minutos en un Amiga, y no cabe en 128 MB. Pero su HTML trae todos los datos de
+la página en JSON (`ytInitialData`). DeltaSoft-Amiga hizo en su rama tachyon-zorro (MIT) una receta que saca de ellos una página corriente;
+aquí está esa receta con algún cambio (el enlace al canal en cada vídeo, las columnas en una ventana estrecha).
+
+- `lib/youtube_ligera.js`: la receta. Recibe los datos y da HTML en ASCII, sin scripts: el buscador, el vídeo con su descripción y los de al
+  lado, los resultados, un canal o una lista. Cada texto va escapado y los enlaces solo van a YouTube, menos los que escribe la descripción.
+  `tools/youtube_ligera.py` la pasa a una constante de Dash.
+- `lib/youtube_ligera.dash`: busca los datos y ejecuta la receta en un QuickJS aparte, sin página ni red. `js_json` (`src_c/tachyon.c`, también de
+  DeltaSoft-Amiga) lee el JSON desde el texto sin pasarlo por el analizador de JavaScript.
+- `youtube_pagina` (`src/dashweb.dash`) cambia el cuerpo que llegó, como con las noticias RSS. "Ver código" y "Guardar" dan lo que llegó. Si
+  faltan los datos o han cambiado de forma, sale la de siempre.
+- La de verdad: el enlace "Página completa" (`tachyon=full` en la dirección), o quitar la casilla en Preferencias. De serie está puesta en el
+  Amiga y quitada en Linux y Windows. `YTLIGERA=si|no` la cambia para probarla.
+- El vídeo es el reproductor de siempre (`lib/youtube.dash`). La calidad se elige contando también el decodificador (11 MB a 360p),
+  y lo que se deja libre es la décima parte de la memoria, entre 6 y 16 MB (`memoria_reserva_video`). Con 64 MB escogía 360p y se
+  paraba a los 17 segundos.
+- La página de dentro de un `<iframe>` de YouTube ya no se pide, en ninguna web: el reproductor lo pone Tachyon, y el suyo eran 2,3 MB de
+  JavaScript que no se veían nunca. Una página sin más scripts que ese no pone en marcha el JavaScript.
+- No trae más resultados que los primeros (unos 45 con los cortos) ni comentarios: eso YouTube lo pide después, con su JavaScript.
+- La primera vez YouTube puede enseñar su aviso de cookies: es una página suya y se contesta ahí.
+
+En Linux, una búsqueda: 0,33 s de procesador. En CoffinOS, 2,3 s entera con 128 MB (la receta, 0,13 s; la maqueta, 0,24), y la página de un
+vídeo, 3,7 s con 64 MB; el vídeo a 360p con 128 MB, a unas 16 imágenes por segundo con otras pruebas a la vez. Pruebas:
+`test_youtube_ligera` y `test_documento_marco_youtube`.
+
+El decodificador pedía 5,7 MB de más, lo mismo para cualquier tamaño de vídeo: cada una de sus 288 fichas de imagen llevaba una copia de los
+SEI (20 KB, las tablas del grano de película, que aquí no se usan), y se copiaba entera una docena de veces por imagen. Fuera
+(`third_party/mintvid/README.dashweb`): 360p, de 16,6 a 10,9 MB. En CoffinOS con 64 MB, el mismo vídeo se paraba a los 17 segundos; ahora va a
+240p, a 25 imágenes por segundo, y llegan 5,5 de sus 7,6 MB.
+
+Un vídeo largo ya cabe: lo visto se suelta mientras suena. La imagen y el sonido se bajaban en partes de 2 MB (1 MB si hay menos de 48 MB
+libres) que se guardaban hasta el final. Ahora, cuando no cabe la siguiente, `_video_sitio` (`lib/videos.dash`) suelta las que quedan por detrás
+de la lectura; `video_sigue` dice por dónde va, en bytes de cada fichero. Si no queda nada que soltar, espera a que se vea más. Al retroceder,
+o al empezar otra vez, `_partes_seguir` vuelve a pedir lo que falte. La calidad se elige contando 4 MB guardados (8 si hay sitio), no el
+vídeo entero.
+
+En CoffinOS con 64 MB, un vídeo de 10 minutos: 240p, 29,9 imágenes por segundo, y con 7 MB libres durante toda la prueba. El de 3 minutos y
+medio llega entero.
+
+Fallos encontrados con la prueba (`test_video_ventana`):
+
+- Tras un salto, H.264 seguía en modo calidad, el más lento, y no en el rápido: reiniciar el decodificador pierde el modo. Pasaba en
+  cualquier vídeo del Amiga al usar las flechas o la línea de tiempo.
+- Al acabar un vídeo que en algún momento esperó datos, salía "la descarga se cortó".
+- Pulsar un vídeo que había fallado a medias podía cerrar Tachyon: se soltaban sus trozos con el vídeo aún abierto.
+- Tras saltar a algo que no había llegado, pintar la página leía una imagen que no existe. Ahora sale el recuadro con los puntos, y en pausa
+  también se trae.
+
+### Un `<svg>` que cambia se dibuja al pintarlo (2026-12-28)
+
+github.com gastaba un procesador entero en Linux durante 12 segundos tras cargar, y luego un cuarto sin parar. La mitad era rasterizar
+SVG: su JavaScript mueve la mascota y pide estilos entre cambio y cambio, y en cada petición se redibujaban ella y todos los `<svg>` con
+animaciones de CSS, se fueran a pintar o no.
+
+- `imagenes_svg_dejar` (`lib/imagenes.dash`): lo tocado queda apuntado en `svg_viejos` y se rehace en `_svg_al_verlo`, cuando lo pide el
+  pintor. Los que se salen de su caja siguen haciéndose ya: la maqueta necesita saber cuánto.
+- Los valores de la animación (`svg_sobre`) se quedan puestos hasta el fotograma siguiente, para que el dibujo tardío los encuentre.
+- Fallo encontrado: un `<svg>` cambiado seguía apuntado con su texto de antes, y otro igual al original salía con el dibujo cambiado.
+
+En 20 segundos de github.com, de 11,3 a 8,9 s de procesador. Prueba: `test_svg_al_pintarlo`. Comprobado también en esa web: el campo del
+correo sale bien, y con la ventana a 480 la página no se corre.
+
+Por hacer: el cuarto de procesador que queda es la cuadrícula del fondo, un SVG de 1184x825 en el que solo cambian ocho cuadraditos de 10
+puntos. Se podría dibujar solo la zona que cambia (con `_svg_sale` se recorta) y pintarla encima.
+
+### Menos memoria en las hojas, las variables y el texto de la página (2026-12-28)
+
+Censo de la memoria viva (en Linux, recorriendo los objetos de Dash y pasando su tamaño al del 68k). En la portada de github.com, 25,7 MB
+antes de maquetar, y casi todo repetido. En Amazon, 34,6. Lo que se ha quitado:
+
+- **Las hojas se leen sin montar sus selectores.** Una regla guarda dónde está en el texto de su hoja (`CssTexto`, uno para todas) y sus
+  selectores se leen cuando sale en la página un elemento con la clase de su última parte (`css_regla_claves`, `Luego`, `_pend_sacar`). Los
+  bloques de `@media`, `@layer`, `@supports` y `@container` se leen en su sitio, sin copiar su texto. Leer las hojas de Amazon: de 15,2 a
+  1,6 MB; las de github.com, de 14,2 a 4,8; las de YouTube, de 17,9 a 2,1.
+- **Una hoja repetida con `@layer`** se guarda una vez, como las demás: su sitio de antes queda vacío pero con sus capas, que es el que
+  manda en el orden. Con una capa sin nombre, no: cada copia es otra (`_estilo_repetida`). El nombre de la capa, compartido.
+- **Un tema dentro del mismo tema** vuelve a declarar todas sus variables: github.com guardaba veinte listas iguales de 1.500. Lo que ya dice
+  la base no se apunta (`vars_poner`), y si no queda nada propio valen las del padre.
+- **El texto de la página**, cuatro veces en memoria mientras se leía (9 MB en Amazon). Ahora una, y se suelta antes de hacer el árbol
+  (`documento_empezar`, `dom_desde_html5_suelto`). El que se guarda para ver el código o grabar la página, hasta la sesenta y cuatroava parte de la
+  memoria (`_documento_fuente_max`).
+- **La primera maqueta, sin memoria a la mitad y casi sin nada que pintar**: se quita un tercio de la página, del final, y otra vez
+  (`_documento_mas_corta`). Pasa con cajas flex unas dentro de otras, que miden lo de dentro antes de ponerlo.
+
+Memoria libre mínima en el Amiga emulado, con 128 MB:
+
+| | antes | ahora |
+|---|---|---|
+| github.com (copia de la portada) | 83,9 | 104,8 |
+| Amazon | 34,5 | 47,0 |
+| YouTube | 82,2 | 96,8 |
+| AEMET | 95,9 | 102,1 |
+| Wikipedia "España" | 58,5 | 63,9 |
+| DuckDuckGo | 78,1 | 81,9 |
+
+Con 32 MB, github.com sale entera (antes, menos de la mitad), Wikipedia llega más abajo (13.900 dibujos, antes 8.500) y Amazon sale con sus estilos,
+aunque más corta. El tiempo no cambia (40 webs: -0,1 %), salvo github.com, que en el Amiga carga en 8,6 s en vez de 10.
+
+Pruebas: `test_estilo_sin_repetir`, `test_memoria_texto`.
+
+Por hacer, según el censo: los textos son entre un tercio y la mitad de todo, y solo uno de cada diez es distinto (encargado a Dash:
+compartirlos). Un nodo ocupa 340 bytes y la mitad son textos, que no usan ni la cuarta parte de sus campos. Y los bloques guardados copian los
+dibujos en cada nivel: Amazon tiene 26.800 para una página de 3.300.
+
+### Un nodo, 136 bytes en vez de 340 (2026-12-28)
+
+El tipo que más pesa: la documentación de Python tiene 45.700 nodos, y la mitad son textos, que no usaban 62 de sus 83 campos.
+
+- `n.blq` (`NodoBlq`): lo que solo hace falta para maquetarlo como un bloque. Nueve de cada diez nodos no son bloques y comparten uno
+  vacío. Se escribe con `nodo_blq(n).campo = v`; a cero, con `blq_campo_no(n)`.
+- `n.k` (`NodoK`): lo que dice su estilo en números. Hay unas decenas distintos por página y se comparten (`_k_de`); no se escriben.
+- `n.pal` (`Palabras`): las palabras medidas de un texto.
+- A `n.raro`: `ids`, `web`, `foco`, `raton`, `valor`, `letra`, `altas`, `sueltas` y el sitio estático de un absoluto (`est_x`, `est_y`, `est_l`).
+
+Memoria libre mínima en el Amiga con 128 MB: documentación de Python, de 66,5 a 74,7 MB; Wikipedia "España", de 63,9 a 68,6; Amazon, de 48,2 a
+50,8; MDN, de 84,0 a 87,1. El tiempo en el Amiga, igual. En Linux, un 6 % menos en las páginas largas.
+
+Para pasar una rama abierta, los guiones `nodo_bloque.py` y `nodo_raro2.py`, junto a los de antes.
+
+### Los bloques guardados no copian lo que llevan dentro (2026-12-28)
+
+Un bloque guardado copiaba todos sus dibujos, sus cajas y sus recortes, también los de los guardados de dentro: en una búsqueda de Amazon,
+26.800 dibujos y 62.700 cajas para una página de 3.300. Ahora el de fuera apunta al de dentro (`GuTramo`) con lo que se ha corrido desde que se
+guardó. Antes de apuntarlo se compara, dibujo a dibujo y caja a caja, con lo que hay en la página: si algo ha cambiado de otra manera, se
+copia como antes.
+
+- Lo que ponen los de fuera (el recorte de un `overflow`, la capa, el orden) no impide compartir: va en `GuRopa`, uno para todos los seguidos
+  que llevan lo mismo.
+- No se comparten los que llevan cajas que se desplazan, `position: sticky` o grupos girados: sus dibujos se atan unos a otros al copiarlos.
+
+La maqueta de Amazon ocupa 8 MB menos en el Amiga. Memoria libre mínima con 128 MB: Amazon, de 55,6 a 63,8 MB; MDN, de 87,1 a 94,8. El tiempo
+no cambia. Desde el principio del día, Amazon ha pasado de 34,5 a 63,8 y MDN de 82,6 a 94,8.
+
+Con los nodos más pequeños, lo que se recorta de una página que no cabe se ha vuelto a medir (`_documento_recortar`: los estilos y la maqueta
+piden otro tanto que el árbol). Con 32 MB, la documentación de Python sale casi entera (24.000 dibujos de 26.200; antes 15.000), Wikipedia
+"España" 15.900 de 19.800 (antes 8.600) y Amazon, con sus estilos, 2.000 de 3.300.
+
+La prueba `test_maqueta_guardados_azar` (páginas al azar y cambios sueltos, con lo guardado y sin ello) ha destapado dos fallos de antes:
+
+- Al cambiar el color de un elemento subrayado, la raya de lo de dentro se quedaba con el de antes (`_fuera_de` no lo contaba).
+- En un elemento con `transform` y algo absoluto dentro, las cajas vacías de antes de él no se movían: `getBoundingClientRect` daba su sitio
+  sin el `transform` (`_transformar` paraba en la marca del absoluto).
+
+Quedan cuatro casos de cada 5.000 páginas: una barra de desplazamiento dentro de cajas que se miden dos veces (tabla, absoluto o inline-block).
+
+### La memoria del JavaScript cuando falta (2026-12-28)
+
+Cuando quedaba poca memoria, el navegador soltaba el JavaScript de la página sin mirar antes si sobraba algo en él. github.com lo perdía a
+los 38 segundos en CoffinOS con 128 MB. Ahora `js_sin_memoria` hace antes dos cosas, y solo lo suelta si no bastan:
+
+- Recoge su basura (`js_recoger`, unos 80 ms). Lo que sale se queda casi todo en los charcos del motor, para él: `js_hueco` dice cuánto, y
+  con ese sitio puede seguir sin pedir más.
+- Aprieta el texto de sus scripts (`js_apretar`, `docs/quickjs_amiga.md`, 26): lo que falte y 2 MB más. En github.com, 2,3 MB en 87 ms.
+
+Además, la basura espera menos cuando queda poco (`JS_SetGCMargin`): antes el motor crecía la mitad de lo que llevara entre dos recogidas.
+
+github.com en CoffinOS con 128 MB, a los 110 segundos: el JavaScript sigue vivo y quedan 15 MB libres.
+
+Reparto de lo que usa allí el JavaScript (~39 MB en el Amiga): 22.868 funciones, 46.411 cierres, 61.269 objetos (React y sus esquemas), 64.074
+variables capturadas y 6,9 MB de texto de scripts. En la memoria de la página, 233.605 textos de los que solo 24.432 son distintos (11,5 MB).
+
+### Un `<svg>` animado, por trozos (2026-12-28)
+
+La portada de github.com lleva de fondo un `<svg>` de 1184x825 con cuatro cuadraditos de 10 px que se encienden y se apagan. Cada fotograma lo
+rasterizaba entero: en el Amiga, 560 ms.
+
+Ahora, si en un `<svg>` grande solo cambian el color, la opacidad o los guiones de unas pocas figuras, su imagen se queda como está y se
+rasterizan aparte los sitios de esas figuras (`imagenes_svg_por_trozos`, como mucho ocho, y nunca más de media imagen). Al pintarlo van la imagen
+sin esos sitios y, en ellos, los trozos (`_imagen_por_trozos`). La ventana solo se repinta ahí, y si ninguno se ve no se hace nada.
+
+- Si no hay nada quieto por encima de lo que se anima, lo quieto de cada trozo se rasteriza una sola vez, y en cada fotograma van solo las
+  figuras que cambian, con su transparencia.
+- Va entero, como antes, si lleva recortes, máscaras, filtros, `<use>` o medidas en %, si algo se mueve o crece, si mide menos de 100x100 o si quien
+  lo pinta lo quiere de una pieza (un grupo girado, otro tamaño). Un cambio de JavaScript dentro del `<svg>` también lo rehace entero.
+
+`test_svg_trozos` compara cada trozo con su sitio en la imagen entera.
+
+Queda la primera vez, que va entera: 2 segundos en el Amiga. El dibujante de SVG (`third_party/nanosvg/nanosvgrast.h`) recalculaba 160 líneas
+verticales en cada fila, cinco veces por fila. Ahora una fila igual que la de antes no se recalcula, las que quedan fuera de la figura no se recorren,
+lo que no se cubre no se mezcla y un degradado vertical saca un solo color por fila. Los bytes son los mismos (9.288 dibujos comparados). La
+rejilla se pinta en 0,66 segundos.
+
+Medido con una copia de esa rejilla en CoffinOS con 128 MB: de 560 ms por fotograma a 13, y de 3 fotogramas en 6,7 segundos a 12 por segundo. En
+Linux, con la página quieta, de un 26 % de un núcleo a un 10 %.
+
+### Scripts muy grandes con poca memoria (2026-12-28)
+
+El script principal de la página entera de YouTube mide 9,8 MB, y en un Amiga con 128 MB se compilaba casi del todo y fallaba al final. El pico
+de memoria ha bajado de 33.416 a 26.748 KB (`docs/quickjs_amiga.md`, 28 y 29). Con la página vacía cabía ya antes; en el peor momento quedan ahora
+3,4 MB más. Si la página ya ocupa mucho puede seguir sin caber: con 22 MB ocupados de antemano fallan las dos versiones, la nueva más tarde.
+
+### Un degradado radial de fondo (2026-12-28)
+
+La portada de Indie Retro News lleva un `radial-gradient` fijo en toda la ventana. `capa_rica` hacía una raíz cuadrada por punto: 1,6 segundos en el
+Amiga antes de ver nada, y otra vez al acabar la maqueta. Ahora calcula en cada fila dónde cambia el color (unas 14 veces) y rellena los tramos.
+Los lineales de varias bandas van igual; los cónicos y los que se repiten, punto a punto como antes. Con 20.000 degradados al azar, un punto distinto
+de 61 millones.
+
+En CoffinOS con 256 MB: la primera pintada, de 1.583 a 99 ms; la segunda, de 1.100 a 118. La página se ve a los 1,65 segundos en vez de a los 3,0.
+
+### 2026-12-28 — La rueda llega al JavaScript, y una caja en su tope no arrastra la página
+
+- YouTube, 0.15.0-beta: tras aceptar o rechazar las cookies, la portada quedaba en blanco (lo contó Miguel, C= Amiga Factory).
+  Dos causas: la portada medía dos pantallas (ya no, con los cambios de maqueta de esta tanda) y la rueda, al llegar el aviso
+  a su final, seguía con la página de detrás.
+- `wheel`: se avisa antes de mover nada ("campo:rueda:DY:X:Y:MODS"), y si alguien lo cancela no se mueve nada. Solo si hay quien
+  escuche ("campo:oyerueda"): sin nadie, la página no paga nada. Un `onwheel="..."` puesto como atributo no cuenta como oyente.
+- Los pasos seguidos (menos de 500 ms) son de la caja en la que empezaron, como en Chrome; `overscroll-behavior: contain` y
+  `none` no dejan pasar nunca a la de fuera (`maqueta_rodillo_retiene`).
+- Prueba: `test_rueda`.
+
+### 2026-12-28 — Los cortos de YouTube, también con la página ligera
+
+- `/shorts/ID` sale de los datos de su HTML, como `/watch` (receta de DeltaSoft-Amiga): título, canal, visitas, fecha y descripción.
+  Los cortos siguientes no vienen en ese HTML. Si no hay título, la página es la de siempre.
+- CoffinOS en Amiberry (68040 con JIT), 128 MB: la página, en 3,1 s, y el vídeo a 24,4-24,7 imágenes por segundo. La página entera de
+  YouTube, con 256 MB, lo dejaba en 9-11.
+- La portada ligera, sin historial, no trae vídeos: lo dice (texto 745 de los catálogos).
+- `dash_shot` tarda varios fotogramas en leer la pantalla: un vídeo con fundidos sale con franjas. Para verlo, `import` sobre el
+  Xvfb del emulador.
+- Prueba: `test_youtube_ligera`.
+
+### 2026-12-28 — La 0.16.0-beta: el tope del JavaScript en Linux y Windows
+
+- YouTube (la página entera de un vídeo) pasa de 256 MB de JavaScript: en un PC con 62 GB libres, Tachyon decía "Poca memoria: parte de
+  la página no funcionará" y QuickJS daba "out of memory". Pasaba también en la 0.15.0. `JS_MEMORIA_MAX` (`src_c/tachyon.c`) es 1 GB
+  fuera del Amiga, AmigaOS 4 y MorphOS; en ellos sigue en 256 MB. El tope de cada página sigue siendo, como mucho, dos tercios de lo libre.
+- Con la misma página, 25 segundos después: 662 MB todo el programa y ningún fallo de memoria.
+- Los paquetes se hacen en copias limpias del mismo commit y con un Dash fijo (61fde643), no con el de trabajo.
+- El LEEME y el README de MorphOS dicen OpenSSL y no AmiSSL (`tools/textos_ppc.py`; lo vio la sesión de MorphOS).
+- Pendiente: si se pulsa el icono verde para reiniciar mientras aún bajan los catálogos de la versión nueva, los que faltan se quedan en
+  la anterior (`versiones_clic`: que espere a `versiones_catalogo`). Visto en AmigaOS 4; pasa en todos y no es nuevo.

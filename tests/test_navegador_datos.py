@@ -4,7 +4,8 @@
 Una página con sesión (pone una cookie y se puede guardar en la caché) y otra detrás. Se borran las cookies, el
 historial o la caché escribiendo la dirección tachyon: que lo hace, y se vuelve atrás hasta la primera: ninguna de las dos
 sale viva (lib/viva.dash), y al borrar cookies o caché la de la sesión se pide otra vez y sin su cookie. Sin borrar
-nada, atrás sí la trae viva: así se sabe que la prueba mira lo que dice.
+nada, atrás sí la trae viva: así se sabe que la prueba mira lo que dice. Y con el programa en una carpeta de solo lectura,
+lo suyo va a ENVARC:Tachyon/ y sigue ahí al volver a abrirlo (lib/datos.dash).
 
 Uso: tests/test_navegador_datos.py [TROZO DEL NOMBRE...]. Lo pasa también tools/tests_nativo.py. Compila src/dashweb.dash con
 $DASH_NATIVO. Los clics van por tiempo (DASH_EVENTS): si la máquina va cargada y no llegan, se repite más despacio."""
@@ -143,6 +144,33 @@ def main():
             return f"ha leído la caché del disco, o no llegó: {sv.pedidas}"
         return "" if huella(cajon) == antes else "ha cambiado Tachyon.cache"
 
+    def solo_lectura(sv, ms, d):
+        exe = monta(raiz, compilado, d)
+        casa = raiz / (d + "_casa")
+        casa.mkdir()
+        suyo = casa / ".config/dash/ENVARC/Tachyon"
+        url = f"http://127.0.0.1:{sv.server_port}/uno"
+        exe.parent.chmod(0o555)
+        try:
+            corre(exe, casa, url, [PAGINA, "tachyon:sitios"], ms)
+            if [f.name for f in exe.parent.iterdir() if f.name not in ("tachyon", "Tachyon.prefs")]:
+                return "ha escrito junto al programa"
+            if not suyo.is_dir():
+                return "no ha hecho su cajón en ENVARC:"
+            if "avisar_versiones=no" not in (suyo / "Tachyon.prefs").read_text(errors="replace"):
+                return "no trajo las preferencias que ya había"
+            if suyo.stat().st_mode & 0o77 or any(f.stat().st_mode & 0o77 for f in suyo.iterdir()):
+                return "lo suyo lo pueden leer los demás"
+            if "127.0.0.1" not in (suyo / "Tachyon.historial").read_text(errors="replace"):
+                return "no guardó el historial"
+            sv.pedidas.clear()
+            corre(exe, casa, url.replace("uno", "dos"), [PAGINA], ms)
+            if ("/dos", "sesion=abierta") not in sv.pedidas:
+                return f"al volver a abrirlo no lleva su cookie: {sv.pedidas}"
+        finally:
+            exe.parent.chmod(0o755)
+        return ""
+
     try:
         compilado = raiz / "compilado"
         if os.environ.get("TACHYON_LINUX"):       # (uno ya compilado)
@@ -159,6 +187,7 @@ def main():
                 ("borrar la caché", borrar, "tachyon:borrar?hacer=1&scripts=1", ["/dos", "/uno"]),
                 ("borrar el historial", borrar, "tachyon:borrar?hacer=1&historial=1", []),
                 ("la ventana privada no toca la caché del disco", privada),
+                ("donde no se puede escribir, en ENVARC:", solo_lectura),
             ]]
             for c in casos:
                 c.result()          # (lo que se haya roto en la prueba misma)
