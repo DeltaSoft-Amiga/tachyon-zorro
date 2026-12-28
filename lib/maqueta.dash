@@ -271,6 +271,7 @@ struct Limite
     dentro: Bool = false
     suelto: Bool = false      # de un absoluto que no lo tenía apuntado (maqueta_limite_suelto): ya en su sitio de la página
     apunte: Int = 0      # apuntada para rehacerse en la vuelta apunte: maqueta_apuntar
+    en_linea: Bool = false    # sin left ni right, donde iría en su línea (est_l): pl y pt son ese sitio, y su ancho va hasta él
 end
 
 # El repaso de los dibujos de ahora: cada uno que pregunta con _de_limite por todos suma uno antes
@@ -4518,12 +4519,16 @@ func _numerar(n: Nodo)
             if h.nu_abs
                 hay = true
             end
-            if h.nu_pase == 0
+            if h.nu_pase == 0 and not _nu_oculto
                 pase = 0
             end
         end
     end
     _nu_oculto = oculto
+    if oculto
+        # (sin mirar su estilo no se sabe si lleva algo absoluto: al enseñar lo de fuera, la página no contaba su alto)
+        pase = 0
+    end
     if n.pseudo_despues != nil
         _orden_arbol = _orden_arbol + ORDEN_PASO
         n.pseudo_despues.orden = _orden_arbol
@@ -4877,11 +4882,6 @@ func _cajas_finales(m: Maquetador, doc: Nodo)
         else
             n.caja_fija = _en_fijo_ya(n)
         end
-        if n.caja_y + c.h > bajo and not n.caja_fija
-            bajo = n.caja_y + c.h
-            bajo_de = n
-            bajo_letras = false
-        end
     end
     # (los vertical-align de la última línea puesta no son de nadie: _alzado_total)
     var nodos_v: [Nodo] = []
@@ -4894,6 +4894,12 @@ func _cajas_finales(m: Maquetador, doc: Nodo)
     _en_bajo_de = nadie
     for c in m.cajas
         n = c.nodo
+        # (con todas puestas: las de medir lo mínimo de un inline-block, a 1 px de ancho, son las más altas, y la página se
+        # quedaba así de larga. Y las anónimas de medir no son las de ahora: ya cuenta lo que llevan dentro)
+        if n.caja_y + n.caja_h > bajo and not n.caja_fija and (n.padre == nil or _es_hijo(n.padre, n))
+            bajo = n.caja_y + n.caja_h
+            bajo_de = n
+        end
         if c.en_linea and n.caja_h == c.h and n.caja_w == c.w
             e = n.estilo
             _cajas_en_linea(m, n, pase, c.ref, n.caja_fija, n.caja_x - _px(e, "margin-left", 0), n.caja_x + n.caja_w + _px(e, "margin-right", 0), n.caja_y + n.caja_h + c.pie)
@@ -6135,6 +6141,7 @@ end
 
 func _limite_clon(l: Limite, ref: Dibujo, dx: Int, dy: Int) -> Limite
     r = Limite(l.nodo, l.cx + dx, l.cy + dy, l.cw, l.ch, l.pl, l.pt, l.cat, l.fondo, l.alto_def, l.linea, l.blanco, l.temporal)
+    r.en_linea = l.en_linea
     r.ref = ref
     r.rx = l.rx + dx
     r.ry = l.ry + dy
@@ -6147,6 +6154,7 @@ func _limite_clon(l: Limite, ref: Dibujo, dx: Int, dy: Int) -> Limite
     r.fmt = l.fmt
     r.fmb = l.fmb
     r.fvacio = l.fvacio
+    r.en_linea = l.en_linea
     if l.fflot != nil
         r.fflot = _flotantes_clon(l.fflot, dx, dy)
     end
@@ -6595,6 +6603,11 @@ end
 
 # Los de fuera de un bloque en el flujo, hasta <html>: ninguno saca su ancho de lo de dentro (flotante, inline-block,
 # celda, flex, grid, absoluto sin width en px, columnas)
+# ¿Sale su ancho de lo que lleva dentro, aunque sea un bloque?
+func _segun_lo_de_dentro(e: {String: String}) -> Bool
+    return e.has("width") and str_ends(e["width"], "-content") or e.has("min-width") and str_ends(e["min-width"], "-content") or e.has("max-width") and str_ends(e["max-width"], "-content")
+end
+
 func _flujo_cadena(b: Nodo) -> Bool
     a = _pa(b)
     while a != nil and a.tipo == DOM_ELEMENTO
@@ -6603,7 +6616,7 @@ func _flujo_cadena(b: Nodo) -> Bool
         if d != "block" and d != "flow-root" and d != "list-item"
             return false
         end
-        if _val(e, "float", "none") != "none" or e.has("column-count") or e.has("column-width")
+        if _val(e, "float", "none") != "none" or e.has("column-count") or e.has("column-width") or _segun_lo_de_dentro(e)
             return false
         end
         pos = _val(e, "position", "static")
@@ -6618,42 +6631,172 @@ end
 # Si lo de fuera de b no es todo bloques hasta <html> (_flujo_cadena: hay una caja flex o grid, como en YouTube y
 # Wikipedia), vale que ningún ancho de los de fuera salga de lo de dentro: hasta un ancla, o hasta <html>. Si b no cambia
 # de alto ni de márgenes, los de fuera tampoco, y lo demás ve lo mismo
+# (para la traza: qué caja no está anclada y por qué)
+var _ancla_nodo: Nodo = nil
+var _ancla_por: String = ""
+func _ancla_falta(por: String) -> Bool
+    _ancla_por = por
+    return false
+end
+
 func _flujo_anclado(b: Nodo) -> Bool
     x = b
     while x != nil and x.tipo == DOM_ELEMENTO
-        if _ancla_flujo(x)
-            return true
-        end
         a = _pa(x)
         if a == nil or a.tipo != DOM_ELEMENTO
             return true
         end
         e = a.estilo
         d = _val(e, "display", "inline")
-        if d == "flex" or d == "inline-flex"
+        flexible = d == "flex" or d == "inline-flex"
+        rejilla = d == "grid" or d == "inline-grid"
+        if (flexible or rejilla or not _en_linea_suelto(x)) and _ancla_flujo(x)
+            return true
+        end
+        _ancla_nodo = x
+        if flexible
             if not _flex_firme(x, a)
-                return false
+                return _ancla_falta("flex sin medida")
             end
-        elif d == "grid"
+        elif rejilla
             if x.k_deco & GRID_FIRME == 0 or x.kc_est != x.estilo
-                return false
+                # (sus columnas salen de lo que piden sus elementos: si pide lo mismo, las mismas)
+                al = _val(x.estilo, "align-self", "auto")
+                if al == "auto"
+                    al = _val(e, "align-items", "normal")
+                end
+                if str_find(al, "baseline") >= 0 or _es_subgrid(x, "columns") or _es_subgrid(x, "rows") or _es_media(x)
+                    return _ancla_falta("grid por contenido")
+                end
+                return _por_medir(x)
             end
-        elif d != "block" and d != "flow-root" and d != "list-item"
-            return false
+        elif d == "inline"
+            # (un bloque dentro de algo en línea, como los elementos propios de archive.org: ocupa lo que su bloque de fuera)
+            if not _en_linea_suelto(a)
+                return _ancla_falta("dentro de inline")
+            end
+        elif d != "block" and d != "flow-root" and d != "list-item" and d != "inline-block"
+            return _ancla_falta("dentro de " + d)
         end
         if e.has("column-count") or e.has("column-width")
-            return false
+            return _ancla_falta("en columnas")
         end
-        if d == "inline-flex" or _val(e, "float", "none") != "none" or _val(e, "position", "static") == "absolute"
+        pos = _val(e, "position", "static")
+        if d == "inline-block" or d == "inline-flex" or d == "inline-grid" or _val(e, "float", "none") != "none" or pos == "absolute"
             # (su sitio y lo que lo rodea solo salen de lo que mide)
-            return _ancla_flujo(a)
+            if (d == "inline-block" or d == "inline-flex" or d == "inline-grid") and pos != "absolute"
+                # (y de su línea base, la de su primer o su último texto)
+                _base_por_mirar = true
+            end
+            return _ancla_flujo(a) or _por_medir(a)
         end
-        if _val(e, "position", "static") == "fixed"
-            return false
+        if pos == "fixed"
+            return _ancla_falta("dentro de un fijo")
+        end
+        if _segun_lo_de_dentro(e)
+            return _ancla_falta("dentro de uno a la medida de lo que lleva")
         end
         x = a
     end
     return false
+end
+
+# ¿Es x algo en línea (un <span>), que no mide lo que dice su width?
+func _en_linea_suelto(x: Nodo) -> Bool
+    if x.estilo == nil
+        return false
+    end
+    _k(x)
+    if x.k_disp != KD_INLINE or x.k_flota != 0 or x.k_pos == KP_ABSOLUTE or x.k_pos == KP_FIXED
+        return false
+    end
+    return not _hijo_de_caja(x)
+end
+
+# Lo de fuera solo depende de lo que se midió de x (los anchos que se le pidieron, Nodo.af_lista) y de su alto: con lo de
+# ahora se vuelve a medir, y si da lo mismo nada de fuera se mueve (_maqueta_rehacer, con lo de dentro ya olvidado)
+func _por_medir(x: Nodo) -> Bool
+    if _medir_por_mirar == nil
+        _medir_por_mirar = []
+    end
+    _medir_por_mirar.push(x)
+    return true
+end
+
+# ¿El primer texto y el último de b, donde estaban? La línea base de una caja en línea es la de uno de los dos. dy, lo que hay
+# que bajar lo nuevo (p2) para que esté en su sitio de la página
+func _base_sigue(p: Pagina, p2: Pagina, b: Nodo, dy: Int) -> Bool
+    var v0: Dibujo = nil
+    var v1: Dibujo = nil
+    var v2: Dibujo = nil     # (y el último por orden)
+    _limite_repaso = _limite_repaso + 1
+    for d in p.dibujos
+        if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and _de_limite(p, d, b)
+            if v0 == nil or d.y < v0.y
+                v0 = d
+            end
+            if v1 == nil or d.y + d.alto >= v1.y + v1.alto
+                v1 = d
+            end
+            if d.fuente != 0
+                v2 = d
+            end
+        end
+    end
+    var n0: Dibujo = nil
+    var n1: Dibujo = nil
+    var n2: Dibujo = nil
+    for d in p2.dibujos
+        if d.tipo == D_TEXTO or d.tipo == D_ICONO
+            if n0 == nil or d.y < n0.y
+                n0 = d
+            end
+            if n1 == nil or d.y + d.alto >= n1.y + n1.alto
+                n1 = d
+            end
+            if d.fuente != 0
+                n2 = d
+            end
+        end
+    end
+    if v0 == nil or n0 == nil
+        return v0 == nil and n0 == nil
+    end
+    if (v2 == nil) != (n2 == nil) or (v2 != nil and v2.y != n2.y + dy)
+        return false
+    end
+    return v0.y == n0.y + dy and v1.y == n1.y + dy and v0.fuente == n0.fuente and v1.fuente == n1.fuente
+end
+
+func _medidas_siguen(x: Nodo, ancho: Int) -> Bool
+    if x.af_perdida or x.af_pase != _maqueta_epoca or x.af_lista == nil or x.af_lista.length == 0
+        return false
+    end
+    viejas = x.af_lista
+    reloj = x.af_reloj
+    var dibs: [Dibujo] = []
+    m = Maquetador(Pagina(dibs, ancho, 0, 0), _fuentes_abiertas, _topaz)
+    clave = _alto_clave()
+    bien = true
+    i = 0
+    n = viejas.length
+    while i < n and bien
+        # (los negativos no son anchos de _ancho_flotante: min-content, SUELO...)
+        if viejas[i] < 0
+            bien = false
+        else
+            _alto_poner(viejas[i + 1])
+            bien = _ancho_flotante(m, x, viejas[i]) == viejas[i + 2]
+        end
+        i = i + 3
+    end
+    _alto_poner(clave)
+    if not bien
+        # (las de la maqueta que se ve: luego se prueba con la caja de fuera, y se compararían las nuevas con ellas mismas)
+        x.af_lista = viejas
+        x.af_reloj = reloj
+    end
+    return bien
 end
 
 # ¿El ancho de x en la caja flex a es el mismo tenga lo que tenga dentro? En una columna, si se estira o su width no sale
@@ -6733,6 +6876,9 @@ end
 
 # Las filas flex de fuera de la caja que se rehace cuyos anchos hay que volver a repartir
 var _flex_por_mirar: [Nodo] = nil
+# Las cajas de las que hay que ver que piden lo mismo que antes (_por_medir), y si además cuenta su línea base
+var _medir_por_mirar: [Nodo] = nil
+var _base_por_mirar: Bool = false
 
 # Una fila flex donde lo de dentro puede contar en los anchos (el contenido del repositorio de GitHub, flex: 1 1 100% sin
 # min-width): se reparten otra vez, solo midiendo, y siguen si dan los que ya tienen. Así el README se maqueta solo
@@ -6794,12 +6940,33 @@ end
 # Un ancla (de un bloque en el flujo): width en px (y min- y max-width sin poner o en px), sin ir fija a la ventana
 # (flotante o absoluta vale: mide lo mismo), y que su padre no la coloca por la línea base ni la encoge hasta lo que mide lo de dentro (en una fila
 # flex que no cabe, el mínimo de un elemento sin min-width es lo que mide su contenido)
+# ¿El ancho de este absoluto sale solo de su caja? left y right, o un width en %
+func _absoluto_firme(x: Nodo, e: {String: String}) -> Bool
+    w = _val(e, "width", "auto")
+    if w == "auto"
+        # (una tabla va a lo que pide)
+        return _val(e, "left", "auto") != "auto" and _val(e, "right", "auto") != "auto" and _val(e, "display", "") != "table"
+    end
+    if not str_ends(w, "%")
+        return false
+    end
+    c = _pa(x)
+    while c != nil and not _caja_de_absolutos(c)
+        c = _pa(c)
+    end
+    # (de una caja sin ancho, un tanto por ciento no dice nada: se mide)
+    return c == nil or c.nombre == "html" or c.caja_w - _borde(c.estilo, "left") - _borde(c.estilo, "right") > 1
+end
+
 func _ancla_flujo(x: Nodo) -> Bool
     e = x.estilo
-    if e == nil or not _px_fijo(e, "width")
+    if e == nil
         return false
     end
     pos = _val(e, "position", "static")
+    if not _px_fijo(e, "width") and not (pos == "absolute" and _absoluto_firme(x, e))
+        return false
+    end
     if pos == "fixed"
         return false
     end
@@ -6815,6 +6982,7 @@ func _ancla_flujo(x: Nodo) -> Bool
     if pos == "absolute"
         return true
     end
+    # (la <ytd-app> de YouTube: left y right a 0)
     pd = _val(a.estilo, "display", "inline")
     if pd == "flex" or pd == "inline-flex" or pd == "grid" or pd == "inline-grid"
         al = _val(e, "align-self", "auto")
@@ -7780,6 +7948,9 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     # de su maqueta; tarea 80e)
     # (ni lo de dentro de un vídeo, un <canvas> o un <svg>, que no se ve: el reproductor de la página de un vídeo de
     # YouTube es para Tachyon un vídeo, y su cartel "Your browser can't play this video" lo tapaba entero)
+    # (los flotantes que sobresalen son los suyos, no los de estos: con un absoluto vacío delante, la página no llegaba hasta el
+    # final de sus flotantes)
+    salen = _flot_salen
     if _midiendo == 0 and not es_media
         for h in _absolutos_de(n)
             en_linea = _rel_de(h, n)
@@ -7826,6 +7997,7 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     if n.nombre == "html" and _midiendo == 0 and _abs_temporal == 0 and n.padre != nil and n.padre.altas != nil and n.padre.altas.length > 0
         _capa_alta(m, n)
     end
+    _flot_salen = salen
     alto_caja = bt + pt + alto + pb + bb
     # (una tabla con títulos: su caja, sin ellos)
     caja_y = y + mt
@@ -13764,6 +13936,7 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
             end
         end
         lim = Limite(n, cx0, cy0, cw0, ch0, lpl, lpt, _cat_atomica, _cat_fondo, _alto_clave(), m.ancho_linea, m.blanco, _abs_temporal)
+        lim.en_linea = n.est_pase == _ma_epoca and n.est_l
     end
     cx = cx0
     cy = cy0
@@ -13832,6 +14005,9 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
         disp = cw - l - r
         if not tiene_l and not tiene_r and n.est_l and n.est_pase == _ma_epoca
             disp = cx + cw - n.est_x
+        elif not tiene_l and not tiene_r and pw < 0 and not _contenedor_rtl(n)
+            # (desde donde estaría: con un texto largo se salía por la derecha lo que lo separaba del borde de su caja)
+            disp = cw - pl
         end
         if disp < 1
             disp = 1
@@ -15109,6 +15285,12 @@ func _ancho_flotante(m: Maquetador, h: Nodo, ancho: Int) -> Int
             i = i + 3
         end
     else
+        if h.af_pase == _maqueta_epoca and h.sub_cambio <= h.af_reloj
+            # (no caben más)
+            h.af_perdida = true
+        elif h.af_pase != 0
+            h.af_perdida = false
+        end
         var nueva: [Int] = []
         h.af_lista = nueva
         h.af_pase = _maqueta_epoca
@@ -15170,6 +15352,8 @@ func _medida_de(m: Maquetador, md: Medida, n: Nodo, alto: Int, antes: Int, x: In
     md.der = -1000000
     md.blanco = m.blanco
     md.ancho_linea = m.ancho_linea
+    con_flot = false
+    var tr: [MedidaTrozo] = []
     i = antes
     while i < m.pagina.dibujos.length
         d = m.pagina.dibujos[i]
@@ -15188,6 +15372,7 @@ func _medida_de(m: Maquetador, md: Medida, n: Nodo, alto: Int, antes: Int, x: In
         # (lo que cuenta para un ancho, como en _ancho_flotante_medir: de dentro, nunca es lo medido; también los fondos
         # de tablas y celdas, que ya están a su ancho de verdad: si no, su relleno y border-spacing de la derecha no
         # contaban y la tabla de Aminet de amigaworld.net se salía 27 px de su columna; tarea 71)
+        var flot: Nodo = nil
         decoracion = _trozo_de_borde(d) or d.tipo == D_RECT or d.tipo == D_LINEA or d.tipo == D_FONDO or d.tipo == D_DEGRADADO or d.tipo == D_REDONDO or d.tipo == D_ELIPSE
         cuenta = not decoracion
         if decoracion and d.nodo != nil
@@ -15215,6 +15400,7 @@ func _medida_de(m: Maquetador, md: Medida, n: Nodo, alto: Int, antes: Int, x: In
                 end
                 dx0 = dx0 - _sangria_izq
                 dx1 = dx1 + _sangria_der
+                flot = _sangria_flot
                 # lo de un absoluto de dentro (o de la propia medida, si lo es) no cuenta para el ancho de los de
                 # fuera, como en _ancho_flotante_medir (CSS 2.1 10.3.7). Aquí contaba, y al sacar la medida de lo
                 # guardado el resumen va a nombre del padre, que ya no dice que venía de un absoluto: el desplegable
@@ -15225,6 +15411,13 @@ func _medida_de(m: Maquetador, md: Medida, n: Nodo, alto: Int, antes: Int, x: In
                         _sangria_de(d.nodo)
                     end
                     fuera = d.nodo.sg_abs and d.nodo != tope
+                    if flot == nil and d.nodo.sg_flot and d.nodo != tope
+                        flot = d.nodo
+                    end
+                end
+                if flot == nil and d.tipo == D_TEXTO
+                    # (el trozo de una medida guardada: _medida_poner)
+                    flot = d.sub_de
                 end
             end
             if dx1 > dx0 and not fuera
@@ -15234,9 +15427,10 @@ func _medida_de(m: Maquetador, md: Medida, n: Nodo, alto: Int, antes: Int, x: In
                 if dx1 > md.der
                     md.der = dx1
                 end
+                con_flot = _trozo_juntar(tr, flot, dx0, dx1, d.y, d.y + d.alto) or con_flot
             end
         end
-        if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0
+        if (d.tipo == D_TEXTO or d.tipo == D_ICONO) and d.fuente != 0 and flot == nil
             md.fuente = d.fuente
             md.fy = d.y - y
             md.fh = d.alto
@@ -15249,6 +15443,54 @@ func _medida_de(m: Maquetador, md: Medida, n: Nodo, alto: Int, antes: Int, x: In
     md.y2 = md.y2 - y
     md.izq = md.izq - x
     md.der = md.der - x
+    if con_flot
+        # (lo de un flotante a la derecha, medido a lo ancho, está en el borde: junto con lo demás, la caja medía todo el sitio.
+        # Se decía bien la primera vez y mal cuando se sacaba de lo guardado)
+        for z in tr
+            z.x0 = z.x0 - x
+            z.x1 = z.x1 - x
+            z.y0 = z.y0 - y
+            z.y1 = z.y1 - y
+        end
+        md.trozos = tr
+        # (el texto de la línea base, con lo suyo: _medida_poner)
+        md.izq = 1000000
+        md.der = -1000000
+        for z in tr
+            if z.flot == nil and md.fuente != 0
+                md.izq = z.x0
+                md.der = z.x1
+            end
+        end
+    end
+end
+
+# Junta a los trozos lo de un dibujo, como _ancho_flotante_medir: cada flotante a la derecha, lo suyo; lo demás, las líneas que se
+# tocan. ¿Es de un flotante?
+func _trozo_juntar(tr: [MedidaTrozo], flot: Nodo, x0: Int, x1: Int, y0: Int, y1: Int) -> Bool
+    k = tr.length - 1
+    if flot != nil
+        while k >= 0 and tr[k].flot != flot
+            k = k - 1
+        end
+    else
+        while k >= 0 and tr[k].flot != nil
+            k = k - 1
+        end
+        if k >= 0 and (y0 > tr[k].y1 or y1 < tr[k].y0)
+            k = -1
+        end
+    end
+    if k < 0
+        tr.push(MedidaTrozo(flot, x0, x1, y0, y1))
+        return flot != nil
+    end
+    z = tr[k]
+    z.x0 = _menor_de(z.x0, x0)
+    z.x1 = _mayor_de(z.x1, x1)
+    z.y0 = _menor_de(z.y0, y0)
+    z.y1 = _mayor_de(z.y1, y1)
+    return flot != nil
 end
 
 # Lo medido otra vez, en x, y: un rectángulo sin elemento con lo que abarca (no cuenta para un ancho) y un texto
@@ -15256,6 +15498,14 @@ end
 func _medida_poner(m: Maquetador, md: Medida, n: Nodo, x: Int, y: Int)
     if md.x2 > md.x1
         m.pagina.dibujos.push(_dibujo(D_RECT, x + md.x1, y + md.y1, md.x2 - md.x1, md.y2 - md.y1, 0))
+    end
+    if md.trozos != nil
+        for z in md.trozos
+            t = _dibujo(D_TEXTO, x + z.x0, y + z.y0, z.x1 - z.x0, z.y1 - z.y0, 0)
+            t.nodo = n.padre
+            t.sub_de = z.flot
+            m.pagina.dibujos.push(t)
+        end
     end
     if md.der >= md.izq
         t = _dibujo(D_TEXTO, x + md.izq, y + md.fy, md.der - md.izq, md.fh, 0)
@@ -15275,6 +15525,7 @@ var _sangria_izq: Int = 0
 var _sangria_der: Int = 0
 # (y si alguna de esas cajas es absoluta o fija: lo de dentro no cuenta para el ancho de los de fuera)
 var _sangria_abs: Bool = false
+var _sangria_flot: Nodo = nil   # y el flotante a la derecha de más fuera
 # (si lo medido es una caja anónima, sus hijos tienen de padre el de ella: se para ahí; la celda anónima del <ul> de
 # Acid2 contaba los márgenes del <ul>, 168 px)
 var _sangria_corte: Nodo = nil
@@ -15282,6 +15533,7 @@ func _sangrias(n: Nodo, tope: Nodo)
     _sangria_izq = 0
     _sangria_der = 0
     _sangria_abs = false
+    _sangria_flot = nil
     p = n
     while p != nil and p != tope and (_sangria_corte == nil or p != _sangria_corte)
         if p.sg_pase != _maqueta_pase
@@ -15291,6 +15543,9 @@ func _sangrias(n: Nodo, tope: Nodo)
         _sangria_der = _sangria_der + p.sg_der
         if p.sg_abs
             _sangria_abs = true
+        end
+        if p.sg_flot
+            _sangria_flot = p
         end
         p = _pa(p)
     end
@@ -15305,9 +15560,11 @@ func _sangria_de(p: Nodo)
     p.sg_izq = 0
     p.sg_der = 0
     p.sg_abs = false
+    p.sg_flot = false
     if p.tipo == DOM_ELEMENTO and p.estilo != nil
         pos = _val(p.estilo, "position", "static")
         p.sg_abs = pos == "absolute" or pos == "fixed"
+        p.sg_flot = _val(p.estilo, "float", "none") == "right"
     end
     # (un flotante o un absoluto es un bloque aunque diga display: inline: el <span> flotante de Acid2; y un hijo de
     # un flex o un grid también: el <a> con padding de cada <li> flex del menú de amigatronics.com medía su texto
@@ -16447,6 +16704,11 @@ func _ancho_flotante_medir(m: Maquetador, h: Nodo, ancho: Int) -> Int
         else
             ultimo_nodo = nil
             ultimo_flot = nil
+        end
+        if d.sub_de != nil and d.tipo == D_TEXTO and ultimo_flot == nil
+            # (lo de un flotante a la derecha, en una medida guardada: va a nombre del de fuera)
+            ultimo_flot = d.sub_de
+            ultimo_nodo = nil
         end
         if cuenta
             # (lo recortado por un overflow, solo hasta su recorte: lo que desborda no ensancha)
@@ -17833,6 +18095,10 @@ func _contenido_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int) -> Int
             end
             # márgenes que se juntan (8.3.1): el de arriba con lo que queda abajo del anterior; el bloque va donde
             # acaba el anterior (base) más lo juntado. Si su padre ya lleva su margen, ninguno
+            if est_mios < _est_nodos.length and _midiendo == 0 and not _lineas_ensayo
+                # (y va antes que este bloque: salía debajo de todos los de después)
+                _est_sin_linea(n, est_mios, x, cy, ancho)
+            end
             base = cy - margen_previo
             absorbido = _margen_absorbido(h)
             mt = 0
@@ -18011,21 +18277,7 @@ func _contenido_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int) -> Int
         end
     end
     if est_mios < _est_nodos.length and _midiendo == 0 and not _lineas_ensayo
-        # (lo absoluto dentro de algo en línea que no deja nada: en la línea que no hay)
-        k = est_mios
-        while k < _est_nodos.length
-            if _est_tras[k] == nil and _est_nodos[k].est_pase != _ma_epoca and _bloque_de_linea(_est_nodos[k].padre) == n
-                ex = x
-                al = estilo_alineacion(_val(n.estilo, "text-align", "start"))
-                if al == "center"
-                    ex = x + ancho / 2
-                elif al == "right" or al == "end"
-                    ex = x + ancho
-                end
-                _est_poner(_est_nodos[k], ex, cy)
-            end
-            k = k + 1
-        end
+        _est_sin_linea(n, est_mios, x, cy, ancho)
     end
     # el margen que queda abajo se junta con el de n (8.3.1) y va fuera de él
     if margen_previo != 0 and (_colapsa_abajo(n) or _min_pierde_margen(n, cy - margen_previo - y))
@@ -19129,6 +19381,8 @@ func _est_apuntar(m: Maquetador, h: Nodo, piezas: [Pieza])
     if piezas.length > 0
         tras = piezas[piezas.length - 1]
     end
+    # (el de otra vez que se maquetó en esta misma maqueta ya no vale)
+    h.est_pase = 0
     _est_nodos.push(h)
     _est_tras.push(tras)
     _est_blanco.push(m.blanco)
@@ -19145,6 +19399,24 @@ func _bloque_de_linea(n: Nodo) -> Nodo
         p = p.padre
     end
     return p
+end
+
+# Lo absoluto dentro de algo en línea que no deja nada: en la línea que no hay
+func _est_sin_linea(n: Nodo, desde: Int, x: Int, cy: Int, ancho: Int)
+    k = desde
+    while k < _est_nodos.length
+        if _est_tras[k] == nil and _est_nodos[k].est_pase != _ma_epoca and _bloque_de_linea(_est_nodos[k].padre) == n
+            ex = x
+            al = estilo_alineacion(_val(n.estilo, "text-align", "start"))
+            if al == "center"
+                ex = x + ancho / 2
+            elif al == "right" or al == "end"
+                ex = x + ancho
+            end
+            _est_poner(_est_nodos[k], ex, cy)
+        end
+        k = k + 1
+    end
 end
 
 func _est_poner(h: Nodo, x: Int, y: Int)
@@ -19377,6 +19649,12 @@ func _absolutos_de(n: Nodo) -> [Nodo]
 end
 
 func _absolutos_en(n: Nodo, r: [Nodo])
+    dn = ""
+    if n.estilo != nil
+        dn = _val(n.estilo, "display", "inline")
+    end
+    # (lo de dentro de algo en línea suelto en una tabla es de su celda anónima, que también lo pone: salía dos veces)
+    en_tabla = dn == "table" or dn == "inline-table" or dn == "table-row" or str_ends(dn, "-group") and str_starts(dn, "table-")
     for h in _hijos(n)
         if h.tipo != DOM_ELEMENTO or _oculto(h)
             continue
@@ -19390,7 +19668,7 @@ func _absolutos_en(n: Nodo, r: [Nodo])
             d = _val(h.estilo, "display", "inline")
             # (un hijo en línea de un flex o un grid es una caja suya, que pone lo de dentro: las fotos de freemem.space, en
             # un <span> relative de una fila flex, se ponían también con la fila y tapaban la página)
-            if (d == "inline" and _flota(h) == "" and not _reemplazado(h) and not _hijo_de_caja(h)) or d == "table-row" or str_ends(d, "-group") and str_starts(d, "table-")
+            if (d == "inline" and not en_tabla and _flota(h) == "" and not _reemplazado(h) and not _hijo_de_caja(h)) or d == "table-row" or str_ends(d, "-group") and str_starts(d, "table-")
                 _absolutos_en(h, r)
             end
         end
@@ -29438,9 +29716,11 @@ func _flex_contenido_ancho(m: Maquetador, it: FlexHijo, max: Bool) -> Int
             end
         end
         it.nodo.af_pase = 0
+        it.nodo.af_perdida = true
         it.nodo.sg_pase = 0
         r = _flex_contenido_ancho(m, it, max)
         it.nodo.af_pase = 0
+        it.nodo.af_perdida = true
         it.nodo.sg_pase = 0
         for k in eran.keys()
             e[k] = eran[k]
@@ -29452,8 +29732,10 @@ func _flex_contenido_ancho(m: Maquetador, it: FlexHijo, max: Bool) -> Int
         tope = e["max-width"]
         e["max-width"] = "none"
         it.nodo.af_pase = 0
+        it.nodo.af_perdida = true
         r = _contenido_ancho(m, it.nodo, max)
         it.nodo.af_pase = 0
+        it.nodo.af_perdida = true
         e["max-width"] = tope
         return r
     end
@@ -29475,8 +29757,10 @@ func _contenido_ancho(m: Maquetador, n: Nodo, max: Bool) -> Int
     # (los anchos guardados de n son con el suyo: ni se usan aquí ni valen los de aquí)
     e["width"] = "auto"
     n.af_pase = 0
+    n.af_perdida = true
     r = _ancho_flotante(m, n, sitio)
     n.af_pase = 0
+    n.af_perdida = true
     e["width"] = w
     return r
 end
@@ -32365,9 +32649,11 @@ func _grid_media(m: Maquetador, it: GridHijo, fh: FlexHijo, area_w: Int, a_lo_an
         e["height"] = _mayor_de(h, 0) + "px"
     end
     it.nodo.af_pase = 0
+    it.nodo.af_perdida = true
     it.ancho_ext = _ancho_flotante(m, it.nodo, 1000000)
     it.alto = _flex_maquetar(m, fh, it.ancho_ext, area_w, -1, -1)
     it.nodo.af_pase = 0
+    it.nodo.af_perdida = true
     if era_w == ""
         e.remove("width")
     else
@@ -32520,6 +32806,7 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
         for it in items
             if _flex_pide_alto(it.nodo)
                 it.nodo.af_pase = 0
+                it.nodo.af_perdida = true
             end
         end
     end
@@ -32528,6 +32815,7 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
         for it in items
             if _flex_pide_alto(it.nodo)
                 it.nodo.af_pase = 0
+                it.nodo.af_perdida = true
             end
         end
     end
@@ -34116,6 +34404,41 @@ func maqueta_limite_suelto(p: Pagina, doc: Nodo, n: Nodo, entra: Bool) -> Bool
             end
             ey = antes.caja_y + antes.caja_h + otra.fmb
         end
+        if sin_x and str_starts(_val(e, "display", "inline"), "inline")
+            # (algo en línea va al lado del flotante que le pase por delante)
+            x = n
+            while x != nil and x.tipo == DOM_ELEMENTO
+                c = _pa(x)
+                if c != nil
+                    for h in _vistos(c)
+                        if h == x
+                            break
+                        end
+                        if h.tipo == DOM_ELEMENTO and _flota(h) != "" and h.caja_pase == doc.caja_pase and h.caja_y + h.caja_h > ey
+                            return _suelto_no("su sitio, al lado de un flotante")
+                        end
+                    end
+                end
+                x = c
+            end
+            # (y del que venga después en su misma línea)
+            pasado = false
+            for h in _vistos(a)
+                if h == n
+                    pasado = true
+                elif pasado and h.tipo == DOM_ELEMENTO and not _oculto(h) and not _fuera_del_flujo(h)
+                    if _flota(h) != ""
+                        return _suelto_no("su sitio, al lado de un flotante")
+                    end
+                    if _vacia_bloque(h)
+                        break
+                    end
+                end
+            end
+        end
+    end
+    if entra and maqueta_entre_textos(a, n)
+        return _suelto_no("parte un texto de un flex")
     end
     if (entra or n.orden == 0) and not _orden_entra(n)
         return _suelto_no("su orden")
@@ -34573,9 +34896,15 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     # (con una caja flex o grid fuera, solo con un ancla y sin cambiar de alto: lo de después no se corre)
     anclado = false
     _flex_por_mirar = nil
+    _medir_por_mirar = nil
+    _base_por_mirar = false
     if l.flujo and not _flujo_cadena(b)
         if not _flujo_anclado(b)
-            return _no_sola("en un flex sin ancla")
+            por = "en un flex sin ancla"
+            if traza_activa and _ancla_nodo != nil
+                por = por + ": " + _ancla_nodo.nombre + "." + dom_atributo(_ancla_nodo, "class")[0:40] + " " + _ancla_por
+            end
+            return _no_sola(por)
         end
         anclado = true
     end
@@ -34662,6 +34991,16 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
             end
         end
     end
+    if _medir_por_mirar != nil
+        for f in _medir_por_mirar
+            if not _medidas_siguen(f, p.ancho)
+                if f.af_perdida
+                    return _no_sola("lo que pide no se sabe")
+                end
+                return _no_sola("pide otro ancho")
+            end
+        end
+    end
     cat = _cat_atomica
     fondo = _cat_fondo
     ad = _alto_clave()
@@ -34709,6 +35048,12 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
             alto_ok = alto_ok and caja_ok and not l.fvacio and _correr_puede(p, b, ytop, yb, dy_flujo, doc.caja_pase)
         end
     else
+        if l.en_linea
+            b.est_pase = _ma_epoca
+            b.est_l = true
+            b.est_x = l.cx + l.pl
+            b.est_y = l.cy + l.pt
+        end
         _absoluto(m2, b, l.cx, l.cy, l.cw, l.ch, l.pl, l.pt)
         if _abs_salen(pend)
             # (uno de dentro cuya caja está más afuera: aquí no saldría)
@@ -34757,6 +35102,9 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
         if (con_capa and d.capa != 0) or (d.fijo and (dx != 0 or dy != 0))
             return _no_sola("una capa de dentro")
         end
+    end
+    if _base_por_mirar and not _base_sigue(p, p2, b, dy)
+        return _no_sola("su línea base")
     end
     # (si ella misma recorta y tiene borde, el recorte de su dibujo de referencia, un texto suyo, va por dentro del borde y se
     # lo comía: el de los de fuera. Con uno redondo fuera no se sabe el de sus esquinas)
@@ -35646,6 +35994,41 @@ func maqueta_quitar_puede(p: Pagina, doc: Nodo, b: Nodo, viejo: {String: String}
     end
     _quit_dy = -b.caja_h
     return true
+end
+
+# ¿Está n entre dos textos de un flex o un grid? Los separa: sin él son uno solo, una sola caja. (n nil: ¿hay más de uno?)
+func maqueta_entre_textos(p: Nodo, n: Nodo) -> Bool
+    if p == nil or p.estilo == nil
+        return false
+    end
+    d = _val(p.estilo, "display", "inline")
+    if str_find(d, "flex") < 0 and str_find(d, "grid") < 0
+        return false
+    end
+    textos = 0
+    visto = n == nil
+    for h in _vistos(p)
+        if h == n
+            if textos == 0
+                return false
+            end
+            visto = true
+            textos = 1
+        elif h.tipo == DOM_TEXTO
+            if str_trim(h.texto) != ""
+                textos = textos + 1
+                if visto and textos > 1
+                    return true
+                end
+            end
+        elif h.tipo == DOM_ELEMENTO and not _oculto(h) and n != nil
+            if visto
+                return false
+            end
+            textos = 0
+        end
+    end
+    return false
 end
 
 # Lo hace (tras maqueta_quitar_puede con b): fuera sus dibujos y sus límites, lo de después sube y sus cajas, olvidadas

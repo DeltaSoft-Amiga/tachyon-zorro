@@ -12574,3 +12574,32 @@ salió:
   (`maqueta_apuntar`, `maqueta_salidos`).
 
 En archive.org, los bloques que se maquetan bajan de 12.000 a 4.300.
+
+### 2026-12-28 — Lo de dentro de un flex, un grid o algo en línea se maqueta solo
+
+Una caja dentro de un flex, un grid, un `inline-block`, un flotante o un absoluto sin `width` no se maquetaba sola si nada tenía el ancho
+puesto: lo de fuera podía cambiar de ancho según lo de dentro. Ahora se comprueba: los anchos que se le pidieron a esa caja en la última
+maqueta están guardados (`Nodo.af_lista`), se vuelven a medir con lo nuevo y, si dan lo mismo, nada de fuera se mueve (`_por_medir`,
+`_medidas_siguen`). Si alguno se midió con el estilo cambiado un momento o no cabía en la lista (`af_perdida`), la de fuera. Un bloque
+dentro de algo en línea (los elementos propios de archive.org) ocupa lo que su bloque de fuera; en un `inline-block`, además, el texto que
+da la línea base tiene que seguir en su sitio (`_base_sigue`).
+
+En las 40 webs del barrido, como en el Amiga: 315 maquetas enteras a 248. Archive.org, de 16 enteras y 4.315 bloques a 9 y 496; YouTube,
+de 16 a 7; Reddit, de 20 a 13; RTVE, de 21 a 12.
+
+Se comprueba con páginas al azar (`test_documento_ancla_azar`) contra la maqueta de nuevas, y ahora también la maqueta entera que
+aprovecha lo medido. De 12.000 cambios que se maquetan solos, 2 distintos; de 24.000 enteras, unas 55. Fallos que ya estaban y que salieron
+ahí (`test_documento_ancla`):
+
+- Un flotante a la derecha dentro de una caja que encoge: lo guardado al medir juntaba lo suyo, en el borde, con lo demás, y la caja
+  ocupaba todo el sitio según qué se hubiera medido antes (`Medida.trozos`).
+- La página salía más larga con un `inline-block` dentro de un absoluto: contaba las cajas de medirlo a 1 px de ancho.
+- Con un absoluto vacío delante, la página no llegaba hasta el final de sus flotantes.
+- Un absoluto dentro de algo en línea suelto en una tabla se pintaba dos veces.
+- Un bloque con `width: max-content` no se ensanchaba cuando cambiaba solo lo de dentro.
+- Un absoluto sin `left` ni `right` mide hasta el borde de su caja desde donde está, no el ancho entero.
+- Un absoluto dentro de algo en línea vacío quedaba debajo de los bloques de después.
+- Al esconder un absoluto que está entre dos textos de un flex, los dos textos pasan a ser uno.
+- Al enseñar algo escondido con un absoluto dentro, la página no contaba su alto.
+
+Quedan, de las enteras: absolutos vacíos en un flex que se maqueta dos veces, y flotantes con el ancho en % dentro de cajas que encogen.
