@@ -12435,3 +12435,8 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
 - La caja que lo lleva dentro ya no toma como referencia un dibujo suyo (`_dibujo_de_caja`): sin eso, medía 0,0.
 - Comprobado con Chrome en 22 casos. Test: test_maqueta_fijo_dentro.
 - Queda: `content-visibility: auto` no hace de caja de lo fijo de dentro.
+- La barra de estado del vídeo salía siempre en español: `videos_estado` devuelve ahora qué hace y sus cifras (`VideoEstado`), y
+  los textos se ponen en src/dashweb.dash (`dw_video_estado`, 727-732), en los nueve catálogos.
+- En Linux los catálogos salen siempre en español, diga lo que diga LANG: Dash (`_dash_dashos_languages`, compiler/codegen.py)
+  solo mira DASH_LANGUAGE y, sin él, pone "español". Hay que probar el paquete de escritorio con LC_ALL=en_US.UTF-8 y
+  de_DE.UTF-8 antes de publicar.
