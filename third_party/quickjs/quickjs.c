@@ -316,6 +316,10 @@ typedef struct {
 
 /* end JS Malloc */
 
+#define JS_PASOS 256         /* (potencia de dos) */
+#define JS_PASOS_BITS 8
+#define JS_PASOS_PROPS 32    /* los objetos con más propiedades no guardan sus pasos */
+
 struct JSRuntime {
     JSMallocContext malloc_ctx;
     const char *rt_info;
@@ -393,6 +397,14 @@ struct JSRuntime {
     int shape_hash_size;
     int shape_hash_count; /* number of hashed shapes */
     JSShape **shape_hash;
+    /* Tachyon: las últimas formas a las que se ha pasado añadiendo una propiedad (js_paso_guardar), y las sumas de los pasos
+       que ya se han dado alguna vez */
+    struct {
+        JSShape *de, *a;
+        JSAtom atom;
+        int flags;
+    } pasos[JS_PASOS];
+    uint32_t pasos_vistos[JS_PASOS];
     void *user_opaque;
 };
 
@@ -1284,6 +1296,7 @@ static JSValue js_compile_regexp(JSContext *ctx, JSValueConst pattern,
                                  JSValueConst flags);
 static JSValue JS_NewRegexp(JSContext *ctx, JSValue pattern, JSValue bc);
 static void gc_decref(JSRuntime *rt);
+static void js_pasos_soltar(JSRuntime *rt);
 static int JS_NewClass1(JSRuntime *rt, JSClassID class_id,
                         const JSClassDef *class_def, JSAtom name);
 
@@ -7139,6 +7152,7 @@ static void gc_free_cycles(JSRuntime *rt)
 static void JS_RunGCInternal(JSRuntime *rt, BOOL remove_weak_objects)
 {
     PERFIL_FASE(4);
+    js_pasos_soltar(rt);
     if (remove_weak_objects) {
         /* free the weakly referenced object or symbol structures, delete
            the associated Map/Set entries and queue the finalization
@@ -9756,6 +9770,41 @@ static void js_amiga_forma_compartida(JSContext *ctx, JSObject *p, JSAtom prop)
 }
 #endif
 
+/* Tachyon: un objeto que se hace añadiendo sus propiedades ({a, b, c}, this.x = ...) cambiaba su forma en su sitio, y del camino
+   no quedaba nada: el siguiente igual volvía a copiar la forma vacía, a crecerla y a tirarla (bbc.com clona 258.000 al cargar).
+   Desde la segunda vez que se ve un paso (forma, propiedad), se guardan las dos formas y las demás van de una a otra sin más. Se
+   sueltan al pasar el recolector de ciclos (js_pasos_soltar) */
+static no_inline void js_paso_guardar(JSRuntime *rt, uint32_t i, JSShape *de, JSShape *a, JSAtom atom, int flags)
+{
+    JSShape *de0 = rt->pasos[i].de, *a0 = rt->pasos[i].a;
+
+    /* (a lleva su propio JSAtom) */
+    rt->pasos[i].de = js_dup_shape(de);
+    rt->pasos[i].a = js_dup_shape(a);
+    rt->pasos[i].atom = atom;
+    rt->pasos[i].flags = flags;
+    if (de0) {
+        js_free_shape(rt, de0);
+        js_free_shape(rt, a0);
+    }
+}
+
+static void js_pasos_soltar(JSRuntime *rt)
+{
+    int i;
+
+    for(i = 0; i < JS_PASOS; i++) {
+        JSShape *de = rt->pasos[i].de, *a = rt->pasos[i].a;
+
+        if (de) {
+            rt->pasos[i].de = NULL;
+            rt->pasos[i].a = NULL;
+            js_free_shape(rt, de);
+            js_free_shape(rt, a);
+        }
+    }
+}
+
 static JSProperty *add_property(JSContext *ctx,
                                 JSObject *p, JSAtom prop, int prop_flags)
 {
@@ -9784,21 +9833,54 @@ static JSProperty *add_property(JSContext *ctx,
     }
     sh = p->shape;
     if (sh->is_hashed) {
+        JSRuntime *rt = ctx->rt;
+        uint32_t i = (((uint32_t)(uintptr_t)sh >> 4) ^ ((uint32_t)(uintptr_t)sh >> 12) ^ prop ^ (prop << 3)) & (JS_PASOS - 1);
+
+        if (likely(rt->pasos[i].de == sh && rt->pasos[i].atom == prop && rt->pasos[i].flags == prop_flags)) {
+            new_sh = js_dup_shape(rt->pasos[i].a);
+            goto usar;
+        }
         /* try to find an existing shape */
-        new_sh = find_hashed_shape_prop(ctx->rt, sh, prop, prop_flags);
+        new_sh = find_hashed_shape_prop(rt, sh, prop, prop_flags);
+        if (new_sh)
+            js_dup_shape(new_sh);
+        if (sh->prop_count < JS_PASOS_PROPS) {
+            uint32_t h = shape_hash(shape_hash(sh->hash, prop), prop_flags);
+            uint32_t *visto = &rt->pasos_vistos[get_shape_hash(h, JS_PASOS_BITS)];
+
+            if (*visto == h) {
+                if (!new_sh) {
+                    new_sh = js_clone_shape(ctx, sh);
+                    if (!new_sh)
+                        return NULL;
+                    new_sh->is_hashed = TRUE;
+                    js_shape_hash_link(rt, new_sh);
+                    if (add_shape_property(ctx, &new_sh, NULL, prop, prop_flags)) {
+                        js_free_shape(rt, new_sh);
+                        return NULL;
+                    }
+                }
+                js_paso_guardar(rt, i, sh, new_sh, prop, prop_flags);
+            } else {
+                *visto = h;
+            }
+        }
         if (new_sh) {
+        usar:
             /* matching shape found: use it */
             /*  the property array may need to be resized */
             if (new_sh->prop_size != sh->prop_size) {
                 JSProperty *new_prop;
                 new_prop = js_realloc(ctx, p->prop, sizeof(p->prop[0]) *
                                       new_sh->prop_size);
-                if (!new_prop)
+                if (!new_prop) {
+                    js_free_shape(rt, new_sh);
                     return NULL;
+                }
                 p->prop = new_prop;
             }
-            p->shape = js_dup_shape(new_sh);
-            js_free_shape(ctx->rt, sh);
+            p->shape = new_sh;
+            js_free_shape(rt, sh);
             return &p->prop[new_sh->prop_count - 1];
         } else if (js_rc(sh)->ref_count != 1) {
             /* if the shape is shared, clone it */
@@ -10145,7 +10227,8 @@ static inline int add_fast_array_element(JSContext *ctx, JSObject *p,
         }
     }
     if (unlikely(new_len > p->u.array.u1.size)) {
-        if (expand_fast_array(ctx, p, new_len)) {
+        /* (Tachyon: de 4, 8 y 16, y no de 1, 2, 3, 4, 6, 9 y 13) */
+        if (expand_fast_array(ctx, p, new_len > 16 ? new_len : new_len > 8 ? 16 : new_len > 4 ? 8 : 4)) {
             JS_FreeValue(ctx, val);
             return -1;
         }

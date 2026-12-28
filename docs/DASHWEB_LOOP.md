@@ -12673,3 +12673,15 @@ El lector nuevo da lo mismo que el viejo (con los dos fallos arreglados) en 13.0
 al azar. La carga entera de ocho webs gasta en el PC un 2 % menos de procesador (Amazon y YouTube, un 4 %).
 
 Pruebas: `test_html5_fin_buffer`, `test_imagenes_recordadas` y `test_jsdom_ids_globales`.
+
+### 2026-12-28 — Copias de memoria: objetos nuevos, listas y atributos
+
+Con las copias de memoria contadas por quien las pide (Amazon y la BBC):
+
+- La forma de cada objeto nuevo se rehacía desde cero (146.000 y 254.000 copias) y las listas crecían de una en una al empezar (197.000 y
+  251.000 cambios de sitio): `docs/quickjs_amiga.md`.
+- Leer un atributo desde el JavaScript copiaba su texto dos veces, una al pasar por Dash (Amazon, 13.000 veces, 83 MB): el puente lo lee
+  ahora en el nodo (`_jsdom_atr_de`).
+
+Instrucciones de la carga entera de ocho webs en el PC, con lo de antes (el lector de HTML por tiradas): un 4,9 % menos la primera visita y
+un 4,0 % la segunda. Comprobado con 24.000 objetos al azar: el motor nuevo dice lo mismo que el de antes, sin avisos del sanitizador.

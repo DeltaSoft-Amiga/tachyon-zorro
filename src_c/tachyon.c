@@ -2849,13 +2849,39 @@ static JSValue _jsdom_set_innerHTML(JSContext *ctx, JSValueConst this_val, JSVal
     return JS_UNDEFINED;
 }
 
+/* El valor de un atributo de n, en su sitio y sin copiarlo (NULL: no lo tiene). Por Dash eran dos llamadas (si lo tiene y
+   cuál es), con el nombre en minúsculas cada vez y una copia del valor: buscar un teclado en Amazon lee 13.000 atributos de
+   6 KB de media, 83 MB de copias */
+static STRPTR _jsdom_atr_de(_Dash_Nodo *n, const char *a) {
+    char b[64];
+    LONG i, k = n->atributos ? DashArray_length(n->atributos) : 0;
+    if (!k) return NULL;
+    for (i = 0; a[i]; i++) {
+        if (i == 63 || (unsigned char)a[i] >= 0x80) return jsdom_tiene_atributo(n, (STRPTR)a) ? jsdom_atributo(n, (STRPTR)a) : NULL;
+        b[i] = a[i] >= 'A' && a[i] <= 'Z' ? a[i] + 32 : a[i];
+    }
+    b[i] = 0;
+    for (i = 0; i < k; i++) {
+        _Dash_Atributo *at = (_Dash_Atributo *)DashArray_get(n->atributos, i);
+        const char *t = (const char *)at->nombre;
+        if (t && t[0] == b[0] && !strcmp(t, b)) return at->valor ? at->valor : (STRPTR)"";
+    }
+    return NULL;
+}
+
+/* ¿El atributo a de n vale k? */
+static int _jsdom_atr_es(_Dash_Nodo *n, const char *a, const char *k) {
+    STRPTR v = _jsdom_atr_de(n, a);
+    return v && !strcmp((const char *)v, k);
+}
+
 /* un atributo de n: como lleg�, en UTF-8, si algo no cabe en Latin-1 (Nodo.unicode de lib/dom.dash) */
 static JSValue _jsdom_atributo_js(JSContext *ctx, _Dash_Nodo *n, const char *a) {
     if (n->unicode) {
         STRPTR u = jsdom_atributo_unicode(n, (STRPTR)a);
         if (u && *u) return JS_NewString(ctx, (const char *)u);
     }
-    return _jsdom_cadena(ctx, jsdom_atributo(n, (STRPTR)a));
+    return _jsdom_cadena(ctx, _jsdom_atr_de(n, a));
 }
 
 /* id and className: getters and setters of an attribute (magic 0: id, 1: class) */
@@ -2967,7 +2993,11 @@ static JSValue _jsdom_getAttribute(JSContext *ctx, JSValueConst this_val, int ar
     JSValue v;
     _JSDOM_ESTE;
     a = _jsdom_arg(ctx, argc, argv, 0);
-    v = a && jsdom_tiene_atributo(n, (STRPTR)a) ? _jsdom_atributo_js(ctx, n, a) : JS_NULL;
+    v = JS_NULL;
+    if (a) {
+        STRPTR t = _jsdom_atr_de(n, a);
+        if (t) v = n->unicode ? _jsdom_atributo_js(ctx, n, a) : _jsdom_cadena(ctx, t);
+    }
     _jsdom_soltar(a);
     return v;
 }
@@ -2977,7 +3007,7 @@ static JSValue _jsdom_hasAttribute(JSContext *ctx, JSValueConst this_val, int ar
     BOOL r;
     _JSDOM_ESTE;
     a = _jsdom_arg(ctx, argc, argv, 0);
-    r = a && jsdom_tiene_atributo(n, (STRPTR)a);
+    r = a && _jsdom_atr_de(n, a) != NULL;
     _jsdom_soltar(a);
     return JS_NewBool(ctx, r);
 }
@@ -3336,9 +3366,7 @@ static _Dash_Nodo *_col_por_nombre(JSContext *ctx, _JsCol *c, const char *k) {
     if (!k[0] || c->tipo == 3 || c->tipo == 9) return NULL;
     for (i = 0; i < c->n; i++) {
         _Dash_Nodo *nd = c->nodos[i];
-        if ((jsdom_tiene_atributo(nd, (STRPTR)"id") && !strcmp((const char *)jsdom_atributo(nd, (STRPTR)"id"), k))
-            || (jsdom_tiene_atributo(nd, (STRPTR)"name") && !strcmp((const char *)jsdom_atributo(nd, (STRPTR)"name"), k)
-                && _col_de_html(ctx, nd)))
+        if (_jsdom_atr_es(nd, "id", k) || (_jsdom_atr_es(nd, "name", k) && _col_de_html(ctx, nd)))
             return nd;
     }
     return NULL;
@@ -3355,7 +3383,7 @@ static JSValue _col_valor(JSContext *ctx, _JsCol *c, _Dash_Nodo *nd, JSAtom prop
     k = _js_texto(ctx, v);
     for (i = 0; k && i < c->n; i++) {
         _Dash_Nodo *x = c->nodos[i];
-        if (!strcmp((const char *)jsdom_atributo(x, (STRPTR)"name"), k) || !strcmp((const char *)jsdom_atributo(x, (STRPTR)"id"), k)) n++;
+        if (_jsdom_atr_es(x, "name", k) || _jsdom_atr_es(x, "id", k)) n++;
     }
     if (k) _jsdom_soltar(k);
     if (n > 1) {
@@ -3509,9 +3537,10 @@ static int _col_nombres(JSContext *ctx, JSPropertyEnum **ptab, uint32_t *plen, J
             const char *at = m ? "name" : "id";
             JSValue s;
             JSAtom x;
-            if (!jsdom_tiene_atributo(nd, (STRPTR)at) || !((const char *)jsdom_atributo(nd, (STRPTR)at))[0]) continue;
+            STRPTR de = _jsdom_atr_de(nd, at);
+            if (!de || !((const char *)de)[0]) continue;
             if (m && !_col_de_html(ctx, nd)) continue;
-            s = _jsdom_cadena(ctx, jsdom_atributo(nd, (STRPTR)at));
+            s = _jsdom_cadena(ctx, de);
             x = JS_ValueToAtom(ctx, s);
             JS_FreeValue(ctx, s);
             for (j = n; j < k && t[j].atom != x; j++) ;
@@ -3699,7 +3728,7 @@ static JSValue _forma_col(JSContext *ctx, JSValueConst obj, _Dash_Nodo *n) {
     if (JS_IsException(o)) return o;
     g = JS_GetGlobalObject(ctx);
     pt = JS_GetPropertyStr(ctx, g, "__dashweb_protos");
-    /* (document.algo y window.algo: con cualquier atributo que cambiara se recorria la pagina entera) */
+    /* (document.algo y window.algo: con cualquier atributo que cambiara se recorría la página entera) */
     if (tipo == 8) ((_JsCol *)JS_GetOpaque(o, _col_clase))->arbol = 3;
     if (tipo != 8 && JS_IsObject(pt)) {
         p = JS_GetPropertyStr(ctx, pt, tipo == 5 ? "#campos" : "#opciones");

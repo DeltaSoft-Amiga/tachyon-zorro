@@ -228,3 +228,8 @@ uno. `Array.join` calcula antes el largo total y pide la memoria una vez.
 - Variante con FPU de `libqjs.a` para los programas compilados con `--fpu`.
 - `fib(20)` tarda más enlazado en Dash (5,95 s) que en el lanzador de pruebas (4,3 s): mirar por qué.
 - Por qué cada instrucción del intérprete cuesta ~125 ciclos en el 020 (valores de 64 bits, caché de 256 bytes).
+25. Objetos y listas nuevos (`quickjs.c`; 2026-12-28):
+    - un objeto que se hace añadiendo sus campos (`{a, b, c}`, `this.x = ...`) copiaba la forma vacía, la crecía y la tiraba, y el siguiente
+      igual empezaba de cero (bbc.com, 258.000 al cargar). Desde la segunda vez, el paso de una forma a otra se recuerda (`js_paso_guardar`,
+      256 pasos, que se sueltan al pasar el recolector). Lo guarda `test_js_formas`;
+    - una lista que crece con `push` pide sitio para 4, 8 y 16, y no para 1, 2, 3, 4, 6, 9 y 13.
