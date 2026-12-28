@@ -578,6 +578,7 @@ struct Pieza
     sube: Int = 0            # lo que la suben (o la bajan, negativo) los vertical-align de los elementos en línea que la llevan
     chica: Int = 0           # versalitas: la línea base y el alto de su letra entera (base * 1000 + alto), o 0
     tab: Int = 0             # un tabulador: cada cuántos px hay una parada (su ancho sale de dónde cae en la línea)
+    otras: [Pieza] = nil     # sus palabras con el ::first-line que le toque, si cae en la primera línea (_primera_poner)
     suyo: Bool = false       # el blanco de delante (espacio) es de dentro de su elemento: lo cubren su fondo y su caja
 end
 
@@ -17033,6 +17034,24 @@ func _guarda_blancos(n: Nodo) -> Int
     return 0
 end
 
+# (para medir: lo de hasta el primer salto, con su ::first-line)
+func _primera_medida(piezas: [Pieza]) -> [Pieza]
+    var r: [Pieza] = []
+    var de: [Int] = []
+    una = true
+    for p in piezas
+        if una
+            _primera_echar(p, 0, r, de)
+        else
+            r.push(p)
+        end
+        if p.salto
+            una = false
+        end
+    end
+    return r
+end
+
 # De unas piezas, lo más estrecho y lo más ancho de sus líneas (_celda_min y _celda_max)
 func _piezas_medir(piezas: [Pieza])
     _celda_min = 0
@@ -17045,6 +17064,9 @@ func _piezas_medir(piezas: [Pieza])
     var nada: Pieza = nil
     var nodo_parte: Nodo = nil
     hay_parte = false
+    if estilo_hay_linea
+        piezas = _primera_medida(piezas)
+    end
     for p in piezas
         if p.salto
             cuelga = 0
@@ -21169,10 +21191,10 @@ func _piezas(m: Maquetador, n: Nodo, e_padre: {String: String}, piezas: [Pieza],
         pad = _ps(n)
         # (suelto en un display: contents, sin caja, con su letra y su color: los hereda igual; CSS Display 3, 2.5)
         if pad != nil and pad.estilo != nil and pad.estilo != e_padre and pad.tipo == DOM_ELEMENTO and pad.estilo.get("display", "") == "contents"
-            _palabras_texto(m, n.texto, pad.estilo, piezas, enlace, pad, n)
+            _palabras_nodo(m, pad.estilo, piezas, enlace, pad, n)
             return
         end
-        _palabras_texto(m, n.texto, e_padre, piezas, enlace, pad, n)
+        _palabras_nodo(m, e_padre, piezas, enlace, pad, n)
         return
     end
     # (lo absoluto o fijo no va en la línea: lo pone el bloque, _absolutos_de)
@@ -24207,6 +24229,199 @@ func _palabras_y_blancos(m: Maquetador, texto: String, e: {String: String}, piez
     end
 end
 
+# Las palabras de un nodo de texto; y si puede caer en la primera línea de un bloque con ::first-line, también con su letra
+func _palabras_nodo(m: Maquetador, e: {String: String}, piezas: [Pieza], enlace: String, elemento: Nodo, nodo: Nodo)
+    if not estilo_hay_linea or elemento == nil or elemento.tipo != DOM_ELEMENTO or piezas.length > PRIMERA_MAX
+        _palabras_texto(m, nodo.texto, e, piezas, enlace, elemento, nodo)
+        return
+    end
+    capas = _primera_capas(nodo)
+    if capas.length == 0
+        _palabras_texto(m, nodo.texto, e, piezas, enlace, elemento, nodo)
+        return
+    end
+    if str_trim(nodo.texto) == ""
+        # (solo un blanco: puede ir pegado a la palabra de antes)
+        var ult: Pieza = nil
+        antes = 0
+        if piezas.length > 0
+            ult = piezas[piezas.length - 1]
+            antes = ult.texto.length
+        end
+        _palabras_texto(m, nodo.texto, e, piezas, enlace, elemento, nodo)
+        if ult != nil and ult.otras != nil and ult.otras.length > 0 and ult.texto.length > antes
+            o = ult.otras[ult.otras.length - 1]
+            font_use(o.fuente)
+            font_style(o.estilo)
+            o.texto = o.texto + " "
+            o.ancho = o.ancho + font_text_width(" ")
+        end
+        return
+    end
+    # (con las últimas que hay delante, de las que depende si va pegada y si lleva blanco)
+    var suyas: [Pieza] = []
+    k = _mayor_de(piezas.length - 8, 0)
+    while k < piezas.length
+        suyas.push(piezas[k])
+        k = k + 1
+    end
+    delante = suyas.length
+    n0 = piezas.length
+    blanco = m.blanco
+    _palabras_texto(m, nodo.texto, _primera_estilo(e, capas), suyas, enlace, elemento, nodo)
+    m.blanco = blanco
+    _palabras_texto(m, nodo.texto, e, piezas, enlace, elemento, nodo)
+    _primera_casar(piezas, n0, suyas, delante)
+end
+
+const PRIMERA_MAX = 300      # (las que quepan en una línea)
+
+func _letras_de_pieza(p: Pieza) -> Int
+    i = p.texto.length
+    while i > 0 and str_code(p.texto, i - 1) == 32
+        i = i - 1
+    end
+    return i
+end
+
+# Reparte unas (desde i) entre las de piezas (desde n0): las mismas letras, aunque estén cortadas por otros sitios
+# (font-variant: small-caps). La primera de cada grupo lleva las del grupo y las demás, ninguna
+func _primera_casar(piezas: [Pieza], n0: Int, unas: [Pieza], i: Int)
+    k = n0
+    while k < piezas.length and i < unas.length
+        var grupo: [Pieza] = []
+        cabeza = piezas[k]
+        a = _letras_de_pieza(cabeza)
+        k = k + 1
+        grupo.push(unas[i])
+        b = _letras_de_pieza(unas[i])
+        i = i + 1
+        while a != b
+            if a < b and k < piezas.length
+                var ninguna: [Pieza] = []
+                piezas[k].otras = ninguna
+                a = a + _letras_de_pieza(piezas[k])
+                k = k + 1
+            elif b < a and i < unas.length
+                grupo.push(unas[i])
+                b = b + _letras_de_pieza(unas[i])
+                i = i + 1
+            else
+                break
+            end
+        end
+        cabeza.otras = grupo
+    end
+end
+
+# Un bloque con ::first-line cuya primera línea es la de un texto
+struct PrimeraCapa
+    pe: {String: String}
+    de: {String: String}
+    dentro: {String: String}   # el estilo del bloque del texto: el ::first-line de uno de fuera va dentro de él
+end
+
+# Los de ese texto, el de más afuera primero (CSS Pseudo-Elements 4, 2.1): el bloque donde está y los que empiezan por él
+func _primera_capas(t: Nodo) -> [PrimeraCapa]
+    var r: [PrimeraCapa] = []
+    a = t
+    p = _ps(a)
+    var dentro: {String: String} = nil
+    de_bloque = false       # (a es un bloque: lo que haya delante, en otra línea)
+    while p != nil and p.tipo == DOM_ELEMENTO and p.estilo != nil
+        d = p.estilo.get("display", "inline")
+        en_linea = d == "inline" or d == "contents"
+        for h in _vistos(p)
+            if h == a
+                break
+            end
+            if h.tipo == DOM_TEXTO
+                if de_bloque and str_trim(h.texto) != ""
+                    return r
+                end
+            elif h.tipo == DOM_ELEMENTO and h.estilo != nil and not _oculto(h) and not _fuera_del_flujo(h) and _flota(h) == ""
+                dh = h.estilo.get("display", "inline")
+                if not str_starts(dh, "inline") and dh != "contents" and (h.hijos.length > 0 or _reemplazado(h)) or de_bloque and (h.hijos.length > 0 or _reemplazado(h))
+                    return r
+                end
+            end
+        end
+        if not en_linea
+            if d != "block" and d != "list-item" and d != "flow-root" and d != "inline-block" and d != "table-cell" and d != "table-caption"
+                return r
+            end
+            if dentro == nil
+                dentro = p.estilo
+            end
+            if p.raro.linea_pe != nil
+                r.insert(0, PrimeraCapa(p.raro.linea_pe, p.estilo, dentro))
+            end
+            if d == "inline-block" or d == "table-cell" or d == "table-caption" or _flota(p) != "" or _fuera_del_flujo(p)
+                return r
+            end
+            de_bloque = true
+        end
+        a = p
+        p = _ps(p)
+    end
+    return r
+end
+
+# El estilo e con lo que cambia en la primera línea: lo que e no diga por su cuenta (lo tiene igual que el bloque)
+func _primera_estilo(e: {String: String}, capas: [PrimeraCapa]) -> {String: String}
+    var r: {String: String} = {}
+    for k in e.keys()
+        r[k] = e[k]
+    end
+    for c in capas
+        for k in c.pe.keys()
+            if c.pe[k] != c.de.get(k, "") and e.get(k, "") == c.dentro.get(k, "") and not str_starts(k, "background") and k != "opacity" and k != "vertical-align" and not str_starts(k, "--")
+                r[k] = c.pe[k]
+            end
+        end
+    end
+    return r
+end
+
+# El fondo de un ::first-line: detrás de lo que hay en su línea (desde el dibujo i)
+func _primera_fondo(m: Maquetador, capas: [PrimeraCapa], i: Int)
+    ds = m.pagina.dibujos
+    x0 = 1000000
+    x1 = -1000000
+    y0 = 1000000
+    y1 = -1000000
+    var nodo: Nodo = nil
+    k = i
+    while k < ds.length
+        d = ds[k]
+        if d.tipo == D_TEXTO and d.ancho > 0
+            x0 = _menor_de(x0, d.x)
+            x1 = _mayor_de(x1, d.x + d.ancho)
+            y0 = _menor_de(y0, d.y)
+            y1 = _mayor_de(y1, d.y + d.alto)
+            if nodo == nil
+                nodo = d.nodo
+            end
+        end
+        k = k + 1
+    end
+    if x1 <= x0
+        return
+    end
+    for c in capas
+        fondo = c.pe.get("background-color", "")
+        if fondo != "" and css_alfa(fondo) > 0
+            d = _dibujo(D_RECT, x0, y0, x1 - x0, y1 - y0, css_color(fondo))
+            if css_alfa(fondo) < 255
+                dib_espaciado(d, css_alfa(fondo))
+            end
+            d.nodo = nodo
+            ds.insert(i, d)
+            i = i + 1
+        end
+    end
+end
+
 func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piezas: [Pieza], enlace: String, elemento: Nodo, nodo_texto: Nodo)
     # (lo de dentro de un <iframe> no se pinta nunca: es el texto de reserva de los navegadores sin marcos; el "FAIL" de
     # los iframes de Acid3, tarea 41c)
@@ -25133,6 +25348,53 @@ func _lineas(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {Stri
     return r
 end
 
+func _primera_echar(p: Pieza, k: Int, prim: [Pieza], de: [Int])
+    if p.otras == nil
+        prim.push(p)
+        de.push(k)
+        return
+    end
+    for o in p.otras
+        prim.push(o)
+        de.push(k)
+    end
+end
+
+# Dónde sigue p en la lista de siempre; -1 si es un trozo de una palabra partida
+func _primera_sitio(prim: [Pieza], de: [Int], p: Pieza) -> Int
+    i = 0
+    while i < prim.length
+        if prim[i] == p
+            return de[i]
+        end
+        i = i + 1
+    end
+    return -1
+end
+
+func _piezas_copia(l: [Pieza]) -> [Pieza]
+    var r: [Pieza] = []
+    for p in l
+        r.push(p)
+    end
+    return r
+end
+
+# Los ::first-line del bloque de estas piezas
+func _primera_de_bloque(e: {String: String}, piezas: [Pieza]) -> [PrimeraCapa]
+    for p in piezas
+        if p.nodo != nil and p.otras != nil
+            for h in p.nodo.hijos
+                if h.tipo == DOM_TEXTO and str_trim(h.texto) != ""
+                    return _primera_capas(h)
+                end
+            end
+        end
+    end
+    var r: [PrimeraCapa] = []
+    return r
+end
+
 func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {String: String}) -> Int
     cy = y
     if _hay_ruby or css_hay_enfasis
@@ -25204,6 +25466,33 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
         quedan = Int(e["-tope-lineas"])
     end
     i_pieza = 0
+    # (::first-line: la primera línea, con otra lista, prim; en prim_de, dónde sigue cada una en la de siempre)
+    var prim: [Pieza] = nil
+    var prim_de: [Int] = nil
+    var prim_capas: [PrimeraCapa] = nil
+    e1 = e
+    if estilo_hay_linea
+        for q in piezas
+            if q.otras != nil and q.otras.length > 0 and q.otras[0].nodo != nil
+                prim = []
+                prim_de = []
+                k = 0
+                for r in piezas
+                    _primera_echar(r, k, prim, prim_de)
+                    k = k + 1
+                end
+                piezas = []
+                for r in prim
+                    piezas.push(r)
+                end
+                break
+            end
+        end
+        if prim != nil
+            prim_capas = _primera_de_bloque(e, todas)
+            e1 = _primera_estilo(e, prim_capas)
+        end
+    end
     while i_pieza < piezas.length
         p = piezas[i_pieza]
         i_pieza = i_pieza + 1
@@ -25214,7 +25503,19 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
             _linea_corta = quedan == 0 and p != piezas[piezas.length - 1]
             cy0 = cy
             dib0 = m.pagina.dibujos.length
-            cy = cy + _poner_linea(m, linea, x + lx + sangria, cy, lw - sangria, e, p.alto)
+            cy = cy + _poner_linea(m, linea, x + lx + sangria, cy, lw - sangria, e1, p.alto)
+            if prim != nil
+                if _midiendo == 0 and not _lineas_ensayo
+                    _primera_fondo(m, prim_capas, dib0)
+                end
+                k = _primera_sitio(prim, prim_de, p)
+                if k >= 0
+                    piezas = _piezas_copia(todas)
+                    i_pieza = k + 1
+                end
+                e1 = e
+                prim = nil
+            end
             if sangrado != 0
                 _sangria_contar(m, dib0, x + lx, sangrado)
                 sangrado = 0
@@ -25349,7 +25650,7 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
                 quedan = quedan - 1
                 _linea_corta = quedan == 0
                 dib0 = m.pagina.dibujos.length
-                cy = cy + _poner_linea(m, linea, x + lx + sangria, cy, lw - sangria, e, 0)
+                cy = cy + _poner_linea(m, linea, x + lx + sangria, cy, lw - sangria, e1, 0)
                 if sangrado != 0
                     _sangria_contar(m, dib0, x + lx, sangrado)
                     sangrado = 0
@@ -25362,6 +25663,28 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
                 linea.clear()
                 vacia = true
                 ocupado = 0
+                vuelve = -1
+                if prim != nil
+                    if _midiendo == 0 and not _lineas_ensayo
+                        _primera_fondo(m, prim_capas, dib0)
+                    end
+                    vuelve = _primera_sitio(prim, prim_de, p)
+                    if resto.length > 0
+                        vuelve = _primera_sitio(prim, prim_de, resto[0])
+                    end
+                    e1 = e
+                    prim = nil
+                end
+                if vuelve >= 0
+                    # (lo que no ha cabido, otra vez, con su letra de siempre)
+                    piezas = _piezas_copia(todas)
+                    i_pieza = vuelve
+                    _hueco(cy, x, ancho)
+                    alto_linea = 1
+                    lx = _hx
+                    lw = _hw
+                    continue
+                end
                 if _flot_linea != nil and resto.length == 0
                     cy = _baja_hasta_caber(p, cy, x, ancho, 0)
                     alto_linea = _alto_en_linea(p)
@@ -25417,7 +25740,10 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
     if linea.length > 0
         _linea_ultima = true
         dib0 = m.pagina.dibujos.length
-        cy = cy + _poner_linea(m, linea, x + lx + sangria, cy, lw - sangria, e, 0)
+        cy = cy + _poner_linea(m, linea, x + lx + sangria, cy, lw - sangria, e1, 0)
+        if prim != nil and _midiendo == 0 and not _lineas_ensayo
+            _primera_fondo(m, prim_capas, dib0)
+        end
         if sangrado != 0
             _sangria_contar(m, dib0, x + lx, sangrado)
         end

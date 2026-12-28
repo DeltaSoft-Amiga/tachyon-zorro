@@ -13469,3 +13469,15 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   como en Chrome (WPT pide gris), y `frame` con `border` da el grosor de `border` (en Chrome, 1px).
 - Sin hacer: `::first-line` no se pinta.
 - Pruebas: `test_bordes_relieve`, `test_calculado_heredado`.
+
+### 2026-12-28 — `::first-line`
+
+- La primera línea de un bloque lleva el estilo de su `::first-line` (NodoRaro.linea_pe). Cada palabra que puede caer en ella se hace dos
+  veces (`_palabras_nodo`, lib/maqueta.dash) y la segunda va en `Pieza.otras`. `_lineas_ya` corta la primera línea con esas y, al pasar a
+  la siguiente, sigue con las de siempre desde donde se quedó. Solo se hace si alguna hoja usa `::first-line`.
+- Vale para el `::first-line` de un bloque de fuera, si la línea también es la primera de él (`_primera_capas`), y manda sobre el color
+  de los bloques de dentro. `getComputedStyle(el, "::first-line")` también lo da.
+- WPT: css-pseudo de 151 a 232 de 451, y nueve dibujos más. Falla uno que pasaba: `first-line-font-relative-units-001` (el borde en `em`
+  de un `<span>` de la primera línea sale con la letra del bloque).
+- `first-line-line-height-001` y `-002` fallan solo en el corredor, que pinta con una letra de tamaño fijo.
+- Prueba: `test_primera_linea`.
