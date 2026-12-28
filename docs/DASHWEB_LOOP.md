@@ -12685,3 +12685,18 @@ Con las copias de memoria contadas por quien las pide (Amazon y la BBC):
 
 Instrucciones de la carga entera de ocho webs en el PC, con lo de antes (el lector de HTML por tiradas): un 4,9 % menos la primera visita y
 un 4,0 % la segunda. Comprobado con 24.000 objetos al azar: el motor nuevo dice lo mismo que el de antes, sin avisos del sanitizador.
+
+### 2026-12-28 — `insertRule` escribe solo su trozo
+
+El perfil del JavaScript de bbc.com (`-DJS_PERFIL`): el 74 % no era suyo, sino del CSSOM del preludio. styled-components mete 513 reglas de
+una en una, y cada `insertRule` volvía a escribir el texto de todas, lo juntaba y cambiaba el `<style>` entero.
+
+- El `<style>` que toca el CSSOM lleva sus reglas en textos de unas 16 (`Hoja.__trozo`), y meter, quitar o cambiar una escribe solo el suyo.
+  El texto de cada regla se guarda hasta que alguien la toque (`__ct`). Ya no lo ve un `MutationObserver`, como en los navegadores.
+- Para saber si el texto de un `<style>` cambió por otro lado, `dom_version_de_hojas`: antes se leía entero tras cualquier cambio de la página.
+- El `style` de cada regla se hace cuando alguien lo pide.
+
+bbc.com, instrucciones de la carga entera en el PC: un 58 % menos la primera visita y un 64 % la segunda. En CoffinOS, entera de 12,2 a 7,5 s, y
+tranquila de 16,3 a 11,2.
+
+Prueba: `test_jsdom_cssom_trozos` (y 54.000 cambios al azar en el PC: lo escrito y las reglas dicen siempre lo mismo).

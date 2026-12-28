@@ -4741,6 +4741,9 @@ static JSValue _jsdom_version(JSContext *ctx, JSValueConst this_val, int argc, J
     return JS_NewInt32(ctx, dom_version_actual());
 }
 
+/* __dashweb_hojas_num(): sube con cada cambio del texto de algún <style> */
+static JSValue _jsdom_hojas_num(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) { return JS_NewInt32(ctx, dom_version_de_hojas() & 0x3fffffff); }
+
 /* __dashweb_calc_num(): sube con todo lo que puede cambiar un estilo o una caja mientras corre un script (un cambio del DOM, una maqueta, o algo
    que se apunta como cambio sin tocarlo: el foco, lo marcado). getComputedStyle recuerda con el lo que ya calculo */
 static JSValue _jsdom_calc_num(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -5406,6 +5409,7 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_traza", JS_NewCFunction(m->ctx, _jsdom_traza_js, "__dashweb_traza", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_version", JS_NewCFunction(m->ctx, _jsdom_version, "__dashweb_version", 0));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_calc_num", JS_NewCFunction(m->ctx, _jsdom_calc_num, "__dashweb_calc_num", 0));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_hojas_num", JS_NewCFunction(m->ctx, _jsdom_hojas_num, "__dashweb_hojas_num", 0));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_url_facil", JS_NewCFunction(m->ctx, _jsdom_url_facil, "__dashweb_url_facil", 4));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_galletas", JS_NewCFunction(m->ctx, _jsdom_galletas, "__dashweb_galletas", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_desborde", JS_NewCFunction(m->ctx, _jsdom_desborde, "__dashweb_desborde", 2));
