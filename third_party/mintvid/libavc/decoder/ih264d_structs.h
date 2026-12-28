@@ -197,7 +197,8 @@ typedef struct pic_buffer_t
     /* ! */
     UWORD32 u4_ts;
     UWORD8 u1_pic_struct;/* Refer to SEI table D-1 */
-    sei s_sei_pic;
+    /* dashweb: no SEI copy here (20 KB, film grain tables): 288 of these were
+     * 5.7 MB, and every picture copied it a dozen times.  Nobody asks for it. */
 
 } pic_buffer_t;
 
