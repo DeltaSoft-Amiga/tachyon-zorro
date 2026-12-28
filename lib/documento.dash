@@ -962,6 +962,8 @@ struct SvgAnimado
     anims: [Animacion]
     acabado: Bool = false
     dibs: [Dibujo] = nil     # sus imágenes en la página: el que no se ve no se rasteriza
+    trozos: Int = 0          # ¿puede ir por trozos? (imagenes_svg_por_trozos): -1, no; 0, aún no se ha mirado
+    nodos: [Nodo] = nil      # los que se animan, una vez cada uno
 end
 
 # Las imágenes que llegan se pintan juntas: mientras siguen llegando, como mucho cada tanto (pintar
@@ -2171,6 +2173,7 @@ func _documento_vistas_de(d: Documento, cajas: [Nodo], con_svg: Bool)
                 end
                 if not sigue
                     _documento_svg_sin_sobre(s)
+                    imagenes_svg_sin_trozos(d.im, s.svg)
                 end
             end
         end
@@ -2476,6 +2479,46 @@ func _documento_svg_sin_sobre(g: SvgAnimado)
     end
 end
 
+# ¿Va este fotograma por trozos? Solo si sus animaciones no mueven ni agrandan nada de lo que se rasteriza
+func _documento_svg_por_trozos(d: Documento, g: SvgAnimado) -> Bool
+    if g.trozos == 0
+        g.trozos = 1
+        var ns: [Nodo] = []
+        for a in g.anims
+            for f in a.cuadros
+                for dc in f.decl
+                    if dc.propiedad == "stroke-width" or (dc.propiedad == "transform" and a.nodo.nombre == "circle")
+                        g.trozos = -1
+                    end
+                end
+            end
+            if ns.length == 0 or ns[ns.length - 1] != a.nodo
+                ns.push(a.nodo)
+            end
+        end
+        g.nodos = ns
+    end
+    if g.trozos < 0
+        return false
+    end
+    k = imagenes_svg_por_trozos(d.im, g.svg, g.nodos)
+    if k < 0
+        g.trozos = -1
+    end
+    return k > 0
+end
+
+# La zona de sus trozos en la ventana
+func _documento_svg_zona(d: Documento, g: SvgAnimado, z: ZonaAnim, cajas: [Int])
+    for q in g.dibs
+        k = 0
+        while k < cajas.length
+            zona_trozo(z, q, cajas[k], cajas[k + 1], cajas[k + 2] - cajas[k], cajas[k + 3] - cajas[k + 1])
+            k = k + 4
+        end
+    end
+end
+
 # Un fotograma de cada <svg> animado: los valores de este instante en svg_sobre de sus elementos (stroke-dashoffset,
 # opacity, fill, stroke...; scale de un <circle>, en su r) y otra vez rasterizado. Acabadas sus animaciones, se
 # deja en su estado final y ya no se toca. Da los ms hasta el siguiente (-1: ninguno).
@@ -2498,6 +2541,16 @@ func _documento_animar_svgs(d: Documento, z: ZonaAnim) -> Int
                 g.acabado = true
             end
             continue
+        end
+        por_trozos = g.dibs != nil and _documento_svg_por_trozos(d, g)
+        if por_trozos and z != nil
+            # (se ve el <svg>, pero puede que nada de lo que se mueve)
+            var suya: [Int] = []
+            una = ZonaAnim(z.desde, z.ancho, z.alto, suya)
+            _documento_svg_zona(d, g, una, imagenes_svg_cajas(d.im, g.svg))
+            if suya.length == 0
+                continue
+            end
         end
         alguna = false
         for a in g.anims
@@ -2537,15 +2590,17 @@ func _documento_animar_svgs(d: Documento, z: ZonaAnim) -> Int
             raro_svg_sobre(a.nodo, sobre)
         end
         # (al pintarlo; svg_sobre se queda puesto hasta entonces y hasta el fotograma siguiente. El último, ya)
-        if alguna
+        if alguna and not por_trozos
             imagenes_svg_dejar(d.im, g.svg)
-        else
+        elif not alguna
             imagenes_svg_rehacer(d.im, g.svg)
             _documento_svg_sin_sobre(g)
         end
         if z != nil
             if g.dibs == nil
                 zona_meter(z, 0, 0, z.ancho, z.alto)
+            elif por_trozos and alguna
+                _documento_svg_zona(d, g, z, imagenes_svg_cajas(d.im, g.svg))
             else
                 for q in g.dibs
                     zona_dibujo(z, q)
