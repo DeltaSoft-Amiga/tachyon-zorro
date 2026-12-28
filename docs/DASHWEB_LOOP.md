@@ -12549,3 +12549,4 @@ Prueba: `test_pintor_linea_cortada`.
 - Medido en MorphOS emulado, seis búsquedas seguidas con pausas de 2 a 15 s: de 0,1-20,7 s a 0,2-0,4 s.
 - MorphOS: la actualización entera, probada contra un servidor local que hace de GitHub: pide Tachyon-mos.gz y su firma, instala
   el fichero idéntico, guarda el de antes como Tachyon.old y reinicia. Si la versión no trae fichero para MorphOS, no baja nada.
+- El informe de fallos (tachyon:informe) dice "PowerPC" en AmigaOS 4 y MorphOS: contaba el 68k que emula el sistema.
