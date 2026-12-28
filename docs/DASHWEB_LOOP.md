@@ -12603,3 +12603,24 @@ Prueba: `test_estilo_abreviada_inicial`.
   Ahora el de dentro lleva una copia (`_lo_lleva_uno_de_fuera`): solo si lo comparte con uno de fuera que es elemento de flex o
   grid, o absoluto. Test: test_maqueta_flex_iguales.
 - WPT, dibujos: css-flexbox/auto-margins-001 pasa; catorce carpetas más, sin bajas. Sin medir en el Amiga lo que cuesta.
+
+### 2026-12-28 — `contain` y `attr()` con tipos
+
+- `contain` (lib/maqueta.dash, lib/estilo.dash): con cualquier valor en `<html>` o `<body>`, ni el fondo ni el `overflow` de `<body>`
+  pasan a la ventana (`_con_contain`). Con `style`, lo de dentro lee los contadores de fuera pero no los suma ni los pone: crea el suyo
+  (`_ct_base`), y las comillas vuelven al nivel que tenían (`_ct_nodo`). Con `layout`, la caja no tiene línea base (`_sin_base`):
+  inline-block, elementos de flex y grid, y celdas.
+- `attr()` con tipo, unidad o respaldo, en cualquier propiedad (CSS Values 5, 7.7). Al leer la declaración pasa a ser un `var()` con un
+  nombre que no puede ser de nadie, `var(--@attr nombre tipo, respaldo)` (`css_attr_poner`, lib/css.dash), y así los atajos, el respaldo y
+  lo que no vale al calcular van por donde ya iban. El valor lo pone `_attr_valor` (lib/estilo.dash) con el elemento que se calcula.
+  - Un elemento con `attr()` no comparte su estilo (`gan_clave`, `_memo`). `css_attr_nombres` guarda los atributos nombrados: al cambiar
+    uno se rehace el elemento. En una página sin ellos no se mira nada más.
+  - `content: attr(nombre)` a secas sigue por su camino de antes.
+  - Un atributo que se nombra a sí mismo no vale, y se toma el respaldo de fuera.
+  - Lo que sale de un atributo no llega a una dirección: ni `url()` ni el texto de `image-set()`, `src()` o `image()`. Es a bulto: en
+    una página con `attr()`, un `image-set()` con textos que llega por un `var()` no se pide aunque no salga de un atributo.
+- Un `var(` dentro de un texto entre comillas ya no se sustituye.
+- Pruebas: test_contain_estilo, test_estilo_attr. WPT, dibujos: css-contain 188 -> 227 de 300; css-values y css-variables, 19 más.
+  WPT con JavaScript, `attr-*` de css-values: 265 de 341 subpruebas.
+- Falta: `attr()` en `::part()` (lee el elemento y no su anfitrión), `::marker`, `::placeholder` y `::backdrop` al cambiar el atributo;
+  `contain: size` en imágenes y demás elementos reemplazados. Sin probar ni medir en el Amiga.
