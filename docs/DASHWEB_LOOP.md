@@ -13215,6 +13215,11 @@ sin esos sitios y, en ellos, los trozos (`_imagen_por_trozos`). La ventana solo 
 
 `test_svg_trozos` compara cada trozo con su sitio en la imagen entera.
 
+Queda la primera vez, que va entera: 2 segundos en el Amiga. El dibujante de SVG (`third_party/nanosvg/nanosvgrast.h`) recalculaba 160 líneas
+verticales en cada fila, cinco veces por fila. Ahora una fila igual que la de antes no se recalcula, las que quedan fuera de la figura no se recorren,
+lo que no se cubre no se mezcla y un degradado vertical saca un solo color por fila. Los bytes son los mismos (9.288 dibujos comparados). La
+rejilla se pinta en 0,66 segundos.
+
 Medido con una copia de esa rejilla en CoffinOS con 128 MB: de 560 ms por fotograma a 13, y de 3 fotogramas en 6,7 segundos a 12 por segundo. En
 Linux, con la página quieta, de un 26 % de un núcleo a un 10 %.
 
