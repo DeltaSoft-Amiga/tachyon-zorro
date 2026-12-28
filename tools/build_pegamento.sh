@@ -28,8 +28,9 @@ else
 fi
 H=$R/third_party/hubbub
 # (-fbbb sin su "b": con -m68881 a veces pone a cero un registro de direcciones y lee con él de la dirección 8. Lo averiguó
-# jefe-dash. Aquí no cuesta nada: 64 bytes de 212.000, y QuickJS sale igual)
-CF="-noixemul -O2 -fno-branch-count-reg -fomit-frame-pointer -fbbb=acfhilmnpz0 -fno-delete-null-pointer-checks -m68020 -m68881
+# jefe-dash. Aquí no cuesta nada: 64 bytes de 212.000, y QuickJS sale igual. Y sin su "p": al salir de un bucle que lee con
+# (a0)+ a veces deja el puntero uno de más; lo encontró DeltaSoft-Amiga, issue 54)
+CF="-noixemul -O2 -fno-branch-count-reg -fomit-frame-pointer -fbbb=acfhilmnz0 -fno-delete-null-pointer-checks -m68020 -m68881
     -ffunction-sections -fdata-sections -I$R/build -I$R/third_party/quickjs -I$R/third_party/quickjs/amiga
     -I$H/libhubbub/include -I$H/libparserutils/include -I$R/third_party/brotli/include $DASH_CFLAGS"
 . "$R/tools/emu68_cf.sh"
