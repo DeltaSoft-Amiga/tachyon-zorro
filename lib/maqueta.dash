@@ -1171,13 +1171,41 @@ func _letras_llegadas(doc: Nodo)
     _ll_her.clear()
     _ll_familia.clear()
     maqueta_letras_tocados = 0
-    _letras_mirar(doc)
+    _ll_fuera = nil
+    _letras_mirar(doc, false)
     if traza_activa
         traza("letras nuevas: " + maqueta_letras_tocados + " elementos con otra")
     end
 end
 
-func _letras_mirar(n: Nodo)
+# Lo mismo, sin maquetar: los elementos a los que les cambia la letra (los de más afuera de cada sitio), para rehacer solo
+# sus cajas; nil si son muchos o la página entera
+const LETRAS_SUELTAS = 24
+var _ll_fuera: [Nodo] = nil
+func maqueta_letras_nuevas(doc: Nodo) -> [Nodo]
+    var r: [Nodo] = []
+    if doc.maq_epoca == 0
+        return nil
+    end
+    if doc.maq_letras != fuentes_web_version
+        _letras_de = nil
+        _ll_version = doc.maq_letras
+        _ll_her.clear()
+        _ll_familia.clear()
+        maqueta_letras_tocados = 0
+        _ll_fuera = r
+        _letras_mirar(doc, false)
+        r = _ll_fuera
+        _ll_fuera = nil
+        doc.maq_letras = fuentes_web_version
+        if traza_activa
+            traza("letras nuevas: " + maqueta_letras_tocados + " elementos con otra")
+        end
+    end
+    return r
+end
+
+func _letras_mirar(n: Nodo, dentro: Bool)
     # (lo que no se ve, también: lo medido de cuando se vio puede volver a valer)
     if n.tipo == DOM_ELEMENTO and n.estilo != nil
         otra = false
@@ -1204,15 +1232,23 @@ func _letras_mirar(n: Nodo)
         if otra
             maqueta_letras_tocados = maqueta_letras_tocados + 1
             dom_tocar(n)
+            if _ll_fuera != nil and not dentro
+                if _ll_fuera.length >= LETRAS_SUELTAS or n.nombre == "html" or n.nombre == "body"
+                    _ll_fuera = nil
+                else
+                    _ll_fuera.push(n)
+                end
+            end
+            dentro = true
         end
     end
     for h in n.hijos
         if h.tipo == DOM_ELEMENTO
-            _letras_mirar(h)
+            _letras_mirar(h, dentro)
         end
     end
     if n.sombra != nil
-        _letras_mirar(n.sombra)
+        _letras_mirar(n.sombra, dentro)
     end
 end
 
@@ -4378,6 +4414,7 @@ func _alto_con_absolutos(p: Pagina, doc: Nodo, entera: Bool)
             return
         end
     end
+    _alto_abs_pase = doc.caja_pase
     abajo = _alto_abs(doc, false, 2147483647)
     html = dom_buscar(doc, "html")
     if html != nil and html.estilo != nil
@@ -4408,6 +4445,7 @@ func _alto_dicho(n: Nodo) -> Bool
 end
 
 # Lo más bajo de las cajas de n y lo de dentro que está dentro de algo absoluto (tope: el borde de un overflow de fuera)
+var _alto_abs_pase: Int = 0     # (la caja de uno que ya no la tiene, la de otra maqueta, no cuenta)
 func _alto_abs(n: Nodo, dentro: Bool, tope: Int) -> Int
     if n.tipo != DOM_ELEMENTO and n.tipo != DOM_DOCUMENTO
         return 0
@@ -4426,7 +4464,8 @@ func _alto_abs(n: Nodo, dentro: Bool, tope: Int) -> Int
         if n.k_pos == KP_ABSOLUTE
             dentro = true
         end
-        if dentro and n.caja_h > 0
+        con_caja = n.caja_pase == _alto_abs_pase
+        if dentro and con_caja and n.caja_h > 0
             abajo = n.caja_y + n.caja_h
             if abajo > t
                 abajo = t
@@ -4439,7 +4478,7 @@ func _alto_abs(n: Nodo, dentro: Bool, tope: Int) -> Int
         if n.nombre == "html" or n.nombre == "body"
             # (su overflow es el de la ventana: no recorta la página; y lo que se sale de su alto cuenta)
             dentro = dentro or _alto_dicho(n)
-        elif (o == "hidden" or o == "auto" or o == "scroll" or o == "clip") and (n.caja_h > 0 or n.caja_w > 0) and n.caja_y + n.caja_h < t
+        elif con_caja and (o == "hidden" or o == "auto" or o == "scroll" or o == "clip") and (n.caja_h > 0 or n.caja_w > 0) and n.caja_y + n.caja_h < t
             # (también con 0 de alto: el panel cerrado del pie de PPA)
             t = n.caja_y + n.caja_h
         end
@@ -33838,7 +33877,7 @@ func _limite_fuera_vale(b: Nodo) -> Bool
             return false
         end
         pos = _val(e, "position", "static")
-        if pos == "fixed" or pos == "sticky" or pos == "-webkit-sticky"
+        if pos == "sticky" or pos == "-webkit-sticky"
             return false
         end
         if maqueta_grupos
@@ -33889,6 +33928,20 @@ func _limite_corte(b: Nodo) -> [Int]
                     r[1] = _el_mayor(r[1], y0)
                     r[2] = _el_menor(r[2], x1)
                     r[3] = _el_menor(r[3], y1)
+                end
+            end
+            if (a.nombre == "html" or a.nombre == "body") and a.estilo.has("overflow") or a.estilo.has("overflow-y")
+                # (el overflow-y: hidden de la ventana: lo que pasa de ella y de la página no se ve)
+                if _overflow_de_ventana(a)
+                    v_y = maqueta_overflow(a.estilo, 1)
+                    if v_y == "hidden" or v_y == "clip"
+                        y1 = _mayor_de(a.caja_y + a.caja_h, estilo_vh) - 1
+                        if r == nil
+                            r = [-10000000, -10000000, 10000000, y1]
+                        else
+                            r[3] = _el_menor(r[3], y1)
+                        end
+                    end
                 end
             end
             espera = _salta_cajas(a)
@@ -34881,7 +34934,7 @@ var maqueta_por_alto: Bool = false
 
 # La caja de fuera de b con la que probar después de que con b no se pudiera; nil si ninguna
 func maqueta_limite_siguiente(p: Pagina, b: Nodo) -> Nodo
-    # (dentro de una caja fija a la ventana, ella: las de en medio no se maquetan solas)
+    # (dentro de una caja fija a la ventana, ella: si una de dentro no valió, las de en medio casi nunca valen)
     a = _pa(b)
     while a != nil and a.tipo == DOM_ELEMENTO
         if a.k_pos == KP_FIXED
@@ -34936,6 +34989,8 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
         doc.marca_num = estilo_cuentas_num()
     end
     _letras_rehacer(b)
+    # (lo que se guardó con otra caja puede ser de antes de que llegaran las letras de la página)
+    _letras_de = nil
     l = _limite_en(p, b)
     if l == nil
         return _no_sola("no tiene límite")
@@ -34946,12 +35001,13 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     yb = b.caja_y + b.caja_h
     b_ancho = b.caja_w
     ref = l.ref
-    # (una caja fija a la ventana, sí, si es ella: la cabecera de Menéame; algo de dentro de una fija, con ella)
-    if ref != nil and (ref.anim != nil or (ref.fijo and _val(b.estilo, "position", "") != "fixed") or ref.pega != nil)
-        return _no_sola("dentro de algo animado, fijo o pegado")
+    if ref != nil and (ref.anim != nil or ref.pega != nil)
+        return _no_sola("dentro de algo animado o pegado")
     end
+    # (dentro de algo fijo a la ventana, lo suyo también lo es; con otro alto, con ello: _correr_puede)
+    en_fija = b.caja_fija or ref != nil and ref.fijo
     # (sin dibujo propio, su caja: lo que le harían los de fuera se mira en ellos)
-    if ref == nil and ((not l.suelto and (not caja_ok or b.caja_fija)) or _con_animacion(b) or not _limite_fuera_vale(b))
+    if ref == nil and ((not l.suelto and not caja_ok) or _con_animacion(b) or not _limite_fuera_vale(b))
         return _no_sola("sin dibujo propio")
     end
     x_antes = b.caja_x
@@ -35198,6 +35254,9 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     for d in p2.dibujos
         if dx != 0 or dy != 0
             _mover(d, dx, dy)
+        end
+        if en_fija
+            d.fijo = true
         end
         if d.fijo and _fijo_de_dentro(d, b)
             # (lo fijo a la ventana no lo recortan los de fuera)
@@ -35600,6 +35659,9 @@ end
 func _correr_puede(p: Pagina, b: Nodo, ytop: Int, yb: Int, dy: Int, pase: Int) -> Bool
     if p.alto_flujo <= 0 or yb <= ytop or b.orden == 0
         return _quit_no("sin flujo")
+    end
+    if b.caja_fija
+        return _quit_no("dentro de algo fijo")
     end
     if _con_algo(b.estilo, "clip-path")
         # (su recorte sale de su alto)

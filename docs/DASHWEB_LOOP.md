@@ -12639,3 +12639,19 @@ ventana el `overflow` de `<body>`.
 - `getComputedStyle` dice lo mismo. Comparado con Chrome en 195 combinaciones de abreviada, parte y palabra.
 
 Prueba: `test_estilo_abreviada_inicial`.
+
+### 2026-12-28 — Lo de dentro de algo fijo, y las letras que llegan
+
+- Lo de dentro de una caja fija a la ventana se maqueta solo, si no cambia de alto; antes, siempre la fija entera, y si ella no podía, la
+  página (la cabecera de rtve.es: de 15 maquetas enteras a 7).
+- Al llegar unas letras de la página se rehacen solo las cajas de los que las usan, hasta 24 sitios (`maqueta_letras_nuevas`,
+  `_documento_letras_solas`): MDN, de 1.849 bloques a 8; 20minutos.es rehacía la página por la Open Sans de un anuncio, que no usa nadie.
+- La letra que se guarda por estilo (`_letras_de`) no valía de una caja suelta a otra si llegaban letras en medio.
+- Un absoluto que se quedó sin caja (la ventana de cookies de YouTube, sin sitio en su componente) contaba para el alto de la página con el
+  sitio de antes (`_alto_abs_pase`).
+- El `overflow-y: hidden` de la ventana recorta también lo que se maqueta solo (`_limite_corte`).
+
+Para comprobarlo en webs de verdad: una compilación que, tras cada maqueta de unas cajas o con lo guardado, hace la página entera nueva y
+compara dibujos y alto. En las 40 webs coincide todo, menos lo que espera a que llegue una imagen o una letra.
+
+Pruebas: `test_documento_letras_solas` y más casos en `test_documento_ancla`.
