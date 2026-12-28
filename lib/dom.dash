@@ -317,6 +317,10 @@ func dom_vistos(n: Nodo) -> [Nodo]
     l = n.hijos
     if n.sombra != nil
         l = n.sombra.hijos
+    elif n.nombre == "slot" and n.tipo == DOM_ELEMENTO
+        var suyos: [Nodo] = []
+        _dom_slot_abrir(n, suyos)
+        return suyos
     end
     hay = false
     for h in l
@@ -356,46 +360,76 @@ func dom_anfitrion(n: Nodo) -> Nodo
     return nada
 end
 
+# ¿Hace caja el <slot> s? Lo normal es que no (display: contents), pero su hoja puede decir flex, block...
+func _dom_slot_caja(s: Nodo) -> Bool
+    if s.estilo == nil
+        return false
+    end
+    d = s.estilo.get("display", "")
+    return d != "" and d != "inline" and d != "contents"
+end
+
 func _dom_slot(s: Nodo, r: [Nodo])
-    # (un <slot> escondido, con el atributo hidden o por una regla de su sombra, esconde lo que le toca: los menús de
-    # developer.mozilla.org salían todos abiertos, encima del texto)
-    if s.estilo != nil and s.estilo.get("display", "") == "none"
+    if not _dom_slot_caja(s)
+        _dom_slot_abrir(s, r)
         return
     end
+    # (un <slot> escondido, con el atributo hidden o por una regla de su sombra, esconde lo que le toca: los menús de
+    # developer.mozilla.org salían todos abiertos, encima del texto)
+    if s.estilo["display"] != "none"
+        r.push(s)
+    end
+end
+
+# Lo que se pinta en el <slot> s
+func _dom_slot_abrir(s: Nodo, r: [Nodo])
     a = dom_anfitrion(s)
     if a == nil or a.sombra == nil
-        for h in s.hijos
-            r.push(h)
-        end
+        _dom_slot_suyo(s, r)
         return
     end
     nombre = dom_atributo(s, "name")
     # (solo el primer <slot> con ese nombre de la sombra recibe; los de después, lo suyo)
     if _dom_primer_slot(a.sombra, nombre) != s
-        for h in s.hijos
-            r.push(h)
-        end
+        _dom_slot_suyo(s, r)
         return
     end
-    antes = r.length
+    # (lo que toca puede ser otro <slot>, el de una sombra de fuera: entonces, lo que le toca a ese. El logotipo y los
+    # botones de la cabecera de reddit.com, un rpl-popper dentro de un rpl-tooltip, no salían)
+    ninguno = true
     for h in a.hijos
         if h.tipo == DOM_ELEMENTO
             if dom_atributo(h, "slot") == nombre
-                r.push(h)
+                ninguno = false
+                if h.nombre == "slot"
+                    _dom_slot(h, r)
+                else
+                    r.push(h)
+                end
             end
         elif h.tipo == DOM_TEXTO and nombre == ""
+            ninguno = false
             r.push(h)
         end
     end
-    if r.length == antes
-        for h in s.hijos
+    if ninguno
+        _dom_slot_suyo(s, r)
+    end
+end
+
+# Lo de dentro de un <slot> al que no le toca nada
+func _dom_slot_suyo(s: Nodo, r: [Nodo])
+    for h in s.hijos
+        if h.tipo == DOM_ELEMENTO and h.nombre == "slot"
+            _dom_slot(h, r)
+        else
             r.push(h)
         end
     end
 end
 
 # Dentro de quién se pinta n: su padre; de la raíz de una sombra, su anfitrión; y lo que va en un <slot>, donde esté el
-# <slot> (que no tiene caja)
+# <slot> (que casi nunca tiene caja)
 func dom_padre_pintado(n: Nodo) -> Nodo
     p = n.padre
     if not dom_hay_sombras or p == nil
@@ -411,10 +445,20 @@ func dom_padre_pintado(n: Nodo) -> Nodo
         end
         s = _dom_primer_slot(p.sombra, nombre)
         if s != nil
-            return dom_padre_pintado(s)
+            return _dom_slot_sitio(s)
         end
+    elif p.nombre == "slot" and p.tipo == DOM_ELEMENTO
+        return _dom_slot_sitio(p)
     end
     return p
+end
+
+# Dentro de quién se pinta lo de un <slot>: de él, si hace caja, o de donde esté
+func _dom_slot_sitio(s: Nodo) -> Nodo
+    if _dom_slot_caja(s)
+        return s
+    end
+    return dom_padre_pintado(s)
 end
 
 # ¿n, hijo de un anfitrión, va en un <slot> de su sombra? (el de su atributo slot; sin él, el <slot> sin name)

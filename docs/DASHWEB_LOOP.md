@@ -12603,3 +12603,25 @@ ahí (`test_documento_ancla`):
 - Al enseñar algo escondido con un absoluto dentro, la página no contaba su alto.
 
 Quedan, de las enteras: absolutos vacíos en un flex que se maqueta dos veces, y flotantes con el ancho en % dentro de cajas que encogen.
+
+### 2026-12-28 — Un componente dentro de otro, y lo que va en línea alrededor de un `<slot>`
+
+A la cabecera de reddit.com le faltaban el logotipo, "Regístrate" e "Iniciar sesión", y a la de archive.org el buscador. Un componente
+(`rpl-tooltip`) mete su `<slot>` dentro de otro componente (`rpl-popper`), y a ese segundo `<slot>` le tocaba un `<slot>`, que no se abría.
+
+- Un `<slot>` que toca a otro enseña lo que le toca a él (`_dom_slot`, `_dom_slot_abrir`), y lo de dentro hereda el color y la letra a través
+  de los dos, también cuando cambian (`_slots_heredan`).
+- Un `<slot>` hace caja si su hoja le pone `display: flex`, `block`... (`_dom_slot_caja`); lo normal es que no.
+- La maqueta subía en 120 sitios por el padre del documento y no por el que pinta. Un `<span>` con fondo alrededor de un `<slot>` (la etiqueta
+  de muchos componentes) salía sin fondo ni subrayado, y sus absolutos en la esquina de la página. Ahora, `_ps`.
+- Un `<button>` propio de la página se mide por lo que lleva dentro, como cualquier caja, sin maquetarlo a 4.000 px: con un
+  `width: 100%` dentro ocupaba todo el sitio (la etiqueta "r/amiga" del buscador de Reddit).
+
+De paso, lo que salió al comparar lo que se maqueta solo con la maqueta entera (pasa de 1 distinto de cada 300 a 1 de cada 1.500):
+
+- Lo de después de una caja que crece no bajaba si se veía más arriba que ella: con `transform: translateY(-20px)`, un margen negativo o un
+  `relative`. Se compara dónde está en el flujo y no dónde se ve (`_correr_puede`).
+- Un recorte que acababa a la misma altura que el de una caja que crece, sin ser el suyo, crecía también (`_correr_recorta`).
+- Un absoluto vacío que entra tiene su sitio de verdad (`_vacia_lado`), y uno sin alto pegado abajo ya no alarga la página.
+
+Pruebas: `test_documento_slots`, `test_documento_slots_azar` y más casos en `test_documento_ancla`.
