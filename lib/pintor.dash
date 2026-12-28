@@ -506,7 +506,9 @@ func _pintar_en(p: Pagina, im: Imagenes, desde: Int, x0: Int, y0: Int, ancho: In
         if d.tipo == D_TEXTO
             # una línea que se sale poco (hasta un cuarto de su alto) del recorte de un overflow se pinta igual: la
             # letra es algo más alta que su línea y Chrome solo recorta esos píxeles (el título de cada noticia de
-            # meneame.net, 1 px por encima de su caja con overflow: hidden, no salía; tarea 42k). Nunca fuera de la zona
+            # meneame.net, 1 px por encima de su caja con overflow: hidden, no salía; tarea 42k). Nunca fuera de la zona:
+            # la que asoma por arriba o por abajo de la ventana, a medias (no se pintaba, y en una página sin márgenes la
+            # primera línea, que con la letra del sistema empieza en -1, no se veía)
             ty0 = vy0
             ty1 = vy1
             if d.recorte
@@ -514,7 +516,7 @@ func _pintar_en(p: Pagina, im: Imagenes, desde: Int, x0: Int, y0: Int, ancho: In
                 ty0 = _mayor(vy0 - holgura, ly0)
                 ty1 = _menor(vy1 + holgura, abajo)
             end
-            if d.recorte and d.relleno == nil and x <= vx1 and x + d.ancho > vx0 and y <= vy1 and y + d.alto > vy0 and (y < ty0 or y + d.alto - 1 > ty1 or (d.rueda != nil and (y < vy0 or y + d.alto - 1 > vy1 or x < vx0 or x + d.ancho - 1 > vx1)))
+            if d.relleno == nil and x <= vx1 and x + d.ancho > vx0 and y <= vy1 and y + d.alto > vy0 and (y < ty0 or y + d.alto - 1 > ty1 or (d.rueda != nil and (y < vy0 or y + d.alto - 1 > vy1 or x < vx0 or x + d.ancho - 1 > vx1)))
                 _texto_cortado(d, x, y, vx0, vy0, vx1, vy1)
             elif y >= ty0 and y + d.alto - 1 <= ty1 and x <= vx1 and x + d.ancho > vx0
                 font_use(d.fuente)
@@ -679,6 +681,13 @@ func _pintar_en(p: Pagina, im: Imagenes, desde: Int, x0: Int, y0: Int, ancho: In
             if d.nodo != nil and (d.nodo.nombre == "object" or d.nodo.nombre == "embed")
                 continue
             end
+            if d.nodo != nil and d.nodo.alt_visto != nil
+                if d.nodo.alt_visto.texto == ""
+                    # (alt="": es de adorno)
+                    continue
+                end
+                _alt_pintar(d, x, y)
+            end
             # sin imagen: su hueco con un marco gris
             gris = _lapiz(12632256)
             _rect_recortado(x, y, d.ancho, 1, cx0, cy0, cx1, cy1, gris)
@@ -689,6 +698,39 @@ func _pintar_en(p: Pagina, im: Imagenes, desde: Int, x0: Int, y0: Int, ancho: In
     end
     _curva_poner(borde)
     font_style(0)
+end
+
+# El alt de una imagen que no llegó, en su hueco: las líneas enteras que quepan
+func _alt_pintar(d: Dibujo, x: Int, y: Int)
+    if d.fuente == 0 or d.nodo.estilo == nil or (d.recorte and (d.x < d.rx0 or d.x + d.ancho > d.rx1 + 1))
+        return
+    end
+    font_use(d.fuente)
+    font_style(maqueta_estilo_letra(d.nodo, d.fuente))
+    gfx_pen(_lapiz(_color_campo(d.nodo)))
+    ty = y + 3
+    linea = ""
+    for p in str_split(d.nodo.alt_visto.texto + " \n", " ")
+        junta = p
+        if linea != ""
+            junta = linea + " " + p
+        end
+        if p != "\n" and (linea == "" or font_text_width(junta) <= d.ancho - 6)
+            linea = junta
+            continue
+        end
+        if ty + font_height() > y + d.alto - 2
+            break
+        end
+        while linea != "" and font_text_width(linea) > d.ancho - 6
+            linea = linea[:linea.length - 1]
+        end
+        if not d.recorte or (ty - y + d.y >= d.ry0 and ty - y + d.y + font_height() <= d.ry1 + 1)
+            gfx_text_at(x + 3, ty + font_baseline(), linea)
+        end
+        ty = ty + font_height()
+        linea = p
+    end
 end
 
 # Lo que cae de una sombra en x0..x1, y0..y1
@@ -4511,7 +4553,7 @@ func _capa_mascaras(im: Imagenes, b: Int, g: Giro) -> Bool
     return bien
 end
 
-# Un texto que el borde de un overflow deja a medias: se pinta aparte, solo lo que se ve de él, y se pone encima
+# Un texto que el borde de un overflow, o el de la ventana, deja a medias: se pinta aparte, solo lo que se ve de él, y se pone encima
 func _texto_cortado(d: Dibujo, x: Int, y: Int, vx0: Int, vy0: Int, vx1: Int, vy1: Int)
     a = _mayor(x, vx0)
     b = _mayor(y, vy0)
@@ -4531,9 +4573,33 @@ func _texto_cortado(d: Dibujo, x: Int, y: Int, vx0: Int, vy0: Int, vx1: Int, vy1
         if img != 0
             _imagen_recortada(img, a, b, w, h, a, b, a + w - 1, b + h - 1)
             image_free(img)
+        else
+            _capa_a_tramos(capa, a, b, w, h, d.color)
         end
     end
     buffer_free(capa)
+end
+
+# (en una pantalla de pocos colores no hay imágenes de esas: la tinta, a tramos con el lápiz de su color)
+func _capa_a_tramos(capa: Int, x: Int, y: Int, w: Int, h: Int, color: Int)
+    gfx_pen(_lapiz(color))
+    f = 0
+    while f < h
+        i = 0
+        while i < w
+            while i < w and buffer_get_byte(capa, (f * w + i) * 4 + 3) < 128
+                i = i + 1
+            end
+            desde = i
+            while i < w and buffer_get_byte(capa, (f * w + i) * 4 + 3) >= 128
+                i = i + 1
+            end
+            if i > desde
+                gfx_rect(x + desde, y + f, x + i - 1, y + f)
+            end
+        end
+        f = f + 1
+    end
 end
 
 # Dónde va una imagen con object-fit y object-position dentro de su caja, y lo que mide; vacío si la llena entera

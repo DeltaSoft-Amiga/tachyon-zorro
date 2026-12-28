@@ -108,7 +108,7 @@ var jsdom_busquedas: Int = 0  # las hechas de verdad, sin las recordadas (para l
 
 func _jsdom_guardable(leido: SelLeido) -> Bool
     if leido.guardable < 0
-        leido.guardable = 1
+        leido.guardable = 2
         if leido.host
             leido.guardable = 0
         end
@@ -117,6 +117,9 @@ func _jsdom_guardable(leido: SelLeido) -> Bool
                 leido.guardable = 0
             end
             for p in s.partes
+                if leido.guardable == 2 and (p.simple.id != "" or p.simple.atributos.length > 0)
+                    leido.guardable = 1
+                end
                 if p.simple.espacio != ""
                     leido.guardable = 0
                 end
@@ -128,10 +131,28 @@ func _jsdom_guardable(leido: SelLeido) -> Bool
             end
         end
     end
-    return leido.guardable == 1
+    return leido.guardable > 0
 end
 
+# (los de solo etiquetas y clases, aparte: valen mientras no entre ni salga nadie ni cambie una clase. Amazon busca unas
+# cuantas 250 veces mientras pone otros atributos)
+var _jsdom_rec_c: [SelLeido] = []
+var _jsdom_rec_c_version: Int = -1
+var _jsdom_rec_c_doc: Nodo = nil
+
 func _jsdom_recordado(leido: SelLeido, doc: Nodo, todos: Bool) -> [Nodo]
+    if leido.guardable == 2
+        vc = dom_version_clases()
+        if vc != _jsdom_rec_c_version or doc != _jsdom_rec_c_doc
+            _jsdom_rec_olvidar(_jsdom_rec_c)
+            _jsdom_rec_c_version = vc
+            _jsdom_rec_c_doc = doc
+        end
+        if todos
+            return leido.rec
+        end
+        return leido.rec_uno
+    end
     v = dom_version_sel()
     if v != _jsdom_rec_version or doc != _jsdom_rec_doc
         _jsdom_rec_soltar()
@@ -145,7 +166,11 @@ func _jsdom_recordado(leido: SelLeido, doc: Nodo, todos: Bool) -> [Nodo]
 end
 
 func _jsdom_recordar(leido: SelLeido, r: [Nodo], todos: Bool)
-    if r.length > JSDOM_REC_LARGO or _jsdom_rec.length >= JSDOM_REC_MAX
+    donde = _jsdom_rec
+    if leido.guardable == 2
+        donde = _jsdom_rec_c
+    end
+    if r.length > JSDOM_REC_LARGO or donde.length >= JSDOM_REC_MAX
         return
     end
     if todos
@@ -153,18 +178,22 @@ func _jsdom_recordar(leido: SelLeido, r: [Nodo], todos: Bool)
     else
         leido.rec_uno = r
     end
-    _jsdom_rec.push(leido)
+    donde.push(leido)
 end
 
-func _jsdom_rec_soltar()
-    if _jsdom_rec.length > 0
+func _jsdom_rec_olvidar(lista: [SelLeido])
+    if lista.length > 0
         var nada: [Nodo] = nil
-        for l in _jsdom_rec
+        for l in lista
             l.rec = nada
             l.rec_uno = nada
         end
-        _jsdom_rec.clear()
+        lista.clear()
     end
+end
+
+func _jsdom_rec_soltar()
+    _jsdom_rec_olvidar(_jsdom_rec)
     var nadie: Nodo = nil
     _jsdom_rec_doc = nadie
 end
@@ -513,6 +542,7 @@ end
         return
     end
     antes = dom_version
+    antes_clase = dom_sin_clase
     dom_olvidar_atributos(n)
     if clave == "type" and n.nombre == "input"
         guardaba = dom_campo_modo_valor(n)
@@ -524,6 +554,9 @@ end
     _jsdom_poner_atributo(n, clave, valor)
     if clave == "style"
         dom_sin_sel = dom_sin_sel + (dom_version - antes)
+    end
+    if clave != "class"
+        dom_sin_clase = antes_clase + (dom_version - antes)
     end
 end
 
@@ -554,6 +587,7 @@ func _jsdom_poner_atributo_de(n: Nodo, clave: String, valor: String)
                 if clave == "src" or clave == "srcset"
                     n.nat_w = 0
                     n.nat_h = 0
+                    dom_alt_quitar(n)
                 end
                 dom_apuntar(n, TOQUE_ATRIBUTO, clave, a.valor, valor)
                 if clave == "id"
@@ -574,6 +608,8 @@ func _jsdom_poner_atributo_de(n: Nodo, clave: String, valor: String)
 end
 
 @export func jsdom_quitar_atributo(n: Nodo, nombre: String)
+    antes = dom_version
+    antes_clase = dom_sin_clase
     dom_olvidar_atributos(n)
     clave = str_lower(nombre)
     if clave == "type" and n.nombre == "input"
@@ -584,6 +620,9 @@ end
         return
     end
     _jsdom_quitar_atributo(n, clave)
+    if clave != "class"
+        dom_sin_clase = antes_clase + (dom_version - antes)
+    end
 end
 
 func _jsdom_quitar_atributo(n: Nodo, clave: String)
@@ -1365,7 +1404,7 @@ struct SelLeido
     host: Bool            # alguno lleva :host (o :host(), :host-context()): hay que saber el anfitrión
     busca: [BuscaSel] = nil   # lo que mira querySelector antes de comprobarlo entero (la primera vez que se usa)
     ind: BuscaInd = nil       # y, si son muchos, por lo que pide cada uno
-    guardable: Int = -1       # 1 si lo que encuentra se puede recordar (_jsdom_guardable)
+    guardable: Int = -1       # 1 si lo que encuentra se puede recordar (_jsdom_guardable); 2 si solo pide etiquetas y clases
     rec: [Nodo] = nil         # lo que encontró en el documento: todos
     rec_uno: [Nodo] = nil     # y solo el primero
 end
@@ -1411,6 +1450,9 @@ end
 # Suelta los selectores leídos (al cambiar de página)
 func jsdom_selectores_soltar()
     _jsdom_rec_soltar()
+    _jsdom_rec_olvidar(_jsdom_rec_c)
+    var sin_doc: Nodo = nil
+    _jsdom_rec_c_doc = sin_doc
     var nada: {String: SelLeido} = nil
     _jsdom_leidos = nada
     _jsdom_leidos_n = 0
@@ -2976,9 +3018,9 @@ end
     return maqueta_girado(n)
 end
 
-# Sube con todo lo que cambia un estilo o una caja: un cambio del DOM, o una maqueta (__dashweb_calc_num)
+# Sube con todo lo que cambia un estilo o una caja: un cambio del DOM, un estilo nuevo o una maqueta (__dashweb_calc_num)
 @export func jsdom_calc_num() -> Int
-    return dom_version + maqueta_cajas_num
+    return dom_version + maqueta_cajas_num + estilo_num
 end
 
 # (los que pueden estar en ese punto: cuántos, -1 sin maqueta todavía; luego cada uno, y -1 para soltarlos)

@@ -12426,6 +12426,105 @@ adelanta la respuesta, porque la página puede cambiar sus funciones.
   "está al día" (`actualizar_sin_fichero`). Comprobado con la 0.14.4 de AmigaOS 4 desde su icono: pide Tachyon-os4.gz y su
   firma, nunca Tachyon.gz, y lo instalado es PowerPC.
 
+### 2026-12-27 — Estilos, maqueta y lectura del HTML: menos trabajo repetido
+
+Medido en Linux con las 40 webs guardadas y comprobado en CoffinOS (Amiberry con JIT). En segundos, dev del 27 por la tarde y con
+esto, las dos versiones alternadas y con el PC tranquilo:
+
+| | entera | deja de trabajar |
+|---|---|---|
+| Wikipedia (España) | 12,1 -> 8,9 | 26,0 -> 18,7 |
+| Amazon (búsqueda) | 18,1 -> 16,7 | más de 150 -> 33,0 |
+| Reddit | 14,6 -> 15,6 | 24,5 -> 22,6 |
+| BBC | 12,9 -> 12,3 | 16,1 -> 16,2 |
+
+Estilos (`lib/estilo.dash`):
+
+- Al cambiar una clase, un id, un atributo o el ratón encima, a cada elemento de dentro se le pregunta si alguna regla que nombra lo
+  cambiado puede tocarle (`Filtro`, `_filtro_casa`). Antes bastaba con que tuviera la clave de la regla: `.client-nojs a.x + a` deja
+  solo la clave `a`, y en Wikipedia, al cambiar una clase de `<html>`, se rehacían 4.675 elementos; ahora, 147.
+- Una `--x` que cambia, o que estrena un `style`, ya no pide el estilo entero: se rehace lo que la nombra
+  (`_estilo_vars_estrena`), también con hojas que entran o salen a la vez, hasta 160 `--x`. Lo mismo un `:has()` que nombra algo que
+  casi nadie lleva, y las hojas con `::part()`. Reddit hacía 3 estilos enteros al cargar; ahora, ninguno.
+- Un componente (sombra) que cambia: se rehacen él, su sombra y, de lo que le puso la página, solo lo que hereda
+  (`_estilo_anfitrion_solo`). Antes, todo lo de dentro: en Reddit, la página entera.
+- Una `--x` que solo usa la hoja de un componente que llega después, o que solo declara uno (`:host`, `::slotted()`), se quedaba sin
+  su valor (`_vars_de_sombras`, `_anfitriones_que_declaran`). También las de un `style` de dentro de una sombra.
+- `.b:not(.a *)`: al cambiar la clase `.a` de un elemento, los de dentro no se enteraban. Salió con 400 páginas al azar
+  (`test_estilo_azar`, que ahora lleva también clases juntas y paréntesis con varios elementos).
+- Prueba nueva, `test_estilo_azar_sombra`: páginas al azar con componentes, comparando el estilo por partes con el entero. Con 1.200
+  páginas de 12 pasos, ninguna distinta; sin componentes, 2.000 páginas y solo cambia el orden de una lista interna.
+
+JavaScript y el documento (`lib/dom.dash`, `lib/jsdom.dash`, `lib/jsdom_preludio.js`):
+
+- `getElementsByClassName` guarda lo encontrado mientras no cambie la clase de nadie (`dom_sin_clase`, `dom_version_clases`): antes
+  valía con que cambiara cualquier atributo. `styleSheets` y `cssRules`, mientras la página no cambie.
+- Lo leído de `getComputedStyle` vale de una tarea para otra si nada ha cambiado (`calcLeer`). Amazon lo pide 48.000 veces.
+
+Maqueta (`lib/maqueta.dash`): el orden de pintado se hace de una pasada para la capa de los más (`_por_clave`); numerar, mirar qué va
+con la ventana y si algo lleva opacidad no se repite para cada caja (`_numerar`, `_en_fijo_ya`, `_sin_opacar`). El suelo de la maqueta
+baja un 31 % en Wikipedia y un 30 % en Amazon.
+
+Lectura del HTML (`lib/html5.dash`, `src_c/tachyon.c`): los trozos seguidos de un texto se juntan al llegar (`_h5_juntar`), y lo que es
+ASCII se sabe sin volver a mirar sus letras (`_h5_ascii`). Wikipedia, un 26 % menos.
+
+QuickJS: puntos 22 a 24 de `docs/quickjs_amiga.md`.
+
+Las pruebas de Linux (`tools/tests_nativo.py`) pasan todas. Había 20 que fallaban siempre y tapaban a las demás: 11 por
+los acentos (el Amiga los escribe en Latin-1), 6 porque la imagen de la prueba es un IFF y en Linux no hay datatypes, y 3 con un
+resultado propio de Linux. Directivas nuevas: `# linux-out:`, `# linux-latin1` y `# linux-lib:`. Una era un fallo de verdad, el de la
+memoria llena.
+
+### 2026-12-27 — Una imagen que no llega enseña su `alt`
+
+Una `<img>` que falla se pinta como en Chrome: su `alt` en la línea, como un texto más; con `alt=""`, nada; con medidas, su caja con el
+texto dentro; y sin `alt`, el hueco de 16x16. Antes quedaba siempre un hueco vacío. `Nodo.alt_visto` y `alt_dentro` (lib/dom.dash) lo
+apuntan al fallar (`_documento_alts`), la maqueta pregunta con `dom_img_vista` y al cambiar `src` o `srcset` se borra. Prueba:
+`test_imagen_alt`.
+
+### 2026-12-27 — La primera pantalla, antes que la página entera
+
+La primera maqueta de una página que va a costar (100 ms o más de estilo) llega solo un poco más abajo de la ventana
+(`documento_maquetar_primero`, `maqueta_corte`): se pinta, y la entera se hace justo después, o cuando un script mide algo
+(`_documento_entera`: con la corta no se contesta ninguna medida). Se corta entre bloques, entre los hijos de una columna flex, entre
+las líneas de una fila que se parte, entre las filas de una rejilla o de una tabla y al bajar los flotantes. No se corta donde el sitio
+de una cosa sale del alto de las demás: columnas de texto, filas con algo centrado y cajas en línea.
+
+En las 40 webs guardadas, lo que se ve con la corta es lo mismo que con la entera, salvo un fondo que sigue más abajo o una imagen
+que acaba de llegar. En CoffinOS, la primera maqueta de Wikipedia (España) hace 1.329 bloques en vez de 4.201, y la de Amazon, 1.641 en vez de 13.282.
+Con una dirección con `#sitio` se hace la entera, que hay que saber dónde está. Prueba:
+`test_maqueta_corta`, con 16 páginas al azar (con 1.000, 33 distintas, todas de lo que se coloca según el conjunto).
+
+La primera pantalla en CoffinOS: Wikipedia (España), de 9,1 s a 4,7; Amazon, de 8,6 a 6,4; BBC, de 3,0 a 2,5 (con el PC cargado: valen
+para comparar, no como tiempos). El total de Amazon y Reddit bailó tanto con la carga que está por medir otra vez.
+
+### 2026-12-28 — Lo que se mueve sin maquetar, comparado con la maqueta entera
+
+El carrusel de 20minutos.es se quedaba en blanco al correrse. Lo que el JavaScript mueve con `transform` (o con `left` y `top`) no pide
+maqueta, solo se corren sus dibujos, y con ellos se corría el recorte del `overflow: hidden` de fuera. Una prueba con páginas al azar,
+que compara cada movimiento con la maqueta entera, sacó otros cinco fallos de la misma vía o de al lado:
+
+- El recorte de las cajas de fuera se queda quieto y el de las de dentro va con lo que se mueve. Los dibujos solo guardan lo que sale de
+  los dos: se comprueba que es el de las cajas de la página (`maqueta_recortes_cuadran`) y se rehace con ellas ya movidas
+  (`maqueta_recortes_rehacer`). Si no cuadra (un `clip-path`, unas esquinas que habría que recortar), se maqueta.
+- Un cambio de color a la vez que un `transform` (un botón que al pasar el ratón cambia de color y sube 2 px) dejaba el fondo en el
+  sitio de antes (`maqueta_retoque_mover`). Y el mismo color escrito de otra forma ya no cuenta como otro.
+- El hueco de una caja con barra que va dentro de lo que se mueve se quedaba atrás: al desplazarla, lo suyo se recortaba ahí
+  (`maqueta_rodillos_mover`).
+- Al ganar o perder el `transform`, un elemento pasa a ser, o deja de ser, la caja de los fijos y absolutos que lleva dentro: si lleva
+  alguno, se maqueta (`maqueta_cambia_colgados`).
+- Un `position: fixed` salía recortado por el `overflow: hidden` de fuera: no es su caja, que es la ventana (`_fijo_de_dentro`). Un
+  menú o un aviso dentro de una página envuelta en uno no se veía.
+- Un recorte sin nada dentro, en algo con `transform`, se daba la vuelta y enseñaba lo que tapaba.
+
+Con 1.041 movimientos, quedan distintos el orden de lo que gana o pierde el `transform` (deja de ir en su contexto; solo se nota si se
+pisa con algo) y 3 en cajas a las que les aparece una barra. Prueba: `test_documento_mover_recortado`.
+
+Y las líneas de texto que el borde de la ventana deja a medias se pintan, solo lo que se ve de ellas (lib/pintor.dash): antes no salían,
+y en una página sin márgenes con una letra más alta que su línea no se veía la primera. En una pantalla de pocos colores,
+donde no se componen imágenes, su tinta va a tramos con el lápiz (`_capa_a_tramos`): ahí tampoco salían las que corta una caja con barra.
+Prueba: `test_pintor_linea_cortada`.
+
 ### 2026-12-28 — Lo fijo dentro de algo que se coloca aparte
 
 - Un `position: fixed` dentro de un elemento de flex o de grid, una celda, un inline-block o un bloque relativo se movía con la

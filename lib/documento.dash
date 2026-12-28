@@ -331,6 +331,7 @@ func _documento_pagina_de(doc: Nodo) -> Pagina
     end
     for d in _documentos_js
         if d.doc == doc
+            _documento_entera(d)
             return d.pagina
         end
     end
@@ -751,6 +752,7 @@ end
     exacto = _documento_exacto_ya()
     for d in _documentos_js
         if d.doc == doc
+            _documento_entera(d)
             if exacto
                 hecho = _documento_al_dia_exacto(d)
                 _documento_vista_alto(d)
@@ -807,7 +809,9 @@ end
             if hecho
                 d.pintar_luego = true
                 _documento_vista_alto(d)
-                traza("maquetada ya: el JavaScript pidió una medida")
+                if traza_activa
+                    traza("maquetada ya: el JavaScript pidió una medida de " + n.nombre + "." + str_replace(str_trim(dom_atributo(n, "class")), " ", ".") + "#" + dom_id(n) + " (cambios " + d.cambios + ")")
+                end
             end
             return hecho
         end
@@ -1593,6 +1597,12 @@ func documento_maquetar(d: Documento, ancho: Int)
     end
     d.pagina = maquetar(d.doc, ancho)
     d.ancho = ancho
+    if d.pagina.corta
+        _documento_vistas(d)
+        d.ms = d.ms + time_ms() - t0
+        traza("maquetado lo que se ve en " + (time_ms() - t0) + " ms (" + maqueta_bloques + " bloques, hasta " + maqueta_corte + ")")
+        return
+    end
     _documento_cajas(d)
     if d.medida_vieja
         # (el JavaScript midió sin maqueta: resize, que mida otra vez; documento_maquetar_por_js)
@@ -1607,6 +1617,50 @@ func documento_maquetar(d: Documento, ancho: Int)
     d.ms_maquetas = d.ms_maquetas + time_ms() - t0
     d.ms = d.ms + time_ms() - t0
     traza("maquetada en " + (time_ms() - t0) + " ms (" + maqueta_bloques + " bloques, " + maqueta_medidas + " medidas y " + maqueta_guardadas + " guardadas)")
+end
+
+# La primera maqueta de una página que va a costar: solo hasta un poco más abajo de lo que se ve, para pintarlo ya. La
+# entera, documento_acabar_maqueta, en cuanto hay un momento; o la que piden los scripts, si ya estaban (así se hace una y no
+# dos). Con la corta no se mide nada: _documento_entera. (Wikipedia: 2,4 s de maqueta antes de ver algo, en el Amiga)
+var documento_corta_ms: Int = 100       # lo que tuvo que tardar el estilo para que compense
+func documento_maquetar_primero(d: Documento, ancho: Int, alto: Int)
+    if d.pagina == nil and d.t_estilo >= documento_corta_ms and d.js == 0
+        maqueta_corte = alto + alto / 4
+    end
+    documento_maquetar(d, ancho)
+    maqueta_corte = 0
+end
+
+func documento_corta(d: Documento) -> Bool
+    return d != nil and d.pagina != nil and d.pagina.corta
+end
+
+# La entera, si la que hay es corta. true si cambia lo que se ve (de desde a desde + alto)
+func documento_acabar_maqueta(d: Documento, desde: Int, alto: Int) -> Bool
+    if not documento_corta(d)
+        return false
+    end
+    antes = d.pagina
+    documento_maquetar(d, d.ancho)
+    return not maqueta_igual_entre(antes, d.pagina, desde, desde + alto)
+end
+
+# Alguien va a medir: con lo que haya cambiado el JavaScript, si hay algo
+func _documento_entera(d: Documento)
+    if not documento_corta(d)
+        return
+    end
+    if d.js != 0 and jsdom_cambios(d.js) != d.cambios
+        antes = documento_aplazar
+        documento_aplazar = false
+        _documento_al_dia(d)
+        documento_aplazar = antes
+    end
+    if d.pagina.corta
+        documento_maquetar(d, d.ancho)
+    end
+    d.pintar_luego = true
+    _documento_vista_alto(d)
 end
 
 # A qué tamaño se ve cada imagen (las que aún no han llegado se decodificarán a ese tamaño)
@@ -2809,6 +2863,9 @@ end
 
 # Maqueta solo las cajas con todo lo que cambió dentro; false si no se puede (y entonces hay que maquetar la página)
 func _documento_maquetar_solas(d: Documento, toques: [Toque], cambios: [EstiloCambio], t0: Int) -> Bool
+    if d.pagina.corta
+        return false
+    end
     mueven = _documento_mueven(d, toques, cambios)
     cajas = _documento_limites(d, mueven)
     if cajas == nil
@@ -3458,6 +3515,9 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
         if corre != nil
             return _lig_no("left o top con transform", n)
         end
+        if maqueta_cambia_colgados(n, c.viejo)
+            return _lig_no("un transform que cambia la caja de lo fijo o lo absoluto", n)
+        end
         a = _documento_traslacion(c.viejo, n)
         b = _documento_traslacion(n.estilo, n)
         if a == nil or b == nil
@@ -3465,6 +3525,28 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
         end
         dxs.push(b[0] - a[0])
         dys.push(b[1] - a[1])
+    end
+    # (dentro de una caja con overflow, el recorte de esa caja no va con lo que se mueve)
+    recortan = false
+    i = 0
+    for c in cambios
+        if (dxs[i] != 0 or dys[i] != 0) and maqueta_lo_recortan(c.nodo)
+            recortan = true
+        end
+        i = i + 1
+    end
+    if recortan
+        _lig_vuelta = _lig_vuelta + 1
+        i = 0
+        for c in cambios
+            c.nodo.lig_marca = _lig_vuelta
+            c.nodo.lig_dx = dxs[i]
+            c.nodo.lig_dy = dys[i]
+            i = i + 1
+        end
+        if not maqueta_recortes_cuadran(d.pagina, d.doc, _lig_vuelta)
+            return _lig_no("algo que se mueve dentro de un overflow", cambios[0].nodo)
+        end
     end
     # y aplicarlo
     if quitar != nil
@@ -3513,6 +3595,7 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
     end
     _lig_vuelta = _lig_vuelta + 1
     marca = _lig_vuelta
+    var movidos: [Dibujo] = []
     i = 0
     for c in cambios
         n = c.nodo
@@ -3537,6 +3620,7 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
             end
             _documento_mover_cajas(d.doc, n, dxs[i], dys[i], por_transform)
             maqueta_limites_correr(d.pagina, n, dxs[i], dys[i], true)
+            maqueta_rodillos_olvidar(d.pagina, n)
         end
         i = i + 1
     end
@@ -3575,6 +3659,9 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
         end
         if dx != 0 or dy != 0
             maqueta_mover(dib, dx, dy)
+            if recortan
+                movidos.push(dib)
+            end
             if dib.base
                 # (un dibujo animado: su sitio de antes de animarse va con él)
                 dib.bx = dib.bx + dx
@@ -3595,9 +3682,14 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
             _documento_zona(d, dib)
         end
     end
+    maqueta_rodillos_mover(d.pagina, marca)
+    if recortan
+        maqueta_recortes_rehacer(d.pagina, d.doc, marca, movidos)
+    end
     if retoques.length > 0
         var tocados: [Dibujo] = []
         for r in retoques
+            maqueta_retoque_mover(r, marca)
             maqueta_retocar(d.pagina, r, tocados)
         end
         for dib in tocados
@@ -3686,15 +3778,24 @@ func _documento_de_retoque(k: String, viejo: {String: String}, nuevo: {String: S
     return k == "border-top-color" or k == "border-right-color" or k == "border-bottom-color" or k == "border-left-color"
 end
 
+# (el mismo color, escrito de otra forma, no es otro: "#201" pasa a "rgb(34, 0, 17)" en cuanto el JavaScript toca el style)
+func _documento_otro_color(a: String, b: String) -> Bool
+    if a == b
+        return false
+    end
+    c = css_color(a)
+    return c < 0 or c != css_color(b)
+end
+
 # ¿Lo de n que pinta su fondo, su borde o su subrayado se puede cambiar sin maqueta? (y cómo, a la lista). true también
 # si nada de eso cambia
 func _documento_retoca(d: Documento, n: Nodo, viejo: {String: String}, lista: [Retoque]) -> Bool
     e = n.estilo
-    caja = _val_estilo(e, "background-color", "") != _val_estilo(viejo, "background-color", "")
+    caja = _documento_otro_color(_val_estilo(e, "background-color", ""), _val_estilo(viejo, "background-color", ""))
     for lado in ["top", "right", "bottom", "left"]
         # (sin borde, su color da igual)
         s = _val_estilo(e, "border-" + lado + "-style", "none")
-        if s != "none" and s != "hidden" and _val_estilo(e, "border-" + lado + "-color", "") != _val_estilo(viejo, "border-" + lado + "-color", "")
+        if s != "none" and s != "hidden" and _documento_otro_color(_val_estilo(e, "border-" + lado + "-color", ""), _val_estilo(viejo, "border-" + lado + "-color", ""))
             caja = true
         end
     end
@@ -4276,6 +4377,101 @@ func _documento_marcas_mal(d: Documento, avisos: {String: String})
     end
 end
 
+# Las <img> de las que no se pudieron traer: el texto de su alt (se apuntan en im.tocados, para maquetarlas)
+func _documento_alts(d: Documento, avisos: {String: String})
+    if d.doc == nil
+        return
+    end
+    for src in avisos.keys()
+        if avisos[src] == "0:0"
+            _documento_alts_en(d, d.doc, avisos)
+            for m in dom_marcos
+                if dom_raiz_pagina(m.el) == d.doc
+                    _documento_alts_en(d, m.doc, avisos)
+                end
+            end
+            return
+        end
+    end
+end
+
+func _documento_alts_en(d: Documento, n: Nodo, avisos: {String: String})
+    if n.et == 1 and avisos.get(dom_img_src(n), "") == "0:0" and _alt_poner(n)
+        if d.im.tocados == nil
+            var l: [Nodo] = []
+            d.im.tocados = l
+        end
+        d.im.tocados.push(n)
+        d.im.cambiados = d.im.cambiados + 1
+    end
+    for h in n.hijos
+        _documento_alts_en(d, h, avisos)
+    end
+    if n.sombra != nil
+        for h in n.sombra.hijos
+            _documento_alts_en(d, h, avisos)
+        end
+    end
+end
+
+# Lo que se ve de una <img> que no llegó (HTML, 15.4.3): el texto de su alt, en la línea y sin hueco; o nada, si está vacío.
+# Con sus dos medidas dichas y en modo quirks, o si es una caja (display: block, en un flex...), su hueco con el texto
+# dentro. Sin alt, el hueco vacío de siempre
+func _alt_poner(n: Nodo) -> Bool
+    if n.alt_visto != nil or not dom_tiene_atributo(n, "alt") or (n.nat_w > 0 and n.nat_h > 0)
+        return false
+    end
+    t = dom_nodo(DOM_TEXTO, "", dom_atributo(n, "alt"))
+    u = dom_atr_unicode(n, "alt")
+    if u != ""
+        t.unicode = u
+    end
+    t.padre = n
+    n.alt_visto = t
+    n.alt_dentro = not (_alt_con_medidas(n) and (estilo_raro or not _alt_en_linea(n)))
+    if n.alt_dentro
+        # (con alt="" no se pinta nada, y la caja de antes seguiría valiendo)
+        n.caja_pase = 0
+        n.caja_w = 0
+        n.caja_h = 0
+    end
+    dom_tocar(n)
+    return true
+end
+
+func _alt_con_medidas(n: Nodo) -> Bool
+    e = n.estilo
+    if estilo_img_en_cien(n)
+        return true
+    end
+    ancho = estilo_img_dim(n, "width") > 0
+    alto = estilo_img_dim(n, "height") > 0
+    if e != nil
+        if ancho and alto
+            return true
+        end
+        ancho = ancho or e.get("width", "auto") != "auto"
+        alto = alto or e.get("height", "auto") != "auto" or (ancho and e.get("aspect-ratio", "auto") != "auto")
+    end
+    return ancho and alto
+end
+
+func _alt_en_linea(n: Nodo) -> Bool
+    e = n.estilo
+    if e == nil
+        return true
+    end
+    if e.get("display", "inline") != "inline" or e.get("float", "none") != "none" or e.get("position", "static") == "absolute" or e.get("position", "static") == "fixed"
+        return false
+    end
+    p = dom_padre_pintado(n)
+    if p != nil and p.estilo != nil
+        v = p.estilo.get("display", "inline")
+        return str_find(v, "flex") < 0 and str_find(v, "grid") < 0
+    end
+    return true
+end
+
 # Las <img> de esas imágenes (src -> "ancho:alto"), avisadas al JavaScript: load o error, con su tamaño de verdad
 # (tarea 64: YouTube y muchas otras dejan la imagen sin enseñar hasta su load)
 func _documento_avisar_imagenes(d: Documento, n: Nodo, avisos: {String: String})
@@ -4305,7 +4501,7 @@ end
 # Menéame rehacían la página, 6,6 s
 const DOCUMENTO_IMAGENES_SOLAS = 40
 func _documento_imagenes_solas(d: Documento) -> Bool
-    if d.pagina == nil or d.im.tocados == nil or d.im.tocados.length == 0 or d.im.tocados.length > 200
+    if d.pagina == nil or d.pagina.corta or d.im.tocados == nil or d.im.tocados.length == 0 or d.im.tocados.length > 200
         return false
     end
     var toques: [Toque] = []
@@ -4364,6 +4560,7 @@ func documento_imagenes(d: Documento) -> Bool
     avisos = imagenes_avisos(d.im)
     if avisos != nil
         _documento_marcas_mal(d, avisos)
+        _documento_alts(d, avisos)
     end
     if avisos != nil and d.js != 0 and d.doc != nil
         d.img_avisada = true
@@ -4851,6 +5048,9 @@ end
 # ¿Todos los cambios son de una caja así? Entonces la maqueta aparte y da true
 func _documento_solo_aparte(d: Documento, toques: [Toque], cambios: [EstiloCambio]) -> Bool
     var b: Nodo = nil
+    if d.pagina == nil or d.pagina.corta
+        return false
+    end
     for t in toques
         if t.tipo == TOQUE_VECINO or not _dentro_de_nodo(t.nodo, d.doc) or _documento_sin_caja(t.nodo)
             continue

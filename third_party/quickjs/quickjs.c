@@ -515,7 +515,8 @@ typedef enum {
 
 /* must be large enough to have a negligible runtime cost and small
    enough to call the interrupt callback often. */
-#define JS_INTERRUPT_COUNTER_INIT 10000
+/* Tachyon: 4000 en vez de 10000, porque los "if" que siguen hacia delante ya no cuentan (ver SALTA8) */
+#define JS_INTERRUPT_COUNTER_INIT 4000
 
 #define RE_CACHE 32
 
@@ -2311,6 +2312,12 @@ JSRuntime *JS_NewRuntime(void)
 void JS_SetMemoryLimit(JSRuntime *rt, size_t limit)
 {
     rt->malloc_ctx.malloc_state.malloc_limit = limit;
+}
+
+void JS_GetMemoryLimit(JSRuntime *rt, size_t *limit, size_t *used)
+{
+    *limit = rt->malloc_ctx.malloc_state.malloc_limit;
+    *used = rt->malloc_ctx.malloc_state.malloc_size;
 }
 
 /* use -1 to disable automatic GC */
@@ -5607,7 +5614,9 @@ static no_inline int resize_properties(JSContext *ctx, JSShape **psh,
     JSShape *old_sh;
 
     sh = *psh;
-    new_size = max_int(count, sh->prop_size * 3 / 2);
+    /* Tachyon: de 2 en 4, 8 y 16, y no en 3, 4, 6, 9 y 13: cada vez se copia el objeto, y también cada objeto igual que se
+       hace luego */
+    new_size = max_int(count, sh->prop_size < 16 ? sh->prop_size * 2 : sh->prop_size * 3 / 2);
     /* Reallocate prop array first to avoid crash or size inconsistency
        in case of memory allocation failure */
     if (p) {
@@ -8092,8 +8101,14 @@ JSValue JS_ThrowOutOfMemory(JSContext *ctx)
 {
     JSRuntime *rt = ctx->rt;
     if (!rt->in_out_of_memory) {
+        /* (Tachyon: el tope de memoria es una cuenta nuestra; para hacer el error, 16 KB más. Si no, segun lo que sobrara,
+           salia "out of memory" o un null que no dice nada) */
+        size_t tope = rt->malloc_ctx.malloc_state.malloc_limit;
         rt->in_out_of_memory = TRUE;
+        if (tope < (size_t)-1 - 16384)
+            rt->malloc_ctx.malloc_state.malloc_limit = tope + 16384;
         JS_ThrowInternalError(ctx, "out of memory");
+        rt->malloc_ctx.malloc_state.malloc_limit = tope;
         rt->in_out_of_memory = FALSE;
     }
     return JS_EXCEPTION;
@@ -9581,6 +9596,14 @@ static int JS_TryGetPropertyInt64(JSContext *ctx, JSValueConst obj, int64_t idx,
     JSAtom prop;
     int present;
 
+    /* Tachyon: una lista normal no tiene huecos */
+    if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT) {
+        JSObject *p = JS_VALUE_GET_OBJ(obj);
+        if (p->class_id == JS_CLASS_ARRAY && p->fast_array && (uint64_t)idx < p->u.array.count) {
+            *pval = JS_DupValue(ctx, p->u.array.u.values[idx]);
+            return TRUE;
+        }
+    }
     if (likely((uint64_t)idx <= JS_ATOM_MAX_INT)) {
         /* fast path */
         present = JS_HasProperty(ctx, obj, __JS_AtomFromUInt32(idx));
@@ -11275,9 +11298,25 @@ int JS_DefinePropertyValueValue(JSContext *ctx, JSValueConst this_obj,
     return ret;
 }
 
+/* Tachyon: poner el elemento siguiente de una lista normal (lo que hacen map, filter, Array.from...) no pasa por
+   JS_DefineProperty. -2: no es el caso */
+static inline int js_lista_siguiente(JSContext *ctx, JSValueConst obj, int64_t idx, JSValue val, int flags)
+{
+    JSObject *p;
+    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT || (flags & JS_PROP_C_W_E) != JS_PROP_C_W_E)
+        return -2;
+    p = JS_VALUE_GET_OBJ(obj);
+    if (p->class_id != JS_CLASS_ARRAY || !p->fast_array || !p->extensible || idx != p->u.array.count || idx >= INT32_MAX - 1)
+        return -2;
+    return add_fast_array_element(ctx, p, val, flags);
+}
+
 int JS_DefinePropertyValueUint32(JSContext *ctx, JSValueConst this_obj,
                                  uint32_t idx, JSValue val, int flags)
 {
+    int r = js_lista_siguiente(ctx, this_obj, idx, val, flags);
+    if (r != -2)
+        return r;
     return JS_DefinePropertyValueValue(ctx, this_obj, JS_NewUint32(ctx, idx),
                                        val, flags);
 }
@@ -11285,6 +11324,9 @@ int JS_DefinePropertyValueUint32(JSContext *ctx, JSValueConst this_obj,
 int JS_DefinePropertyValueInt64(JSContext *ctx, JSValueConst this_obj,
                                 int64_t idx, JSValue val, int flags)
 {
+    int r = js_lista_siguiente(ctx, this_obj, idx, val, flags);
+    if (r != -2)
+        return r;
     return JS_DefinePropertyValueValue(ctx, this_obj, JS_NewInt64(ctx, idx),
                                        val, flags);
 }
@@ -18466,6 +18508,59 @@ static no_inline JSValue *js_suma_en(JSValue *sp, const uint8_t *pc, JSValue *va
     return JS_VALUE_GET_TAG(*pv) == JS_VALUE_GET_TAG(sp[-2]) && JS_VALUE_GET_PTR(*pv) == JS_VALUE_GET_PTR(sp[-2]) ? pv : NULL;
 }
 
+/* Tachyon: cada instrucción del bytecode acaba en un salto a una dirección calculada, y un JIT (UAE, Emu68) no puede seguir a
+   través de él: es de lo más caro que hace. Estas parejas y tríos son de los que más se repiten en las páginas (en
+   Reddit, los "case n:" de un switch son un tercio de todo) y se hacen de una vez, mirando la instrucción siguiente. El
+   bytecode es el mismo. */
+
+/* un valor que solo se mira por cierto o falso, sin soltarlo: 0, 1, o -1 si hay que preguntarlo por el camino de siempre */
+static inline int js_bool_prestado(JSValueConst v)
+{
+    uint32_t tag = JS_VALUE_GET_TAG(v);
+    if (tag <= JS_TAG_UNDEFINED)
+        return JS_VALUE_GET_INT(v) != 0;
+    if (tag == (uint32_t)JS_TAG_OBJECT)
+        return !JS_VALUE_GET_OBJ(v)->is_HTMLDDA;
+    if (tag == (uint32_t)JS_TAG_STRING)
+        return JS_VALUE_GET_STRING(v)->len != 0;
+    return -1;
+}
+
+/* pc está en un salto corto o largo: lo da. Solo hacia atrás (los bucles) se pregunta si hay que parar */
+#define SALTA8(pc)                                                      \
+    do {                                                                \
+        int d_ = (int8_t)(pc)[1];                                       \
+        PERFIL_SALTO(d_); (pc) += 1 + d_;                               \
+        if (d_ < 0 && unlikely(js_poll_interrupts(ctx)))                \
+            goto exception;                                             \
+    } while (0)
+#define SALTA32(pc)                                                     \
+    do {                                                                \
+        int32_t d_ = (int32_t)get_u32((pc) + 1);                        \
+        PERFIL_SALTO(d_); (pc) += 1 + d_;                               \
+        if (d_ < 0 && unlikely(js_poll_interrupts(ctx)))                \
+            goto exception;                                             \
+    } while (0)
+/* deja un booleano en la pila o, si lo siguiente es un "if", lo hace ya */
+#define PON_BOOL(r)                                                     \
+    do {                                                                \
+        int r_ = (r);                                                   \
+        uint32_t o_ = *pc;                                              \
+        if (o_ == OP_if_false8 || o_ == OP_if_true8) {                  \
+            if (r_ == (o_ == OP_if_true8))                              \
+                SALTA8(pc);                                             \
+            else                                                        \
+                pc += 2;                                                \
+        } else if (o_ == OP_if_false || o_ == OP_if_true) {             \
+            if (r_ == (o_ == OP_if_true))                               \
+                SALTA32(pc);                                            \
+            else                                                        \
+                pc += 5;                                                \
+        } else {                                                        \
+            *sp++ = JS_NewBool(ctx, r_);                                \
+        }                                                               \
+    } while (0)
+
 static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                                JSValueConst this_obj, JSValueConst new_target,
                                int argc, JSValue *argv, int flags)
@@ -18635,8 +18730,16 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             pc += 4;
             BREAK;
 #if SHORT_OPCODES
-        CASE(OP_push_minus1):
         CASE(OP_push_0):
+            /* Tachyon: x | 0 y x >>> 0, que con un entero se quedan como están */
+            if ((*pc == OP_or && JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_INT) ||
+                (*pc == OP_shr && JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_INT && JS_VALUE_GET_INT(sp[-1]) >= 0)) {
+                pc++;
+                BREAK;
+            }
+            *sp++ = JS_NewInt32(ctx, 0);
+            BREAK;
+        CASE(OP_push_minus1):
         CASE(OP_push_1):
         CASE(OP_push_2):
         CASE(OP_push_3):
@@ -18670,7 +18773,26 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             {
                 /* Tachyon: un texto literal, sin llamar a nadie */
                 JSAtom a = get_u32(pc);
+                uint32_t o;
                 pc += 4;
+                /* y x == "algo", sin poner el literal en la pila */
+                o = *pc;
+                if ((o == OP_eq || o == OP_strict_eq || o == OP_neq || o == OP_strict_neq) &&
+                    likely(!__JS_AtomIsTaggedInt(a) && rt->atom_array[a]->atom_type == JS_ATOM_TYPE_STRING)) {
+                    JSValue op1 = sp[-1];
+                    uint32_t tag = JS_VALUE_GET_TAG(op1);
+                    if (tag == (uint32_t)JS_TAG_STRING || tag == JS_TAG_UNDEFINED || tag == JS_TAG_NULL) {
+                        int r = 0;
+                        if (tag == (uint32_t)JS_TAG_STRING) {
+                            r = js_string_eq(ctx, JS_VALUE_GET_STRING(op1), rt->atom_array[a]);
+                            JS_FreeValue(ctx, op1);
+                        }
+                        sp--;
+                        pc++;
+                        PON_BOOL(r ^ (o == OP_neq || o == OP_strict_neq));
+                        BREAK;
+                    }
+                }
                 if (likely(!__JS_AtomIsTaggedInt(a) && rt->atom_array[a]->atom_type == JS_ATOM_TYPE_STRING))
                     *sp++ = JS_DupValue(ctx, JS_MKPTR(JS_TAG_STRING, rt->atom_array[a]));
                 else
@@ -18789,8 +18911,66 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             sp--;
             BREAK;
         CASE(OP_dup):
+            for(;;) {
+                uint32_t o = *pc, tag;
+                int r, v, n;
+                JSValue op1 = sp[-1];
+                if (o == OP_if_false8 || o == OP_if_true8) {
+                    /* a && b, a || b: sin copiar el valor y, si no salta, quitándolo ya */
+                    r = js_bool_prestado(op1);
+                    if (r < 0)
+                        break;
+                    if (r == (o == OP_if_true8)) {
+                        SALTA8(pc);
+                    } else {
+                        pc += 2;
+                        if (*pc == OP_drop) {
+                            pc++;
+                            sp--;
+                            JS_FreeValue(ctx, op1);
+                        }
+                    }
+                    goto dup_hecho;
+                }
+                /* case n: y case "x": */
+                tag = JS_VALUE_GET_TAG(op1);
+                if (tag == JS_TAG_INT) {
+                    if (o >= OP_push_minus1 && o <= OP_push_7) {
+                        v = (int)o - OP_push_0;
+                        n = 1;
+                    } else if (o == OP_push_i8) {
+                        v = get_i8(pc + 1);
+                        n = 2;
+                    } else if (o == OP_push_i16) {
+                        v = get_i16(pc + 1);
+                        n = 3;
+                    } else {
+                        break;
+                    }
+                    if (pc[n] != OP_strict_eq && pc[n] != OP_eq)
+                        break;
+                    r = JS_VALUE_GET_INT(op1) == v;
+                } else if (tag == (uint32_t)JS_TAG_STRING && o == OP_push_atom_value) {
+                    JSAtom a = get_u32(pc + 1);
+                    n = 5;
+                    if (pc[n] != OP_strict_eq && pc[n] != OP_eq)
+                        break;
+                    if (__JS_AtomIsTaggedInt(a) || rt->atom_array[a]->atom_type != JS_ATOM_TYPE_STRING)
+                        break;
+                    r = js_string_eq(ctx, JS_VALUE_GET_STRING(op1), rt->atom_array[a]);
+                } else {
+                    break;
+                }
+                pc += n + 1;
+                PON_BOOL(r);
+                /* (el case siguiente) */
+                if (*pc != OP_dup)
+                    goto dup_hecho;
+                pc++;
+            }
             sp[0] = JS_DupValue(ctx, sp[-1]);
             sp++;
+        dup_hecho:
             BREAK;
         CASE(OP_dup2): /* a b -> a b a b */
             sp[0] = JS_DupValue(ctx, sp[-2]);
@@ -19588,96 +19768,66 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             BREAK;
 #if SHORT_OPCODES
         CASE(OP_goto16):
-            PERFIL_SALTO((int16_t)get_u16(pc)); pc += (int16_t)get_u16(pc);
-            if (unlikely(js_poll_interrupts(ctx)))
+            i = (int16_t)get_u16(pc);
+            PERFIL_SALTO(i); pc += i;
+            if (i < 0 && unlikely(js_poll_interrupts(ctx)))
                 goto exception;
             BREAK;
         CASE(OP_goto8):
-            PERFIL_SALTO((int8_t)pc[0]); pc += (int8_t)pc[0];
-            if (unlikely(js_poll_interrupts(ctx)))
+            i = (int8_t)pc[0];
+            PERFIL_SALTO(i); pc += i;
+            if (i < 0 && unlikely(js_poll_interrupts(ctx)))
                 goto exception;
             BREAK;
 #endif
+        /* quick and dirty test for JS_TAG_INT, JS_TAG_BOOL, JS_TAG_NULL and JS_TAG_UNDEFINED */
         CASE(OP_if_true):
             {
-                int res;
-                JSValue op1;
-
-                op1 = sp[-1];
-                pc += 4;
-                if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
-                    res = JS_VALUE_GET_INT(op1);
-                } else {
-                    res = JS_ToBoolFree(ctx, op1);
-                }
+                JSValue op1 = sp[-1];
+                int res = (uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED ? JS_VALUE_GET_INT(op1) : JS_ToBoolFree(ctx, op1);
                 sp--;
-                if (res) {
-                    PERFIL_SALTO((int32_t)get_u32(pc - 4) - 4); pc += (int32_t)get_u32(pc - 4) - 4;
-                }
-                if (unlikely(js_poll_interrupts(ctx)))
-                    goto exception;
+                pc--;
+                if (res)
+                    SALTA32(pc);
+                else
+                    pc += 5;
             }
             BREAK;
         CASE(OP_if_false):
             {
-                int res;
-                JSValue op1;
-
-                op1 = sp[-1];
-                pc += 4;
-                /* quick and dirty test for JS_TAG_INT, JS_TAG_BOOL, JS_TAG_NULL and JS_TAG_UNDEFINED */
-                if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
-                    res = JS_VALUE_GET_INT(op1);
-                } else {
-                    res = JS_ToBoolFree(ctx, op1);
-                }
+                JSValue op1 = sp[-1];
+                int res = (uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED ? JS_VALUE_GET_INT(op1) : JS_ToBoolFree(ctx, op1);
                 sp--;
-                if (!res) {
-                    PERFIL_SALTO((int32_t)get_u32(pc - 4) - 4); pc += (int32_t)get_u32(pc - 4) - 4;
-                }
-                if (unlikely(js_poll_interrupts(ctx)))
-                    goto exception;
+                pc--;
+                if (!res)
+                    SALTA32(pc);
+                else
+                    pc += 5;
             }
             BREAK;
 #if SHORT_OPCODES
         CASE(OP_if_true8):
             {
-                int res;
-                JSValue op1;
-
-                op1 = sp[-1];
-                pc += 1;
-                if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
-                    res = JS_VALUE_GET_INT(op1);
-                } else {
-                    res = JS_ToBoolFree(ctx, op1);
-                }
+                JSValue op1 = sp[-1];
+                int res = (uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED ? JS_VALUE_GET_INT(op1) : JS_ToBoolFree(ctx, op1);
                 sp--;
-                if (res) {
-                    PERFIL_SALTO((int8_t)pc[-1] - 1); pc += (int8_t)pc[-1] - 1;
-                }
-                if (unlikely(js_poll_interrupts(ctx)))
-                    goto exception;
+                pc--;
+                if (res)
+                    SALTA8(pc);
+                else
+                    pc += 2;
             }
             BREAK;
         CASE(OP_if_false8):
             {
-                int res;
-                JSValue op1;
-
-                op1 = sp[-1];
-                pc += 1;
-                if ((uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED) {
-                    res = JS_VALUE_GET_INT(op1);
-                } else {
-                    res = JS_ToBoolFree(ctx, op1);
-                }
+                JSValue op1 = sp[-1];
+                int res = (uint32_t)JS_VALUE_GET_TAG(op1) <= JS_TAG_UNDEFINED ? JS_VALUE_GET_INT(op1) : JS_ToBoolFree(ctx, op1);
                 sp--;
-                if (!res) {
-                    PERFIL_SALTO((int8_t)pc[-1] - 1); pc += (int8_t)pc[-1] - 1;
-                }
-                if (unlikely(js_poll_interrupts(ctx)))
-                    goto exception;
+                pc--;
+                if (!res)
+                    SALTA8(pc);
+                else
+                    pc += 2;
             }
             BREAK;
 #endif
@@ -19862,7 +20012,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 } else {
                     res = JS_ToBoolFree(ctx, op1);
                 }
-                sp[-1] = JS_NewBool(ctx, !res);
+                sp--;
+                PON_BOOL(!res);
             }
             BREAK;
 
@@ -21014,13 +21165,14 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                 op1 = sp[-2];                             \
                 op2 = sp[-1];                                   \
                 if (likely(JS_VALUE_IS_BOTH_INT(op1, op2))) {           \
-                    sp[-2] = JS_NewBool(ctx, JS_VALUE_GET_INT(op1) binary_op JS_VALUE_GET_INT(op2)); \
-                    sp--;                                               \
+                    sp -= 2;                                            \
+                    PON_BOOL(JS_VALUE_GET_INT(op1) binary_op JS_VALUE_GET_INT(op2)); \
                 } else {                                                \
                     sf->cur_pc = pc;                                    \
                     if (slow_call)                                      \
                         goto exception;                                 \
-                    sp--;                                               \
+                    sp -= 2;                                            \
+                    PON_BOOL(JS_VALUE_GET_INT(sp[0]));                  \
                 }                                                       \
                 }                                                       \
             BREAK
@@ -21283,11 +21435,13 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             JS_FreeValue(ctx, sp[-1]);
 #endif
         set_true:
-            sp[-1] = JS_TRUE;
+            sp--;
+            PON_BOOL(1);
             BREAK;
         free_and_set_false:
             JS_FreeValue(ctx, sp[-1]);
-            sp[-1] = JS_FALSE;
+            sp--;
+            PON_BOOL(0);
             BREAK;
         CASE(OP_invalid):
         DEFAULT:
