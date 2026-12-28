@@ -12600,3 +12600,15 @@ Prueba: `test_pintor_linea_cortada`.
 - Pruebas: `test_datos` (Linux), `test_datos_amiga` (un disco de solo lectura en el emulador; `{tests}` en `# emu-config:` es nuevo) y un caso
   en `test_navegador_datos.py`. Como root ninguna carpeta es de solo lectura: `unshare -rn` a secas las hace fallar.
 - Baterías: Linux, 542 de 542; Amiga con JIT, 557 de 557.
+
+### 2026-12-28 — Las pruebas no dejan restos en /tmp ni en ~/.cache
+
+- `TemporaryDirectory` no borra nada si al programa lo matan (`timeout`, una tarea parada): /tmp, que está en la memoria, llegó a
+  28 GB, y ~/.cache/tachyon tenía 35 carpetas de tools/tests_nativo.py sin dueño, 34 GB.
+- `tools/limpia_tmp.py`: `preparar()` pone en $TMPDIR la carpeta de la tanda (tools/temporales.py de Dash, con cerrojo), que se
+  borra al acabar, al pararla y, si murió con SIGKILL, en la tanda siguiente. `carpeta(cajón)` hace lo mismo en otro sitio: los
+  ejecutables de tests_nativo.py van ahora a ~/.cache/tachyon/tests_nativo/t-*. Con un Dash que no trae `temporales`, todo sigue
+  como antes.
+- `tools/chrome.sh`: Chrome sin ventana con un perfil que se borra siempre, también cortado. Con un $TMPDIR de más de 32 letras usa
+  /tmp: no le cabe el nombre de su socket y se cae al arrancar.
+- El servidor HTTPS de las pruebas borra su certificado en cuanto lo lee; build_ppc.sh y cmp_dash_c.sh, sus carpetas.

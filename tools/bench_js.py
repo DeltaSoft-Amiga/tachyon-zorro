@@ -14,6 +14,9 @@ _DASH_DIRS = [Path.home() / "Projects" / d for d in ("dash", "FreeMEMLang")]
 DASH = Path(os.environ.get("DASH", next((d for d in _DASH_DIRS if (d / "dash").exists()), _DASH_DIRS[0])))
 sys.path.insert(0, str(DASH / "tools"))
 from emu_run import run_programs
+import limpia_tmp
+
+limpia_tmp.preparar()
 
 js = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "tests" / "bench" / "bench.js").read_text()
 codigo = 'var R = ""; function ticks() { return Date.now(); } function print(s) { R += s + "\\n"; }\n' + js + "\nR"

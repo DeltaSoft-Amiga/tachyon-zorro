@@ -8,6 +8,9 @@ are printed in order. Kickstart: $DASH_KICKSTART; Libs/C from $DASH_EMU_SYS.
 """
 import argparse, os, shutil, signal, subprocess, sys, tempfile, time
 from pathlib import Path
+import limpia_tmp
+
+limpia_tmp.preparar()
 
 CONFIG = """[fs-uae]
 amiga_model = A1200
