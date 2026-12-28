@@ -13238,6 +13238,17 @@ de 61 millones.
 
 En CoffinOS con 256 MB: la primera pintada, de 1.583 a 99 ms; la segunda, de 1.100 a 118. La página se ve a los 1,65 segundos en vez de a los 3,0.
 
+### Una conexión que no se abre (2026-12-28)
+
+El servidor de amigaworld.net deja sin contestar el primer paquete de una de cada tres conexiones, y el sistema no lo repite hasta pasado un
+segundo o más. La página esperaba así su hoja de estilos 2,5 segundos, con otra conexión ya abierta y sin usar.
+
+Si una petición lleva 0,4 segundos sin que su conexión se abra (`_carga_cambiar_libre`), sale por otra del mismo servidor que haya quedado libre. Si no
+hay ninguna, se abre otra de respaldo y sale por la primera que se abra. Con la TLS a medias se espera más: 1,5 segundos y tres veces lo que cuesta
+aquí un saludo. Solo GET y HEAD sin cuerpo.
+
+Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 a 1,5 segundos. Lo guarda `test_http_tarda_abrir`.
+
 ### 2026-12-28 — La rueda llega al JavaScript, y una caja en su tope no arrastra la página
 
 - YouTube, 0.15.0-beta: tras aceptar o rechazar las cookies, la portada quedaba en blanco (lo contó Miguel, C= Amiga Factory).
