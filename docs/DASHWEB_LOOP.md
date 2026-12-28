@@ -13520,3 +13520,10 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 - En en.wikipedia.org/wiki/MorphOS, con la ventana a 1842 de ancho, el aviso "This section needs to be updated" (una tabla con margen del 10 %
   a cada lado) pisa unos puntos de la ficha flotante de la derecha. En Chrome se estrecha y acaba donde el texto. Visto en MorphOS con la
   0.17.0-beta; sin mirar en los demás sistemas ni buscar la causa.
+
+### 2026-12-29 — Pendiente: franja vacía a la derecha, y el gcc de bebbo de hoy
+
+- En un Amiga con la 0.17.0-beta, la barra de botones, la página y la barra de estado acaban antes del borde derecho de la ventana, con una
+  franja gris (lo contó Israel Ortuño, con una captura). Era la página ligera de YouTube con las miniaturas a medio llegar. Sin reproducir.
+- Los tres fallos vistos en `-fbbb` del gcc 6.5.0b de agosto, con la rama `amiga6` del 24-12: "b" y "e" ya están arreglados; "p" sigue, y el
+  arreglo de DeltaSoft-Amiga funciona ahí. Las opciones de Tachyon, `-fbbb=acfhilmnz0`, evitan los tres.
