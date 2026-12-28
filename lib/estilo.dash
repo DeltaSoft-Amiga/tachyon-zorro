@@ -419,6 +419,8 @@ struct HasAncla
     hermanos: Bool = false       # dentro hay + o ~: también los hermanos de antes, y cualquier cosa que entre o salga
     hijo: Bool = false           # ":has(> x)", una parte: solo el padre del que cambia
     a_hermanos: Bool = false     # detrás del elemento va + o ~ ("a:has(x) ~ b"): también cambian sus hermanos
+    posicion: Bool = false       # dentro hay :first-child, :nth-child()...: cambia también con lo que entra o sale a su lado
+    vacio: Bool = false          # dentro hay :empty: cambia también con lo que entra o sale de él
     todo: Bool = false           # una parte de dentro no nombra nada de eso (:focus-visible, *): cualquier cambio
     hoja: Int = 0                # la hoja de la que viene (HojaCSS.num_base)
     fuera: Bool = false          # (esa hoja ya no está)
@@ -2831,13 +2833,84 @@ func _claves_dentro(s: SelSimple) -> [String]
     return no
 end
 
+# El selector sel con la alternativa alt en el sitio de su pseudoclase ps (:is(), :where() o :not()), que está en la parte k:
+# "z :is(.a > .b).c .d" con ".a > .b" es ".a > .b.c .d". Para saber de quién depende (_estilo_usos, _estilo_anclas), no para
+# ver quién lo cumple: lo de antes de la parte k se quita, y las otras pseudoclases así se miran por su lado (si no, con
+# varias saldrían todas las combinaciones)
+func _desplegar(sel: Selector, k: Int, ps: String, alt: Selector, por_has: Bool) -> Selector
+    var partes: [SelParte] = []
+    z = 0
+    while z < alt.partes.length - 1
+        partes.push(alt.partes[z])
+        z = z + 1
+    end
+    junta = _desplegar_parte(sel.partes[k].simple, ps, por_has)
+    dentro = alt.partes[z].simple
+    if junta.etiqueta == "" or junta.etiqueta == "*"
+        junta.etiqueta = dentro.etiqueta
+    end
+    if junta.id == ""
+        junta.id = dentro.id
+    end
+    for c in dentro.clases
+        junta.clases.push(c)
+    end
+    for at in dentro.atributos
+        junta.atributos.push(at)
+    end
+    for p in dentro.pseudo
+        junta.pseudo.push(p)
+    end
+    partes.push(SelParte(junta, alt.partes[z].combinador))
+    z = k + 1
+    while z < sel.partes.length
+        partes.push(SelParte(_desplegar_parte(sel.partes[z].simple, "", por_has), sel.partes[z].combinador))
+        z = z + 1
+    end
+    return Selector(partes, 0)
+end
+
+func _desplegar_parte(s: SelSimple, ps: String, por_has: Bool) -> SelSimple
+    var clases: [String] = []
+    for c in s.clases
+        clases.push(c)
+    end
+    var atributos: [SelAtributo] = []
+    for at in s.atributos
+        atributos.push(at)
+    end
+    var pseudo: [String] = []
+    for p in s.pseudo
+        otra = (_es_alternativas(p) or str_starts(p, "not(")) and ((por_has and str_find(p, "has(") >= 0) or (not por_has and _con_varios(p)))
+        if p != ps and not otra
+            pseudo.push(p)
+        end
+    end
+    r = SelSimple(s.etiqueta, s.id, clases, atributos, pseudo, s.pseudo_elemento)
+    r.espacio = s.espacio
+    r.raro = s.raro
+    r.tras = s.tras
+    return r
+end
+
+func _es_alternativas(ps: String) -> Bool
+    return str_starts(ps, "is(") or str_starts(ps, "where(") or str_starts(ps, "matches(") or str_starts(ps, "-webkit-any(") or str_starts(ps, "-moz-any(")
+end
+
 # Los :has() de un selector, que el estilo entero mira al empezar (_has_empezar), y si nombra :focus (jsdom_foco)
 func _estilo_anclas(h: Hojas, sel: Selector, de_hoja: Int)
     ultima = sel.partes.length - 1
     k = 0
     for parte in sel.partes
         for ps in parte.simple.pseudo
-            if str_find(ps, "has(") >= 0
+            if str_find(ps, "has(") >= 0 and (_es_alternativas(ps) or str_starts(ps, "not(")) and parte.simple.raro == ""
+                h.con_has = true
+                # (metido en un :is() o un :not(): lo lleva el que diga esa alternativa, que puede ser uno de más arriba. Lo de
+                # antes de esta parte solo quitaría elementos)
+                for alt in _selectores_de(ps[str_find(ps, "(") + 1:ps.length - 1])
+                    _estilo_anclas(h, _desplegar(sel, k, ps, alt, true), de_hoja)
+                end
+            elif str_find(ps, "has(") >= 0
                 h.con_has = true
                 ancla = _has_ancla(parte.simple, ps, k == ultima)
                 ancla.a_hermanos = k < ultima and (sel.partes[k + 1].combinador == CSS_ADYACENTE or sel.partes[k + 1].combinador == CSS_HERMANO)
@@ -2979,6 +3052,20 @@ var _usos_ambito: Bool = false      # (los de un @scope)
 # Lo que nombra un selector: clases, ids, atributos, combinadores y pseudoclases de hermanos
 func _estilo_usos(h: Hojas, sel: Selector)
     ultima = sel.partes.length - 1
+    # (".a:is(.b + .c) .d": también lo de ".b + .c.a .d", que es de quien depende el .d)
+    k = 0
+    for parte in sel.partes
+        for ps in parte.simple.pseudo
+            if _con_varios(ps) and (_es_alternativas(ps) or str_starts(ps, "not(")) and parte.simple.raro == ""
+                for alt in _selectores_de(ps[str_find(ps, "(") + 1:ps.length - 1])
+                    if alt.partes.length > 1
+                        _estilo_usos(h, _desplegar(sel, k, ps, alt, false))
+                    end
+                end
+            end
+        end
+        k = k + 1
+    end
     if ultima == 0
         # (una parte sola, sin pseudoclases ni atributos, que son la mitad: solo sus nombres)
         solo = sel.partes[0].simple
@@ -3751,6 +3838,49 @@ func _has_ancla(si: SelSimple, ps: String, ultima: Bool) -> HasAncla
     return a
 end
 
+# ¿Nombra cada alternativa de un :is() alguna etiqueta, id, clase o atributo en su última parte? Todas, a sujeto; y lo que
+# nombran las demás partes, a a.rasgos
+func _has_nombran(a: HasAncla, lista: String, sujeto: {String: Int}) -> Bool
+    alts = _selectores_de(lista)
+    if alts.length == 0 or alts.length != css_partir(lista, 44).length
+        return false
+    end
+    todas = true
+    for alt in alts
+        k = 0
+        for parte in alt.partes
+            s = parte.simple
+            k = k + 1
+            var suyos: [String] = []
+            if s.etiqueta != "" and s.etiqueta != "*"
+                suyos.push(s.etiqueta)
+            end
+            if s.id != ""
+                suyos.push("#" + s.id)
+            end
+            for c in s.clases
+                suyos.push("." + c)
+            end
+            for at in s.atributos
+                suyos.push("[" + str_lower(at.nombre))
+            end
+            if parte.combinador == CSS_ADYACENTE or parte.combinador == CSS_HERMANO
+                a.hermanos = true
+            end
+            for x in suyos
+                a.rasgos[x] = 1
+                if k == alt.partes.length
+                    sujeto[x] = 1
+                end
+            end
+            if k == alt.partes.length and suyos.length == 0
+                todas = false
+            end
+        end
+    end
+    return todas
+end
+
 # De "has(.x) .y)", "has(.x)": hasta el paréntesis que lo cierra
 func _has_hasta(t: String) -> String
     nivel = 0
@@ -3860,6 +3990,22 @@ func _has_dentro(a: HasAncla, t: String)
             j = i + 1
             while j < n and (_estilo_letra(str_code(t, j)) or str_code(t, j) == 58)
                 j = j + 1
+            end
+            pn = t[i + 1:j]
+            if pn == "empty"
+                a.vacio = true
+            elif str_starts(pn, "nth-") or str_ends(pn, "-child") or str_ends(pn, "-of-type")
+                a.posicion = true
+                if str_starts(pn, "nth-") and str_find(_has_hasta(t[i + 1:]), " of ") >= 0
+                    a.hermanos = true
+                end
+            end
+            if nivel == 0 and j < n and str_code(t, j) == 40 and _es_alternativas(t[i + 1:j + 1])
+                # (":where(#ppd)" nombra lo que nombren todas sus alternativas)
+                dentro = _has_hasta(t[i + 1:])
+                if _has_nombran(a, dentro[j - i:dentro.length - 1], ahora)
+                    algo = true
+                end
             end
             rp = _rasgo_de_pseudo(t[i + 1:j])
             if _es_estado(rp) and nivel == 0
@@ -9162,6 +9308,15 @@ func _estilo_has(t: Toque, hojas: Hojas) -> Bool
                 end
             end
         end
+        if estructura and not toca and t.tipo != TOQUE_VECINO and base != nil
+            # (":has(.a:first-child)" con otro que entra delante del .a, y ":has(.a:empty)" con algo que entra en él)
+            if a.posicion and t.nombre != "#texto"
+                toca = _has_sujeto_dentro(base, a.sujeto)
+            end
+            if a.vacio and not toca
+                toca = a.hermanos or _has_es_sujeto(base, a.sujeto)
+            end
+        end
         # (un vecino del que entra o sale: solo cuenta con + o ~; lo que entra o sale se apunta aparte)
         if t.tipo == TOQUE_VECINO and not a.hermanos
             toca = false
@@ -9282,7 +9437,7 @@ func _has_rehacer(n: Nodo, base: Nodo, salio: Bool, a: HasAncla, hojas: Hojas) -
         if not _has_uno(p, a, hojas)
             return false
         end
-        if a.hijo
+        if a.hijo and not (a.vacio and p == base)
             return true
         end
         p = p.padre
@@ -9348,10 +9503,42 @@ func _has_uno(e: Nodo, a: HasAncla, hojas: Hojas) -> Bool
     if a.ultima and not _estilo_solo(e, hojas)
         return true
     end
+    desde = e
     if a.a_hermanos and e.padre != nil and e.padre.tipo == DOM_ELEMENTO and e.padre.nombre != "html"
-        return _estilo_subarbol(e.padre, hojas)
+        desde = e.padre
     end
-    return _estilo_subarbol(e, hojas)
+    if not a.ultima and a.de != nil
+        ult = a.de.partes[a.de.partes.length - 1].simple
+        clave = _clave(ult)
+        if clave != "" and clave != "*" and ult.raro == ""
+            return _has_debajo(desde, clave, hojas)
+        end
+    end
+    return _estilo_subarbol(desde, hojas)
+end
+
+# ("a:has(x) .b": solo los .b de debajo, y lo suyo si cambian. En Amazon, un :has() en el <div> de la página entera)
+func _has_debajo(n: Nodo, clave: String, hojas: Hojas) -> Bool
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO
+            c = str_code(clave, 0)
+            es = false
+            if c == 35
+                es = dom_id(h) == clave[1:]
+            elif c == 46
+                es = _estilo_en(dom_clases(h), clave[1:])
+            else
+                es = h.nombre == clave
+            end
+            if es and _estilo_solo(h, hojas) and not _estilo_subarbol(h, hojas)
+                return false
+            end
+            if not _has_debajo(h, clave, hojas)
+                return false
+            end
+        end
+    end
+    return true
 end
 
 # Los antecesores de n (y n) en el filtro de antecesores (cuanto 1) o fuera (-1)
@@ -9482,10 +9669,10 @@ func _vars_bajan(n: Nodo, hojas: Hojas) -> Bool
         _partes_cuantas = _partes_cuantas + 1
     end
     estilo_num = estilo_num + 1
-    # (n también es un antecesor: sin él, "html.b *" no casaba con los que buscan sus reglas otra vez)
-    _antepasados_cambiar(n, 1)
+    # (con n y los de encima contados: sin ellos, "html.b *" o "span .d" no casaban con los que buscan sus reglas otra vez)
+    _estilo_cadena(n, 1)
     _vars_bajan_dentro(n, hojas)
-    _antepasados_cambiar(n, -1)
+    _estilo_cadena(n, -1)
     if traza_activa
         nombres = ""
         for k in _vj_cambian.keys()

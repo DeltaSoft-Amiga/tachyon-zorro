@@ -12720,3 +12720,30 @@ Comprobado: el texto de las 14 hojas con esos signos sale igual que antes, y el 
 una con unas comillas sin cerrar.
 
 Pruebas: más casos en `test_letras_css`.
+
+### 2026-12-28 — `:has()` dentro de `:is()` y `:not()`, y los bloques guardados: Amazon con 128 MB
+
+Una búsqueda de Amazon en el banco del Amiga: 113 puestas al día del estilo, y en cada una los de arriba de lo que cambiaba, enteros.
+
+- Un `:has()` metido en un `:is()`, un `:where()` o un `:not()` se apuntaba como si lo llevara el elemento de la última parte, sin clave: valía
+  cualquiera. Ahora se despliega cada alternativa (`_desplegar`) y se apunta la parte que lo lleva de verdad. `:where(#a, .b)` dentro de un
+  `:has()` cuenta como que nombra `#a` y `.b` (`_has_nombran`).
+- Con un `:has()` en medio del selector (`.a:has(.b) .c`) solo se rehacen los `.c` de debajo, y no todo lo de debajo del `.a`.
+- Al buscar a quién rehacer salieron cuatro casos que no se rehacían y estaban así de antes: lo que cambia en `.b` con `:is(.b + .a) .c`; un
+  `:first-child` o un `:nth-child()` dentro de un `:has()` cuando entra otro delante; un `:empty` dentro de un `:has()`; y las reglas como
+  `span .d` cuando un `style` nombra una `--x` que nadie usaba (`_vars_bajan`, sin los de encima contados).
+
+Poner al día el estilo, de 837 a 301 ms en el Amiga; la carga entera, un 34 % menos de instrucciones en el PC. En las demás webs, igual.
+
+- Un bloque guardado de la maqueta (`Guardado`) copia sus dibujos, y también sus cajas y sus recortes, que no se contaban al decidir si
+  compensa. Amazon tiene 3.300 dibujos y guardaba 29.000, con 61.000 cajas y 42.000 recortes: con 128 MB se quedaba sin memoria y su
+  JavaScript paraba. Contando la mitad de cada una (`GU_CAJAS`), la mínima libre pasa de 3,8 a 10,4 MB y el JavaScript acaba.
+  La versión de antes de estas tandas se para ahí con 128 MB, en el banco y en CoffinOS.
+
+CoffinOS, la página entera, dev contra esto: BBC 11,4 → 7,0 s; Amazon 15,2 → 11,9; OpenStreetMap 6,1 → 4,1; archive.org 16,0 → 15,7; MDN y
+Wikipedia, igual. Las 40 webs en el banco, 38 de ellas sumadas: 63,9 → 56,8 s.
+
+Comprobado con 6.000 páginas al azar (12 cambios en cada una) contra el estilo entero, con las reglas de arriba: antes salían 214 distintas;
+ahora, una que solo sale tras miles de páginas seguidas y otra en el `<head>`, que no se pinta.
+
+Pruebas: `test_estilo_has_dentro`, y más reglas en `test_estilo_azar`.
