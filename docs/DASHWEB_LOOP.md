@@ -13496,3 +13496,9 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   imágenes por segundo (256 MB). Con muchos clics seguidos queda en pausa: cada uno alterna.
 - Pendiente: en la portada de google.com, el botón de las aplicaciones (los nueve puntos) se ve, pero al pulsarlo no abre su menú (lo contó
   Miguel, de C= Amiga Factory).
+- Un A1200 de verdad con PiStorm y Pi 3 reproduce YouTube con la 0.17.0, con el sonido algo entrecortado (lo contó Miguel, de C= Amiga Factory):
+  por mirar.
+- Aminet: `tools/aminet.py` prepara también `Tachyon_OS4` y `Tachyon_MOS` (comm/www, subidos el 29-12). El del Amiga clásico, a partir del 31.
+- OS4Depot (network/browser, enviado el 29-12) acepta el envío por su formulario. MorphOS-Storage pide el paquete como `Nombre_Versión.lha`, con
+  el instalador llamado `Install`, la cabecera de su estilo en `Tachyon.readme` y un código tecleado a mano.
+- `tools/mira_cero.py` no veía el registro a6, que objdump llama `fp`: arreglado. Las bibliotecas de la 0.17.0 dan los tres avisos falsos de siempre.

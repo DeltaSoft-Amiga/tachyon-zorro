@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Tachyon (comm/www) y Trasfondo (util/moni) en Aminet: build/aminet/<Nombre>.lha y <Nombre>.readme, y con --subir,
+"""Tachyon (comm/www; aparte, el de AmigaOS 4 y el de MorphOS) y Trasfondo (util/moni) en Aminet: build/aminet/<Nombre>.lha y <Nombre>.readme, y con --subir,
 por FTP anónimo a main.aminet.net /new (el formulario web de Aminet estaba en mantenimiento, 2026-11-16).
 
     tools/aminet.py tachyon --novedades notas_en.txt            # prepara y comprueba, sin subir
     tools/aminet.py tachyon --novedades notas_en.txt --subir    # y lo sube (solo con el visto bueno del usuario)
+    tools/aminet.py tachyon-os4 --lha tachyon-os4.lha           # Tachyon_OS4.lha; tachyon-mos, Tachyon_MOS.lha
     tools/aminet.py trasfondo --lha trasfondo-2.9.5.lha --version 2.9.5 --novedades notas_en.txt
 
 Reglas de Aminet (wiki.aminet.net/Uploading_instructions y The_Readme_file): el .readme y el archivo con el mismo
@@ -11,8 +12,8 @@ nombre (30 caracteres como máximo con la extensión); el mismo nombre que la ve
 Short: la primera línea, 40 caracteres como máximo, sin versión ni plataforma; Uploader: un correo legible; líneas de
 78 caracteres como máximo y solo LF. Y como mucho una subida por semana: Tachyon saca versión casi a diario, así que
 en Aminet va la última de la semana. --novedades: lo nuevo de esta versión, en inglés (texto suelto; se ajusta a 78).
-El paquete de Tachyon es build/tachyon.lha de tools/paquete.sh; el de Trasfondo, el .lha de su release de GitHub
-(--lha), tal cual los dos.
+El paquete de Tachyon es build/tachyon.lha de tools/paquete.sh; los de AmigaOS 4, MorphOS y Trasfondo, el .lha de su
+release de GitHub (--lha), tal cual todos.
 """
 import argparse
 import ftplib
@@ -35,7 +36,7 @@ PERFILES = {
             ("Uploader", SUBIDOR),
             ("Type", "comm/www"),
             ("Version", None),            # (la de src/dashweb.dash, o --version)
-            ("Requires", "68020+FPU, MUI 3.8 or 5, AmiSSL 5, TCP/IP stack"),
+            ("Requires", "68020+FPU, MUI 3.8 or 5, AmiSSL 5 or 6, TCP/IP"),
             ("Architecture", "m68k-amigaos >= 3.0.0"),
             ("Distribution", "Aminet"),
             ("Kurz", "Moderner Webbrowser mit JavaScript"),
@@ -44,7 +45,7 @@ PERFILES = {
 Tachyon is a web browser for the classic Amiga (AmigaOS 3.x), written in Dash
 (https://github.com/FreeMEM/dash) with an MUI interface (MUI 3.8 or 5). It
 opens today's web: HTML5, modern CSS (Flexbox, Grid, transforms, animations,
-web fonts), JavaScript (QuickJS, ES2023) and HTTPS with AmiSSL 5, which
+web fonts), JavaScript (QuickJS, ES2023) and HTTPS with AmiSSL, which
 verifies certificates. It scores 100/100 on Acid3.
 
 Features: tabs, bookmarks, history with search, downloads, cookies, reader
@@ -55,7 +56,7 @@ within the browser.
 Known tracking and advertising scripts are not downloaded, which saves time
 and memory.
 
-It is an alpha: some pages are slow or do not look right yet. Project ->
+It is a beta: some pages are slow or do not look right yet. Project ->
 Send debug report... sends what Tachyon noted down (you see it all first).
 
 Requirements:
@@ -63,18 +64,120 @@ Requirements:
   picture.datatype V43. On 3.0 or 3.1 pages work, without images.
 - A 68020 or better WITH an FPU, or a 68040/68060. Best: a fast
   accelerator, PiStorm (Emu68) or emulation with JIT, and a graphics card.
-- MUI 3.8 or 5, AmiSSL 5 for HTTPS, and a TCP/IP stack (bsdsocket.library).
+- MUI 3.8 or 5, AmiSSL 5 or 6 for HTTPS, and a TCP/IP stack
+  (bsdsocket.library).
 - Fast RAM: simple pages fit in a few MB; today's pages with JavaScript
   need tens of MB.
 
 Installation: unpack the archive and run "Instalar" with the Installer, or
-copy the Tachyon drawer anywhere. The installer speaks Spanish; the README in
-the archive is in English, and the program speaks your language through its
-catalogs.
+copy the Tachyon drawer anywhere. README, in the archive, explains the rest.
+The program speaks your language through its catalogs.
 
 Source code (MIT licence), issues and every release:
 https://github.com/FreeMEM/tachyon
 Website: https://tachyon.freemem.space
+
+Tachyon uses several free libraries. Their licences are in the Licencias
+drawer.
+"""
+    },
+    "tachyon-os4": {
+        "nombre": "Tachyon_OS4",
+        "cabecera": [
+            ("Short", "Modern web browser for AmigaOS 4"),
+            ("Author", "FreeMEM"),
+            ("Uploader", SUBIDOR),
+            ("Type", "comm/www"),
+            ("Version", None),
+            ("Requires", "AmigaOS 4.1, AmiSSL 6.2"),
+            ("Architecture", "ppc-amigaos >= 4.1.0"),
+            ("Distribution", "Aminet"),
+            ("Kurz", "Moderner Webbrowser für AmigaOS 4"),
+        ],
+        "descripcion": """\
+Tachyon is a web browser for AmigaOS 4.1, written in Dash
+(https://github.com/FreeMEM/dash) with an MUI interface.
+It opens today's web: HTML5, modern CSS (Flexbox, Grid, animations, web
+fonts), JavaScript (QuickJS) and HTTPS.
+
+Tabs, bookmarks, news (RSS and Atom), history with search, downloads,
+cookies, reader mode, find in page, an ARexx port and a light YouTube page
+with its videos. It speaks nine languages and updates itself with one
+click, if you want it to. Known tracking and advertising scripts are not
+downloaded.
+
+It is a beta: some pages are slow or do not look right yet, and there is no
+printing. I have only tried it on an emulator: if you run it on a real
+machine, please tell me how it goes.
+
+Requirements:
+- AmigaOS 4.1. MUI, the TCP/IP stack and picture.datatype come with it.
+- AmiSSL 6.2 or later for HTTPS, that is, for nearly every site:
+  util/libs/AmiSSL-v6-OS4.lha. The one that comes with AmigaOS 4.1 is too
+  old.
+- Memory: simple pages fit in a few MB; today's pages with JavaScript need
+  tens of MB.
+
+Installation: unpack the archive and double-click "Instalar" (the
+installer), or copy the Tachyon drawer wherever you like. README, in the
+archive, explains the rest.
+
+Source code (MIT licence), issues and every release:
+https://github.com/FreeMEM/tachyon
+Website: https://tachyon.freemem.space
+
+There are other packages for the classic Amiga with a 68020 or better
+(comm/www/Tachyon.lha) and for MorphOS (comm/www/Tachyon_MOS.lha).
+
+Tachyon uses several free libraries. Their licences are in the Licencias
+drawer.
+"""
+    },
+    "tachyon-mos": {
+        "nombre": "Tachyon_MOS",
+        "cabecera": [
+            ("Short", "Modern web browser for MorphOS"),
+            ("Author", "FreeMEM"),
+            ("Uploader", SUBIDOR),
+            ("Type", "comm/www"),
+            ("Version", None),
+            ("Requires", "MorphOS 3.20"),
+            ("Architecture", "ppc-morphos >= 3.20.0"),
+            ("Distribution", "Aminet"),
+            ("Kurz", "Moderner Webbrowser für MorphOS"),
+        ],
+        "descripcion": """\
+Tachyon is a web browser for MorphOS, written in Dash
+(https://github.com/FreeMEM/dash) with an MUI interface.
+It opens today's web: HTML5, modern CSS (Flexbox, Grid, animations, web
+fonts), JavaScript (QuickJS) and HTTPS.
+
+Tabs, bookmarks, news (RSS and Atom), history with search, downloads,
+cookies, reader mode, find in page, an ARexx port and a light YouTube page
+with its videos. It speaks nine languages and updates itself with one
+click, if you want it to. Known tracking and advertising scripts are not
+downloaded.
+
+It is a beta: some pages are slow or do not look right yet, and there is no
+printing. I have only tried it on an emulator: if you run it on a real
+machine, please tell me how it goes.
+
+Requirements:
+- MorphOS 3.20 or later. Everything else comes with it: MUI, the TCP/IP
+  stack, picture.datatype and the OpenSSL used for HTTPS.
+- Memory: simple pages fit in a few MB; today's pages with JavaScript need
+  tens of MB.
+
+Installation: unpack the archive and double-click "Instalar" (the
+installer), or copy the Tachyon drawer wherever you like. README, in the
+archive, explains the rest.
+
+Source code (MIT licence), issues and every release:
+https://github.com/FreeMEM/tachyon
+Website: https://tachyon.freemem.space
+
+There are other packages for the classic Amiga with a 68020 or better
+(comm/www/Tachyon.lha) and for AmigaOS 4 (comm/www/Tachyon_OS4.lha).
 
 Tachyon uses several free libraries. Their licences are in the Licencias
 drawer.
@@ -223,7 +326,7 @@ def main():
         lha = Path(a.lha) if a.lha else ROOT / "build" / "tachyon.lha"
     else:
         if not a.lha or not a.version:
-            sys.exit("trasfondo: --lha (el de su release) y --version")
+            sys.exit(a.programa + ": --lha (el de su release) y --version")
         ver, lha = a.version, Path(a.lha)
     nov = Path(a.novedades).read_text(encoding="utf-8") if a.novedades else ""
     texto = readme(perfil, ver, nov)
