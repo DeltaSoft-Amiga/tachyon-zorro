@@ -13553,7 +13553,8 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 ### 2026-12-29 — Pendiente: lo visto al grabar Tachyon en MorphOS
 
 - apple.com: el menú de arriba pierde sus entradas al acabar de cargar (el cuadro negro de la segunda sección, arreglado el 2026-12-29).
-- Ir de una página pesada a otra en la misma ventana (nasa.gov y luego apple.com) tardó más de 40 s; recién abierto, mucho menos.
+- Ir de una página pesada a otra en la misma ventana (nasa.gov y luego apple.com) tardó más de 40 s; recién abierto, mucho menos. (En Linux no pasa: apple.com
+  tarda 7,0 s sola y 7,1 s detrás de nasa.gov, el 2026-12-29. Mirarlo en MorphOS: soltar la página de antes y la memoria.)
 - Memoria con nasa.gov abierta y recién arrancado, en MorphOS: Tachyon 215 MB, Amelinium 180, Wayfarer 350. Sin nada: unos 40, 35 y 290.
 
 ### 2026-12-29 — Fotos con display: flex, letras de más de 200 px y css-overflow
@@ -13592,3 +13593,6 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 - Sin hacer: `font-feature-settings: "numr"` (los números de nota de apple.com salen a tamaño normal). El menú que pierde sus entradas en
   MorphOS no sale en Linux.
 - Pruebas: `test_picture_media`, `test_media_alto`, `test_gif_sin_tabla`.
+- css-overflow, scrollbar-gutter: 28 subpruebas que piden barras que ocupen sitio dentro de las cajas. En Tachyon van por encima del
+  contenido (como en los móviles, que la norma permite): no se hacen.
+- nasa.gov da "jQuery is not defined": es de la página (jQuery con `defer` y guiones en línea que lo usan antes).
