@@ -13687,3 +13687,10 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 - Medido con 120 tablas al azar contra Chrome (diferencia de 5 px como mucho): de 42 iguales a 114; las otras seis son de lo que miden las letras.
 - Prueba: `test_tabla_abarca`. WPT, dibujos de css-tables y CSS2/tables: 318 -> 322 (colspan-004, table-colspan-percent-auto y dos de
   excess-width-distribution); JavaScript, igual. Acid3 100/100.
+
+### 2026-12-29 — La foto que llega justo cuando un guion cambia otra cosa
+
+- `imagenes_pedir`, `imagenes_pedir_cambios` e `imagenes_pedir_de` avanzan también las descargas, y lo que llegaba ahí no lo contaba nadie: si el
+  cambio del JavaScript solo repintaba su zona, la foto recién decodificada quedaba sin pintar (su marco, vacío) hasta el siguiente pintado entero.
+  Se veía siempre en Big Book of Amiga Hardware, con su barra animada. Ahora queda apuntado (`Imagenes.de_paso`) y en la misma vuelta se repinta el
+  rectángulo de esas fotos (`documento_de_paso`, `repintar_trozo`); un pintado entero lo quita. Prueba: `test_documento_de_paso`.
