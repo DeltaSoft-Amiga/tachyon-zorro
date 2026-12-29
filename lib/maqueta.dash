@@ -28918,9 +28918,97 @@ func _celda_suelo(m: Maquetador, h: Nodo) -> Int
     return v
 end
 
+# Lo que le falta al mínimo de las columnas que abarca una celda: hasta su máximo, según lo que le quede a cada una, y lo
+# demás como _abarca_repartir
+func _abarca_minimo(minc: [Int], maxc: [Int], fija: [Bool], pct: [Bool], desde: Int, span: Int, falta: Int)
+    cabe = 0
+    for j in (desde..desde + span - 1)
+        if maxc[j] > minc[j]
+            cabe = cabe + maxc[j] - minc[j]
+        end
+    end
+    if cabe == 0
+        _abarca_repartir(minc, maxc, fija, pct, desde, span, falta)
+        return
+    end
+    da = falta
+    if da > cabe
+        da = cabe
+    end
+    llevo = 0
+    dado = 0
+    for j in (desde..desde + span - 1)
+        if maxc[j] > minc[j]
+            llevo = llevo + maxc[j] - minc[j]
+            toca = Int(Double(da) * Double(llevo) / Double(cabe) + 0.5) - dado
+            dado = dado + toca
+            minc[j] = minc[j] + toca
+        end
+    end
+    if falta > da
+        _abarca_repartir(minc, maxc, fija, pct, desde, span, falta - da)
+    end
+end
+
+# Suma falta a v en las columnas que abarca una celda, como en los navegadores (CSS Tables 3, 3.9.3.3): a las que no dicen su
+# ancho, en proporción a su máximo; si están vacías, por igual; si no hay, a las de ancho fijo, y si tampoco, a las de %
+func _abarca_repartir(v: [Int], maxc: [Int], fija: [Bool], pct: [Bool], desde: Int, span: Int, falta: Int)
+    clase = 4
+    for j in (desde..desde + span - 1)
+        k = _abarca_clase(maxc[j], fija[j], pct[j])
+        if k < clase
+            clase = k
+        end
+    end
+    var pesos: [Int] = []
+    var total: Double = 0.0
+    for j in (desde..desde + span - 1)
+        peso = 0
+        if _abarca_clase(maxc[j], fija[j], pct[j]) == clase
+            peso = 1
+            if clase != 1 and maxc[j] > 0
+                peso = maxc[j]
+            end
+        end
+        pesos.push(peso)
+        total = total + Double(peso)
+    end
+    var llevo: Double = 0.0
+    dado = 0
+    for i in (0..span - 1)
+        if pesos[i] > 0
+            llevo = llevo + Double(pesos[i])
+            toca = Int(Double(falta) * llevo / total + 0.5) - dado
+            dado = dado + toca
+            v[desde + i] = v[desde + i] + toca
+        end
+    end
+end
+
+# mil: un % en milésimas
+func _pc_de(v: Int, mil: Int) -> Int
+    if v <= 0 or v >= FLEX_GRANDE
+        return 0
+    end
+    return Int(Double(v) * Double(mil) / 100000.0 + 0.5)
+end
+
+func _abarca_clase(maxc: Int, fija: Bool, pct: Bool) -> Int
+    if pct
+        return 3
+    end
+    if fija
+        return 2
+    end
+    if maxc > 0
+        return 0
+    end
+    return 1
+end
+
 # Lo más estrecho del contenido de cada columna, sin mirar los width de sus celdas (la medida de una celda con width es
 # ese width: aquí, la de lo de dentro). Solo se pide si la tabla no cabe
-func _tabla_suelos(m: Maquetador, celdas: [Celda], ncols: Int, esp: Int) -> [Int]
+func _tabla_suelos(m: Maquetador, celdas: [Celda], ncols: Int, esp: Int, maxc: [Int], fija: [Bool], pct: [Bool]) -> [Int]
     var suelo: [Int] = []
     for i in (0..ncols - 1)
         suelo.push(0)
@@ -28936,9 +29024,7 @@ func _tabla_suelos(m: Maquetador, celdas: [Celda], ncols: Int, esp: Int) -> [Int
                 tiene = tiene + suelo[j]
             end
             if mc > tiene
-                for j in (cel.col..cel.col + span - 1)
-                    suelo[j] = suelo[j] + (mc - tiene + span - 1) / span
-                end
+                _abarca_minimo(suelo, maxc, fija, pct, cel.col, span, mc - tiene)
             end
         end
     end
@@ -29604,7 +29690,7 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
             pct[i] = en_pc
             minc[i] = _px(cols[i].estilo, "width", ancho)
             maxc[i] = minc[i]
-            if en_pc and tabla_auto
+            if en_pc
                 valpc[i] = _mil(wc[:wc.length - 1])
             end
         end
@@ -29653,11 +29739,11 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
                         if minimo > minpc[cel.col]
                             minpc[cel.col] = minimo
                         end
+                        v = _mil(ce["width"][:ce["width"].length - 1])
+                        if v > valpc[cel.col]
+                            valpc[cel.col] = v
+                        end
                         if tabla_auto and ancho > 1
-                            v = _mil(ce["width"][:ce["width"].length - 1])
-                            if v > valpc[cel.col]
-                                valpc[cel.col] = v
-                            end
                             mxc = _ancho_flotante(m, cel.nodo, FLEX_GRANDE)
                             if mxc > maxpc[cel.col]
                                 maxpc[cel.col] = mxc
@@ -29695,20 +29781,42 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
                     fija[cel.col] = true
                 end
             else
-                tiene_n = esp * (span - 1)
-                tiene_x = esp * (span - 1)
+                # (el % de una columna es aquí de lo que mide esta celda)
+                mn = mn - esp * (span - 1)
+                mx = mx - esp * (span - 1)
+                tiene_n = 0
+                tiene_x = 0
+                solo_pct = true
                 for j in (cel.col..cel.col + span - 1)
-                    tiene_n = tiene_n + minc[j]
-                    tiene_x = tiene_x + maxc[j]
-                end
-                if mn > tiene_n
-                    for j in (cel.col..cel.col + span - 1)
-                        minc[j] = minc[j] + (mn - tiene_n + span - 1) / span
+                    if pct[j]
+                        minpc[j] = _mayor_de(minpc[j], _pc_de(mn, valpc[j]))
+                        maxpc[j] = _mayor_de(maxpc[j], _pc_de(mx, valpc[j]))
+                        tiene_n = tiene_n + minpc[j]
+                        tiene_x = tiene_x + maxpc[j]
+                    else
+                        solo_pct = false
+                        tiene_n = tiene_n + minc[j]
+                        tiene_x = tiene_x + maxc[j]
                     end
                 end
-                if mx > tiene_x
-                    for j in (cel.col..cel.col + span - 1)
-                        maxc[j] = maxc[j] + (mx - tiene_x + span - 1) / span
+                if solo_pct
+                    if mn > tiene_n
+                        _abarca_repartir(minpc, valpc, fija, pct, cel.col, span, mn - tiene_n)
+                    end
+                    if mx > tiene_x
+                        _abarca_repartir(maxpc, valpc, fija, pct, cel.col, span, mx - tiene_x)
+                    end
+                else
+                    if mn > tiene_n
+                        _abarca_minimo(minc, maxc, fija, pct, cel.col, span, mn - tiene_n)
+                    end
+                    if mx > tiene_x
+                        _abarca_repartir(maxc, maxc, fija, pct, cel.col, span, mx - tiene_x)
+                    end
+                end
+                for j in (cel.col..cel.col + span - 1)
+                    if pct[j] and minc[j] < minpc[j]
+                        minc[j] = minpc[j]
                     end
                 end
             end
@@ -29765,7 +29873,7 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
     # (antes, las de width en px, igual: es lo que prefieren; las cinco cajas de 190 px de amiga.org no cabían en la
     # ventana y la última salía cortada)
     if not fijo and suma_min > ancho_tabla
-        suelo = _tabla_suelos(m, celdas, ncols, esp)
+        suelo = _tabla_suelos(m, celdas, ncols, esp, maxc, fija, pct)
         cede = 0
         for i in (0..ncols - 1)
             if fija[i] and not pct[i] and minc[i] > suelo[i]
@@ -29849,39 +29957,11 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
             end
         end
     else
-        # sobra: a las columnas sin ancho fijado, en proporción a su máximo (o a todas)
-        extra = ancho_tabla - suma_max
-        base = 0
-        libres = 0
+        # sobra: como lo que abarca una celda, a las columnas que no dicen su ancho; si no hay, a las de ancho fijo
         for i in (0..ncols - 1)
-            if not fija[i]
-                base = base + maxc[i]
-                libres = libres + 1
-            end
+            anchos.push(maxc[i])
         end
-        # (las libres, todas vacías: a partes iguales entre ellas)
-        vacias = base == 0 and libres > 0
-        todas = base == 0 and not vacias
-        if todas
-            base = suma_max
-        end
-        for i in (0..ncols - 1)
-            a = maxc[i]
-            if vacias
-                if not fija[i]
-                    a = extra / libres
-                    extra = extra - a
-                    libres = libres - 1
-                end
-            elif todas or not fija[i]
-                if base > 0
-                    a = a + extra * maxc[i] / base
-                else
-                    a = a + extra / ncols
-                end
-            end
-            anchos.push(a)
-        end
+        _abarca_repartir(anchos, maxc, fija, pct, 0, ncols, ancho_tabla - suma_max)
     end
     var xs: [Int] = []
     px = x + esp

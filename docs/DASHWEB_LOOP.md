@@ -13677,3 +13677,13 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 - `box-shadow: inset` en una imagen con relleno y en un campo de texto (`_caja_de_pieza`): solo se pintaba en los bloques.
 - Pruebas: `test_srcset_densidad`, `test_contorno_escala`. WPT: naturalWidth-naturalHeight-width-height, de 158 a 208 de 258 (lo que falta, SVG de
   tamaño 0); dibujos de css-ui, css-backgrounds, css-transforms y css-images, iguales que antes. Acid3 100/100.
+
+### 2026-12-29 — Tablas: lo que abarca una celda y lo que sobra, como en los navegadores
+
+- Lo que pide de más una celda con `colspan` se daba a partes iguales a sus columnas, y lo que sobraba de una tabla con `width`, también a las de
+  ancho fijo y a las de %. Ahora (CSS Tables 3; `_abarca_minimo`, `_abarca_repartir`, `_abarca_clase`): el mínimo llena primero hasta el máximo de
+  cada columna; lo demás va a las que no dicen su ancho, en proporción a su máximo (por igual si están vacías); si no hay, a las de ancho fijo, y si
+  tampoco, a las de %. El % de una columna, dentro de una celda que la abarca, es de esa celda. Las sumas ya no pierden píxeles al redondear.
+- Medido con 120 tablas al azar contra Chrome (diferencia de 5 px como mucho): de 42 iguales a 114; las otras seis son de lo que miden las letras.
+- Prueba: `test_tabla_abarca`. WPT, dibujos de css-tables y CSS2/tables: 318 -> 322 (colspan-004, table-colspan-percent-auto y dos de
+  excess-width-distribution); JavaScript, igual. Acid3 100/100.
