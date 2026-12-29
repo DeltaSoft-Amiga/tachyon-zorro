@@ -13646,5 +13646,15 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   que resolver en cada elemento); los demás nombres, `var(--@env nombre, respaldo)`, igual que `attr()` e `if()`: su respaldo, o un valor que no sirve.
   `element.style` guarda lo escrito.
 - WPT css-env: de 9 a 51 de 53. Quedan `revert-rule` en el respaldo y una llave sin cerrar. Prueba: `test_css_env`.
-- Pendiente: los dibujos de esa ventana son palabras de Material Icons y Google Symbols ("perm_identity"), que la letra cambia por un dibujo con una
-  ligadura (GSUB 4). El fichero de Google no trae los iconos en su cmap: hay que leer las ligaduras.
+
+### 2026-12-29 — Iconos escritos con palabras, <svg> con display: flex y lo fijo dentro de lo fijo
+
+- Material Icons y Material Symbols escriben el icono con su nombre ("perm_identity") y la letra lo cambia por un dibujo con una ligadura (GSUB 4, también
+  dentro de un 7). El fichero que da Google no trae esos dibujos en su cmap. `src_c/fuente_var.c` lee las ligaduras (`_fuente_ligadura`) y rehace el
+  fichero con un cmap de formato 12 donde el dibujo `g` es el carácter 0x100000+g (`_fuente_ligar`); la maqueta cambia la palabra entera por él
+  (`_pieza_icono`). Solo en las familias que llevan "material", "symbols" o "icon" en el nombre.
+- Un `<svg>` con `display: flex` o `grid` es una caja como una imagen: no se pintaba. Va por `_display_foto`, como `<img>`.
+- Un `position: fixed` dentro de otro lo coloca el de fuera y no `<html>`: su z-index cuenta en el contexto de aquel. La capa oscura (`z-index: -1`) de
+  la ventana de consentimiento de Google salía debajo de la página (`_fijo_espera`).
+- Pruebas: `test_iconos_ligadura` (con una letra propia, `tools/letra_iconos_prueba.py`), `test_fijo_en_fijo`. Acid3 100/100; dibujos de css-position,
+  css-flexbox, css-transforms, css-contain y CSS2/positioning, iguales que antes.

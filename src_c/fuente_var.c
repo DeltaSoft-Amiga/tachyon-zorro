@@ -786,3 +786,222 @@ LONG _fuente_peso(STRPTR entrada, STRPTR salida, LONG peso, LONG minimo)
     free(f.donde); free(f.cuanto); free(f.caja); free(f.mas); free(f.hecho); free(f.sal.p); free(d);
     return bien;
 }
+
+/* === Letras de iconos con ligaduras (Material Icons, Google Symbols): "perm_identity" es un solo dibujo === */
+
+#define _FV_LIGA 0x100000UL             /* el glifo g, como el carácter 0x100000 + g (una zona privada de Unicode) */
+
+/* El glifo de un carácter en una cmap de formato 4 o 12 */
+static ULONG _fv_glifo_de(_FvT cmap, ULONG c) {
+    int i, n = cmap.n >= 4 ? _fv_u16(cmap.p + 2) : 0;
+    const UBYTE *fin = cmap.p + cmap.n;
+    for (i = 0; i < n && 12UL + 8 * i <= cmap.n; i++) {
+        ULONG o = _fv_u32(cmap.p + 8 + 8 * i), k;
+        const UBYTE *t = cmap.p + o;
+        if (o > cmap.n || cmap.n - o < 16) continue;
+        if (_fv_u16(t) == 4 && c < 0xFFFF) {
+            ULONG seg = _fv_u16(t + 6) / 2;
+            if (16 + 8 * seg > (ULONG)(fin - t)) continue;
+            for (k = 0; k < seg; k++) if (c <= _fv_u16(t + 14 + 2 * k)) {
+                ULONG p = _fv_u16(t + 16 + 2 * seg + 2 * k), del = _fv_u16(t + 16 + 4 * seg + 2 * k), ro = _fv_u16(t + 16 + 6 * seg + 2 * k), g;
+                if (c < p) break;
+                if (ro == 0) g = (c + del) & 0xFFFF;
+                else {
+                    ULONG q = 16 + 6 * seg + 2 * k + ro + 2 * (c - p);
+                    if (q + 2 > (ULONG)(fin - t)) break;
+                    g = _fv_u16(t + q);
+                    if (g) g = (g + del) & 0xFFFF;
+                }
+                if (g) return g;
+                break;
+            }
+        } else if (_fv_u16(t) == 12) {
+            ULONG grupos = _fv_u32(t + 12);
+            if (grupos > (ULONG)(fin - t - 16) / 12) continue;
+            for (k = 0; k < grupos; k++) {
+                ULONG p = _fv_u32(t + 16 + 12 * k);
+                if (c >= p && c <= _fv_u32(t + 20 + 12 * k)) return _fv_u32(t + 24 + 12 * k) + (c - p);
+            }
+        }
+    }
+    return 0;
+}
+
+/* El fichero entero, de WOFF2 a TrueType si hace falta; NULL si no se puede */
+static UBYTE *_fv_leer(STRPTR nombre, LONG *largo) {
+    BPTR fh = Open((CONST_STRPTR)nombre, MODE_OLDFILE);
+    UBYTE *d = NULL, *s;
+    LONG n;
+    if (!fh) return NULL;
+    Seek(fh, 0, OFFSET_END);
+    n = Seek(fh, 0, OFFSET_BEGINNING);
+    if (n > 64 && n < 8 * 1024 * 1024 && (d = (UBYTE *)malloc(n)) && Read(fh, d, n) != n) { free(d); d = NULL; }
+    Close(fh);
+    if (d && _fv_u32(d) == 0x774F4632) { s = _fv_de_woff2(d, n, &n); free(d); d = s; }
+    *largo = n;
+    return d;
+}
+
+/* En qué sitio de una Coverage está el glifo (-1: no está) */
+static LONG _fv_cubre(_FvT t, ULONG o, ULONG g) {
+    ULONG n, k;
+    if (o + 4 > t.n) return -1;
+    n = _fv_u16(t.p + o + 2);
+    if (_fv_u16(t.p + o) == 1) {
+        if (o + 4 + 2 * n > t.n) return -1;
+        for (k = 0; k < n; k++) if (_fv_u16(t.p + o + 4 + 2 * k) == g) return k;
+    } else {
+        if (o + 4 + 6 * n > t.n) return -1;
+        for (k = 0; k < n; k++) {
+            const UBYTE *r = t.p + o + 4 + 6 * k;
+            if (g >= _fv_u16(r) && g <= _fv_u16(r + 2)) return _fv_u16(r + 4) + (g - _fv_u16(r));
+        }
+    }
+    return -1;
+}
+
+/* El glifo de la ligadura que se lleva los n enteros; 0 si no hay (GSUB, LookupType 4, y el 7 que lleve uno) */
+static ULONG _fv_liga(_FvT t, const UWORD *gs, ULONG n) {
+    ULONG lista, i, j, k, z, nl;
+    if (t.n < 10 || n < 2) return 0;
+    lista = _fv_u16(t.p + 8);
+    if (lista + 2 > t.n) return 0;
+    nl = _fv_u16(t.p + lista);
+    if (lista + 2 + 2 * nl > t.n) return 0;
+    for (i = 0; i < nl; i++) {
+        ULONG lk = lista + _fv_u16(t.p + lista + 2 + 2 * i), ns;
+        if (lk + 6 > t.n) continue;
+        ns = _fv_u16(t.p + lk + 4);
+        if (lk + 6 + 2 * ns > t.n) continue;
+        for (j = 0; j < ns; j++) {
+            ULONG st = lk + _fv_u16(t.p + lk + 6 + 2 * j), tipo = _fv_u16(t.p + lk), ls, nq;
+            LONG c;
+            if (st + 8 > t.n) continue;
+            if (tipo == 7) { tipo = _fv_u16(t.p + st + 2); st += _fv_u32(t.p + st + 4); if (st > t.n || t.n - st < 6) continue; }
+            if (tipo != 4 || (c = _fv_cubre(t, st + _fv_u16(t.p + st + 2), gs[0])) < 0) continue;
+            if (c >= _fv_u16(t.p + st + 4) || st + 8 + 2 * c > t.n) continue;
+            ls = st + _fv_u16(t.p + st + 6 + 2 * c);
+            if (ls + 2 > t.n) continue;
+            nq = _fv_u16(t.p + ls);
+            if (ls + 2 + 2 * nq > t.n) continue;
+            for (k = 0; k < nq; k++) {
+                ULONG l = ls + _fv_u16(t.p + ls + 2 + 2 * k);
+                if (l + 4 + 2 * (n - 1) > t.n || _fv_u16(t.p + l + 2) != n) continue;
+                for (z = 1; z < n && _fv_u16(t.p + l + 4 + 2 * (z - 1)) == gs[z]; z++);
+                if (z == n) return _fv_u16(t.p + l);
+            }
+        }
+    }
+    return 0;
+}
+
+/* Lo que hace falta de los últimos ficheros mirados: su GSUB y los glifos de las letras de los nombres */
+#define _FV_GUARDA 4
+static struct { char nombre[108]; UBYTE *gsub; ULONG n, vez; UWORD letra[128]; } _fv_guarda[_FV_GUARDA];
+static ULONG _fv_vez;
+
+LONG _fuente_ligadura_olvida(STRPTR fichero)
+{
+    int i;
+    for (i = 0; i < _FV_GUARDA; i++) if (!fichero[0] || strcmp(_fv_guarda[i].nombre, (char *)fichero) == 0) {
+        free(_fv_guarda[i].gsub);
+        memset(&_fv_guarda[i], 0, sizeof(_fv_guarda[i]));
+    }
+    return 0;
+}
+
+/* El carácter (0x100000 + su glifo) del dibujo que se llama así en el fichero de _fuente_ligar; 0 si no lo hay */
+LONG _fuente_ligadura(STRPTR fichero, STRPTR palabra)
+{
+    UWORD gs[64];
+    ULONG n, g;
+    int i, k = -1;
+    if (strlen((char *)fichero) >= sizeof(_fv_guarda[0].nombre)) return 0;
+    for (n = 0; palabra[n]; n++) if (n >= 64 || (UBYTE)palabra[n] >= 128) return 0;
+    for (i = 0; i < _FV_GUARDA; i++) if (_fv_guarda[i].nombre[0] && strcmp(_fv_guarda[i].nombre, (char *)fichero) == 0) k = i;
+    if (k < 0) {
+        LONG largo;
+        UBYTE *d;
+        _FvT gsub, cmap;
+        for (k = 0, i = 1; i < _FV_GUARDA; i++) if (_fv_guarda[i].vez < _fv_guarda[k].vez) k = i;
+        free(_fv_guarda[k].gsub);
+        memset(&_fv_guarda[k], 0, sizeof(_fv_guarda[k]));
+        strcpy(_fv_guarda[k].nombre, (char *)fichero);
+        if ((d = _fv_leer(fichero, &largo))) {
+            gsub = _fv_tabla(d, largo, "GSUB"); cmap = _fv_tabla(d, largo, "cmap");
+            if (gsub.p && cmap.p && (_fv_guarda[k].gsub = (UBYTE *)malloc(gsub.n))) {
+                memcpy(_fv_guarda[k].gsub, gsub.p, gsub.n);
+                _fv_guarda[k].n = gsub.n;
+                for (i = 32; i < 128; i++) _fv_guarda[k].letra[i] = (UWORD)_fv_glifo_de(cmap, i);
+            }
+            free(d);
+        }
+    }
+    _fv_guarda[k].vez = ++_fv_vez;
+    if (!_fv_guarda[k].gsub) return 0;
+    for (i = 0; i < (int)n; i++) if (!(gs[i] = _fv_guarda[k].letra[(UBYTE)palabra[i]])) return 0;
+    {
+        _FvT t;
+        t.p = _fv_guarda[k].gsub; t.n = _fv_guarda[k].n;
+        g = _fv_liga(t, gs, n);
+    }
+    return g ? (LONG)(_FV_LIGA + g) : 0;
+}
+
+/* La fuente del fichero, en el mismo, con todos sus glifos también como caracteres desde 0x100000 (font_ttf_icon los
+   busca por su carácter, y a estos solo se llega por su ligadura): 1 si lleva ligaduras y se ha escrito */
+LONG _fuente_ligar(STRPTR fichero)
+{
+    LONG n, bien = 0;
+    UBYTE *d = _fv_leer(fichero, &n), *s;
+    _FvT cmap, maxp, gsub;
+    ULONG c, g, grupos = 0, i, nt, pos, lon;
+    static const char *quita = "GPOS GDEF name kern hdmx VDMX LTSH DSIG STAT";
+    BPTR fh;
+    if (!d) return 0;
+    cmap = _fv_tabla(d, n, "cmap"); maxp = _fv_tabla(d, n, "maxp"); gsub = _fv_tabla(d, n, "GSUB");
+    if (!cmap.p || maxp.n < 6 || !gsub.p || !_fv_tabla(d, n, "glyf").p) { free(d); return 0; }
+    /* (de los caracteres que tenía, los que se pueden pedir: los de Latin-1 y los iconos de la zona privada) */
+    for (c = 32; c < 0xF900; c = c == 255 ? 0xE000 : c + 1) if (_fv_glifo_de(cmap, c)) grupos++;
+    grupos++;
+    nt = _fv_u16(d + 4);
+    lon = 12 + 16 + 12 * grupos;
+    if ((s = (UBYTE *)calloc(1, n + lon + 64))) {
+        ULONG k = 0;
+        memcpy(s, d, 12);
+        for (i = 0; i < nt; i++) {
+            char tag[5];
+            memcpy(tag, d + 12 + 16 * i, 4); tag[4] = 0;
+            if (strstr(quita, tag)) continue;
+            memcpy(s + 12 + 16 * k++, d + 12 + 16 * i, 16);
+        }
+        _fv_p16(s + 4, (UWORD)k);
+        pos = 12 + 16 * k;
+        for (i = 0; i < k; i++) {
+            UBYTE *e = s + 12 + 16 * i;
+            ULONG off = _fv_u32(e + 8), cuanto = _fv_u32(e + 12);
+            _fv_p32(e + 8, pos);
+            if (memcmp(e, "cmap", 4) == 0) {
+                UBYTE *t = s + pos, *q = t + 28;
+                _fv_p16(t + 2, 1); _fv_p16(t + 4, 3); _fv_p16(t + 6, 10); _fv_p32(t + 8, 12);
+                _fv_p16(t + 12, 12); _fv_p32(t + 16, lon - 12); _fv_p32(t + 24, grupos);
+                for (c = 32; c < 0xF900; c = c == 255 ? 0xE000 : c + 1) if ((g = _fv_glifo_de(cmap, c))) {
+                    _fv_p32(q, c); _fv_p32(q + 4, c); _fv_p32(q + 8, g); q += 12;
+                }
+                _fv_p32(q, _FV_LIGA); _fv_p32(q + 4, _FV_LIGA + _fv_u16(maxp.p + 4) - 1); _fv_p32(q + 8, 0);
+                cuanto = lon;
+                _fv_p32(e + 12, lon);
+            } else if (off > (ULONG)n || cuanto > (ULONG)n - off) { k = 0; break; }
+            else memcpy(s + pos, d + off, cuanto);
+            pos += (cuanto + 3) & ~3UL;
+        }
+        if (k && (fh = Open((CONST_STRPTR)fichero, MODE_NEWFILE))) {
+            bien = Write(fh, s, pos) == (LONG)pos;
+            Close(fh);
+        }
+        free(s);
+    }
+    free(d);
+    _fuente_ligadura_olvida(fichero);
+    return bien;
+}
