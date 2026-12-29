@@ -13658,3 +13658,9 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   la ventana de consentimiento de Google salía debajo de la página (`_fijo_espera`).
 - Pruebas: `test_iconos_ligadura` (con una letra propia, `tools/letra_iconos_prueba.py`), `test_fijo_en_fijo`. Acid3 100/100; dibujos de css-position,
   css-flexbox, css-transforms, css-contain y CSS2/positioning, iguales que antes.
+- El fondo de `<body>`, cuando es el del lienzo, va debajo de todo (`_fondo_al_lienzo`): tapaba lo que lleva `z-index: -1`. Con borde, solo baja el
+  color. También si la capa negativa la pone el JavaScript después. Prueba: `test_fondo_lienzo`; ocho casos iguales que Chrome; dibujos de
+  css-backgrounds, css-position, CSS2/zindex, zorder y backgrounds, iguales que antes.
+- Las pruebas con servidor local fallaban alguna vez sueltas (`test_imagen_dec`, `test_modulos_red_local`): se esperaba un segundo fijo y, con el
+  puerto cogido (están en el rango de las conexiones que salen), el servidor moría sin decirlo. `tools/servidores_prueba.py` espera a que escuche el
+  suyo, lo relanza y avisa si no puede; lo usan `tests/run.py` y `tools/tests_nativo.py`.
