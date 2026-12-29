@@ -13540,3 +13540,10 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   franja gris (lo contó Israel Ortuño, con una captura). Era la página ligera de YouTube con las miniaturas a medio llegar. Sin reproducir.
 - Los tres fallos vistos en `-fbbb` del gcc 6.5.0b de agosto, con la rama `amiga6` del 24-12: "b" y "e" ya están arreglados; "p" sigue, y el
   arreglo de DeltaSoft-Amiga funciona ahí. Las opciones de Tachyon, `-fbbb=acfhilmnz0`, evitan los tres.
+
+### 2026-12-29 — Flexbox: botones con el ancho en % y topes de una foto
+
+- Un `<input type=button>` (submit, reset) con el ancho en % va en una caja auxiliar con `min-width: 0` y encogía por debajo de su texto. Ese 0
+  es para los campos de texto (CSS Sizing 5.2.2); la del botón lleva el mínimo de su contenido, que es su texto entero.
+- `_flex_cruz_imagen`: con `box-sizing: border-box`, el tope y el suelo del alto de una foto llevan dentro su relleno y su borde.
+- WPT: css-flexbox (del 60 al 119), de 471 a 494 de 527. Prueba: `test_flex_boton_foto`.
