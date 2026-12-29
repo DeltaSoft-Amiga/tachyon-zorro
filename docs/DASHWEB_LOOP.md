@@ -13525,11 +13525,14 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   (`marker-hit-testing`) y el ancho de un `<li>` vacío con la marca dentro.
 - Prueba: `test_marca_calculada`.
 
-### 2026-12-29 — Pendiente: un recuadro con márgenes al lado de un flotante
+### 2026-12-29 — Los márgenes en % de una caja al lado de un flotante
 
 - En en.wikipedia.org/wiki/MorphOS, con la ventana a 1842 de ancho, el aviso "This section needs to be updated" (una tabla con margen del 10 %
-  a cada lado) pisa unos puntos de la ficha flotante de la derecha. En Chrome se estrecha y acaba donde el texto. Visto en MorphOS con la
-  0.17.0-beta; sin mirar en los demás sistemas ni buscar la causa.
+  a cada lado) pisaba la ficha flotante de la derecha. Visto en MorphOS con la 0.17.0-beta.
+- La caja se maqueta con el ancho del hueco, y sus márgenes y rellenos en % salían de ese ancho y no del de su contenedor. Van ya como
+  `width`: en px del contenedor antes de `_bloque`. Los que había guardado `_caja_leida` al medirla se olvidan antes y después.
+- Igual que Chrome con tabla, `overflow: hidden` y flex. La página de la Wikipedia, sin mirar a ese ancho.
+- Prueba: `test_flotante_margen_pc`.
 
 ### 2026-12-29 — Pendiente: franja vacía a la derecha, y el gcc de bebbo de hoy
 
