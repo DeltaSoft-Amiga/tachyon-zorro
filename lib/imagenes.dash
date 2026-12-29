@@ -105,6 +105,7 @@ struct Imagenes
     # los src que no se pudieron traer o leer: una <img> nueva con uno de ellos recibe su error (antes nada: un
     # new Image() que pedía un formato que no hay no acababa nunca; html5test, tarea 76b)
     fallidas: {String: Bool} = nil
+    reales: {String: Int} = nil      # src -> ancho * 65536 + alto de su fichero: la guardada puede ser más pequeña
     sin_poner: {String: Int} = nil   # src -> tamaño de las llegadas en esta vuelta, por poner en sus <img>
     imgs: [Nodo] = nil               # las de la página y su src, para no buscarlas con cada una (_imagenes_poner_pagina)
     imgs_src: [String] = nil
@@ -149,8 +150,49 @@ func _imagen_avisar(im: Imagenes, src: String, img: Int)
         end
         im.fallidas[src] = true
     else
-        im.avisos[src] = "" + image_width(img) + ":" + image_height(img)
+        wh = _imagen_real(im, src, img, "")
+        im.avisos[src] = "" + (wh / 65536) + ":" + (wh % 65536)
     end
+end
+
+# El ancho * 65536 + alto de una imagen: los de su fichero (lo que dice un SVG de sí mismo), no los de la guardada, que se
+# reduce a como se ve. fichero: el suyo, al llegar; "" después
+func _imagen_real(im: Imagenes, src: String, img: Int, fichero: String) -> Int
+    if im.reales != nil and im.reales.has(src)
+        return im.reales[src]
+    end
+    if _svg_natural != nil and _svg_natural.has(src)
+        return _svg_natural[src]
+    end
+    w = image_width(img)
+    h = image_height(img)
+    if fichero != ""
+        wh = imagen_fichero_medidas(fichero)
+        rw = wh / 65536
+        rh = wh % 65536
+        # (si su proporción no es la de la guardada, está girada por su EXIF: vale esta)
+        mal = Double(w) * Double(rh) - Double(h) * Double(rw)
+        if mal < 0.0
+            mal = 0.0 - mal
+        end
+        if (rw > w or rh > h) and rw > 0 and rh > 0 and mal <= Double(rw + rh) * 2.0
+            if im.reales == nil
+                var r: {String: Int} = {}
+                im.reales = r
+            end
+            im.reales[src] = wh
+            return wh
+        end
+    end
+    return w * 65536 + h
+end
+
+# w x h de la última imagen que dio dom_img_src, entre su densidad. Lo que un SVG no dice de sí mismo no se divide
+func imagen_con_densidad(src: String, w: Int, h: Int) -> [Int]
+    if _svg_modos != nil and _svg_modos.has(src)
+        return [w, h]
+    end
+    return dom_img_natural(w, h)
 end
 
 # Los avisos de imágenes pendientes (y los olvida); nil si no hay
@@ -943,7 +985,7 @@ func _imagenes_pedir_suyas(im: Imagenes, n: Nodo, base: Url) -> Bool
         src = dom_img_src(n)
         if src != "" and im.por_src.has(src)
             if im.por_src[src] != 0
-                _imagen_tamano(n, im.por_src[src])
+                _imagen_tamano(im, n, src, im.por_src[src])
                 # (una <img> nueva con una imagen que ya estaba: su load también; el JavaScript no lo repite)
                 _imagen_avisar(im, src, im.por_src[src])
             elif im.fallidas != nil and im.fallidas.has(src)
@@ -975,7 +1017,7 @@ func _imagenes_pedir_suyas(im: Imagenes, n: Nodo, base: Url) -> Bool
                 im.cola.push(pedida)
             else
                 im.por_src[src] = _imagen_traer(im, base, src)
-                _imagen_tamano(n, im.por_src[src])
+                _imagen_tamano(im, n, src, im.por_src[src])
                 _imagen_avisar(im, src, im.por_src[src])
             end
         end
@@ -1385,7 +1427,11 @@ end
 func _imagen_llegada(im: Imagenes, doc: Nodo, p: Pedida, img: Int) -> Bool
     img = _imagen_a_su_vista(im, p.src, img)
     im.por_src[p.src] = img
-    if p.tinte < 0 and not p.de_fondo
+    wh = 0
+    if p.tinte < 0 and not p.de_fondo and p.fuente == ""
+        if img != 0
+            wh = _imagen_real(im, p.src, img, p.fichero)
+        end
         _imagen_avisar(im, p.src, img)
     end
     if img == 0
@@ -1402,7 +1448,7 @@ func _imagen_llegada(im: Imagenes, doc: Nodo, p: Pedida, img: Int) -> Bool
             var s: {String: Int} = {}
             im.sin_poner = s
         end
-        im.sin_poner[p.src] = image_width(img) * 65536 + image_height(img)
+        im.sin_poner[p.src] = wh
     end
     return true
 end
@@ -1959,7 +2005,7 @@ func _imagenes_recorrer(im: Imagenes, n: Nodo, base: Url)
             if not im.por_src.has(src)
                 im.por_src[src] = _imagen_traer(im, base, src)
             end
-            _imagen_tamano(n, im.por_src[src])
+            _imagen_tamano(im, n, src, im.por_src[src])
         end
         return
     end
@@ -2428,11 +2474,12 @@ func _pedida_svg(im: Imagenes, p: Pedida)
 end
 
 # width/height que faltan, con el tamaño real de la imagen; true si les faltaba
-func _imagen_tamano(n: Nodo, img: Int) -> Bool
+func _imagen_tamano(im: Imagenes, n: Nodo, src: String, img: Int) -> Bool
     if img == 0
         return false
     end
-    return _imagen_tamano_de(n, image_width(img), image_height(img))
+    wh = _imagen_real(im, src, img, "")
+    return _imagen_tamano_de(n, wh / 65536, wh % 65536)
 end
 
 func _imagen_tamano_de(n: Nodo, rw: Int, rh: Int) -> Bool
@@ -2464,6 +2511,9 @@ func _imagen_tamano_de(n: Nodo, rw: Int, rh: Int) -> Bool
         ah = _svg_natural[src] % 65536
         libre = imagenes_svg_modo(src) == 2
     end
+    real = imagen_con_densidad(src, aw, ah)
+    aw = real[0]
+    ah = real[1]
     if w <= 0 and h <= 0
         w = aw
         h = ah

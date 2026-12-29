@@ -13664,3 +13664,16 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 - Las pruebas con servidor local fallaban alguna vez sueltas (`test_imagen_dec`, `test_modulos_red_local`): se esperaba un segundo fijo y, con el
   puerto cogido (están en el rango de las conexiones que salen), el servidor moría sin decirlo. `tools/servidores_prueba.py` espera a que escuche el
   suyo, lo relanza y avisa si no puede; lo usan `tests/run.py` y `tools/tests_nativo.py`.
+
+### 2026-12-29 — La densidad de `srcset`, `naturalWidth` y el contorno de una caja agrandada
+
+- `srcset`: el `src` es la candidata de 1x si ninguna lo es ni llevan `w` (`_srcset_elegir`); antes se cogía la de 2x. El tamaño natural de una
+  imagen es el de su fichero entre su densidad, y con descriptor `w`, el ancho de `sizes` si son píxeles o `em` (`dom_img_natural`). Lo que un SVG
+  no dice de sí mismo no se divide (`imagen_con_densidad`). Un `sizes` con `vw` se queda como estaba: la medida no cambiaría con la ventana.
+- `naturalWidth`, y el tamaño de otra `<img>` con la misma dirección, salían de la imagen guardada, que se reduce a como se ve: una foto de 320 vista
+  a 10 decía 14. Ahora, de la cabecera de su fichero (`Imagenes.reales`, `_imagen_real`), salvo si su proporción es otra (girada por su EXIF).
+- El contorno (`outline`) de un bloque con `transform: scale`, suyo o de fuera, crece con él (`_contorno`): era una raya por medio de las fotos de
+  indieretronews.com.
+- `box-shadow: inset` en una imagen con relleno y en un campo de texto (`_caja_de_pieza`): solo se pintaba en los bloques.
+- Pruebas: `test_srcset_densidad`, `test_contorno_escala`. WPT: naturalWidth-naturalHeight-width-height, de 158 a 208 de 258 (lo que falta, SVG de
+  tamaño 0); dibujos de css-ui, css-backgrounds, css-transforms y css-images, iguales que antes. Acid3 100/100.

@@ -2554,9 +2554,110 @@ const DOM_IMG_ANCHO = 1024
 # (algún <source> lleva media: al cambiar el tamaño de la ventana hay que mirar otra vez qué imagen toca)
 var dom_hay_source_media: Bool = false
 
+# De la última dirección que dio dom_img_src: su descriptor w (0 si no lleva) y su densidad en milésimas (la de 2x, 2000), y
+# el sizes que le toca. Su tamaño natural sale de ahí: dom_img_natural
+var _img_w: Int = 0
+var _img_x: Int = 1000
+var _img_sizes: String = ""
+
+# El tamaño natural de una imagen de rw x rh puntos, la de la última dirección que dio dom_img_src: entre su densidad (HTML,
+# "density-corrected natural width and height"). Con descriptor w, el ancho de su sizes si son píxeles
+func dom_img_natural(rw: Int, rh: Int) -> [Int]
+    if _img_w > 0 and rw > 0
+        s = _sizes_px(_img_sizes, false)
+        if s > 0
+            alto = Int(Double(rh) * Double(s) / Double(rw) + 0.5)
+            if alto < 1
+                alto = 1
+            end
+            return [s, alto]
+        end
+    elif _img_w == 0 and _img_x != 1000 and _img_x > 0
+        w = Int(Double(rw) * 1000.0 / Double(_img_x) + 0.5)
+        h = Int(Double(rh) * 1000.0 / Double(_img_x) + 0.5)
+        if w > 0 and h > 0
+            return [w, h]
+        end
+    end
+    return [rw, rh]
+end
+
+# Un número sin signo ("1.5"), en milésimas; 0 si no lo es
+func _milesimas(v: String) -> Int
+    r = 0
+    cifras = -1
+    i = 0
+    while i < v.length
+        c = str_code(v, i)
+        if c == 46 and cifras < 0
+            cifras = 0
+        elif c >= 48 and c <= 57 and r < 2000000
+            if cifras < 3
+                r = r * 10 + c - 48
+                if cifras >= 0
+                    cifras = cifras + 1
+                end
+            end
+        else
+            return 0
+        end
+        i = i + 1
+    end
+    if cifras < 0
+        cifras = 0
+    end
+    while cifras < 3
+        r = r * 10
+        cifras = cifras + 1
+    end
+    return r
+end
+
+# El ancho en píxeles que dice un sizes en esta ventana; 0 si no son píxeles (o em). fijo: solo si no depende de la ventana
+func _sizes_px(sizes: String, fijo: Bool) -> Int
+    if sizes == ""
+        return 0
+    end
+    for trozo in css_partir(sizes, 44)
+        c = str_lower(str_trim(trozo))
+        f = -1
+        i = c.length - 1
+        while i >= 0
+            k = str_code(c, i)
+            if k == 41
+                f = i
+                break
+            end
+            i = i - 1
+        end
+        largo = c
+        if f >= 0
+            if fijo or not str_starts(c, "(") and not str_starts(c, "not")
+                return 0
+            end
+            largo = str_trim(c[f + 1:])
+            if largo == ""
+                return 0
+            end
+            if not css_media_vale(c[:f + 1])
+                continue
+            end
+        end
+        if str_ends(largo, "rem")
+            return (_milesimas(largo[:largo.length - 3]) * 16 + 500) / 1000
+        elif str_ends(largo, "em")
+            return (_milesimas(largo[:largo.length - 2]) * 16 + 500) / 1000
+        elif str_ends(largo, "px")
+            return (_milesimas(largo[:largo.length - 2]) + 500) / 1000
+        end
+        return 0
+    end
+    return 0
+end
+
 # La dirección que se usa de un <img>: de su srcset (o del de un <source> de su <picture> con un tipo que
 # se sabe leer), la más pequeña que no se quede corta para el ancho al que se va a ver (su width o
-# DOM_IMG_ANCHO); con descriptores x, la de 1x. Si no hay srcset, su src. Un <source> con media vale si vale con la ventana de ahora
+# DOM_IMG_ANCHO); con descriptores x, la de 1x (su src, si no hay otra). Si no hay srcset, su src. Un <source> con media vale si vale con la ventana de ahora
 # Un <object> que es una imagen (data:image/..., type image/... o una dirección .png, .jpg, .gif, .webp): se ve como
 # un <img> de src su data, y lo mismo un <embed> con su src; los demás enseñan lo de dentro (Acid2: sus ojos son el tercer <object> de una cadena en
 # la que los dos de fuera fallan)
@@ -2624,10 +2725,11 @@ func dom_img_src(n: Nodo) -> String
     elif n.nombre == "embed"
         return str_trim(dom_atributo(n, "src"))
     end
-    objetivo = Int(dom_atributo(n, "width"))
-    if objetivo <= 0
-        objetivo = DOM_IMG_ANCHO
-    end
+    _img_w = 0
+    _img_x = 1000
+    _img_sizes = ""
+    pedido = Int(dom_atributo(n, "width"))
+    src = dom_atributo(n, "src")
     p = n.padre
     if p != nil and p.tipo == DOM_ELEMENTO and p.nombre == "picture"
         for s in p.hijos
@@ -2640,7 +2742,8 @@ func dom_img_src(n: Nodo) -> String
             if s.tipo == DOM_ELEMENTO and s.nombre == "source" and dom_tiene_atributo(s, "srcset") and (not dom_tiene_atributo(s, "media") or css_media_vale(dom_atributo(s, "media")))
                 tipo = str_lower(dom_atributo(s, "type"))
                 if tipo == "" or tipo == "image/jpeg" or tipo == "image/png" or tipo == "image/gif" or tipo == "image/bmp" or tipo == "image/webp" or tipo == "image/svg+xml"
-                    elegida = _srcset_elegir(dom_atributo(s, "srcset"), objetivo)
+                    _img_sizes = dom_atributo(s, "sizes")
+                    elegida = _srcset_elegir(dom_atributo(s, "srcset"), pedido, "")
                     if elegida != ""
                         return elegida
                     end
@@ -2649,15 +2752,28 @@ func dom_img_src(n: Nodo) -> String
         end
     end
     if dom_tiene_atributo(n, "srcset")
-        elegida = _srcset_elegir(dom_atributo(n, "srcset"), objetivo)
+        _img_sizes = dom_atributo(n, "sizes")
+        elegida = _srcset_elegir(dom_atributo(n, "srcset"), pedido, src)
         if elegida != ""
             return elegida
         end
     end
-    return dom_atributo(n, "src")
+    return src
 end
 
-func _srcset_elegir(srcset: String, objetivo: Int) -> String
+# pedido: el width de la imagen (0 si no lo dice); src: el suyo, que es otra de 1x si ninguna lo es ni llevan w
+func _srcset_elegir(srcset: String, pedido: Int, src: String) -> String
+    objetivo = pedido
+    if objetivo <= 0
+        objetivo = _sizes_px(_img_sizes, true)
+        if objetivo <= 0
+            objetivo = DOM_IMG_ANCHO
+        end
+    end
+    _img_w = 0
+    _img_x = 1000
+    cerca = ""
+    cerca_x = 0
     mejor = ""
     mejor_w = 0
     mayor = ""
@@ -2694,16 +2810,32 @@ func _srcset_elegir(srcset: String, objetivo: Int) -> String
             end
         elif desc == "" or desc == "1x" or desc == "1.0x"
             una_x = dir
+        elif str_ends(desc, "x")
+            # (la de densidad más baja que no se queda corta; si todas se quedan, la más alta)
+            x = _milesimas(desc[:desc.length - 1])
+            if x > 0 and (cerca == "" or (x >= 1000 and (cerca_x < 1000 or x < cerca_x)) or (x < 1000 and cerca_x < 1000 and x > cerca_x))
+                cerca = dir
+                cerca_x = x
+            end
         end
     end
     if mejor != ""
+        _img_w = mejor_w
         return mejor
     end
     if mayor != ""
+        _img_w = mayor_w
         return mayor
     end
     if una_x != ""
         return una_x
+    end
+    if cerca != ""
+        if src != "" and not _formato_raro(src)
+            return src
+        end
+        _img_x = cerca_x
+        return cerca
     end
     return primera
 end
