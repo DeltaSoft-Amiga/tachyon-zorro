@@ -2864,6 +2864,7 @@ static JSValue _jsdom_objeto(JSContext *ctx, _Dash_Nodo *n) {
         pt = clave ? JS_GetPropertyStr(ctx, g, "__dashweb_protos") : JS_UNDEFINED;
         if (JS_IsObject(pt)) {
             JSValue p = JS_GetPropertyStr(ctx, pt, clave);
+            if (!JS_IsObject(p) && n->tipo == DOM_ELEMENTO) { JS_FreeValue(ctx, p); p = JS_GetPropertyStr(ctx, pt, "#elemento"); }
             if (JS_IsObject(p)) JS_SetPrototype(ctx, o, p);
             JS_FreeValue(ctx, p);
         }

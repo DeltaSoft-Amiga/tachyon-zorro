@@ -13604,5 +13604,10 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   corta. En el Amiga y en MorphOS no se ha mirado: que a un G5 le cueste más GitHub no queda explicado por esto.
 - Un solo error, en la lista de incidencias (`ariaNotify`, avisos para lectores de pantalla; no se ve nada raro). La causa es de aquí: lo que
   una página pone en `Element.prototype` aparece también en `Document.prototype` y en `document`. Con eso GitHub cree que `document` ya
-  tiene `ariaNotify`, usa el de los elementos y ahí `ownerDocument` es null. **Por hacer:** que `Element.prototype` no sea compartido con
-  `Node.prototype`. Para verlo: `Element.prototype.x = 1; "x" in Document.prototype` tiene que dar false.
+  tiene `ariaNotify`, usa el de los elementos y ahí `ownerDocument` es null.
+- Arreglado: los elementos tienen su prototipo (`NE` en el preludio, de donde cuelgan los de cada etiqueta), encima del de los nodos (`N`).
+  El preludio define todo en `N` y al final `repartirPrototipos` copia a `NE` lo que no es de `Node`, porque las páginas miran las
+  propiedades propias de `Element.prototype`. Lo que el preludio cambie en `N` después de eso hay que cambiarlo también en `NE`
+  (`offsetWidth` y `offsetHeight`). `Element.prototype` y los de HTML y SVG siguen siendo el mismo objeto.
+- Comprobado: batería de Linux, Acid3 100/100, WPT igual (dom, custom-elements, shadow-dom, domparsing y html/dom: 478 ficheros); la lista
+  de incidencias de python/cpython ya no da el error. Prueba: `test_jsdom_proto_elemento`.
