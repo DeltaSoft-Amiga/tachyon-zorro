@@ -13552,8 +13552,21 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 
 ### 2026-12-29 — Pendiente: lo visto al grabar Tachyon en MorphOS
 
-- Las letras de más de unos 200 px salen diminutas (visto en una página propia, con letra web).
 - apple.com: el menú de arriba pierde sus entradas al acabar de cargar, y al bajar sale un cuadro negro en la segunda sección.
-- reddit.com/r/amiga: el redondel de la comunidad se queda gris (Wayfarer 13.2 y Amelinium 2.1.6 pintan la imagen).
 - Ir de una página pesada a otra en la misma ventana (nasa.gov y luego apple.com) tardó más de 40 s; recién abierto, mucho menos.
 - Memoria con nasa.gov abierta y recién arrancado, en MorphOS: Tachyon 215 MB, Amelinium 180, Wayfarer 350. Sin nada: unos 40, 35 y 290.
+
+### 2026-12-29 — Fotos con display: flex, letras de más de 200 px y css-overflow
+
+- Una foto (img, video, canvas, iframe, embed) con `display: flex`, `grid` o `table` se maquetaba como una caja sin nada dentro y salía
+  vacía: el icono de reddit.com/r/amiga. Ahora `_display_foto` (lib/estilo.dash) la deja en `block` o `inline-block`, y getComputedStyle da lo
+  que puso la página (`-dw-l-display`).
+- `font_from_ttf` de Dash da 0 con más de 200 px (`dash_fontweb.c`), y salía la letra del sistema a 8 px. `fuente_web_ancha` pide entonces la
+  de 200. Pedido a Dash que suba el tope; cuando lo haga se usará sola.
+- scrollWidth y scrollHeight cuentan el rectángulo que coge lo girado o torcido (`_caja_torcida`).
+- elementFromPoint y el ratón: un punto fuera de la curva de un `border-radius` no es de esa caja, ni de lo que ella recorta (`_tras_esquina`).
+- Clases PerformanceNavigationTiming, PerformanceResourceTiming, PerformanceMark, PerformanceMeasure, PerformanceNavigation y
+  PerformanceTiming: a Reddit le faltaban dos y cortaba su código.
+- `JS=` (diagnóstico) vuelve a preparar su consulta si antes de la hora se va a otra página.
+- WPT css-overflow: de 474 a 494 de 645 (los 131 ficheros). Quedan scroll-axis-lock (nuevo, 42), scrollbar-gutter (28) y los márgenes en
+  modos de escritura verticales. Pruebas: `test_foto_display_flex`, `test_fuente_tope`, `test_giro_desborde_esquina`.

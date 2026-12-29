@@ -4604,6 +4604,65 @@ func _desborde_recorta(n: Nodo) -> Bool
     return n.k.k_recorta
 end
 
+# ¿Gira o tuerce t lo que coge en la pantalla?
+func _tuerce(t: String) -> Bool
+    if t == ""
+        return false
+    end
+    v = str_lower(t)
+    return str_find(v, "rotate") >= 0 or str_find(v, "skew") >= 0 or str_find(v, "matrix") >= 0
+end
+
+# El rectángulo derecho que coge la caja de n con ese transform, desde su sitio en el flujo: [x, y, ancho, alto]
+func _caja_torcida(n: Nodo, t: String) -> [Int]
+    x = n.caja_x
+    y = n.caja_y
+    if n.raro.caja_mov != nil
+        x = n.raro.caja_mov[0]
+        y = n.raro.caja_mov[1]
+    end
+    em = estilo_px(_val(n.estilo, "font-size", "16px"), 0, 0)
+    o = _origen_fino(_val(n.estilo, "transform-origin", _val(n.estilo, "-webkit-transform-origin", "50% 50%")), [0, 0, n.caja_w, n.caja_h], em)
+    mt = _m4_en(_m4_de(t, em, n.caja_w, n.caja_h), o[0], o[1], o[2])
+    var x0: Double = 0.0
+    var y0: Double = 0.0
+    var x1: Double = 0.0
+    var y1: Double = 0.0
+    for k in (0..3)
+        var px: Double = Double(n.caja_w * (k % 2))
+        var py: Double = Double(n.caja_h * (k / 2))
+        var w: Double = mt[12] * px + mt[13] * py + mt[15]
+        if w < 0.001
+            w = 0.001
+        end
+        var qx: Double = (mt[0] * px + mt[1] * py + mt[3]) / w
+        var qy: Double = (mt[4] * px + mt[5] * py + mt[7]) / w
+        if k == 0 or qx < x0
+            x0 = qx
+        end
+        if k == 0 or qx > x1
+            x1 = qx
+        end
+        if k == 0 or qy < y0
+            y0 = qy
+        end
+        if k == 0 or qy > y1
+            y1 = qy
+        end
+    end
+    ax = x + _al_suelo(x0 + 0.01)
+    ay = y + _al_suelo(y0 + 0.01)
+    return [ax, ay, x + _al_suelo(x1 + 0.5) - ax, y + _al_suelo(y1 + 0.5) - ay]
+end
+
+func _al_suelo(v: Double) -> Int
+    r = Int(v)
+    if Double(r) > v
+        r = r - 1
+    end
+    return r
+end
+
 func _desborde_en(doc: Nodo, n: Nodo, lado: Int)
     for h in n.hijos
         if h.tipo == DOM_ELEMENTO
@@ -4617,19 +4676,31 @@ func _desborde_en(doc: Nodo, n: Nodo, lado: Int)
             end
             if h.caja_pase == doc.caja_pase
                 # (con scale, lo que se ve de él)
+                hx = h.caja_x
+                hy = h.caja_y
                 ancho = h.caja_w
                 alto = h.caja_h
-                if h.raro.caja_mov != nil and maqueta_girado(h) == h
-                    esc = maqueta_escala_de(h.estilo)
-                    ancho = ancho * esc[0] / 1000
-                    alto = alto * esc[1] / 1000
+                if maqueta_hay_transform and maqueta_girado(h) == h
+                    vale = _transformacion(h.estilo)
+                    if _tuerce(vale)
+                        # (girado o torcido: el rectángulo que coge)
+                        coge = _caja_torcida(h, vale)
+                        hx = coge[0]
+                        hy = coge[1]
+                        ancho = coge[2]
+                        alto = coge[3]
+                    elif h.raro.caja_mov != nil
+                        esc = maqueta_escala_de(h.estilo)
+                        ancho = ancho * esc[0] / 1000
+                        alto = alto * esc[1] / 1000
+                    end
                 end
-                fin = _desborde_hasta(h.caja_x, ancho)
-                desde2 = h.caja_y
+                fin = _desborde_hasta(hx, ancho)
+                desde2 = hy
                 largo2 = alto
                 if lado == 1
-                    fin = _desborde_hasta(h.caja_y, alto)
-                    desde2 = h.caja_x
+                    fin = _desborde_hasta(hy, alto)
+                    desde2 = hx
                     largo2 = ancho
                 end
                 # (una caja sin área, o que no se alcanza por el otro eje: solo cuenta su sitio en el flujo. Lo de no
@@ -4645,7 +4716,12 @@ func _desborde_en(doc: Nodo, n: Nodo, lado: Int)
                 end
                 if n == _desborde_de and h.k.k_pos != KP_ABSOLUTE and (not _desborde_sabido or _val(h.estilo, "float", "none") != "none") and (_val(h.estilo, "display", "inline") != "inline" or h.nombre == "img")
                     movida = maqueta_movida(h.estilo, lado, n.caja_w, n.caja_h)
-                    if h.raro.caja_mov != nil
+                    if h.raro.caja_mov == nil
+                        en_flujo = _desborde_hasta(h.caja_x, h.caja_w)
+                        if lado == 1
+                            en_flujo = _desborde_hasta(h.caja_y, h.caja_h)
+                        end
+                    else
                         # (los transform no cuentan para el relleno)
                         en_flujo = _desborde_hasta(h.raro.caja_mov[0], h.caja_w)
                         if lado == 1
@@ -31432,7 +31508,7 @@ func maqueta_nodo_bajo(doc: Nodo, p: Pagina, x: Int, y: Int, desde: Int) -> Nodo
         elif d.raro.pega != nil
             yy = yy - maqueta_pega_dy(d.raro.pega, desde)
         end
-        if d.nodo == nil or d.velado or x < d.x or x >= d.x + d.ancho or yy < d.y or yy >= d.y + d.alto or _en_hueco(d, x, yy) or _recortado(d, x, yy) or _sin_raton(d.nodo)
+        if d.nodo == nil or d.velado or x < d.x or x >= d.x + d.ancho or yy < d.y or yy >= d.y + d.alto or _en_hueco(d, x, yy) or _recortado(d, x, yy) or _sin_raton(d.nodo) or _tras_esquina(d.nodo, x, yy, doc.caja_pase)
             continue
         end
         if d.tipo == D_MARCO
@@ -31548,11 +31624,15 @@ func _caja_mas_dentro(n: Nodo, x: Int, y: Int, pase: Int, fija: Bool) -> Nodo
         if x < h.caja_x or x >= h.caja_x + h.caja_w or y < h.caja_y or y >= h.caja_y + h.caja_h
             continue
         end
+        curva = _fuera_de_curva(h, x, y)
+        if curva and _desborde_recorta(h)
+            continue
+        end
         r = _caja_mas_dentro(h, x, y, pase, fija)
         if r != nil
             return r
         end
-        if h.blq.caja_bloque == pase and not _sin_raton(h) and _val(h.estilo, "visibility", "visible") == "visible"
+        if not curva and h.blq.caja_bloque == pase and not _sin_raton(h) and _val(h.estilo, "visibility", "visible") == "visible"
             return h
         end
     end
@@ -31577,6 +31657,56 @@ end
 # por su casilla tapaba las de al lado: la prueba de imágenes de reCAPTCHA)
 func _recortado(d: Dibujo, x: Int, y: Int) -> Bool
     return d.recorte and (x < d.rx0 or x >= d.rx1 or y < d.ry0 or y >= d.ry1)
+end
+
+# ¿Cae x, y, que está en la caja de n, fuera de la curva de su esquina (border-radius)?
+func _fuera_de_curva(n: Nodo, x: Int, y: Int) -> Bool
+    if not n.estilo.has("border-radius")
+        return false
+    end
+    rds = _radios(n.estilo, n.caja_w, n.caja_h)
+    if rds == 0
+        return false
+    end
+    izq = x - n.caja_x
+    der = n.caja_x + n.caja_w - 1 - x
+    alt = y - n.caja_y
+    baj = n.caja_y + n.caja_h - 1 - y
+    for k in (0..3)
+        dx = izq
+        if k == 1 or k == 2
+            dx = der
+        end
+        dy = alt
+        if k >= 2
+            dy = baj
+        end
+        rx = maqueta_radio_de(rds, k)
+        ry = maqueta_radio_alto(rds, k)
+        if rx > 0 and ry > 0 and dx >= 0 and dy >= 0 and dx < rx and dy < ry
+            # (desde el centro de la curva, en partes de su radio)
+            var ex: Double = (Double(rx - dx) - 0.5) / Double(rx)
+            var ey: Double = (Double(ry - dy) - 0.5) / Double(ry)
+            if ex * ex + ey * ey > 1.0
+                return true
+            end
+        end
+    end
+    return false
+end
+
+# Lo mismo con él o con alguno de fuera que recorta lo suyo con las esquinas redondas
+func _tras_esquina(n: Nodo, x: Int, y: Int, pase: Int) -> Bool
+    p = n
+    while p != nil and p.tipo != DOM_DOCUMENTO
+        if p.tipo == DOM_ELEMENTO and p.estilo != nil and p.caja_pase == pase and p.estilo.has("border-radius")
+            if (p == n or _desborde_recorta(p)) and _fuera_de_curva(p, x, y)
+                return true
+            end
+        end
+        p = dom_padre_pintado(p)
+    end
+    return false
 end
 
 # ¿x, y cae en el hueco de un borde redondo (D_REDONDO o D_ELIPSE con estilo, el grosor: un aro, no un relleno)? Va
