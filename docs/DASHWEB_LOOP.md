@@ -13538,6 +13538,8 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 
 - En un Amiga con la 0.17.0-beta, la barra de botones, la página y la barra de estado acaban antes del borde derecho de la ventana, con una
   franja gris (lo contó Israel Ortuño, con una captura). Era la página ligera de YouTube con las miniaturas a medio llegar. Sin reproducir.
+  Para repetirlo: buscar "amigatronics" en YouTube y estirar la ventana mientras bajan las miniaturas (cree que fue así; se quedaron en "faltan
+  73"). Mirar aparte si dejan de bajar también sin tocar la ventana.
 - Los tres fallos vistos en `-fbbb` del gcc 6.5.0b de agosto, con la rama `amiga6` del 24-12: "b" y "e" ya están arreglados; "p" sigue, y el
   arreglo de DeltaSoft-Amiga funciona ahí. Las opciones de Tachyon, `-fbbb=acfhilmnz0`, evitan los tres.
 
@@ -13547,3 +13549,11 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   es para los campos de texto (CSS Sizing 5.2.2); la del botón lleva el mínimo de su contenido, que es su texto entero.
 - `_flex_cruz_imagen`: con `box-sizing: border-box`, el tope y el suelo del alto de una foto llevan dentro su relleno y su borde.
 - WPT: css-flexbox (del 60 al 119), de 471 a 494 de 527. Prueba: `test_flex_boton_foto`.
+
+### 2026-12-29 — Pendiente: lo visto al grabar Tachyon en MorphOS
+
+- Las letras de más de unos 200 px salen diminutas (visto en una página propia, con letra web).
+- apple.com: el menú de arriba pierde sus entradas al acabar de cargar, y al bajar sale un cuadro negro en la segunda sección.
+- reddit.com/r/amiga: el redondel de la comunidad se queda gris (Wayfarer 13.2 y Amelinium 2.1.6 pintan la imagen).
+- Ir de una página pesada a otra en la misma ventana (nasa.gov y luego apple.com) tardó más de 40 s; recién abierto, mucho menos.
+- Memoria con nasa.gov abierta y recién arrancado, en MorphOS: Tachyon 215 MB, Amelinium 180, Wayfarer 350. Sin nada: unos 40, 35 y 290.
