@@ -13592,3 +13592,13 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 - Sin hacer: `font-feature-settings: "numr"` (los números de nota de apple.com salen a tamaño normal). El menú que pierde sus entradas en
   MorphOS no sale en Linux.
 - Pruebas: `test_picture_media`, `test_media_alto`, `test_gif_sin_tabla`.
+
+### 2026-12-29 — GitHub ha cambiado sus polyfills: Tachyon sigue entrando
+
+- Lo contó Ferrán García: GitHub deja fuera a navegadores viejos (Firefox ESR, Chrome anteriores). Comprobado en Linux con el programa del
+  28-12: la portada, un repositorio, un README y la lista de incidencias de python/cpython cargan enteras (de 3 a 5,6 s) y su JavaScript no se
+  corta. En el Amiga y en MorphOS no se ha mirado: que a un G5 le cueste más GitHub no queda explicado por esto.
+- Un solo error, en la lista de incidencias (`ariaNotify`, avisos para lectores de pantalla; no se ve nada raro). La causa es de aquí: lo que
+  una página pone en `Element.prototype` aparece también en `Document.prototype` y en `document`. Con eso GitHub cree que `document` ya
+  tiene `ariaNotify`, usa el de los elementos y ahí `ownerDocument` es null. **Por hacer:** que `Element.prototype` no sea compartido con
+  `Node.prototype`. Para verlo: `Element.prototype.x = 1; "x" in Document.prototype` tiene que dar false.
