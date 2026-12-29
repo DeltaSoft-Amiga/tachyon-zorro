@@ -1,5 +1,5 @@
 /* nanosvg (memononen/nanosvg, zlib license) compiled once for dashweb: the parser and the rasterizer
-   (nanosvg.h and nanosvgrast.h are not changed) */
+   (what is changed in nanosvg.h and nanosvgrast.h says dashweb) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

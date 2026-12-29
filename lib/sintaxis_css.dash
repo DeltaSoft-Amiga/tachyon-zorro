@@ -1,0 +1,365 @@
+# La sintaxis de las --x registradas (@property y CSS.registerProperty; CSS Properties and Values API 1):
+#
+#   sintaxis_bien("<length>+ | auto")              # ¿está bien escrita?
+#   sintaxis_cumple("<length>+ | auto", "2px 1em") # ¿vale ese valor?
+#   sintaxis_suelta("2em")                         # ¿no depende de nadie? (un valor inicial no puede llevar em ni var())
+
+import "css.dash"
+
+const SINTAXIS_TIPOS = " length number percentage length-percentage color image url integer angle time resolution transform-function transform-list custom-ident string "
+const SINTAXIS_LARGOS = " px cm mm q in pt pc em rem ex rex ch rch cap rcap ic ric lh rlh vw vh vi vb vmin vmax svw svh svi svb svmin svmax lvw lvh lvi lvb lvmin lvmax dvw dvh dvi dvb dvmin dvmax cqw cqh cqi cqb cqmin cqmax "
+const SINTAXIS_DE_LETRA = " em rem ex rex ch rch cap rcap ic ric lh rlh cqw cqh cqi cqb cqmin cqmax "
+const SINTAXIS_GIROS = " matrix matrix3d translate translatex translatey translatez translate3d scale scalex scaley scalez scale3d rotate rotatex rotatey rotatez rotate3d skew skewx skewy perspective "
+const SINTAXIS_CUENTAS = " calc min max clamp round mod rem sin cos tan asin acos atan atan2 pow sqrt hypot log exp abs sign "
+
+func sintaxis_sin_blanco(t: String) -> String
+    return str_trim(str_replace(str_replace(str_replace(str_replace(t, "\t", " "), "\n", " "), "\r", " "), str_char(12), " "))
+end
+
+func sintaxis_bien(sintaxis: String) -> Bool
+    s = sintaxis_sin_blanco(sintaxis)
+    if s == "*"
+        return true
+    elif s == ""
+        return false
+    end
+    for op in str_split(s, "|")
+        o = str_trim(op)
+        if o == ""
+            return false
+        end
+        multiple = str_ends(o, "+") or str_ends(o, "#")
+        if multiple
+            o = o[:o.length - 1]
+        end
+        if str_starts(o, "<")
+            if not str_ends(o, ">") or o.length < 3 or str_find(o, " ") >= 0 or str_find(SINTAXIS_TIPOS, " " + o[1:o.length - 1] + " ") < 0
+                return false
+            end
+            if multiple and o == "<transform-list>"
+                return false
+            end
+        elif not _sintaxis_nombre(o)
+            return false
+        end
+    end
+    return true
+end
+
+# Un nombre que no sea una palabra de todas las propiedades
+func _sintaxis_nombre(t: String) -> Bool
+    if t == "" or str_find(" initial inherit unset revert revert-layer revert-rule default ", " " + str_lower(t) + " ") >= 0
+        return false
+    end
+    i = 0
+    if str_code(t, 0) == 45
+        if t.length == 1
+            return false
+        end
+        i = 1
+    end
+    c = str_code(t, i)
+    if c >= 48 and c <= 57
+        return false
+    end
+    while i < t.length
+        c = str_code(t, i)
+        if c == 92
+            if i + 1 >= t.length
+                return false
+            end
+            i = i + 2
+            continue
+        end
+        if not ((c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 45 or c == 95 or c >= 128)
+            return false
+        end
+        i = i + 1
+    end
+    return true
+end
+
+# Los paréntesis, corchetes y llaves de t, cada uno con el suyo (los que quedan por cerrar valen)
+func _sintaxis_casan(t: String) -> Bool
+    pila = ""
+    i = 0
+    while i < t.length
+        c = str_code(t, i)
+        if c == 34 or c == 39
+            fin = str_find_from(t, t[i:i + 1], i + 1)
+            if fin < 0
+                return true
+            end
+            i = fin
+        elif c == 40
+            pila = pila + ")"
+        elif c == 91
+            pila = pila + "]"
+        elif c == 123
+            pila = pila + "}"
+        elif c == 41 or c == 93 or c == 125
+            if pila == "" or str_code(pila, pila.length - 1) != c
+                return false
+            end
+            pila = pila[:pila.length - 1]
+        end
+        i = i + 1
+    end
+    return true
+end
+
+func sintaxis_cumple(sintaxis: String, valor: String) -> Bool
+    s = sintaxis_sin_blanco(sintaxis)
+    if s == "*"
+        return _sintaxis_casan(valor)
+    end
+    t = valor
+    if str_find(t, "/*") >= 0
+        t = css_sin_comentarios(t)
+    end
+    t = sintaxis_sin_blanco(t)
+    if t == ""
+        return false
+    end
+    for op in str_split(s, "|")
+        o = str_trim(op)
+        separa = 0
+        if str_ends(o, "+")
+            separa = 32
+        elif str_ends(o, "#")
+            separa = 44
+        end
+        if separa == 0
+            if _sintaxis_uno(o, t)
+                return true
+            end
+            continue
+        end
+        o = o[:o.length - 1]
+        bien = true
+        for p in css_partir(t, separa)
+            q = str_trim(p)
+            if q == "" and separa == 32
+                continue
+            end
+            if q == "" or not _sintaxis_uno(o, q)
+                bien = false
+                break
+            end
+        end
+        if bien
+            return true
+        end
+    end
+    return false
+end
+
+# Qué es una medida: "n" un número, "l" una longitud, "%" un tanto por ciento, "m" una mezcla de los dos, "a" un ángulo,
+# "t" un tiempo, "r" una resolución; "" nada de eso. Con calc(), lo que digan sus unidades
+func sintaxis_medida(t: String) -> String
+    n = t.length
+    if n == 0
+        return ""
+    end
+    if str_ends(t, ")")
+        p = str_find(t, "(")
+        if p <= 0 or str_find(SINTAXIS_CUENTAS, " " + str_lower(t[:p]) + " ") < 0
+            return ""
+        end
+        r = "n"
+        i = p
+        while i < n
+            c = str_code(t, i)
+            antes = str_code(t, i - 1)
+            suelto = not ((antes >= 65 and antes <= 90) or (antes >= 97 and antes <= 122) or antes == 95)
+            if suelto and ((c >= 48 and c <= 57) or c == 46)
+                j = _sintaxis_fin_numero(t, i)
+                k = j
+                while k < n and (_sintaxis_letra(str_code(t, k)) or str_code(t, k) == 37)
+                    k = k + 1
+                end
+                tipo = _sintaxis_unidad(t[j:k])
+                if tipo == ""
+                    return ""
+                elif tipo != "n"
+                    if r == "n"
+                        r = tipo
+                    elif r != tipo
+                        if (r == "l" or r == "%" or r == "m") and (tipo == "l" or tipo == "%")
+                            r = "m"
+                        else
+                            return ""
+                        end
+                    end
+                end
+                i = k
+            else
+                i = i + 1
+            end
+        end
+        return r
+    end
+    i = 0
+    if str_code(t, 0) == 43 or str_code(t, 0) == 45
+        i = 1
+    end
+    j = _sintaxis_fin_numero(t, i)
+    if j == i
+        return ""
+    end
+    return _sintaxis_unidad(t[j:])
+end
+
+func _sintaxis_letra(c: Int) -> Bool
+    return (c >= 65 and c <= 90) or (c >= 97 and c <= 122)
+end
+
+func _sintaxis_fin_numero(t: String, i: Int) -> Int
+    j = i
+    puntos = 0
+    while j < t.length and ((str_code(t, j) >= 48 and str_code(t, j) <= 57) or (str_code(t, j) == 46 and puntos == 0))
+        if str_code(t, j) == 46
+            puntos = 1
+        end
+        j = j + 1
+    end
+    if j - i == puntos
+        return i
+    end
+    # (el exponente, si detrás de la e viene un número)
+    if j < t.length and (str_code(t, j) == 101 or str_code(t, j) == 69)
+        k = j + 1
+        if k < t.length and (str_code(t, k) == 43 or str_code(t, k) == 45)
+            k = k + 1
+        end
+        d = k
+        while k < t.length and str_code(t, k) >= 48 and str_code(t, k) <= 57
+            k = k + 1
+        end
+        if k > d
+            return k
+        end
+    end
+    return j
+end
+
+func _sintaxis_unidad(u: String) -> String
+    if u == ""
+        return "n"
+    elif u == "%"
+        return "%"
+    end
+    b = " " + str_lower(u) + " "
+    if str_find(b[1:], " ") != u.length
+        return ""
+    elif str_find(SINTAXIS_LARGOS, b) >= 0
+        return "l"
+    elif str_find(" deg rad grad turn ", b) >= 0
+        return "a"
+    elif str_find(" s ms ", b) >= 0
+        return "t"
+    elif str_find(" dpi dpcm dppx x ", b) >= 0
+        return "r"
+    end
+    return ""
+end
+
+# ¿Es t uno solo de lo que dice o ("<length>", "auto")?
+func _sintaxis_uno(o: String, t: String) -> Bool
+    if not str_starts(o, "<")
+        return css_desescapar(o) == css_desescapar(t)
+    end
+    tipo = o[1:o.length - 1]
+    if tipo == "color"
+        return str_find(t, " ") < 0 and css_valor_valido("color", t) or str_ends(t, ")") and css_valor_valido("color", t)
+    elif tipo == "custom-ident"
+        return _sintaxis_nombre(t)
+    elif tipo == "string"
+        c = str_code(t, 0)
+        if c != 34 and c != 39
+            return false
+        end
+        fin = str_find_from(t, t[:1], 1)
+        return fin < 0 or fin == t.length - 1
+    elif tipo == "url"
+        return str_starts(str_lower(t), "url(") and css_url_vale(t)
+    elif tipo == "image"
+        b = str_lower(t)
+        p = str_find(b, "(")
+        if p <= 0
+            return false
+        end
+        f = b[:p]
+        return (f == "url" or f == "light-dark" or str_ends(f, "image-set") or str_ends(f, "cross-fade") or str_ends(f, "-gradient")) and css_valor_valido("background-image", t)
+    elif tipo == "transform-function" or tipo == "transform-list"
+        cuantos = 0
+        for p in css_partir(t, 32)
+            q = str_trim(p)
+            if q == ""
+                continue
+            end
+            a = str_find(q, "(")
+            if a <= 0 or not str_ends(q, ")") or str_find(SINTAXIS_GIROS, " " + str_lower(q[:a]) + " ") < 0
+                return false
+            end
+            cuantos = cuantos + 1
+        end
+        return cuantos == 1 or (cuantos > 1 and tipo == "transform-list")
+    end
+    m = sintaxis_medida(t)
+    cero = m == "n" and not str_ends(t, ")") and str_to_double(t) == 0.0
+    if tipo == "length"
+        return m == "l" or cero
+    elif tipo == "percentage"
+        return m == "%"
+    elif tipo == "length-percentage"
+        return m == "l" or m == "%" or m == "m" or cero
+    elif tipo == "number"
+        return m == "n"
+    elif tipo == "integer"
+        return m == "n" and (str_ends(t, ")") or (str_find(t, ".") < 0 and str_find(str_lower(t), "e") < 0))
+    elif tipo == "angle"
+        return m == "a"
+    elif tipo == "time"
+        return m == "t"
+    elif tipo == "resolution"
+        return m == "r"
+    end
+    return false
+end
+
+# Un valor inicial no puede depender de la letra, de otra propiedad ni ser una palabra de todas
+func sintaxis_suelta(sintaxis: String, valor: String) -> Bool
+    b = str_lower(valor)
+    if str_find(b, "var(") >= 0 or str_find(b, "env(") >= 0
+        return false
+    end
+    t = sintaxis_sin_blanco(b)
+    if str_find(" initial inherit unset revert revert-layer revert-rule ", " " + t + " ") >= 0 and t != ""
+        return false
+    end
+    if sintaxis_sin_blanco(sintaxis) == "*"
+        return true
+    end
+    i = 0
+    while i < b.length
+        c = str_code(b, i)
+        if (c >= 48 and c <= 57) or c == 46
+            j = _sintaxis_fin_numero(b, i)
+            if j == i
+                j = i + 1
+            end
+            k = j
+            while k < b.length and _sintaxis_letra(str_code(b, k))
+                k = k + 1
+            end
+            if k > j and str_find(SINTAXIS_DE_LETRA, " " + b[j:k] + " ") >= 0
+                return false
+            end
+            i = k
+        else
+            i = i + 1
+        end
+    end
+    return true
+end

@@ -6,5 +6,7 @@ case " $CF " in
   *" -m68020"*)
     E68=${DASH:-$( [ -e "$HOME/Projects/dash/dash" ] || [ ! -e "$HOME/Projects/FreeMEMLang/dash" ] && echo "$HOME/Projects/dash" || echo "$HOME/Projects/FreeMEMLang")}/compiler/emu68
     [ -x "$E68/as" ] || { echo "Falta $E68/as (Dash con el rodeo de Emu68): DASH=<carpeta de Dash>" >&2; exit 2; }
-    CF="$CF -B$E68/" ;;
+    # Sin instrucciones de campos de bits (bfextu, bfins...): el JIT de UAE no las traduce y las interpreta de una en una.
+    # Con ellas, los sitios donde más tiempo pasaba QuickJS eran esas instrucciones y no el trabajo (2026-12-27)
+    CF="$CF -B$E68/ -mnobitfield" ;;
 esac

@@ -1026,40 +1026,45 @@ static int nsvg__spreadIndex(float t, char spread)
 	return (int)nsvg__clampf(t*255.0f, 0, 255.0f);
 }
 
+/* dashweb: one color over a line. What is not covered stays as it is, and what is covered with nothing below, or in full, is just
+   written: the same as the blend of the original, without its products */
+static void nsvg__blendColor(unsigned char* dst, int count, unsigned char* cover, unsigned int c)
+{
+	int i, cr = c & 0xff, cg = (c >> 8) & 0xff, cb = (c >> 16) & 0xff, ca = (c >> 24) & 0xff;
+	int last = -1, a = 0, ia = 0;
+	unsigned char p[4] = { 0, 0, 0, 0 };
+
+	for (i = 0; i < count; i++, dst += 4) {
+		if (cover[i] == 0) continue;
+		if (cover[i] != last) {
+			last = cover[i];
+			a = nsvg__div255(last * ca);
+			ia = 255 - a;
+			// Premultiply
+			p[0] = (unsigned char)nsvg__div255(cr * a);
+			p[1] = (unsigned char)nsvg__div255(cg * a);
+			p[2] = (unsigned char)nsvg__div255(cb * a);
+			p[3] = (unsigned char)a;
+		}
+		if (a == 0) continue;
+		if (ia == 0 || dst[3] == 0) {
+			memcpy(dst, p, 4);
+			continue;
+		}
+		// Blend over
+		dst[0] = (unsigned char)(p[0] + nsvg__div255(ia * (int)dst[0]));
+		dst[1] = (unsigned char)(p[1] + nsvg__div255(ia * (int)dst[1]));
+		dst[2] = (unsigned char)(p[2] + nsvg__div255(ia * (int)dst[2]));
+		dst[3] = (unsigned char)(p[3] + nsvg__div255(ia * (int)dst[3]));
+	}
+}
+
 static void nsvg__scanlineSolid(unsigned char* dst, int count, unsigned char* cover, int x, int y,
 								float tx, float ty, float scale, NSVGcachedPaint* cache)
 {
 
 	if (cache->type == NSVG_PAINT_COLOR) {
-		int i, cr, cg, cb, ca;
-		cr = cache->colors[0] & 0xff;
-		cg = (cache->colors[0] >> 8) & 0xff;
-		cb = (cache->colors[0] >> 16) & 0xff;
-		ca = (cache->colors[0] >> 24) & 0xff;
-
-		for (i = 0; i < count; i++) {
-			int r,g,b;
-			int a = nsvg__div255((int)cover[0] * ca);
-			int ia = 255 - a;
-			// Premultiply
-			r = nsvg__div255(cr * a);
-			g = nsvg__div255(cg * a);
-			b = nsvg__div255(cb * a);
-
-			// Blend over
-			r += nsvg__div255(ia * (int)dst[0]);
-			g += nsvg__div255(ia * (int)dst[1]);
-			b += nsvg__div255(ia * (int)dst[2]);
-			a += nsvg__div255(ia * (int)dst[3]);
-
-			dst[0] = (unsigned char)r;
-			dst[1] = (unsigned char)g;
-			dst[2] = (unsigned char)b;
-			dst[3] = (unsigned char)a;
-
-			cover++;
-			dst += 4;
-		}
+		nsvg__blendColor(dst, count, cover, cache->colors[0]);
 	} else if (cache->type == NSVG_PAINT_LINEAR_GRADIENT) {
 		// TODO: plenty of opportunities to optimize.
 		float fx, fy, dx, gy;
@@ -1071,8 +1076,15 @@ static void nsvg__scanlineSolid(unsigned char* dst, int count, unsigned char* co
 		fy = ((float)y - ty) / scale;
 		dx = 1.0f / scale;
 
+		if (t[1] == 0) {
+			/* dashweb: a vertical one has one color in each line */
+			gy = fy*t[3] + t[5];
+			nsvg__blendColor(dst, count, cover, cache->colors[nsvg__spreadIndex(gy, cache->spread)]);
+			return;
+		}
 		for (i = 0; i < count; i++) {
 			int r,g,b,a,ia;
+			if (cover[0] == 0) { cover++; dst += 4; fx += dx; continue; }
 			gy = fx*t[1] + fy*t[3] + t[5];
 			c = cache->colors[nsvg__spreadIndex(gy, cache->spread)];
 			cr = (c) & 0xff;
@@ -1116,6 +1128,7 @@ static void nsvg__scanlineSolid(unsigned char* dst, int count, unsigned char* co
 
 		for (i = 0; i < count; i++) {
 			int r,g,b,a,ia;
+			if (cover[0] == 0) { cover++; dst += 4; fx += dx; continue; }
 			gx = fx*t[0] + fy*t[2] + t[4];
 			gy = fx*t[1] + fy*t[3] + t[5];
 			if (cache->ffx != 0 || cache->ffy != 0) {
@@ -1165,12 +1178,24 @@ static void nsvg__rasterizeSortedEdges(NSVGrasterizer *r, float tx, float ty, fl
 	int y, s;
 	int e = 0;
 	int maxWeight = (255 / NSVG__SUBSAMPLES);  // weight per vertical scanline
-	int xmin, xmax;
+	int xmin = r->width, xmax = -1;
+	/* dashweb: lines whose center is before this are like the last one. A grid, or any rectangle, has all its lines equal, and out
+	   of the shape there is nothing */
+	float same = r->nedges > 0 ? r->edges[0].y0 : (float)(r->height * NSVG__SUBSAMPLES);
+	int moved;
 
+	memset(r->scanline, 0, r->width);
 	for (y = 0; y < r->height; y++) {
-		memset(r->scanline, 0, r->width);
+		if ((float)(y*NSVG__SUBSAMPLES + NSVG__SUBSAMPLES-1) + 0.5f < same) {
+			if (xmin <= xmax)
+				nsvg__scanlineSolid(&r->bitmap[y * r->stride] + xmin*4, xmax-xmin+1, &r->scanline[xmin], xmin, y, tx,ty, scale, cache);
+			continue;
+		}
+		if (active == NULL && e >= r->nedges) break;
+		if (xmin <= xmax) memset(&r->scanline[xmin], 0, xmax-xmin+1);
 		xmin = r->width;
 		xmax = 0;
+		moved = 0;
 		for (s = 0; s < NSVG__SUBSAMPLES; ++s) {
 			// find center of pixel for this scanline
 			float scany = (float)(y*NSVG__SUBSAMPLES + s) + 0.5f;
@@ -1181,6 +1206,7 @@ static void nsvg__rasterizeSortedEdges(NSVGrasterizer *r, float tx, float ty, fl
 			while (*step) {
 				NSVGactiveEdge *z = *step;
 				if (z->ey <= scany) {
+					moved = 1;
 					*step = z->next; // delete from list
 //					NSVG__assert(z->valid);
 					nsvg__freeActive(r, z);
@@ -1213,6 +1239,7 @@ static void nsvg__rasterizeSortedEdges(NSVGrasterizer *r, float tx, float ty, fl
 				if (r->edges[e].y1 > scany) {
 					NSVGactiveEdge* z = nsvg__addActive(r, &r->edges[e], scany);
 					if (z == NULL) break;
+					moved = 1;
 					// find insertion point
 					if (active == NULL) {
 						active = z;
@@ -1243,6 +1270,15 @@ static void nsvg__rasterizeSortedEdges(NSVGrasterizer *r, float tx, float ty, fl
 		if (xmin <= xmax) {
 			nsvg__scanlineSolid(&r->bitmap[y * r->stride] + xmin*4, xmax-xmin+1, &r->scanline[xmin], xmin, y, tx,ty, scale, cache);
 		}
+		same = 0;
+		if (!moved) {
+			NSVGactiveEdge* z;
+			same = e < r->nedges ? r->edges[e].y0 : (float)((r->height + 1) * NSVG__SUBSAMPLES);
+			for (z = active; z != NULL; z = z->next) {
+				if (z->dx != 0) { same = 0; break; }
+				if (z->ey < same) same = z->ey;
+			}
+		}
 	}
 
 }
@@ -1256,7 +1292,7 @@ static void nsvg__unpremultiplyAlpha(unsigned char* image, int w, int h, int str
 		unsigned char *row = &image[y*stride];
 		for (x = 0; x < w; x++) {
 			int r = row[0], g = row[1], b = row[2], a = row[3];
-			if (a != 0) {
+			if (a != 0 && a != 255) {
 				row[0] = (unsigned char)(r*255/a);
 				row[1] = (unsigned char)(g*255/a);
 				row[2] = (unsigned char)(b*255/a);

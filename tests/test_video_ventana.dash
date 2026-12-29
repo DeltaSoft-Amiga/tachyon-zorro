@@ -1,0 +1,120 @@
+# Test: un vídeo en dos ficheros (YouTube) que no cabe entero en la memoria: lo ya visto se suelta para que quepa lo que falta,
+# y al retroceder o al empezar otra vez se vuelve a traer (lib/videos.dash, Partes). Son los de test_video_par, 12 segundos,
+# hinchados por tests/servers/http.py: 7 MB de imagen y 4 de sonido, y solo se dejan guardar 4.
+# emu-server: http.py 40971
+# linux-lib: SDL3
+# memcheck
+# emu-config: zorro_iii_memory = 65536
+# expect-out: imagen 7 MB, sonido 4 MB
+# expect-out: suena: true
+# expect-out: hasta el segundo 6: true, y se ha soltado algo: true
+# expect-out: atrás, al 1: true, las mismas imágenes: true
+# expect-out: en pausa, al 9: true
+# expect-out: hasta el final: true, sin error: true
+# expect-out: otra vez desde el principio: true, las mismas imágenes: true
+# expect-out: nunca más de 4 MB: true
+# expect-out: memcheck: vivos 0 objetos y 0 strings (escapados 0 y 0), errores 0
+
+import "../lib/videos.dash"
+import "../lib/video.dash"
+import "../lib/http.dash"
+import "../lib/dom.dash"
+
+const TOPE = 4194304
+
+var mas: Int = 0
+var antes: [Int] = []    # la suma de cada imagen (una cada 100 ms) la primera vez que sale
+var iguales: Int = 0     # las que han vuelto a salir, iguales y distintas (con prisa, alguna se salta)
+var distintas: Int = 0
+
+func suma(v: Int) -> Int
+    n = video_ancho(v) * video_alto(v) * 3
+    p = video_rgb(v)
+    s = 0
+    i = 0
+    while i < n
+        s = (s * 31 + peek_byte(p + i)) & 16777215
+        i = i + 7
+    end
+    return s
+end
+
+func mirar(v: Int)
+    if video_rgb(v) == 0
+        # (se acaba de saltar y aún no ha llegado)
+        return
+    end
+    i = video_ms(v) / 100
+    while antes.length <= i
+        antes.push(-1)
+    end
+    s = suma(v)
+    if antes[i] == -1
+        antes[i] = s
+    elif antes[i] == s
+        iguales = iguales + 1
+    else
+        distintas = distintas + 1
+    end
+end
+
+# Hasta ese ms (o hasta que acabe); false si no llega
+func suena_hasta(vs: Videos, r: Reproductor, ms: Int) -> Bool
+    t0 = time_ms()
+    ultima = -1
+    while time_ms() - t0 < 30000
+        videos_avanzar(vs)
+        videos_adelantar(vs)
+        if videos_guardado(r) > mas
+            mas = videos_guardado(r)
+        end
+        if r.estado == V_FIN or r.estado == V_ERROR
+            return false
+        end
+        if r.v != 0 and r.hay_imagen and video_ms(r.v) != ultima
+            ultima = video_ms(r.v)
+            mirar(r.v)
+        end
+        if r.v != 0 and r.estado == V_SONANDO and video_ms(r.v) >= ms and not r.esperando
+            return true
+        end
+        time_delay(1)
+    end
+    return false
+end
+
+Main
+    a = "http://127.0.0.1:40971/hinchado/60000/video_par_imagen.mp4?x=1"
+    b = "http://127.0.0.1:40971/hinchado/700000/video_par_sonido.mp4?x=1"
+    na = Int(http_texto(http_get(a, 20000)))
+    nb = Int(http_texto(http_get(b, 20000)))
+    Print "imagen " + na / 1000000 + " MB, sonido " + nb / 1000000 + " MB"
+    videos_tope = TOPE
+    vs = videos_nuevos()
+    n = dom_nodo(DOM_ELEMENTO, "video", "")
+    r = videos_par(vs, n, a, na, b, nb)
+    Print "suena: " + suena_hasta(vs, r, 0)
+    Print "hasta el segundo 6: " + suena_hasta(vs, r, 6000) + ", y se ha soltado algo: " + r.hd_img.huecos
+    iguales = 0
+    videos_saltar(vs, n, 1000 - video_ms(r.v))
+    llega = suena_hasta(vs, r, 1000) and suena_hasta(vs, r, 4000)
+    Print "atrás, al 1: " + llega + ", las mismas imágenes: " + (iguales > 5 and distintas == 0)
+    videos_alternar(vs, n, "")
+    videos_saltar(vs, n, 9000 - r.pos)
+    iguales = 0
+    t0 = time_ms()
+    while (r.buscando or video_ms(r.v) < 8000) and time_ms() - t0 < 10000
+        videos_avanzar(vs)
+        time_delay(1)
+    end
+    Print "en pausa, al 9: " + (video_rgb(r.v) != 0 and not r.buscando and r.estado == V_PAUSA)
+    videos_alternar(vs, n, "")
+    suena_hasta(vs, r, 100000)
+    Print "hasta el final: " + (r.estado == V_FIN and video_ms(r.v) > 11500) + ", sin error: " + (r.error == "" and not r.sin_memoria)
+    iguales = 0
+    videos_alternar(vs, n, "")
+    llega = suena_hasta(vs, r, 2000)
+    Print "otra vez desde el principio: " + llega + ", las mismas imágenes: " + (iguales > 5 and distintas == 0)
+    Print "nunca más de 4 MB: " + (mas <= TOPE)
+    videos_liberar(vs)
+end

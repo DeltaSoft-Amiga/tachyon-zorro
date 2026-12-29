@@ -176,10 +176,11 @@ def info(lienzo, tipo, herramienta=None, tooltypes=None, pila=0):
 
 
 def main():
-    """iconos_wb.py CAJÓN [DASH [aos4]]: con la carpeta de Dash, los de color (su tools/iconos_color.py), para AmigaOS 3 o 4"""
+    """iconos_wb.py CAJÓN [DASH [aos4|mos]]: con la carpeta de Dash, los de color (su tools/iconos_color.py), para AmigaOS 3 o 4
+    (MorphOS, los de AmigaOS 4)"""
     dest = Path(sys.argv[1] if len(sys.argv) > 1 else "build/paquete")
     dash = Path(sys.argv[2]) if len(sys.argv) > 2 else None
-    os4 = "aos4" in sys.argv[3:]
+    os4 = "aos4" in sys.argv[3:] or "mos" in sys.argv[3:]
     if dash and not (dash / "tools/iconos_color.py").exists():
         print("iconos de cuatro colores: esa copia de Dash no trae tools/iconos_color.py", file=sys.stderr)
         dash = None
@@ -196,7 +197,9 @@ def main():
         iconos_color.poner(fichero, icono, svg if svg.exists() else dash / f"paquete/iconos/{dibujo}.svg", columna, 0, os4, ventana)
 
     poner("Tachyon", info(cajon(), WBDRAWER), "tachyon_cajon", 0, (4, 1))
-    poner("Tachyon/Tachyon", info(navegador(), WBTOOL, pila=65536), "tachyon", 0)
+    # (al enlazar con C, el programa de AmigaOS 4 perdía la marca de la pila que pide y se quedaba con la del icono: con 64 KB
+    # se caía con el JavaScript de una página normal. Dash ya la conserva; esta, por si acaso)
+    poner("Tachyon/Tachyon", info(navegador(), WBTOOL, pila=1000000 if os4 else 65536), "tachyon", 0)
     for n, texto in enumerate(("LEEME", "README")):
         poner("Tachyon/" + texto, info(documento(), WBPROJECT, herramienta="SYS:Utilities/MultiView"), "documento", 1 + n)
     poner("Tachyon/Instalar", info(instalador(), WBPROJECT, herramienta="Installer",

@@ -233,6 +233,18 @@ end
 var _texto_altas: String = ""
 
 func _solo_ascii(s: String) -> Bool
+    n = s.length
+    if n < 64
+        # (casi todos son atributos y palabras sueltas: str_find_any prepara antes su tabla con las 128 letras)
+        i = 0
+        while i < n
+            if str_code(s, i) >= 128
+                return false
+            end
+            i = i + 1
+        end
+        return true
+    end
     if _texto_altas == ""
         for c in (128..255)
             _texto_altas = _texto_altas + str_char(c)
@@ -368,10 +380,20 @@ func _utf8_decodificar(s: String, js: Bool) -> String
     while i < n
         b = str_code(s, i)
         if b < 128
-            # copia de una vez el tramo ASCII
+            # copia de una vez el tramo ASCII (a mano si es corto: str_find_any prepara antes su tabla)
             j = i + 1
-            while j < n and str_code(s, j) < 128
+            corto = i + 64
+            if corto > n
+                corto = n
+            end
+            while j < corto and str_code(s, j) < 128
                 j = j + 1
+            end
+            if j == corto and j < n
+                j = str_find_any(s, _texto_altas, j)
+                if j < 0
+                    j = n
+                end
             end
             r = r + s[i:j]
             i = j
@@ -566,22 +588,49 @@ func texto_decodificar(s: String, juego: String) -> String
     return utf8_a_latin1(texto_a_utf8(s, j))
 end
 
-# Una hoja de estilo (UTF-8) en Latin-1: lo que no cabe, dentro de un content, un list-style, unas quotes o una variable, como
+# Una hoja de estilo (UTF-8) en Latin-1: lo que no cabe, dentro de un content, un list-style, unas quotes, un text-emphasis o una variable, como
 # escape de CSS (\00276f y un blanco), que se pinta con su forma (lib/letras.dash); fuera de ahí, como en utf8_a_latin1
-var _css_con_textos: [String] = ["content", "list-style", "quotes", "--"]
+var _css_con_textos: [String] = ["content", "list-style", "quotes", "text-emphasis", "--"]
+var _texto_fuera: String = ""
+# (la declaración que lleve lo que no cabe empieza como mucho a estos bytes de él)
+const CSS_CERCA = 16384
 
 func texto_css(s: String) -> String
-    if not texto_fuera_de_latin1(s)
+    if _solo_ascii(s)
+        return s
+    end
+    if _texto_fuera == ""
+        for c in (196..255)
+            _texto_fuera = _texto_fuera + str_char(c)
+        end
+    end
+    # (lo siguiente que no cabe en Latin-1: solo se miran las declaraciones de cerca de él; una hoja de medio mega suele traer
+    # dos o tres)
+    lejos = str_find_any(s, _texto_fuera, 0)
+    if lejos < 0
         return utf8_a_latin1(s)
     end
-    r = ""
+    # (por trozos: las hojas de iconos llevan 2.000 y sumarlos de uno en uno copiaba la hoja entera cada vez, un tercio de la
+    # carga de openstreetmap.org)
+    var trozos: [String] = []
     desde = 0
     var sitios: [Int] = []
     for w in _css_con_textos
         sitios.push(str_find(s, w))
     end
+    p2 = 0
     while true
-        # (la siguiente de las cuatro)
+        if lejos < p2
+            lejos = str_find_any(s, _texto_fuera, p2)
+        end
+        if lejos < 0
+            break
+        end
+        if lejos - CSS_CERCA > p2
+            p2 = lejos - CSS_CERCA
+            _css_textos_desde(s, sitios, p2)
+        end
+        # (la siguiente de todas)
         p = -1
         for x in sitios
             if x >= 0 and (p < 0 or x < p)
@@ -622,20 +671,26 @@ func texto_css(s: String) -> String
             end
             v = s[q:fin]
             if texto_fuera_de_latin1(v)
-                r = r + utf8_a_latin1(s[desde:q]) + _css_escapes(v)
+                trozos.push(utf8_a_latin1(s[desde:q]))
+                trozos.push(_css_escapes(v))
                 desde = fin
             end
             p2 = fin
         end
-        k = 0
-        while k < sitios.length
-            if sitios[k] >= 0 and sitios[k] < p2
-                sitios[k] = str_find_from(s, _css_con_textos[k], p2)
-            end
-            k = k + 1
-        end
+        _css_textos_desde(s, sitios, p2)
     end
-    return r + utf8_a_latin1(s[desde:])
+    trozos.push(utf8_a_latin1(s[desde:]))
+    return str_join(trozos, "")
+end
+
+func _css_textos_desde(s: String, sitios: [Int], desde: Int)
+    k = 0
+    while k < sitios.length
+        if sitios[k] >= 0 and sitios[k] < desde
+            sitios[k] = str_find_from(s, _css_con_textos[k], desde)
+        end
+        k = k + 1
+    end
 end
 
 func _css_de_nombre(c: Int) -> Bool

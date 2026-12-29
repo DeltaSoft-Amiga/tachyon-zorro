@@ -27,13 +27,17 @@ else
     "$DASH/dashc/dashc" --cabecera "$R/build/dash_tipos.h" "$R/src/dashweb.dash"
 fi
 H=$R/third_party/hubbub
-CF="-noixemul -O2 -fno-branch-count-reg -fomit-frame-pointer -fbbb=abcfhilmnpz0 -fno-delete-null-pointer-checks -m68020 -m68881
+# (-fbbb sin su "b": con -m68881 a veces pone a cero un registro de direcciones y lee con él de la dirección 8. Lo averiguó
+# jefe-dash. Aquí no cuesta nada: 64 bytes de 212.000, y QuickJS sale igual. Y sin su "p": al salir de un bucle que lee con
+# (a0)+ a veces deja el puntero uno de más; lo encontró DeltaSoft-Amiga, issue 54)
+CF="-noixemul -O2 -fno-branch-count-reg -fomit-frame-pointer -fbbb=acfhilmnz0 -fno-delete-null-pointer-checks -m68020 -m68881
     -ffunction-sections -fdata-sections -I$R/build -I$R/third_party/quickjs -I$R/third_party/quickjs/amiga
     -I$H/libhubbub/include -I$H/libparserutils/include -I$R/third_party/brotli/include $DASH_CFLAGS"
 . "$R/tools/emu68_cf.sh"
 [ "$LINEA" = gcc ] && CF="$CF -DDASH_POR_C"
 $GCC $CF -c "$R/src_c/tachyon.c" -o "$B/tachyon.o"
 $GCC $CF -c "$R/src_c/bombeo.c" -o "$B/bombeo.o"
+python3 "$R/tools/mira_cero.py" "$B/tachyon.o"
 # (el preludio de JavaScript, ya compilado en este PC)
 python3 "$R/tools/preludio.py" be
 cp "$R/build/preludio/preludio_bc_be.h" "$B/preludio_bc.h"

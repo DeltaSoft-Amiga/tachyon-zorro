@@ -181,14 +181,14 @@ carries its clip, its layer and the node it comes from.
 
 - **Blocks:** margins (sibling margins collapse), borders, padding, `width`/`min`/`max`, `height`, `box-sizing`,
   `margin: auto`, `aspect-ratio`, backgrounds, gradients, `box-shadow`, `border-radius`.
-- **Lines:** `white-space`, `text-align` (no `justify`), `text-indent`, `text-transform`, `letter-spacing`,
-  word breaking, `text-overflow: ellipsis`, one `text-shadow`. Consecutive words with the same look go in a single
+- **Lines:** `white-space`, `text-align` (`justify` too), `text-indent`, `text-transform`, `letter-spacing`,
+  word breaking (`overflow-wrap`, `word-break`, `line-break: anywhere`), text lines, `text-overflow: ellipsis`, one `text-shadow`. Consecutive words with the same look go in a single
   drawing item. `inline-block` is measured by laying it out separately.
 - **Flex, grid** (areas, `repeat`, `minmax`, `fr`) **and tables** (`colspan`/`rowspan`, auto and fixed): each child
   is laid out at (0,0) and moved into place with its clip.
 - **Positioning:** `relative`, `absolute`, `fixed` (relative to the viewport). `z-index` reorders by layers at the end.
-- **Float:** they are placed in rows, but **text does not wrap around them**: it goes below.
-- **`transform`:** translation and scale; `rotate` only on bars and in multiples of 45°; no `skew` or 3D.
+- **Float:** text and tables go beside them; whatever does not fit moves down until it does.
+- **`transform`:** translation and scale; with rotation, `skew` or perspective the element goes in a separate plane (`D_GIRADO`).
 - **`overflow`:** clips, no inner scrolling.
 - Intermediate **`opacity`** only blends the background; `visibility: hidden` and `opacity: 0` remove what is drawn.
 - **`line-height` is not applied**: it is parsed and inherited, but the layout does not use it. A line's height is
@@ -303,11 +303,16 @@ carries its clip, its layer and the node it comes from.
   reasons: MPEG-2, AC-3, DV. On the desktop (Linux and Windows; `tools/build_anfitrion.sh`), the same MintVID in C
   only, with the sound through SDL3 (`third_party/mintvid/escritorio/audio_sdl.c`).
 - **Starts while downloading:** it tries to open the file every 256 KB of download.
+- **What has been seen is let go** when the video comes in two files (YouTube) and memory runs short (`_video_sitio`): it downloads in
+  parts of 1 or 2 MB, and going back asks for them again.
 - **Sound drives the clock.** Whatever arrives late is skipped; with more than 200 ms of delay, H.264 switches to turbo
   mode.
 - **Full screen** in a MUI window of its own.
 - **YouTube** (`youtube.dash`): the video page and the `youtubei/v1/player` API with several clients, until the 360p
   MP4 (itag 18) is found.
+- **The light YouTube page** (`youtube_ligera.dash`): the data YouTube brings in its HTML (`ytInitialData`) goes through
+  a recipe (`youtube_ligera.js`, in a QuickJS of its own) and comes out as a page of ours without scripts. After changing
+  the recipe, `python3 tools/youtube_ligera.py`. By DeltaSoft-Amiga.
 - Measurements: 640x360 at its own size, ~9 frames/s on the target emulator; 320x180 scaled, 25/s. Not measured on
   PiStorm.
 - The header comments of `video.dash` and `videos.dash` say "no sound": that is out of date.
@@ -387,7 +392,6 @@ Measured on the emulated rtg machine (68040 + JIT), the most recent figures from
 
 From the code (checked for this document):
 
-- `line-height` is not applied; there is no `text-align: justify`.
 - CSS animations do not run in the browser (`animacion.dash` unused).
 - Text does not wrap around floats; `overflow` does not scroll; `sticky` behaves as `relative`.
 - No `:hover`/`:focus`.

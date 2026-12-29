@@ -14,6 +14,7 @@ const FORM_NADA = 0
 const FORM_CAMBIO = 1
 const FORM_FOCO = 2
 const FORM_ENVIAR = 3
+const FORM_CURSOR = 4      # solo se movió el cursor, o lo marcado
 
 # El <form> de un campo: el de su atributo form (un id), si está en la página; si no, el que lo contiene o el que le dio el
 # analizador de HTML
@@ -58,14 +59,14 @@ func formulario_de(n: Nodo) -> Nodo
         end
         return nada
     end
-    if n.form != nil
+    if n.raro.form != nil
         # (mientras los dos sigan en el mismo árbol)
-        p = n.form
+        p = n.raro.form
         while p.padre != nil
             p = p.padre
         end
         if p == ultimo
-            return n.form
+            return n.raro.form
         end
     end
     return nada
@@ -266,13 +267,13 @@ func formulario_restablecer(n: Nodo)
     var sin: String = nil
     for h in formulario_campos(n)
         if h.nombre == "input" or h.nombre == "textarea"
-            h.valor = sin
-            h.valor_u = sin
-            h.marcado = 0
+            raro_valor(h, sin)
+            raro_valor_u(h, sin)
+            raro_marcado(h, 0)
         elif h.nombre == "select"
-            h.marcado = 0
+            raro_marcado(h, 0)
             for o in formulario_opciones(h)
-                o.marcado = 0
+                raro_marcado(o, 0)
             end
         end
         dom_tocar(h)
@@ -373,9 +374,9 @@ end
 # multiple
 func formulario_marcar(n: Nodo, si: Bool)
     if si
-        n.marcado = 1
+        raro_marcado(n, 1)
     else
-        n.marcado = 2
+        raro_marcado(n, 2)
     end
     dom_tocar(n)
     if not si
@@ -383,7 +384,7 @@ func formulario_marcar(n: Nodo, si: Bool)
             s0 = formulario_select_de(n)
             if s0 != nil
                 # (un desplegable vuelve a la primera)
-                s0.marcado = 0
+                raro_marcado(s0, 0)
             end
         end
         return
@@ -401,11 +402,11 @@ func formulario_marcar(n: Nodo, si: Bool)
     elif n.nombre == "option"
         s = formulario_select_de(n)
         if s != nil
-            s.marcado = 0
+            raro_marcado(s, 0)
             if not dom_tiene_atributo(s, "multiple")
                 for h in formulario_opciones(s)
                     if h != n and dom_marcado(h)
-                        h.marcado = 2
+                        raro_marcado(h, 2)
                         dom_tocar(h)
                         dom_apuntar(h, TOQUE_ATRIBUTO, "checked", "", "")
                     end
@@ -418,15 +419,15 @@ end
 # Un <select> sin ninguna opción elegida (selectedIndex = -1, o un value que no es de ninguna)
 func formulario_sin_opcion(s: Nodo)
     for o in formulario_opciones(s)
-        o.marcado = 2
+        raro_marcado(o, 2)
     end
-    s.marcado = 2
+    raro_marcado(s, 2)
     dom_tocar(s)
 end
 
 func _form_desmarcar(n: Nodo, menos: Nodo, nombre: String, form: Nodo)
     if n != menos and n.tipo == DOM_ELEMENTO and n.nombre == "input" and str_lower(dom_atributo(n, "type")) == "radio" and dom_atributo(n, "name") == nombre and formulario_de(n) == form and dom_marcado(n)
-        n.marcado = 2
+        raro_marcado(n, 2)
         dom_tocar(n)
         # (para :checked: el estilo de lo que depende de él; el que se marca lo avisa quien llama)
         dom_apuntar(n, TOQUE_ATRIBUTO, "checked", "", "")
@@ -439,8 +440,8 @@ end
 # El valor de un campo: el value de un input, el texto de un textarea, el de la opción elegida
 func formulario_valor(n: Nodo) -> String
     if n.nombre == "textarea"
-        if n.valor != nil
-            return n.valor
+        if n.raro.valor != nil
+            return n.raro.valor
         end
         return dom_texto(n)
     end
@@ -462,7 +463,7 @@ func formulario_valor_unicode(n: Nodo) -> String
     if not dom_hay_unicode
         return ""
     end
-    if n.nombre == "textarea" and n.valor == nil
+    if n.nombre == "textarea" and n.raro.valor == nil
         return _form_unicode_de(dom_texto_unicode(n))
     end
     if n.nombre == "select"
@@ -475,9 +476,9 @@ func formulario_valor_unicode(n: Nodo) -> String
     if n.nombre == "option"
         return _form_opcion_unicode(n)
     end
-    if n.valor != nil
-        if n.valor_u != nil
-            return n.valor_u
+    if n.raro.valor != nil
+        if n.raro.valor_u != nil
+            return n.raro.valor_u
         end
         return ""
     end
@@ -529,7 +530,7 @@ func formulario_poner_valor_unicode(n: Nodo, u: String)
     end
     dom_hay_unicode = true
     if n.nombre == "textarea" or dom_campo_modo_valor(n)
-        n.valor_u = u
+        raro_valor_u(n, u)
     else
         dom_atr_unicode_poner(n, "value", u)
     end
@@ -584,9 +585,9 @@ func formulario_poner_valor(n: Nodo, v: String)
         v = str_replace(str_replace(v, "\r\n", "\n"), "\r", "\n")
     end
     if n.nombre == "textarea" or dom_campo_modo_valor(n)
-        n.valor = v
+        raro_valor(n, v)
         var sin_u: String = nil
-        n.valor_u = sin_u
+        raro_valor_u(n, sin_u)
         dom_tocar(n)
     else
         _form_poner(n, "value", v)
@@ -596,67 +597,329 @@ func formulario_poner_valor(n: Nodo, v: String)
     end
 end
 
-# Lo escrito o pegado (Latin-1) detrás de lo que ya tiene el campo, sin perder sus letras de fuera de Latin-1
-func _form_anadir(campo: Nodo, valor: String, t: String)
+# === El cursor de un campo de texto (Nodo.cursor), en letras del valor ===
+
+# Dónde empieza en u (UTF-8) su letra k
+func _form_byte(u: String, k: Int) -> Int
+    i = 0
+    while k > 0 and i < u.length
+        i = i + 1
+        while i < u.length and (str_code(u, i) & 192) == 128
+            i = i + 1
+        end
+        k = k - 1
+    end
+    return i
+end
+
+func formulario_letras(n: Nodo) -> Int
+    u = formulario_valor_unicode(n)
+    if u != ""
+        return utf8_length(u)
+    end
+    return formulario_valor(n).length
+end
+
+# El cursor del campo, dentro de lo que tiene; si no lo tenía, al final
+func formulario_cursor(n: Nodo) -> CampoSel
+    largo = formulario_letras(n)
+    if n.raro.cursor == nil
+        raro_cursor(n, CampoSel(largo, largo))
+    end
+    c = n.raro.cursor
+    if c.i > largo
+        c.i = largo
+    end
+    if c.f > largo
+        c.f = largo
+    end
+    return c
+end
+
+func formulario_cursor_poner(n: Nodo, i: Int, f: Int, hacia: Int)
+    if n.raro.cursor == nil
+        raro_cursor(n, CampoSel(0, 0))
+    end
+    n.raro.cursor.i = i
+    n.raro.cursor.f = f
+    n.raro.cursor.hacia = hacia
+end
+
+# La letra donde está el cursor (con algo marcado, el lado que se mueve)
+func formulario_cursor_en(n: Nodo) -> Int
+    c = formulario_cursor(n)
+    if c.hacia == 2
+        return c.i
+    end
+    return c.f
+end
+
+# El cursor a la letra k; con marcar, lo marcado llega hasta ella desde donde empezó
+func formulario_cursor_a(n: Nodo, k: Int, marcar: Bool)
+    c = formulario_cursor(n)
+    if not marcar
+        formulario_cursor_poner(n, k, k, 0)
+        return
+    end
+    ancla = c.i
+    if c.hacia == 2
+        ancla = c.f
+    end
+    if k < ancla
+        formulario_cursor_poner(n, k, ancla, 2)
+    else
+        formulario_cursor_poner(n, ancla, k, 1)
+    end
+end
+
+func formulario_marcar_todo(n: Nodo)
+    formulario_cursor_poner(n, 0, formulario_letras(n), 1)
+end
+
+# De una letra del valor a su sitio en lo que se pinta (Latin-1, donde "…" son tres), y al revés
+func formulario_a_pintado(n: Nodo, k: Int) -> Int
+    u = formulario_valor_unicode(n)
+    if u == ""
+        return k
+    end
+    return utf8_a_latin1(u[:_form_byte(u, k)]).length
+end
+
+func formulario_de_pintado(n: Nodo, p: Int) -> Int
+    u = formulario_valor_unicode(n)
+    if u == ""
+        return p
+    end
+    k = 0
+    i = 0
+    while i < u.length and p > 0
+        j = i + _form_byte(u[i:], 1)
+        p = p - utf8_a_latin1(u[i:j]).length
+        i = j
+        k = k + 1
+    end
+    return k
+end
+
+func _form_es_letra(c: Int) -> Bool
+    return (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95 or c >= 192
+end
+
+# La palabra de al lado de la letra k: hacia atrás, su principio; hacia delante, el de la siguiente
+func _form_palabra(n: Nodo, k: Int, paso: Int) -> Int
+    v = formulario_valor(n)
+    p = formulario_a_pintado(n, k)
+    if paso < 0
+        while p > 0 and not _form_es_letra(str_code(v, p - 1))
+            p = p - 1
+        end
+        while p > 0 and _form_es_letra(str_code(v, p - 1))
+            p = p - 1
+        end
+    else
+        while p < v.length and _form_es_letra(str_code(v, p))
+            p = p + 1
+        end
+        while p < v.length and not _form_es_letra(str_code(v, p))
+            p = p + 1
+        end
+    end
+    return formulario_de_pintado(n, p)
+end
+
+# Marca la palabra donde cae la letra k (doble clic)
+func formulario_marcar_palabra(n: Nodo, k: Int)
+    v = formulario_valor(n)
+    a = formulario_a_pintado(n, k)
+    b = a
+    while a > 0 and _form_es_letra(str_code(v, a - 1))
+        a = a - 1
+    end
+    while b < v.length and _form_es_letra(str_code(v, b))
+        b = b + 1
+    end
+    formulario_cursor_poner(n, formulario_de_pintado(n, a), formulario_de_pintado(n, b), 1)
+end
+
+# ¿Se puede escribir en él? (readonly solo deja mover el cursor y copiar)
+func formulario_escribible(campo: Nodo) -> Bool
+    return not dom_tiene_atributo(campo, "readonly") and not dom_tiene_atributo(campo, "disabled")
+end
+
+func _form_como_esta(campo: Nodo) -> CampoAntes
+    c = formulario_cursor(campo)
+    u = formulario_valor_unicode(campo)
+    if u != ""
+        return CampoAntes(u, true, c.i, c.f)
+    end
+    return CampoAntes(formulario_valor(campo), false, c.i, c.f)
+end
+
+# Deshace lo último que se escribió, borró o pegó (lo escrito de un tirón, palabra a palabra); con rehacer, al revés
+func formulario_deshacer(campo: Nodo, rehacer: Bool) -> Int
+    if campo.raro.cursor == nil or not formulario_escribible(campo)
+        return FORM_NADA
+    end
+    c = campo.raro.cursor
+    de = c.antes
+    a = c.luego
+    if rehacer
+        de = c.luego
+        a = c.antes
+    end
+    if de == nil or de.length == 0
+        return FORM_NADA
+    end
+    if a == nil
+        a = []
+        if rehacer
+            c.antes = a
+        else
+            c.luego = a
+        end
+    end
+    a.push(_form_como_esta(campo))
+    x = de.pop()
+    if x.en_u
+        formulario_poner_valor_unicode(campo, x.valor)
+    else
+        formulario_poner_valor(campo, x.valor)
+    end
+    formulario_cursor_poner(campo, x.i, x.f, 0)
+    c.seguido = -1
+    return FORM_CAMBIO
+end
+
+# (lo cambió la página: no hay vuelta atrás)
+func formulario_olvidar_antes(campo: Nodo)
+    if campo.raro.cursor != nil
+        var nada: [CampoAntes] = nil
+        campo.raro.cursor.antes = nada
+        campo.raro.cursor.luego = nada
+        campo.raro.cursor.seguido = -1
+    end
+end
+
+# Pone t (Latin-1) en lugar de las letras de i a f, sin perder las de fuera de Latin-1, y el cursor detrás
+func _form_cambiar(campo: Nodo, i: Int, f: Int, t: String)
+    c = formulario_cursor(campo)
+    letra = t.length == 1 and i == f and t != " " and t != "\n"
+    if not letra or c.seguido != i or c.antes == nil
+        if c.antes == nil
+            c.antes = []
+        end
+        c.antes.push(_form_como_esta(campo))
+        if c.antes.length > 50
+            c.antes.remove(0)
+        end
+    end
+    var nada: [CampoAntes] = nil
+    c.luego = nada
+    c.seguido = -1
+    if t.length == 1 and i == f
+        c.seguido = i + 1
+    end
     u = formulario_valor_unicode(campo)
     # (the letters of a Greek, Russian... keyboard: lib/letras.dash)
     tu = letras_de_teclado(t)
     if texto_fuera_de_latin1(tu)
         if u == ""
-            u = latin1_a_utf8(valor)
+            u = latin1_a_utf8(formulario_valor(campo))
         end
-        formulario_poner_valor_unicode(campo, u + tu)
+        formulario_poner_valor_unicode(campo, u[:_form_byte(u, i)] + tu + u[_form_byte(u, f):])
+        i = i + utf8_length(tu)
+        formulario_cursor_poner(campo, i, i, 0)
         return
     end
     if u != ""
-        formulario_poner_valor_unicode(campo, u + latin1_a_utf8(t))
+        formulario_poner_valor_unicode(campo, u[:_form_byte(u, i)] + latin1_a_utf8(t) + u[_form_byte(u, f):])
     else
-        formulario_poner_valor(campo, valor + t)
+        valor = formulario_valor(campo)
+        formulario_poner_valor(campo, valor[:i] + t + valor[f:])
     end
+    formulario_cursor_poner(campo, i + t.length, i + t.length, 0)
 end
 
 # Una tecla en un campo de texto: caracter (mui_canvas_char) y su código raw. Return envía (en un
 # textarea, salta de línea).
 func formulario_tecla(campo: Nodo, caracter: String, raw: Int) -> Int
-    valor = formulario_valor(campo)
-    if raw == 0x44 or raw == 0x43
-        if campo.nombre == "textarea"
-            _form_anadir(campo, valor, "\n")
-            return FORM_CAMBIO
+    return formulario_tecla_con(campo, caracter, raw, 0)
+end
+
+# Con los modificadores (mui_canvas_qualifiers: 1 Mayúsculas, 2 Ctrl, 4 Alt, 8 Amiga): con Mayúsculas el cursor va
+# marcando; con Ctrl se mueve y borra por palabras; con Alt, hasta la punta (el teclado del Amiga no tiene Inicio ni Fin)
+func formulario_tecla_con(campo: Nodo, caracter: String, raw: Int, mods: Int) -> Int
+    c = formulario_cursor(campo)
+    largo = formulario_letras(campo)
+    if raw == 0x4F or raw == 0x4E or raw == 0x70 or raw == 0x71
+        k = formulario_cursor_en(campo)
+        if raw == 0x70 or (raw == 0x4F and (mods & 4) != 0)
+            k = 0
+        elif raw == 0x71 or (raw == 0x4E and (mods & 4) != 0)
+            k = largo
+        elif c.i != c.f and (mods & 3) == 0
+            # (con algo marcado, a su lado)
+            k = c.f
+            if raw == 0x4F
+                k = c.i
+            end
+        elif raw == 0x4F and (mods & 2) != 0
+            k = _form_palabra(campo, k, -1)
+        elif raw == 0x4E and (mods & 2) != 0
+            k = _form_palabra(campo, k, 1)
+        elif raw == 0x4F and k > 0
+            k = k - 1
+        elif raw == 0x4E and k < largo
+            k = k + 1
         end
+        formulario_cursor_a(campo, k, (mods & 1) != 0)
+        return FORM_CURSOR
+    end
+    if (raw == 0x44 or raw == 0x43) and campo.nombre != "textarea"
         return FORM_ENVIAR
     end
-    if raw == 0x41
-        if valor == ""
+    if not formulario_escribible(campo)
+        return FORM_NADA
+    end
+    if raw == 0x44 or raw == 0x43
+        caracter = "\n"
+    elif raw == 0x41 or raw == 0x46
+        i = c.i
+        f = c.f
+        if i == f and raw == 0x41 and i > 0
+            i = i - 1
+            if (mods & 2) != 0
+                i = _form_palabra(campo, f, -1)
+            end
+        elif i == f and raw == 0x46 and f < largo
+            f = f + 1
+            if (mods & 2) != 0
+                f = _form_palabra(campo, i, 1)
+            end
+        end
+        if i == f
             return FORM_NADA
         end
-        u = formulario_valor_unicode(campo)
-        if u != ""
-            # (la última letra entera)
-            fin = u.length - 1
-            while fin > 0 and (str_code(u, fin) & 192) == 128
-                fin = fin - 1
-            end
-            formulario_poner_valor_unicode(campo, u[:fin])
-            return FORM_CAMBIO
-        end
-        formulario_poner_valor(campo, valor[:valor.length - 1])
+        _form_cambiar(campo, i, f, "")
         return FORM_CAMBIO
     end
-    if caracter.length == 1 and str_code(caracter, 0) >= 32 and str_code(caracter, 0) != 127
+    if caracter == "\n" or (caracter.length == 1 and str_code(caracter, 0) >= 32 and str_code(caracter, 0) != 127)
         maximo = Int(dom_atributo(campo, "maxlength"))
-        if maximo > 0 and valor.length >= maximo
+        if maximo > 0 and largo - (c.f - c.i) >= maximo
             return FORM_NADA
         end
-        _form_anadir(campo, valor, caracter)
+        _form_cambiar(campo, c.i, c.f, caracter)
         return FORM_CAMBIO
     end
     return FORM_NADA
 end
 
-# Pegar texto (Latin-1) al final de un campo: en un input solo la primera línea, en un textarea todo (sin los \r de
-# los saltos de PC); lo que no quepa en su maxlength se queda fuera
+# Pegar texto (Latin-1) donde está el cursor, en lugar de lo marcado: en un input solo la primera línea, en un textarea
+# todo (sin los \r de los saltos de PC); lo que no quepa en su maxlength se queda fuera
 func formulario_pegar(campo: Nodo, texto: String) -> Int
+    if not formulario_escribible(campo)
+        return FORM_NADA
+    end
     t = str_replace(str_replace(texto, "\r\n", "\n"), "\r", "\n")
     if campo.nombre != "textarea"
         i = str_find(t, "\n")
@@ -664,10 +927,10 @@ func formulario_pegar(campo: Nodo, texto: String) -> Int
             t = t[:i]
         end
     end
-    valor = formulario_valor(campo)
+    c = formulario_cursor(campo)
     maximo = Int(dom_atributo(campo, "maxlength"))
     if maximo > 0
-        sitio = maximo - valor.length
+        sitio = maximo - formulario_letras(campo) + c.f - c.i
         if sitio <= 0
             return FORM_NADA
         end
@@ -678,17 +941,36 @@ func formulario_pegar(campo: Nodo, texto: String) -> Int
     if t == ""
         return FORM_NADA
     end
-    _form_anadir(campo, valor, t)
+    _form_cambiar(campo, c.i, c.f, t)
     return FORM_CAMBIO
 end
 
-# Lo que se copia de un campo: todo su texto (no hay selección dentro de los campos); "" en uno de contraseña, que
+# Lo que se copia de un campo: lo marcado, o todo su texto si no hay nada marcado; "" en uno de contraseña, que
 # los navegadores no dejan copiar ni cortar
 func formulario_copiable(campo: Nodo) -> String
     if campo.nombre == "input" and str_lower(dom_atributo(campo, "type")) == "password"
         return ""
     end
-    return formulario_valor(campo)
+    v = formulario_valor(campo)
+    if campo.raro.cursor == nil or campo.raro.cursor.i == campo.raro.cursor.f
+        return v
+    end
+    c = formulario_cursor(campo)
+    return v[formulario_a_pintado(campo, c.i):formulario_a_pintado(campo, c.f)]
+end
+
+# Quita lo que se copia (cortar)
+func formulario_cortar(campo: Nodo) -> Int
+    if not formulario_escribible(campo)
+        return FORM_NADA
+    end
+    # (sin nada marcado, nada, como en los navegadores)
+    c = formulario_cursor(campo)
+    if c.i == c.f
+        return FORM_NADA
+    end
+    _form_cambiar(campo, c.i, c.f, "")
+    return FORM_CAMBIO
 end
 
 # Los datos del formulario (nombre=valor&...) como application/x-www-form-urlencoded; el botón que lo

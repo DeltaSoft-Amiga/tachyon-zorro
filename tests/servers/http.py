@@ -47,7 +47,32 @@ DATOS = []
 MODULOS = []          # /mod/: the ones asked
 TARDA = [0, 0, 0]    # /tarda/: being served now, asked, and the most at the same time
 CERROJO = threading.Lock()
+CORTADOS = set()     # /cortado/: the parts already cut once
 CACHE = {}           # /cache/: [times served whole, times "304", the last request headers seen] of each name
+
+
+def hinchado(nombre, n, hechos={}):
+    import os
+    import struct
+    if (nombre, n) not in hechos:
+        raiz = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pages")
+        with open(os.path.join(raiz, os.path.basename(nombre)), "rb") as f:
+            b = f.read()
+        r, p = [], 0
+        while p < len(b):
+            largo, tipo = struct.unpack(">I4s", b[p:p + 8])
+            atomo = bytearray(b[p:p + largo])
+            if tipo == b"moof":
+                r.append(struct.pack(">I4s", n, b"free") + bytes(n - 8))
+            if tipo == b"sidx":     # (each of its entries is one fragment)
+                q = 8 + (28 if atomo[8] else 20)
+                for k in range(struct.unpack(">H", atomo[q + 2:q + 4])[0]):
+                    e = q + 4 + k * 12
+                    atomo[e:e + 4] = struct.pack(">I", struct.unpack(">I", atomo[e:e + 4])[0] + n)
+            r.append(bytes(atomo))
+            p += largo
+        hechos[nombre, n] = b"".join(r)
+    return hechos[nombre, n]
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -74,6 +99,7 @@ class Handler(socketserver.StreamRequestHandler):
         self.prueba = ""
         self.tipo = ""
         self.idiomas = "-"
+        self.referente = "-"
         self.condicion = "-"
         while True:
             header = self.rfile.readline()
@@ -81,6 +107,8 @@ class Handler(socketserver.StreamRequestHandler):
                 break
             if header.lower().startswith(b"content-length:"):
                 length = int(header.split(b":", 1)[1])
+            if header.lower().startswith(b"host:"):
+                self.host = header.split(b":", 1)[1].strip().decode("latin-1")
             if header.lower().startswith(b"cookie:"):
                 self.galletas = header.split(b":", 1)[1].strip().decode("latin-1")
             if header.lower().startswith(b"origin:"):
@@ -93,6 +121,8 @@ class Handler(socketserver.StreamRequestHandler):
                 self.tipo = header.split(b":", 1)[1].strip().decode("latin-1")
             if header.lower().startswith(b"accept-language:"):
                 self.idiomas = header.split(b":", 1)[1].strip().decode("latin-1")
+            if header.lower().startswith(b"referer:"):
+                self.referente = header.split(b":", 1)[1].strip().decode("latin-1")
             if header.lower().startswith(b"accept-encoding:"):
                 self.acepta = header.split(b":", 1)[1].strip().decode("latin-1")
             if header.lower().replace(b" ", b"").startswith(b"connection:keep-alive"):
@@ -116,6 +146,45 @@ class Handler(socketserver.StreamRequestHandler):
         if path in ("/r307", "/r308", "/r303"):   # una redirección que guarda el método (307, 308) o pasa a GET (303)
             codigo = path[2:]
             self.wfile.write(reply(codigo + " Redirect", [("Location", "/eco"), ("Content-Length", "0")]))
+            return
+        if path.startswith("/hinchado/"):  # /hinchado/N/NAME?...&range=A-B (as YouTube): that fragmented MP4 of tests/pages
+            # with N bytes of nothing (a free atom) before each fragment; without a range, only its size
+            import re
+            _, _, n, nombre = path.split("?")[0].split("/")
+            datos = hinchado(nombre, int(n))
+            r = re.search(r"[?&]range=(\d+)-(\d+)", path)
+            datos = datos[int(r[1]):int(r[2]) + 1] if r else str(len(datos)).encode()
+            self.wfile.write(reply("200 OK", [("Content-Length", str(len(datos)))], datos))
+            return
+        if path.startswith("/cortado/"):   # /cortado/N/NAME?v=K&range=A-B: as /hinchado/, but it closes the connection halfway the
+            # first time each part of over 100000 bytes is asked for and, with v=1, gives a 403 past 2 MB (YouTube, 2026)
+            import re
+            _, _, n, nombre = path.split("?")[0].split("/")
+            datos = hinchado(nombre, int(n))
+            r = re.search(r"[?&]range=(\d+)-(\d+)", path)
+            a, b = int(r[1]), min(int(r[2]) + 1, len(datos))
+            if "v=1" in path and a >= 2097152:
+                self.wfile.write(reply("403 Forbidden", [("Content-Length", "9")], b"Forbidden"))
+                return
+            trozo = datos[a:b]
+            with CERROJO:
+                corta = len(trozo) > 100000 and (nombre, b) not in CORTADOS
+                CORTADOS.add((nombre, b))
+            self.wfile.write(reply("200 OK", [("Content-Length", str(len(trozo)))], trozo[:len(trozo) // 2 + 1] if corta else trozo))
+            if corta:
+                self.wfile.flush()
+                self.connection.shutdown(2)
+            return
+        if path.startswith("/reproductor/"):   # /reproductor/N1/IMAGE/N2/SOUND: YouTube's answer with the good addresses of both, and
+            # others of another size (another quality) before them
+            import json
+            _, _, n1, f1, n2, f2 = path.split("/")
+            pista = lambda i, tipo, n, f, mas: {"itag": i, "url": f"http://{self.host}/cortado/{n}/{f}?v=2", "mimeType": tipo,
+                                                "contentLength": str(len(hinchado(f, int(n))) - mas), "width": 640 - mas * 320, "height": 360 - mas * 180, "fps": 25}
+            avc, aac = 'video/mp4; codecs="avc1.4d401e"', 'audio/mp4; codecs="mp4a.40.2"'
+            j = json.dumps({"streamingData": {"adaptiveFormats": [pista(133, avc, n1, f1, 1), pista(134, avc, n1, f1, 0), pista(140, aac, n2, f2, 0)]}},
+                           separators=(",", ":")).encode()
+            self.wfile.write(reply("200 OK", [("Content-Type", "application/json"), ("Content-Length", str(len(j)))], j))
             return
         if path.startswith("/cache/"):     # /cache/NAME?h=Header:+value&h=...&estado=200&cuerpo=x: those headers and the body
             # "NAME v1", "NAME v2"... (each time it is served whole; binary with &bin=1); 304 when its ETag is the asked
@@ -284,6 +353,12 @@ class Handler(socketserver.StreamRequestHandler):
                 kind = kinds.get(os.path.splitext(f)[1], "text/html; charset=utf-8")
                 self.wfile.write(reply("200 OK", [("Content-Type", kind), ("Content-Length", str(len(data)))], data))
                 return
+        if path == "/sin_signos.ttf":      # VeraMono without "-", ".", "," and the hard space, as the icon fonts
+            import os
+            f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pages", "VeraMono.ttf")
+            data = sin_letras(open(f, "rb").read(), (44, 45, 46, 160))
+            self.wfile.write(reply("200 OK", [("Content-Type", "font/ttf"), ("Content-Length", str(len(data)))], data))
+            return
         if path.startswith("/woff/"):      # the .ttf of tests/pages as WOFF 1.0, made now (not kept in the repo)
             import os
             f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pages",
@@ -295,6 +370,13 @@ class Handler(socketserver.StreamRequestHandler):
         if path == "/eco_idioma":   # the Accept-Language it sent ("-" without one)
             data = self.idiomas.encode("latin-1")
             self.wfile.write(reply("200 OK", [("Content-Length", str(len(data)))], data))
+            return
+        if path == "/eco_referente":   # the Referer it sent ("-" without one)
+            data = self.referente.encode("latin-1")
+            self.wfile.write(reply("200 OK", [("Content-Length", str(len(data)))], data))
+            return
+        if path == "/salto_referente":   # a redirect to it
+            self.wfile.write(reply("302 Found", [("Location", "/eco_referente"), ("Content-Length", "0")]))
             return
         if path.split("?")[0] == "/eco":   # what the client sent, to check the request (and a POST's body)
             data = line.encode("latin-1") + body
@@ -442,6 +524,38 @@ class Handler(socketserver.StreamRequestHandler):
         self.wfile.write(ROUTES.get(path, ROUTES["/no"]))
 
 
+def sin_letras(data, quitar):
+    """The TrueType with another cmap: a (3, 1) format 4 table, one segment per letter of Latin-1, without those."""
+    import struct
+    tabla = {}
+    n = struct.unpack(">H", data[4:6])[0]
+    for i in range(n):
+        tag, _, pos, _ = struct.unpack(">4sIII", data[12 + 16 * i:28 + 16 * i])
+        if tag == b"cmap":
+            entrada, cmap = 12 + 16 * i, pos
+    for i in range(struct.unpack(">H", data[cmap + 2:cmap + 4])[0]):
+        plat, enc, off = struct.unpack(">HHI", data[cmap + 4 + 8 * i:cmap + 12 + 8 * i])
+        if (plat, enc) == (3, 1):
+            s = cmap + off
+    x2 = struct.unpack(">H", data[s + 6:s + 8])[0]
+    w = lambda p: struct.unpack(">H", data[p:p + 2])[0]
+    for i in range(0, x2, 2):
+        fin, ini, suma, en = w(s + 14 + i), w(s + 16 + x2 + i), w(s + 16 + 2 * x2 + i), s + 16 + 3 * x2 + i
+        for c in range(ini, min(fin, 255) + 1):
+            g = (c + suma) % 65536 if w(en) == 0 else w(en + w(en) + 2 * (c - ini))
+            if g and w(en):
+                g = (g + suma) % 65536
+            if g and c not in quitar:
+                tabla[c] = g
+    cs = sorted(tabla) + [65535]
+    sub = struct.pack(">%dH" % len(cs), *cs) + b"\0\0" + struct.pack(">%dH" % len(cs), *cs)
+    sub += struct.pack(">%dH" % len(cs), *[(tabla.get(c, 0) - c) % 65536 for c in cs]) + b"\0\0" * len(cs)
+    sub = struct.pack(">7H", 4, 14 + len(sub), 0, 2 * len(cs), 0, 0, 0) + sub
+    nueva = struct.pack(">HHHHI", 0, 1, 3, 1, 12) + sub
+    data += b"\0" * (-len(data) % 4)
+    return data[:entrada + 8] + struct.pack(">II", len(data), len(nueva)) + data[entrada + 16:] + nueva
+
+
 def woff(ttf: bytes) -> bytes:
     """A TrueType font as WOFF 1.0: the same tables, each one with zlib if that makes it smaller"""
     import struct, zlib
@@ -470,15 +584,17 @@ def tls_context():
     import tempfile
     from pathlib import Path
     ca = Path(os.path.expanduser("~/.cache/dash-amissl/testca"))
-    tmp = Path(tempfile.mkdtemp(prefix="dashweb_tls_"))
-    subprocess.run(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost",
-                    "-keyout", tmp / "srv.key", "-out", tmp / "srv.csr"], check=True, capture_output=True)
-    (tmp / "ext.cnf").write_text("subjectAltName=DNS:localhost,IP:127.0.0.1\n")
-    subprocess.run(["openssl", "x509", "-req", "-in", tmp / "srv.csr", "-CA", ca / "ca.pem", "-CAkey", ca / "ca.key",
-                    "-CAcreateserial", "-CAserial", tmp / "ca.srl", "-days", "2", "-extfile", tmp / "ext.cnf",
-                    "-out", tmp / "srv.pem"], check=True, capture_output=True)
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(tmp / "srv.pem", tmp / "srv.key")
+    # (el certificado y su clave ya no hacen falta en el disco una vez leídos)
+    with tempfile.TemporaryDirectory(prefix="dashweb_tls_") as d:
+        tmp = Path(d)
+        subprocess.run(["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost",
+                        "-keyout", tmp / "srv.key", "-out", tmp / "srv.csr"], check=True, capture_output=True)
+        (tmp / "ext.cnf").write_text("subjectAltName=DNS:localhost,IP:127.0.0.1\n")
+        subprocess.run(["openssl", "x509", "-req", "-in", tmp / "srv.csr", "-CA", ca / "ca.pem", "-CAkey", ca / "ca.key",
+                        "-CAcreateserial", "-CAserial", tmp / "ca.srl", "-days", "2", "-extfile", tmp / "ext.cnf",
+                        "-out", tmp / "srv.pem"], check=True, capture_output=True)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(tmp / "srv.pem", tmp / "srv.key")
     return context
 
 

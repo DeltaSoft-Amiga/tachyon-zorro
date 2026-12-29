@@ -10,6 +10,7 @@
 
 import "dom.dash"
 import "letras.dash"
+import "memoria.dash"
 
 @link "../build/img-lib/libimg.a"
 @link "../build/pegamento-lib/libpegamento.a"
@@ -38,6 +39,17 @@ import "letras.dash"
 
 @extern("html5") func _h5_atr_valor(h: Int, id: Int, i: Int) -> String
 
+# Cada texto distinto de los atributos (nombres y valores) lleva su número, desde 1: el del nombre y el del valor de uno
+# (0 si no es ASCII), y cuántos hay
+@extern("html5") func _h5_ncadenas(h: Int) -> Int
+
+@extern("html5") func _h5_atr_num(h: Int, id: Int, i: Int) -> Int
+
+@extern("html5") func _h5_atr_valor_num(h: Int, id: Int, i: Int) -> Int
+
+# ¿El último que dio una de esas dos es ASCII puro? Entonces ya está en Latin-1
+@extern("html5") func _h5_ascii() -> Bool
+
 # El número de su <form> según el analizador (0 si no es un campo o no tiene)
 @extern("html5") func _h5_form_de(h: Int, id: Int) -> Int
 
@@ -47,6 +59,26 @@ import "letras.dash"
 @extern("html5") func _h5_modo_de(h: Int) -> Int
 
 # El árbol del documento con las reglas de HTML5 (o el de dom_desde_html si Hubbub no puede)
+# (un <![CDATA[...]]> suelto es texto)
+func _xhtml_cdata(t: String) -> String
+    k = str_find(t, "<![CDATA[")
+    if k < 0
+        return t
+    end
+    r = ""
+    i = 0
+    while k >= 0
+        f = str_find_from(t, "]]>", k)
+        if f < 0
+            break
+        end
+        r = r + t[i:k] + str_replace(str_replace(t[k + 9:f], "&", "&amp;"), "<", "&lt;")
+        i = f + 3
+        k = str_find_from(t, "<![CDATA[", i)
+    end
+    return r + t[i:]
+end
+
 # Una página XHTML (application/xhtml+xml, .xht de WPT) como la dejaría el analizador XML, para leerla como HTML:
 # dentro de <style> y <script>, sin <![CDATA[ ]]> y con &lt; &gt; &amp; &quot; &apos; ya puestos (en HTML ese texto
 # va tal cual), y los elementos con el prefijo de un xmlns:p de SVG o de XHTML, sin él (<svg:svg> es un <svg>; WPT
@@ -69,7 +101,7 @@ func xhtml_a_html(texto: String) -> String
             p = b
         end
         if p < 0
-            r = r + texto[i:]
+            r = r + _xhtml_cdata(texto[i:])
             break
         end
         cierre_tag = "</style>"
@@ -79,7 +111,7 @@ func xhtml_a_html(texto: String) -> String
         dentro = str_find_from(texto, ">", p)
         fin = str_find_from(texto, cierre_tag, p)
         if dentro < 0 or fin < 0
-            r = r + texto[i:]
+            r = r + _xhtml_cdata(texto[i:])
             break
         end
         cuerpo = texto[dentro + 1:fin]
@@ -97,7 +129,7 @@ func xhtml_a_html(texto: String) -> String
         cuerpo = str_replace(str_replace(cuerpo, "<![CDATA[", ""), "]]>", "")
         cuerpo = str_replace(str_replace(str_replace(cuerpo, "&lt;", "<"), "&gt;", ">"), "&quot;", "\"")
         cuerpo = str_replace(str_replace(cuerpo, "&apos;", "'"), "&amp;", "&")
-        r = r + texto[i:dentro + 1] + cuerpo
+        r = r + _xhtml_cdata(texto[i:dentro + 1]) + cuerpo
         i = fin
     end
     return r
@@ -196,14 +228,45 @@ func dom_desde_html5_utf8(bytes: String) -> Nodo
     return _dom_desde_html5(bytes, true)
 end
 
-func _dom_desde_html5(texto: String, utf8: Bool) -> Nodo
+# El texto de una página, para quien la lee y lo suelta en cuanto le sobra
+struct PaginaTexto
+    t: String
+end
+
+# Lo mismo, y el texto fuera (p.t queda vacío) antes de hacer el árbol: con él delante, los dos millones de letras de Amazon
+# quitaban sitio a sus nodos en un Amiga con poca memoria
+func dom_desde_html5_suelto(p: PaginaTexto, utf8: Bool) -> Nodo
+    texto = p.t
+    p.t = ""
+    largo = texto.length
+    sin_el = memoria_libre()
     h = _h5_analizar(texto, utf8)
     if h == 0
-        if utf8
-            return dom_desde_html(utf8_a_latin1(texto))
-        end
-        return dom_desde_html(texto)
+        return _h5_sin_analizar(texto, utf8)
     end
+    texto = ""
+    return _h5_a_dom(h, sin_el, largo)
+end
+
+func _dom_desde_html5(texto: String, utf8: Bool) -> Nodo
+    sin_el = memoria_libre()
+    h = _h5_analizar(texto, utf8)
+    if h == 0
+        return _h5_sin_analizar(texto, utf8)
+    end
+    return _h5_a_dom(h, sin_el, 0)
+end
+
+func _h5_sin_analizar(texto: String, utf8: Bool) -> Nodo
+    if utf8
+        return dom_desde_html(utf8_a_latin1(texto))
+    end
+    return dom_desde_html(texto)
+end
+
+# (sin_el: lo que quedaba libre antes de analizarlo; soltado, lo que ocupaba el texto si ya no está. Aparte: con dos
+# gigas libres, la suma no cabe en un Int)
+func _h5_a_dom(h: Int, sin_el: Int, soltado: Int) -> Nodo
     doc = dom_nodo(DOM_DOCUMENTO, "#document", "")
     doc.texto = _h5_doctype_de(h)
     # (lib/estilo.dash lo mira: en modo estándar una longitud sin unidad no vale; tarea 41a)
@@ -217,9 +280,22 @@ func _dom_desde_html5(texto: String, utf8: Bool) -> Nodo
     _h5_forms_id = []
     _h5_campos = []
     _h5_campos_id = []
+    memoria_frenar(MEMORIA_ARBOL)
+    _h5_textos = []
+    faltan = _h5_ncadenas(h)
+    var sin_texto: String = nil
+    while faltan >= 0
+        _h5_textos.push(sin_texto)
+        faltan = faltan - 1
+    end
+    _h5_libre = memoria_libre()
+    _h5_suelta = sin_el - _h5_libre + soltado
     _h5_copiar(h, 1, doc)
+    _h5_textos = nil
+    memoria_soltar()
     _h5_asociar()
     _h5_liberar(h)
+    memoria_arbol = sin_el - memoria_libre() + soltado
     return doc
 end
 
@@ -244,7 +320,7 @@ func _h5_asociar()
                     p = p.padre
                 end
                 if p == nil
-                    c.form = f
+                    raro_form(c, f)
                     dom_hay_campos_sueltos = true
                 end
                 break
@@ -259,27 +335,58 @@ func _h5_asociar()
     _h5_campos_id = nil
 end
 
+# Los textos de los atributos ya hechos, por su número: los nodos que dicen lo mismo comparten el texto
+var _h5_textos: [String] = nil
+
+var _h5_vueltas: Int = 0
+var _h5_libre: Int = 0
+var _h5_suelta: Int = 0
+
 func _h5_copiar(h: Int, id: Int, padre: Nodo)
     n = _h5_nhijos(h, id)
     i = 0
     while i < n
         c = _h5_hijo(h, id, i)
         t = _h5_tipo(h, c)
+        _h5_vueltas = _h5_vueltas + 1
+        if _h5_vueltas % 64 == 0
+            memoria_mirar_arbol(_h5_libre, _h5_suelta)
+        end
+        if memoria_corta
+            # (no caben más: la página, hasta aquí)
+            return
+        end
         if t == DOM_ELEMENTO
             e = dom_nodo(DOM_ELEMENTO, _h5_nombre(h, c), "")
             k = _h5_natributos(h, c)
             j = 0
             while j < k
-                an = _h5_atr_nombre(h, c, j)
-                av = _h5_atr_valor(h, c, j)
-                if texto_fuera_de_latin1(av)
-                    e.atributos.push(Atributo(an, dom_valor_latin1(an, av)))
-                    dom_atr_unicode_poner(e, an, av)
-                    if an == "value" or an == "placeholder"
-                        letras_ver(av)
+                num = _h5_atr_num(h, c, j)
+                an = _h5_textos[num]
+                if an == nil
+                    an = _h5_atr_nombre(h, c, j)
+                    _h5_textos[num] = an
+                    an = _h5_textos[num]
+                end
+                num = _h5_atr_valor_num(h, c, j)
+                if num > 0
+                    av = _h5_textos[num]
+                    if av == nil
+                        av = _h5_atr_valor(h, c, j)
+                        _h5_textos[num] = av
                     end
+                    e.atributos.push(Atributo(an, av))
                 else
-                    e.atributos.push(Atributo(an, utf8_a_latin1(av)))
+                    av = _h5_atr_valor(h, c, j)
+                    if texto_fuera_de_latin1(av)
+                        e.atributos.push(Atributo(an, dom_valor_latin1(an, av)))
+                        dom_atr_unicode_poner(e, an, av)
+                        if an == "value" or an == "placeholder"
+                            letras_ver(av)
+                        end
+                    else
+                        e.atributos.push(Atributo(an, utf8_a_latin1(av)))
+                    end
                 end
                 j = j + 1
             end
@@ -295,10 +402,18 @@ func _h5_copiar(h: Int, id: Int, padre: Nodo)
                 end
             end
             _h5_copiar(h, c, e)
-        elif t == DOM_TEXTO and padre.nombre == "script"
-            dom_agregar(padre, dom_nodo(t, "", utf8_a_js(_h5_texto_de(h, c))))
         elif t == DOM_TEXTO or t == DOM_COMENTARIO
             crudo = _h5_texto_de(h, c)
+            if _h5_ascii()
+                dom_agregar(padre, dom_nodo(t, "", crudo))
+                i = i + 1
+                continue
+            end
+            if t == DOM_TEXTO and padre.nombre == "script"
+                dom_agregar(padre, dom_nodo(t, "", utf8_a_js(crudo)))
+                i = i + 1
+                continue
+            end
             nt = dom_nodo(t, "", utf8_a_latin1(crudo))
             # (lo que no cabe en Latin-1, también como llegó: para el JavaScript; tarea 68)
             if texto_fuera_de_latin1(crudo)

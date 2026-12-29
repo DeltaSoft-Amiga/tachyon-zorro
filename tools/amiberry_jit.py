@@ -17,6 +17,9 @@ sys.path.insert(0, DASH + "/tools")
 os.environ.setdefault("DASH_KICKSTART", CASA + "/Descargas/Telegram Desktop/ks31a1200.rom")
 os.environ.setdefault("DASH_EMU_SYS", CASA + "/.cache/dash-emu/sys31")
 import emu_run  # noqa: E402
+import limpia_tmp  # noqa: E402
+
+limpia_tmp.preparar()
 
 if "--" not in sys.argv[2:]:
     sys.exit(__doc__)

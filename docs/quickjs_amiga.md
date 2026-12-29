@@ -153,6 +153,41 @@ En `third_party/quickjs/quickjs.c` (segundo commit del repo, para ver el diff):
 21. `JS_AbandonRuntime` (2026-12-27): para quien tiene toda la memoria del motor en su pool. Desde la primera llamada no se suelta
     ningún valor; la segunda llama a los finalizadores de las clases de fuera y ya se puede borrar el pool. Con `_JS_GUARDAS` o
     `JS_PERFIL` se suelta como siempre.
+22. Parejas del intérprete y atajos de listas (2026-12-27). Cada instrucción del bytecode acaba en un salto a una dirección
+    calculada, y el JIT del Amiga (UAE, Emu68) no puede seguir a través de él. Las parejas y tríos que más se repiten se hacen de
+    una vez, mirando la instrucción siguiente; el bytecode es el mismo (`PON_BOOL`, `SALTA8`):
+    - una comparación y el `if` que la usa; `x == "texto"` sin poner el literal en la pila; `a && b` y `a || b` sin copiar el
+      valor; los `case` de un `switch`; `x | 0` y `x >>> 0` con un entero;
+    - los saltos hacia delante ya no cuentan para preguntar si hay que parar (`JS_INTERRUPT_COUNTER_INIT`, de 10000 a 4000);
+    - leer y añadir en una lista normal (`map`, `filter`, `Array.from`, `forEach`) no pasa por `JS_DefineProperty`;
+    - los objetos crecen de 2 en 4, 8 y 16 propiedades, con menos copias. Lo guarda `test_js_parejas`.
+23. Sin instrucciones de campos de bits (`-mnobitfield` en `tools/emu68_cf.sh`; 2026-12-27). El JIT de UAE no traduce `bfextu`,
+    `bfins` y las demás: las interpreta de una en una. Eran los sitios donde más tiempo pasaba QuickJS.
+24. La memoria llena (2026-12-27). `JS_ThrowOutOfMemory` tiene 16 KB de más para hacer su error (salía `null`), y una orden corta
+    de `js_evaluar`, 64 KB (`JS_GetMemoryLimit`): sin ellos, con el tope pasado, no cabía ni la orden que vaciaba la memoria.
+    Lo guarda `test_js`.
+25. Objetos y listas nuevos (`quickjs.c`; 2026-12-28):
+    - un objeto que se hace añadiendo sus campos (`{a, b, c}`, `this.x = ...`) copiaba la forma vacía, la crecía y la tiraba, y el siguiente
+      igual empezaba de cero (bbc.com, 258.000 al cargar). Desde la segunda vez, el paso de una forma a otra se recuerda (`js_paso_guardar`,
+      256 pasos, que se sueltan al pasar el recolector). Lo guarda `test_js_formas`;
+    - una lista que crece con `push` pide sitio para 4, 8 y 16, y no para 1, 2, 3, 4, 6, 9 y 13.
+26. El texto de los scripts, apretado (`js_texto.h`, `JS_PackSources`; 2026-12-28). El texto de un script se queda mientras viva alguna
+    función suya, para compilar las perezosas y para `toString()`: en github.com, 7 MB que casi no se vuelven a leer.
+    `JS_PackSources(rt, bytes)` los aprieta, los más grandes primero, hasta soltar esos bytes. Van en bloques de 32 KB con el formato de los de
+    LZ4, cada uno por su cuenta: para leer una función se abren solo los suyos. `debug.source` sigue contando desde la dirección que
+    tenía el texto, que ya no se puede leer: quien lo lee mira antes si está apretado (`js_texto_copia`). El navegador solo lo pide
+    cuando falta memoria. Lo guarda `test_js_apretar`.
+27. `JS_SetGCMargin(rt, bytes)` (2026-12-28). Entre dos recogidas de basura el motor crece la mitad de lo que lleva: con 30 MB, 15 más. Con este
+    tope, como mucho esos bytes. El navegador lo cambia sobre la marcha: un cuarto de la memoria libre, y nunca menos de 512 KB.
+28. `compute_stack_size` (`quickjs.c`; 2026-12-28). Al acabar cada función se calcula cuánta pila necesita, y para eso había una tabla con 6
+    bytes por cada byte de sus instrucciones. Un script de YouTube es una sola función con 1,4 MB de instrucciones: 8,5 MB de golpe, y un Amiga
+    con 128 MB se quedaba ahí sin memoria después de haberlo compilado todo. Ahora solo se apunta lo que hace falta donde empieza un tramo (los
+    destinos de los saltos y los `catch`): 0,6 MB para ese script. Las funciones de hasta 768 bytes no piden memoria.
+29. `js_fd_pack` y `js_fd_unpack` (`quickjs.c`; 2026-12-28). Una función ya leída espera a que acabe la que la rodea, que es la que sabe de qué
+    variables habla, y mientras tanto guardaba su `JSFunctionDef` entera: 640 bytes en Linux y casi todo ceros y -1. Ese script de YouTube tiene
+    22.500 esperando a la vez. Ahora esperan apretadas (dos bits por casilla y las que no son ni 0 ni -1) y se abren una a una al compilarlas.
+    No van en los bloques de 4 KB de `js_malloc`: allí dejaban huecos entre lo que se queda para siempre. El pico de memoria al compilar ese
+    script en el Amiga pasa, con el punto anterior, de 33.416 a 26.748 KB, y el del reproductor (`base.js`, 1,2 MB), de 6.556 a 5.036.
 
 14. Compilar los scripts más deprisa (`quickjs.c`, `cutils.c`, 2026-12-26). El de YouTube de 9,8 MB: de 7,5 a 4,5 s en el
     68040 emulado; el bytecode sale idéntico, también con otros 6000 ficheros `.js`. Prueba: `test_js_compilar`.

@@ -11,9 +11,10 @@ It is also Dash's testbed: a large, demanding program that forces the language, 
 performance to grow.
 
 **Download:** beta release
-[v0.14.4-beta](https://github.com/FreeMEM/tachyon/releases/tag/v0.14.4-beta): `tachyon.lha` for AmigaOS 3 (68020 or
-better, with FPU), `tachyon-os4.lha` for AmigaOS 4.1 (PowerPC; HTTPS needs AmiSSL 6.2 or later, and it has not been
-tested on a real machine yet), and packages for Linux (x64 and ARM64) and Windows. It is in beta:
+[v0.17.0-beta](https://github.com/FreeMEM/tachyon/releases/tag/v0.17.0-beta): `tachyon.lha` for AmigaOS 3 (68020 or
+better, with FPU), `tachyon-os4.lha` for AmigaOS 4.1 (PowerPC; HTTPS needs AmiSSL 6.2 or later), `tachyon-mos.lha` for
+MorphOS 3.20 or later (these two have not been tested on a real machine yet), and packages for Linux (x64 and ARM64) and Windows. It is
+in beta:
 it may freeze on some pages. If something goes wrong, *Project → Send debug report...* sends what Tachyon
 noted down (you see it all first) and gives you a code to put in the
 [issue](https://github.com/FreeMEM/tachyon/issues).
@@ -50,9 +51,10 @@ stylesheets and scripts in parallel); links, anchors, forms (GET and POST). Plan
 - Images: JPEG, PNG, GIF, BMP, WebP and SVG with its own decoders in a separate process (the window doesn't stall),
   with transparency; ILBM and the rest via datatypes. Inline SVG in the page (icons and sprites with `<use>`).
 - Video: `<video>` and YouTube videos (MintVID), which start playing while they download, full screen.
-- Light pages: YouTube is shown as a plain page made from the data in its own HTML (video, description, related, search,
-  channels), without its 14 MB of JavaScript; other pages whose HTML already brings the text open without their scripts.
-  "Full page" (or the Navigate menu) gives the whole one and is remembered for that site; the Tools menu turns it off.
+- Light pages: YouTube is shown as a plain page made from the data in its own HTML (search, pick and watch a video),
+  without running its 14 MB of JavaScript (idea and recipe by DeltaSoft-Amiga); other pages whose HTML already brings the
+  text open without their scripts. *Navigate → Full or light page* gives the whole one, remembered for that site (not for
+  YouTube); the Tools menu turns it off.
 - JavaScript with QuickJS (ES2023+, with FPU) and `Math.*` from fdlibm: DOM (`getElementById`, `querySelector(All)`,
   `innerHTML`, creating and moving nodes, added scripts...), events (mouse events too), `setTimeout`/
   `setInterval`, `fetch` and `XMLHttpRequest`, `TextEncoder`/`TextDecoder`, `crypto` (SHA-256, `randomUUID`),

@@ -1,0 +1,1270 @@
+# Las noticias de las webs que se siguen (RSS 2.0, RSS 1.0 y Atom; tachyon:noticias, tarea 82k).
+#
+#   f = noticias_leer(texto_utf8, direccion)       # una web y sus noticias; nil si no es un RSS
+#   noticias_cargar("PROGDIR:Tachyon.noticias")    # las seguidas (la primera vez que hacen falta)
+#   noticias_seguir(f)   noticias_quitar(direccion)   noticias_guardar()
+#   noticias_pedir(30)                             # las que llevan más de 30 minutos sin mirar, a la cola
+#   if noticias_avanzar() ...                      # de una en una y sin esperar; true si ha acabado alguna
+#   html = noticias_html("", 60, "")               # la página
+#
+# Los textos se guardan ya como HTML con solo ASCII (&, <, > y las letras de fuera de ASCII, como &#N;): valen igual en el
+# Amiga y en el escritorio, y nada de lo que diga una web puede ser una etiqueta en una página de Tachyon.
+#
+# En el disco, una línea "F" por web (dirección, título, su página, cuándo se miró) y detrás una "N" por noticia (id,
+# cuándo, leída, enlace, título, resumen), con tabuladores. Las horas, en minutos desde 1970.
+
+import "texto.dash"
+import "control.dash"
+import "cookies.dash"
+import "http.dash"
+import "http_cache.dash"
+import "url.dash"
+import "marcadores.dash"
+import "idioma.dash"
+import "dom.dash"
+import "privado.dash"
+
+const NOTICIAS_POR_WEB = 30
+const NOTICIAS_RESUMEN = 220            # letras
+const NOTICIAS_TITULO = 160
+const NOTICIAS_MAX_BYTES = 3145728      # un RSS más grande no se trae (los de podcasts llegan a varios MB)
+const NOTICIAS_WEBS_MAX = 200
+
+struct Noticia
+    id: String
+    cuando: Int = 0                     # negativo: no lo dice, y es más o menos de entonces (no se enseña); 0, sin poner
+    leida: Bool = false
+    enlace: String = ""
+    titulo: String = ""
+    resumen: String = ""
+end
+
+struct FuenteNoticias
+    direccion: String
+    titulo: String = ""
+    web: String = ""
+    cuando: Int = 0                     # la última vez que se miró y contestó
+    error: Bool = false                 # la última vez no contestó, o no era un RSS
+    noticias: [Noticia] = nil
+end
+
+# === Leer un RSS ===
+#
+# No pasa por el analizador de HTML (se comería <link> y <title>) ni hace un árbol: se recorren las etiquetas, y solo se
+# mira lo que hace falta. Uno mal formado se lee hasta donde se pueda.
+
+# La etiqueta que se acaba de leer (_nt_etiqueta)
+var _nt_nombre: String = ""             # sin el prefijo del principal ("atom:entry" -> "entry" si el documento es atom:feed)
+var _nt_cierra: Bool = false            # </x>
+var _nt_sola: Bool = false              # <x/>
+var _nt_desde: Int = 0                  # donde empieza
+var _nt_hasta: Int = 0                  # lo que sigue
+var _nt_atributos: String = ""
+var _nt_prefijo: String = ""
+
+# Lee la etiqueta que haya desde p (se salta comentarios, <?...?>, <!DOCTYPE> y CDATA); false si no hay más
+func _nt_etiqueta(t: String, p: Int) -> Bool
+    n = t.length
+    while true
+        a = str_find_from(t, "<", p)
+        if a < 0 or a + 1 >= n
+            return false
+        end
+        c = str_code(t, a + 1)
+        if c == 33
+            if t[a:a + 4] == "<!--"
+                p = str_find_from(t, "-->", a + 4)
+                if p < 0
+                    return false
+                end
+                p = p + 3
+            elif t[a:a + 9] == "<![CDATA["
+                p = str_find_from(t, "]]>", a + 9)
+                if p < 0
+                    return false
+                end
+                p = p + 3
+            else
+                p = str_find_from(t, ">", a)
+                if p < 0
+                    return false
+                end
+            end
+            continue
+        end
+        if c == 63
+            p = str_find_from(t, "?>", a)
+            if p < 0
+                return false
+            end
+            continue
+        end
+        b = str_find_from(t, ">", a)
+        if b < 0
+            return false
+        end
+        i = a + 1
+        _nt_cierra = c == 47
+        if _nt_cierra
+            i = i + 1
+        end
+        k = i
+        while k < b and str_code(t, k) > 32 and str_code(t, k) != 47
+            k = k + 1
+        end
+        if k == i
+            p = a + 1
+            continue
+        end
+        _nt_nombre = str_lower(t[i:k])
+        if _nt_prefijo != "" and str_starts(_nt_nombre, _nt_prefijo)
+            _nt_nombre = _nt_nombre[_nt_prefijo.length:]
+        end
+        # (un ">" dentro de un atributo: hasta que las comillas cuadren)
+        while _nt_comillas_abiertas(t, k, b)
+            s = str_find_from(t, ">", b + 1)
+            if s < 0
+                return false
+            end
+            b = s
+        end
+        _nt_sola = str_code(t, b - 1) == 47
+        _nt_atributos = t[k:b]
+        _nt_desde = a
+        _nt_hasta = b + 1
+        return true
+    end
+    return false
+end
+
+func _nt_comillas_abiertas(t: String, desde: Int, hasta: Int) -> Bool
+    abierta = 0
+    i = desde
+    while i < hasta
+        c = str_code(t, i)
+        if abierta == 0 and (c == 34 or c == 39)
+            abierta = c
+        elif c == abierta
+            abierta = 0
+        end
+        i = i + 1
+    end
+    # (unas comillas que no se cierran en 2000 letras son de un documento mal hecho)
+    return abierta != 0 and hasta - desde < 2000
+end
+
+# El valor de un atributo de la última etiqueta; "" si no está
+func _nt_atributo(nombre: String) -> String
+    t = _nt_atributos
+    p = 0
+    while true
+        p = str_find_from(t, nombre, p)
+        if p < 0
+            return ""
+        end
+        i = p + nombre.length
+        if p > 0 and str_code(t, p - 1) <= 32
+            while i < t.length and str_code(t, i) <= 32
+                i = i + 1
+            end
+            if i < t.length and str_code(t, i) == 61
+                i = i + 1
+                while i < t.length and str_code(t, i) <= 32
+                    i = i + 1
+                end
+                if i < t.length and (str_code(t, i) == 34 or str_code(t, i) == 39)
+                    f = str_find_from(t, t[i:i + 1], i + 1)
+                    if f < 0
+                        return ""
+                    end
+                    return _nt_xml(t[i + 1:f])
+                end
+            end
+        end
+        p = p + nombre.length
+    end
+    return ""
+end
+
+# Lo de dentro de la etiqueta que se acaba de abrir, sin su CDATA y con las entidades de XML deshechas. tal_cual: con las
+# etiquetas que lleve (el xhtml de Atom). Deja la lectura detrás de su cierre
+func _nt_dentro(t: String) -> String
+    if _nt_sola
+        return ""
+    end
+    nombre = _nt_nombre
+    var r: [String] = []
+    p = _nt_hasta
+    hondo = 0
+    while true
+        a = str_find_from(t, "<", p)
+        if a < 0
+            _nt_hasta = t.length
+            break
+        end
+        if a > p
+            r.push(_nt_xml(t[p:a]))
+        end
+        if t[a:a + 9] == "<![CDATA["
+            f = str_find_from(t, "]]>", a + 9)
+            if f < 0
+                f = t.length
+            end
+            r.push(t[a + 9:f])
+            p = f + 3
+            continue
+        end
+        if not _nt_etiqueta(t, a)
+            _nt_hasta = t.length
+            break
+        end
+        if _nt_nombre == nombre
+            if _nt_cierra
+                if hondo == 0
+                    break
+                end
+                hondo = hondo - 1
+            elif not _nt_sola
+                hondo = hondo + 1
+            end
+        end
+        r.push(t[_nt_desde:_nt_hasta])
+        p = _nt_hasta
+    end
+    return str_join(r, "")
+end
+
+# Las entidades de XML (&lt; &gt; &amp; &quot; &apos;) y los números de ASCII; los demás (&#233;) se quedan como están, que
+# es como los quiere _nt_limpio
+func _nt_xml(s: String) -> String
+    p = str_find(s, "&")
+    if p < 0
+        return s
+    end
+    var r: [String] = []
+    desde = 0
+    while p >= 0
+        f = str_find_from(s, ";", p)
+        cambio = ""
+        if f > p and f - p < 10
+            e = s[p + 1:f]
+            if e == "lt"
+                cambio = "<"
+            elif e == "gt"
+                cambio = ">"
+            elif e == "amp"
+                cambio = "&"
+            elif e == "quot"
+                cambio = "\""
+            elif e == "apos"
+                cambio = "'"
+            elif str_starts(e, "#")
+                n = _nt_numero(e)
+                if n > 31 and n < 127
+                    cambio = str_char(n)
+                end
+            end
+        end
+        if cambio != ""
+            r.push(s[desde:p] + cambio)
+            desde = f + 1
+            p = str_find_from(s, "&", desde)
+        else
+            p = str_find_from(s, "&", p + 1)
+        end
+    end
+    r.push(s[desde:])
+    return str_join(r, "")
+end
+
+# "#233" o "#xE9" -> 233; -1 si no lo es
+func _nt_numero(e: String) -> Int
+    if str_starts(e, "#x") or str_starts(e, "#X")
+        return str_to_int(e[2:], 16)
+    end
+    if e.length > 1 and str_code(e, 1) >= 48 and str_code(e, 1) <= 57
+        return Int(e[1:])
+    end
+    return -1
+end
+
+# Un texto en UTF-8 como HTML con solo ASCII, los blancos seguidos en uno y como mucho maximo letras (y "..." si se corta).
+# con_html: lleva HTML dentro; sus etiquetas se quitan (las de bloque dejan un blanco)
+func _nt_limpio(t: String, con_html: Bool, maximo: Int) -> String
+    var r: [String] = []
+    n = t.length
+    i = 0
+    letras = 0
+    blanco = false
+    while i < n
+        c = str_code(t, i)
+        if c <= 32
+            blanco = true
+            i = i + 1
+            continue
+        end
+        x = ""
+        largo = 1
+        if c == 60 and con_html and i + 1 < n
+            d = str_code(t, i + 1)
+            if d == 47 or d == 33 or (d >= 65 and d <= 90) or (d >= 97 and d <= 122)
+                f = str_find_from(t, ">", i)
+                if f < 0
+                    break
+                end
+                q = i + 1
+                if d == 47
+                    q = q + 1
+                end
+                e = q
+                while e < f and str_code(t, e) > 47 and e - q < 12
+                    e = e + 1
+                end
+                nombre = str_lower(t[q:e])
+                if d != 47 and (nombre == "script" or nombre == "style")
+                    s = str_find_from(str_lower(t[f:]), "</" + nombre, 0)
+                    if s < 0
+                        break
+                    end
+                    f = str_find_from(t, ">", f + s)
+                    if f < 0
+                        break
+                    end
+                elif not (nombre == "a" or nombre == "b" or nombre == "i" or nombre == "em" or nombre == "strong" or nombre == "span" or nombre == "u" or nombre == "code" or nombre == "font" or nombre == "sup" or nombre == "sub" or nombre == "small")
+                    blanco = true
+                end
+                i = f + 1
+                continue
+            end
+        end
+        if c == 38
+            x = "&amp;"
+            f = str_find_from(t, ";", i)
+            if f > i and f - i < 12
+                e = t[i + 1:f]
+                cp = -1
+                if str_starts(e, "#")
+                    cp = _nt_numero(e)
+                else
+                    cp = entidad_codigo(e)
+                end
+                if cp == 160 or cp == 32 or cp == 9 or cp == 10 or cp == 13
+                    blanco = true
+                    i = f + 1
+                    continue
+                end
+                if cp > 32
+                    x = "&#" + cp + ";"
+                    largo = f + 1 - i
+                end
+            end
+        elif c == 60
+            x = "&lt;"
+        elif c == 62
+            x = "&gt;"
+        elif c == 34
+            x = "&quot;"
+        elif c < 128
+            # (hasta la siguiente letra especial, de una vez)
+            f = i + 1
+            while f < n and f - i < maximo - letras
+                g = str_code(t, f)
+                if g <= 32 or g >= 128 or g == 38 or g == 60 or g == 62 or g == 34
+                    break
+                end
+                f = f + 1
+            end
+            largo = f - i
+            x = t[i:f]
+            letras = letras + largo - 1
+        else
+            cp = c
+            if c >= 240 and c < 248 and i + 3 < n
+                cp = (c & 7) * 262144 + (str_code(t, i + 1) & 63) * 4096 + (str_code(t, i + 2) & 63) * 64 + (str_code(t, i + 3) & 63)
+                largo = 4
+            elif c >= 224 and c < 240 and i + 2 < n
+                cp = (c & 15) * 4096 + (str_code(t, i + 1) & 63) * 64 + (str_code(t, i + 2) & 63)
+                largo = 3
+            elif c >= 192 and c < 224 and i + 1 < n
+                cp = (c & 31) * 64 + (str_code(t, i + 1) & 63)
+                largo = 2
+            end
+            if cp == 160
+                blanco = true
+                i = i + largo
+                continue
+            end
+            x = "&#" + cp + ";"
+        end
+        if blanco and r.length > 0
+            r.push(" ")
+            letras = letras + 1
+        end
+        blanco = false
+        r.push(x)
+        letras = letras + 1
+        i = i + largo
+        if letras >= maximo
+            r.push("...")
+            break
+        end
+    end
+    return str_join(r, "")
+end
+
+# La fecha de una noticia en minutos desde 1970 (UTC): "Sat, 27 Dec 2026 18:30:00 +0100" o "2026-12-27T18:30:00+01:00".
+# 0 si no se entiende
+func noticias_fecha(t: String) -> Int
+    t = str_trim(t)
+    n = t.length
+    if n < 8
+        return 0
+    end
+    seg = -1
+    zona = 0
+    if n >= 10 and t[4:5] == "-" and t[7:8] == "-"
+        ano = Int(t[:4])
+        mes = Int(t[5:7])
+        dia = Int(t[8:10])
+        if ano < 1970 or ano > 2037 or mes < 1 or mes > 12 or dia < 1 or dia > 31
+            return 0
+        end
+        h = 0
+        m = 0
+        if n >= 16
+            h = Int(t[11:13])
+            m = Int(t[14:16])
+            i = 16
+            while i < n and str_find("+-", t[i:i + 1]) < 0
+                i = i + 1
+            end
+            zona = _nt_zona(t[i:])
+        end
+        return _nt_dias(ano, mes, dia) * 1440 + h * 60 + m - zona
+    end
+    # (la zona, fuera: cookies_fecha tomaría "+0100" por el año)
+    p = t.length - 1
+    while p > 0 and str_code(t, p) > 32
+        p = p - 1
+    end
+    ultimo = t[p + 1:]
+    if str_find(ultimo, ":") < 0 and (str_starts(ultimo, "+") or str_starts(ultimo, "-") or str_code(ultimo, 0) >= 65)
+        zona = _nt_zona(ultimo)
+        t = t[:p]
+    end
+    seg = cookies_fecha(t)
+    if seg <= 0
+        return 0
+    end
+    return seg / 60 - zona
+end
+
+# Días desde el 1/1/1970
+func _nt_dias(ano: Int, mes: Int, dia: Int) -> Int
+    if mes <= 2
+        ano = ano - 1
+        mes = mes + 12
+    end
+    return 365 * ano + ano / 4 - ano / 100 + ano / 400 + (153 * (mes - 3) + 2) / 5 + dia - 719469
+end
+
+# "+0100", "-05:00", "EST"... en minutos
+func _nt_zona(z: String) -> Int
+    if z.length >= 5 and (str_starts(z, "+") or str_starts(z, "-"))
+        d = str_replace(z[1:], ":", "")
+        m = Int(d[:2]) * 60 + Int(d[2:4])
+        if str_starts(z, "-")
+            return 0 - m
+        end
+        return m
+    end
+    p = str_find("EST EDT CST CDT MST MDT PST PDT CET CEST", str_upper(z))
+    if p >= 0 and z.length >= 3
+        var horas: [Int] = [-5, -4, -6, -5, -7, -6, -8, -7, 1, 2]
+        return horas[p / 4] * 60
+    end
+    return 0
+end
+
+# ¿Es esa respuesta un RSS? Por su tipo o, si es un XML (o lo sirven como texto o HTML), por cómo empieza
+func noticias_es(tipo: String, cuerpo: String) -> Bool
+    t = str_lower(tipo)
+    if str_find(t, "rss+xml") < 0 and str_find(t, "atom+xml") < 0 and str_find(t, "rdf+xml") < 0 and str_find(t, "xml") < 0 and not str_starts(t, "text/") and t != ""
+        return false
+    end
+    if str_find(t, "xhtml") >= 0
+        return false
+    end
+    c = str_lower(cuerpo[:1500])
+    if str_find(c, "<html") >= 0 or str_find(c, "<!doctype html") >= 0
+        return false
+    end
+    return str_find(c, "<rss") >= 0 or str_find(c, "<rdf:rdf") >= 0 or (str_find(c, "<feed") >= 0 or str_find(c, ":feed") >= 0) and str_find(c, "/atom") >= 0
+end
+
+# El RSS como UTF-8: el juego de la cabecera o, si no lo dice, el de su <?xml encoding="...">
+func noticias_utf8(cuerpo: String, juego: String) -> String
+    if juego == ""
+        c = str_lower(cuerpo[:200])
+        p = str_find(c, "encoding=")
+        if str_starts(str_trim(c), "<?xml") and p >= 0 and p < str_find(c, "?>")
+            f = str_find_from(c, c[p + 9:p + 10], p + 10)
+            if f > p
+                juego = c[p + 10:f]
+            end
+        end
+    end
+    t = texto_a_utf8(cuerpo, juego)
+    if not texto_utf8_valido(t)
+        t = texto_occidental_a_utf8(t, juego)
+    end
+    return t
+end
+
+# Una dirección de la web, entera; "" si no es de la red (nada de javascript:, tachyon: ni ficheros del disco)
+func _nt_enlace(base: Url, t: String) -> String
+    t = str_trim(t)
+    if t == "" or t.length > 1500
+        return ""
+    end
+    u = url_resolve(base, t)
+    if (u.esquema != "http" and u.esquema != "https") or u.host == ""
+        return ""
+    end
+    return _nt_campo(url_text(u))
+end
+
+# Lo que va en una línea del fichero, sin tabuladores ni saltos
+func _nt_campo(t: String) -> String
+    return str_replace(str_replace(str_replace(t, "\t", " "), "\n", " "), "\r", " ")
+end
+
+func noticias_leer(t: String, direccion: String) -> FuenteNoticias
+    var nada: FuenteNoticias = nil
+    _nt_prefijo = ""
+    if not _nt_etiqueta(t, 0)
+        return nada
+    end
+    p = str_find(_nt_nombre, ":")
+    raiz = _nt_nombre[p + 1:]
+    if raiz != "rss" and raiz != "feed" and raiz != "rdf"
+        return nada
+    end
+    if p > 0 and raiz != "rdf"
+        _nt_prefijo = _nt_nombre[:p + 1]
+    end
+    atom = raiz == "feed"
+    var lista: [Noticia] = []
+    f = FuenteNoticias(direccion)
+    f.noticias = lista
+    base = url_parse(direccion)
+    var una: Noticia = nil
+    respaldo = ""                       # el texto entero, si no trae resumen
+    while _nt_etiqueta(t, _nt_hasta)
+        e = _nt_nombre
+        if _nt_cierra
+            if una != nil and (e == "item" or e == "entry")
+                if una.resumen == ""
+                    una.resumen = _nt_limpio(respaldo, true, NOTICIAS_RESUMEN)
+                end
+                if una.titulo == ""
+                    una.titulo = una.resumen
+                    una.resumen = ""
+                end
+                if una.id == ""
+                    una.id = una.enlace
+                end
+                if una.id == ""
+                    una.id = una.titulo
+                end
+                if una.titulo != "" or una.enlace != ""
+                    lista.push(una)
+                end
+                una = nil
+                # (vienen las nuevas primero; en un RSS de cientos, con estas basta)
+                if lista.length >= NOTICIAS_POR_WEB
+                    break
+                end
+            end
+            continue
+        end
+        if e == "item" or e == "entry"
+            if not _nt_sola
+                una = Noticia("")
+                respaldo = ""
+            end
+        elif e == "title"
+            # (en RSS suele llevar HTML aunque no debería; en Atom lo dice)
+            html = not atom or str_find(_nt_atributo("type"), "html") >= 0
+            x = _nt_limpio(_nt_dentro(t), html, NOTICIAS_TITULO)
+            if una != nil
+                una.titulo = x
+            elif f.titulo == ""
+                f.titulo = x
+            end
+        elif e == "link" or e == "atom:link"
+            href = _nt_atributo("href")
+            rel = str_lower(_nt_atributo("rel"))
+            if href == "" and e == "link"
+                href = _nt_dentro(t)
+            elif rel != "" and rel != "alternate"
+                href = ""
+            end
+            x = _nt_enlace(base, href)
+            if x != ""
+                if una != nil
+                    if una.enlace == ""
+                        una.enlace = x
+                    end
+                elif f.web == ""
+                    f.web = x
+                end
+            end
+        elif una != nil and (e == "guid" or e == "id")
+            permanente = str_lower(_nt_atributo("isPermaLink")) != "false"
+            una.id = _nt_campo(str_trim(_nt_dentro(t)))[:300]
+            # (sin <link>, el guid es su dirección)
+            if e == "guid" and permanente and una.enlace == "" and str_starts(una.id, "http")
+                una.enlace = _nt_enlace(base, una.id)
+            end
+        elif una != nil and (e == "pubdate" or e == "dc:date" or e == "published" or e == "updated" or e == "dcterms:created")
+            x = noticias_fecha(_nt_dentro(t))
+            if x > 0 and (una.cuando == 0 or e != "updated")
+                una.cuando = x
+            end
+        elif una != nil and (e == "description" or e == "summary")
+            html = not atom or str_find(_nt_atributo("type"), "html") >= 0
+            una.resumen = _nt_limpio(_nt_dentro(t), html, NOTICIAS_RESUMEN)
+        elif una != nil and (e == "content:encoded" or e == "content")
+            if atom or e == "content:encoded"
+                respaldo = _nt_dentro(t)
+            end
+        elif una != nil and (e == "source" or e == "media:group" or e == "author")
+            # (el <title> y el <id> de dentro no son los suyos)
+            _nt_dentro(t)
+        elif una == nil and (e == "image" or e == "textinput")
+            _nt_dentro(t)
+        end
+    end
+    _nt_prefijo = ""
+    if f.titulo == ""
+        f.titulo = _nt_limpio(base.host, false, NOTICIAS_TITULO)
+    end
+    return f
+end
+
+# === Las que se siguen ===
+
+var noticias_fuentes: [FuenteNoticias] = nil     # nil: aún no se ha leído el fichero
+var _nt_fichero: String = ""
+var noticias_cambiadas: Bool = false             # hay algo por guardar
+var _nt_cola: [FuenteNoticias] = []
+var _nt_carga: Carga = nil
+
+func noticias_cargar(fichero: String)
+    if noticias_fuentes != nil
+        return
+    end
+    var ff: [FuenteNoticias] = []
+    noticias_fuentes = ff
+    _nt_fichero = fichero
+    t = file_read_text(fichero)
+    if t == nil
+        return
+    end
+    var f: FuenteNoticias = nil
+    for l in str_split(t, "\n")
+        c = str_split(l, "\t")
+        if c.length >= 5 and c[0] == "F"
+            var lista: [Noticia] = []
+            f = FuenteNoticias(c[1], c[2], c[3], Int(c[4]), false)
+            f.noticias = lista
+            noticias_fuentes.push(f)
+        elif c.length >= 7 and c[0] == "N" and f != nil
+            f.noticias.push(Noticia(c[1], Int(c[2]), c[3] == "1", c[4], c[5], c[6]))
+        end
+    end
+end
+
+func noticias_guardar() -> Bool
+    noticias_cambiadas = false
+    if noticias_fuentes == nil
+        return true
+    end
+    if noticias_fuentes.length == 0
+        return not file_exists(_nt_fichero) or file_delete(_nt_fichero)
+    end
+    var r: [String] = []
+    for f in noticias_fuentes
+        r.push("F\t" + f.direccion + "\t" + f.titulo + "\t" + f.web + "\t" + f.cuando)
+        for x in f.noticias
+            l = "0"
+            if x.leida
+                l = "1"
+            end
+            r.push("N\t" + x.id + "\t" + x.cuando + "\t" + l + "\t" + x.enlace + "\t" + x.titulo + "\t" + x.resumen)
+        end
+    end
+    # (a otro fichero y luego su nombre: si se apaga a medias, queda el de antes)
+    nuevo = _nt_fichero + ".new"
+    privado_poner(nuevo, PRIVADO_FICHERO)
+    if not file_write_text(nuevo, str_join(r, "\n") + "\n")
+        file_delete(nuevo)
+        return false
+    end
+    file_delete(_nt_fichero)
+    return file_rename(nuevo, _nt_fichero)
+end
+
+func noticias_de(direccion: String) -> FuenteNoticias
+    if noticias_fuentes != nil
+        for f in noticias_fuentes
+            if f.direccion == direccion
+                return f
+            end
+        end
+    end
+    var nada: FuenteNoticias = nil
+    return nada
+end
+
+func _nt_ahora() -> Int
+    return time_unix() / 60
+end
+
+# Una más; la que ya estaba se pone al día
+func noticias_seguir(f: FuenteNoticias) -> Bool
+    vieja = noticias_de(f.direccion)
+    if vieja != nil
+        _nt_juntar(vieja, f)
+        return true
+    end
+    if noticias_fuentes.length >= NOTICIAS_WEBS_MAX
+        return false
+    end
+    f.cuando = _nt_ahora()
+    _nt_fechar(f)
+    noticias_fuentes.push(f)
+    noticias_cambiadas = true
+    return true
+end
+
+# Hay webs que no dicen cuándo es cada noticia: las que ya estaban al empezar a seguirla se cuentan como de una hora antes
+# que la anterior, para que no tapen a las demás webs, y sin enseñarlo. Las que lleguen después, de cuando llegaron
+# (_nt_juntar). Una del futuro (relojes mal puestos), de ahora
+func _nt_fechar(f: FuenteNoticias)
+    ahora = _nt_ahora()
+    i = 0
+    for x in f.noticias
+        if x.cuando == 0
+            x.cuando = i * 60 - ahora
+        elif x.cuando > ahora + 1440
+            x.cuando = ahora
+        end
+        i = i + 1
+    end
+end
+
+# Lo recién traído, en la que se sigue: lo leído sigue leído, y lo que su web ya no da se queda mientras quepa
+func _nt_juntar(vieja: FuenteNoticias, nueva: FuenteNoticias)
+    var antes: {String: Noticia} = {}
+    for x in vieja.noticias
+        antes[x.id] = x
+    end
+    primera = vieja.noticias.length == 0
+    var lista: [Noticia] = []
+    for x in nueva.noticias
+        if antes.has(x.id)
+            y = antes[x.id]
+            x.leida = y.leida
+            if x.cuando == 0
+                x.cuando = y.cuando
+            end
+            antes.remove(x.id)
+        elif x.cuando == 0 and not primera
+            x.cuando = _nt_ahora()
+        end
+        lista.push(x)
+    end
+    for x in vieja.noticias
+        if lista.length < NOTICIAS_POR_WEB and antes.has(x.id)
+            lista.push(x)
+        end
+    end
+    vieja.noticias = lista
+    _nt_fechar(vieja)
+    if nueva.titulo != ""
+        vieja.titulo = nueva.titulo
+    end
+    if nueva.web != ""
+        vieja.web = nueva.web
+    end
+    vieja.cuando = _nt_ahora()
+    vieja.error = false
+    noticias_cambiadas = true
+end
+
+func noticias_quitar(direccion: String)
+    if noticias_fuentes == nil
+        return
+    end
+    i = 0
+    while i < noticias_fuentes.length
+        if noticias_fuentes[i].direccion == direccion
+            noticias_fuentes.remove(i)
+            noticias_cambiadas = true
+        else
+            i = i + 1
+        end
+    end
+end
+
+# Leídas las de una web ("": todas)
+func noticias_leidas(direccion: String)
+    if noticias_fuentes == nil
+        return
+    end
+    for f in noticias_fuentes
+        if direccion == "" or f.direccion == direccion
+            for x in f.noticias
+                if not x.leida
+                    x.leida = true
+                    noticias_cambiadas = true
+                end
+            end
+        end
+    end
+end
+
+# Se va a abrir esa dirección: si es la de una noticia, queda leída
+func noticias_abierta(direccion: String)
+    if noticias_fuentes == nil
+        return
+    end
+    for f in noticias_fuentes
+        for x in f.noticias
+            if not x.leida and x.enlace == direccion
+                x.leida = true
+                noticias_cambiadas = true
+            end
+        end
+    end
+end
+
+func noticias_por_leer(f: FuenteNoticias) -> Int
+    n = 0
+    for x in f.noticias
+        if not x.leida
+            n = n + 1
+        end
+    end
+    return n
+end
+
+# === Ponerlas al día ===
+
+# A la cola las que llevan más de esos minutos sin mirarse (0: todas)
+func noticias_pedir(minutos: Int)
+    if noticias_fuentes == nil
+        return
+    end
+    ahora = _nt_ahora()
+    for f in noticias_fuentes
+        if minutos == 0 or ahora - f.cuando >= minutos or f.cuando > ahora
+            noticias_pedir_una(f)
+        end
+    end
+end
+
+func noticias_pedir_una(f: FuenteNoticias)
+    for x in _nt_cola
+        if x == f
+            return
+        end
+    end
+    _nt_cola.push(f)
+end
+
+func noticias_pendientes() -> Int
+    return _nt_cola.length
+end
+
+func noticias_parar()
+    _nt_cola.clear()
+    if _nt_carga != nil
+        http_cancelar(_nt_carga)
+        var nada: Carga = nil
+        _nt_carga = nada
+    end
+end
+
+func noticias_avanzar() -> Bool
+    if _nt_cola.length == 0
+        return false
+    end
+    f = _nt_cola[0]
+    var nada: Carga = nil
+    if _nt_carga == nil
+        # (si se quitó mientras esperaba, no se pide)
+        if noticias_de(f.direccion) != f
+            _nt_cola.remove(0)
+            return false
+        end
+        # (con If-None-Match: si no hay nada nuevo, el servidor no lo manda otra vez)
+        http_para_cache(cache_sitio(f.direccion), CACHE_VALIDAR, "")
+        _nt_carga = http_empezar(f.direccion, 15000)
+    end
+    if not http_avanzar(_nt_carga)
+        if http_recibidos(_nt_carga) <= NOTICIAS_MAX_BYTES
+            return false
+        end
+        http_cancelar(_nt_carga)
+        f.error = true
+    else
+        r = _nt_carga.respuesta
+        f.error = true
+        if r.error == "" and r.estado >= 200 and r.estado < 300 and noticias_es(r.tipo, r.cuerpo)
+            nueva = noticias_leer(noticias_utf8(r.cuerpo, r.juego), f.direccion)
+            if nueva != nil
+                _nt_juntar(f, nueva)
+            end
+        elif r.error == "" and r.estado == 200 and f.cuando == 0 and str_find(str_lower(r.tipo), "html") >= 0
+            # (se añadió la web, no su RSS: el que anuncia su página, y se pide a la vuelta siguiente)
+            d = _nt_enlace_en(r.cuerpo, r.url)
+            if d != "" and d != f.direccion and noticias_de(d) == nil
+                f.direccion = d
+                f.error = false
+                noticias_cambiadas = true
+                _nt_carga = nada
+                return false
+            end
+        end
+    end
+    _nt_carga = nada
+    _nt_cola.remove(0)
+    return true
+end
+
+# === OPML: la lista de webs, para llevarla de un lector a otro ===
+
+func noticias_a_opml() -> String
+    var r: [String] = ["<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<opml version=\"2.0\">\n<head><title>Tachyon</title></head>\n<body>\n"]
+    for f in noticias_fuentes
+        r.push("<outline type=\"rss\" text=\"" + f.titulo + "\" title=\"" + f.titulo + "\" xmlUrl=\"" + marcadores_escapar(f.direccion) + "\" htmlUrl=\"" + marcadores_escapar(f.web) + "\"/>\n")
+    end
+    r.push("</body>\n</opml>\n")
+    return str_join(r, "")
+end
+
+# Las de un OPML, sin las noticias (se piden después); cuántas nuevas, o -1 si no lo es
+func noticias_de_opml(t: String) -> Int
+    _nt_prefijo = ""
+    if str_find(str_lower(t[:2000]), "<opml") < 0
+        return -1
+    end
+    n = 0
+    base = url_parse("http://localhost/")
+    _nt_hasta = 0
+    while _nt_etiqueta(t, _nt_hasta)
+        if _nt_nombre == "outline" and not _nt_cierra
+            d = _nt_enlace(base, _nt_atributo("xmlUrl"))
+            if d != "" and noticias_de(d) == nil and noticias_fuentes.length < NOTICIAS_WEBS_MAX
+                var lista: [Noticia] = []
+                f = FuenteNoticias(d, _nt_limpio(_nt_atributo("text"), false, NOTICIAS_TITULO), _nt_enlace(base, _nt_atributo("htmlUrl")))
+                if f.titulo == ""
+                    f.titulo = _nt_limpio(d, false, NOTICIAS_TITULO)
+                end
+                f.noticias = lista
+                noticias_fuentes.push(f)
+                noticias_cambiadas = true
+                n = n + 1
+            end
+        end
+    end
+    return n
+end
+
+# === Las páginas ===
+
+func _nt_orden(x: Noticia) -> Int
+    if x.cuando < 0
+        return 0 - x.cuando
+    end
+    return x.cuando
+end
+
+# Las de una web, de la más nueva a la más vieja (casi siempre vienen ya así)
+func _nt_ordenar(lista: [Noticia])
+    for i in (1..lista.length - 1)
+        x = lista[i]
+        k = i
+        while k > 0 and _nt_orden(lista[k - 1]) < _nt_orden(x)
+            lista[k] = lista[k - 1]
+            k = k - 1
+        end
+        lista[k] = x
+    end
+end
+
+func _nt_hace(cuando: Int) -> String
+    if cuando <= 0
+        return ""
+    end
+    m = _nt_ahora() - cuando
+    if m < 60
+        return tr(711, "less than an hour ago")
+    elif m < 1440
+        return hueco(tr(712, "%1 h ago"), "" + m / 60)
+    elif m < 2880
+        return tr(713, "1 day ago")
+    end
+    return hueco(tr(714, "%1 days ago"), "" + m / 1440)
+end
+
+func _nt_cabecera(titulo: String) -> String
+    h = "<html><head><title>" + titulo + "</title><style>body { font-family: sans-serif; margin: 16px 24px; color: #222 } "
+    h = h + "h1 { color: #1d3557; margin-bottom: 6px } a { color: #1a4fa0 } .n { margin: 10px 0; padding: 0 0 9px 0; border-bottom: 1px solid #dde3ee } .n a { text-decoration: none; font-size: 15px } "
+    h = h + ".v { font-weight: bold } .l { color: #6a7690 } .d { color: #2a7a3a; font-size: 12px } .r { font-size: 13px; color: #444 } .webs a, .webs b { display: inline-block; margin-right: 14px } .quitar { color: #a33 } "
+    h = h + ".aviso { padding: 6px 10px; background: #e6f2e6; border-radius: 6px } .mal { color: #a33 } "
+    return h + ".seguir { background: #2e5bff; color: #fff; padding: 6px 16px; border-radius: 6px; text-decoration: none; font-weight: bold }</style></head><body>"
+end
+
+func _nt_una(x: Noticia, de: String) -> String
+    clase = "v"
+    if x.leida
+        clase = "l"
+    end
+    t = x.titulo
+    if t == ""
+        t = marcadores_escapar(x.enlace)
+    end
+    h = "<div class=n>"
+    if x.enlace != ""
+        h = h + "<a class=" + clase + " href=\"" + marcadores_escapar(x.enlace) + "\">" + t + "</a>"
+    else
+        h = h + "<span class=" + clase + ">" + t + "</span>"
+    end
+    pie = _nt_hace(x.cuando)
+    if de != "" and pie != ""
+        pie = de + " &nbsp;-&nbsp; " + pie
+    elif de != ""
+        pie = de
+    end
+    if pie != ""
+        h = h + "<div class=d>" + pie + "</div>"
+    end
+    if x.resumen != ""
+        h = h + "<div class=r>" + x.resumen + "</div>"
+    end
+    return h + "</div>"
+end
+
+# Un RSS abierto como una página: sus noticias, y seguirla
+func noticias_html_fuente(f: FuenteNoticias, seguida: Bool) -> String
+    var h: [String] = [_nt_cabecera(f.titulo), "<h1>" + f.titulo + "</h1>"]
+    if f.web != ""
+        h.push("<div class=d><a href=\"" + marcadores_escapar(f.web) + "\">" + marcadores_escapar(f.web) + "</a></div>")
+    end
+    if seguida
+        h.push("<p class=aviso>" + tr(704, "You follow this site: its news are in Bookmarks, News.") + "</p>")
+    else
+        h.push("<p>" + tr(724, "These are the news of this site. Follow it, and Tachyon will keep them for you in Bookmarks, News.") + "</p>")
+        h.push("<p><a class=seguir href=\"tachyon:noticias?seguir=" + url_codificar(f.direccion) + "\">" + tr(703, "Follow") + "</a></p>")
+    end
+    if f.noticias.length == 0
+        h.push("<p>" + tr(723, "No news.") + "</p>")
+    end
+    for x in f.noticias
+        # (aquí, todas como nuevas: aún no se sigue)
+        h.push(_nt_una(Noticia(x.id, x.cuando, false, x.enlace, x.titulo, x.resumen), ""))
+    end
+    h.push("</body></html>")
+    return str_join(h, "")
+end
+
+# tachyon:noticias. web: solo las de esa ("": todas, mezcladas por fecha); cuantas, como mucho; aviso, arriba
+func noticias_html(web: String, cuantas: Int, aviso: String) -> String
+    titulo = tr(700, "News")
+    var h: [String] = [_nt_cabecera(titulo), "<h1>" + titulo + "</h1>"]
+    una = noticias_de(web)
+    if una == nil
+        web = ""
+    end
+    if noticias_fuentes.length > 0
+        # (sin saltar de línea entre ellas; lo que cuenta pasa por la barra de estado mientras se traen)
+        h.push("<p><a href=\"tachyon:noticias?actualizar=1\">" + tr(707, "Refresh now") + "</a> &nbsp; <a href=\"tachyon:noticias?leidas=" + url_codificar(web) + "\">" + tr(708, "Mark all as read") + "</a> &nbsp; ")
+    else
+        h.push("<p>")
+    end
+    h.push("<a href=\"tachyon:noticias?importar=1\">" + tr(598, "Import...") + "</a>")
+    if noticias_fuentes.length > 0
+        h.push(" &nbsp; <a href=\"tachyon:noticias?exportar=1\">" + tr(599, "Export...") + "</a>")
+    end
+    h.push("</p>")
+    if aviso != ""
+        h.push("<p class=aviso>" + marcadores_escapar(aviso) + "</p>")
+    end
+    if noticias_fuentes.length == 0
+        h.push("<p>" + tr(710, "You don't follow any site yet. Open one and choose News from this site in the Bookmarks menu, or type its address here:") + "</p>")
+    else
+        h.push("<p class=webs>")
+        if web == ""
+            h.push("<b>" + tr(709, "All") + "</b> ")
+        else
+            h.push("<a href=\"tachyon:noticias?web=\">" + tr(709, "All") + "</a> ")
+        end
+        for f in noticias_fuentes
+            n = noticias_por_leer(f)
+            t = f.titulo
+            if n > 0
+                t = t + " (" + n + ")"
+            end
+            if f == una
+                h.push("<b>" + t + "</b> ")
+            else
+                h.push("<a href=\"tachyon:noticias?web=" + url_codificar(f.direccion) + "\">" + t + "</a> ")
+            end
+        end
+        h.push("</p>")
+    end
+    if una != nil
+        h.push("<p class=d>")
+        if una.web != ""
+            h.push("<a href=\"" + marcadores_escapar(una.web) + "\">" + marcadores_escapar(una.web) + "</a> &nbsp; ")
+        end
+        h.push("<a class=quitar href=\"tachyon:noticias?quitar=" + url_codificar(una.direccion) + "\">" + tr(331, "remove") + "</a></p>")
+    end
+    malas = ""
+    for f in noticias_fuentes
+        if f.error and (una == nil or f == una)
+            if malas != ""
+                malas = malas + ", "
+            end
+            malas = malas + f.titulo
+        end
+    end
+    if malas != ""
+        h.push("<p class=mal>" + hueco(tr(715, "Could not be read: %1"), malas) + "</p>")
+    end
+    # (la más nueva de las que van primero en cada web, hasta tener las que se piden)
+    var por: [Int] = []
+    total = 0
+    for f in noticias_fuentes
+        _nt_ordenar(f.noticias)
+        por.push(0)
+        if una == nil or f == una
+            total = total + f.noticias.length
+        end
+    end
+    puestas = 0
+    while puestas < cuantas and puestas < total
+        mejor = -1
+        for i in (0..noticias_fuentes.length - 1)
+            f = noticias_fuentes[i]
+            if (una == nil or f == una) and por[i] < f.noticias.length and (mejor < 0 or _nt_orden(f.noticias[por[i]]) > _nt_orden(noticias_fuentes[mejor].noticias[por[mejor]]))
+                mejor = i
+            end
+        end
+        if mejor < 0
+            break
+        end
+        de = ""
+        if una == nil
+            de = noticias_fuentes[mejor].titulo
+        end
+        h.push(_nt_una(noticias_fuentes[mejor].noticias[por[mejor]], de))
+        por[mejor] = por[mejor] + 1
+        puestas = puestas + 1
+    end
+    if puestas < total
+        h.push("<p><a href=\"tachyon:noticias?mas=" + (cuantas + 60) + "\">" + tr(716, "Show more") + "</a></p>")
+    end
+    h.push("<form action=\"tachyon:noticias\" method=get><p>")
+    if noticias_fuentes.length > 0
+        h.push(tr(705, "Follow another site:") + " ")
+    end
+    h.push("<input type=text name=anadir size=40> <input type=submit value=\"" + tr(706, "Add") + "\"></p></form></body></html>")
+    return str_join(h, "")
+end
+
+# El RSS que anuncia una página: su <link rel=alternate type=application/rss+xml>; "" si no lo dice. El de los comentarios
+# (WordPress pone los dos), solo si no hay otro
+func noticias_enlace_de(doc: Nodo, base: String) -> String
+    mejor = ""
+    peor = ""
+    cabeza = dom_buscar(doc, "head")
+    if cabeza != nil
+        for l in cabeza.hijos
+            if l.tipo == DOM_ELEMENTO and l.nombre == "link"
+                d = _nt_anunciado(dom_atributo(l, "rel"), dom_atributo(l, "type"), dom_atributo(l, "href"), base)
+                if d != ""
+                    if str_find(str_lower(dom_atributo(l, "title") + " " + d), "comment") >= 0
+                        if peor == ""
+                            peor = d
+                        end
+                    elif mejor == ""
+                        mejor = d
+                    end
+                end
+            end
+        end
+    end
+    if mejor == ""
+        return peor
+    end
+    return mejor
+end
+
+func _nt_anunciado(rel: String, tipo: String, href: String, base: String) -> String
+    tipo = str_lower(tipo)
+    if str_find(" " + str_lower(rel) + " ", " alternate ") < 0 or (str_find(tipo, "rss+xml") < 0 and str_find(tipo, "atom+xml") < 0)
+        return ""
+    end
+    return _nt_enlace(url_parse(base), href)
+end
+
+# Lo mismo en el HTML de una web que se añade por su dirección, sin leerlo entero
+func _nt_enlace_en(t: String, base: String) -> String
+    _nt_prefijo = ""
+    _nt_hasta = 0
+    peor = ""
+    while _nt_etiqueta(t, _nt_hasta)
+        if _nt_nombre == "body"
+            break
+        end
+        if _nt_nombre == "link" and not _nt_cierra
+            d = _nt_anunciado(_nt_atributo("rel"), _nt_atributo("type"), _nt_atributo("href"), base)
+            if d != "" and str_find(str_lower(_nt_atributo("title") + " " + d), "comment") < 0
+                return d
+            elif d != "" and peor == ""
+                peor = d
+            end
+        end
+    end
+    return peor
+end
+
+# Una por su dirección, la del RSS o la de la web ("amigaworld.net"): se apunta y se pide; false si no es una dirección
+func noticias_anadir(t: String) -> Bool
+    t = str_trim(t)
+    if t == "" or noticias_fuentes.length >= NOTICIAS_WEBS_MAX
+        return false
+    end
+    if str_find(t, "://") < 0
+        t = "https://" + t
+    end
+    d = _nt_enlace(url_parse(t), t)
+    if d == "" or str_find(d, " ") >= 0
+        return false
+    end
+    f = noticias_de(d)
+    if f == nil
+        var lista: [Noticia] = []
+        f = FuenteNoticias(d, _nt_limpio(d, false, NOTICIAS_TITULO))
+        f.noticias = lista
+        noticias_fuentes.push(f)
+        noticias_cambiadas = true
+    end
+    noticias_pedir_una(f)
+    return true
+end

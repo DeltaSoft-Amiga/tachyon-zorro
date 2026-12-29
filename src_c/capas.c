@@ -8,6 +8,15 @@ static void _cap_sobre(UBYTE *p, ULONG r, ULONG g, ULONG b, ULONG a)
     ULONG da = p[3], oa, k;
     if (a == 0) return;
     if (a >= 255 || da == 0) { p[0] = (UBYTE)r; p[1] = (UBYTE)g; p[2] = (UBYTE)b; p[3] = (UBYTE)(a > 255 ? 255 : a); return; }
+    if (da == 255) {
+        /* (encima de algo opaco, lo corriente: lo mismo que abajo, y v / 255 sin dividir) */
+        ULONG v;
+        k = 255 - a;
+        v = r * a + p[0] * k + 127; p[0] = (UBYTE)((v + 1 + (v >> 8)) >> 8);
+        v = g * a + p[1] * k + 127; p[1] = (UBYTE)((v + 1 + (v >> 8)) >> 8);
+        v = b * a + p[2] * k + 127; p[2] = (UBYTE)((v + 1 + (v >> 8)) >> 8);
+        return;
+    }
     k = da * (255 - a);
     oa = a * 255 + k;
     p[0] = (UBYTE)((r * a * 255 + p[0] * k + oa / 2) / oa);
@@ -90,6 +99,21 @@ LONG capa_opaca(LONG b, LONG n, LONG v)
 static void _cap_media(UBYTE *p, LONG n, LONG salto, LONG antes, LONG despues, UBYTE *lin)
 {
     ULONG s[4], d = (ULONG)(antes + despues + 1), m = (65536UL + d / 2) / d; LONG i, k; UBYTE *q = p, *l = lin;
+    if (d >= 2 && d <= 256) {
+        /* (dos canales en cada palabra: sus sumas no pasan de 255 * 256) */
+        ULONG a = 0, b = 0, v, w, *z = (ULONG *)lin; const ULONG *mas, *menos = z;
+        for (i = 0; i < n; i++, q += salto) z[i] = *(ULONG *)q;
+        for (i = 0; i < despues && i < n; i++) { v = z[i]; a += v & 0xff00ffUL; b += (v >> 8) & 0xff00ffUL; }
+        mas = z + despues;
+        for (i = 0; i < n; i++, p += salto) {
+            if (i + despues < n) { v = *mas++; a += v & 0xff00ffUL; b += (v >> 8) & 0xff00ffUL; }
+            if (i > antes) { v = *menos++; a -= v & 0xff00ffUL; b -= (v >> 8) & 0xff00ffUL; }
+            v = (((a >> 16) * m + 32768) & 0xff0000UL) | (((UWORD)a * m + 32768) >> 16);
+            w = (((b >> 16) * m + 32768) & 0xff0000UL) | (((UWORD)b * m + 32768) >> 16);
+            *(ULONG *)p = v | (w << 8);
+        }
+        return;
+    }
     s[0] = s[1] = s[2] = s[3] = 0;
     for (i = 0; i < n; i++, q += salto, l += 4) { l[0] = q[0]; l[1] = q[1]; l[2] = q[2]; l[3] = q[3]; }
     for (i = 0; i < despues && i < n; i++) for (k = 0; k < 4; k++) s[k] += lin[i * 4 + k];
@@ -121,7 +145,7 @@ static void _cap_difumina(UBYTE *b, LONG w, LONG h, UBYTE *lin, LONG sigma)
 LONG capa_borrosa(LONG b, LONG w, LONG h, LONG tmp, LONG sigma)
 {
     UBYTE *p = (UBYTE *)b; LONG n, k;
-    for (n = w * h; n > 0; n--, p += 4) for (k = 0; k < 3; k++) p[k] = (UBYTE)((p[k] * p[3] + 127) / 255);
+    for (n = w * h; n > 0; n--, p += 4) if (p[3] != 255) for (k = 0; k < 3; k++) p[k] = (UBYTE)((p[k] * p[3] + 127) / 255);
     _cap_difumina((UBYTE *)b, w, h, (UBYTE *)tmp, sigma);
     for (p = (UBYTE *)b, n = w * h; n > 0; n--, p += 4)
         if (p[3] != 0 && p[3] != 255) for (k = 0; k < 3; k++) { LONG v = (p[k] * 255 + p[3] / 2) / p[3]; p[k] = (UBYTE)(v > 255 ? 255 : v); }
@@ -279,11 +303,21 @@ static void _mez_con_sat(float *c, float s, float *r)
     for (k = 0; k < 3; k++) r[k] = x > n ? (c[k] - n) * s / (x - n) : 0;
 }
 
+static void _mez_color(LONG modo, float *d, float *s, float *m)
+{
+    float t[3]; LONG k;
+    if (modo == 12) { _mez_con_sat(s, _mez_sat(d), t); _mez_con_lum(t, _mez_lum(d), m); }
+    else if (modo == 13) { _mez_con_sat(d, _mez_sat(s), t); _mez_con_lum(t, _mez_lum(d), m); }
+    else if (modo == 14) _mez_con_lum(s, _mez_lum(d), m);
+    else if (modo == 15) _mez_con_lum(d, _mez_lum(s), m);
+    else for (k = 0; k < 3; k++) m[k] = _mez_uno(modo, d[k], s[k]);
+}
+
 LONG capa_fundir(LONG a, LONG b, LONG n, LONG modo)
 {
     UBYTE *p = (UBYTE *)a, *q = (UBYTE *)b; LONG k;
     for (; n > 0; n--, p += 4, q += 4) {
-        float s[3], d[3], m[3], t[3], pa, qa, ra;
+        float s[3], d[3], m[3], pa, qa, ra;
         if (p[3] == 0) { p[0] = q[0]; p[1] = q[1]; p[2] = q[2]; p[3] = q[3]; continue; }
         if (q[3] == 0) continue;
         pa = p[3] / 255.0f; qa = q[3] / 255.0f;
@@ -294,17 +328,47 @@ LONG capa_fundir(LONG a, LONG b, LONG n, LONG modo)
             p[3] = (UBYTE)(ra * 255.0f + 0.5f);
             continue;
         }
-        if (modo == 12) { _mez_con_sat(s, _mez_sat(d), t); _mez_con_lum(t, _mez_lum(d), m); }
-        else if (modo == 13) { _mez_con_sat(d, _mez_sat(s), t); _mez_con_lum(t, _mez_lum(d), m); }
-        else if (modo == 14) _mez_con_lum(s, _mez_lum(d), m);
-        else if (modo == 15) _mez_con_lum(d, _mez_lum(s), m);
-        else for (k = 0; k < 3; k++) m[k] = _mez_uno(modo, d[k], s[k]);
+        _mez_color(modo, d, s, m);
         ra = pa + qa - pa * qa;
         for (k = 0; k < 3; k++) {
             float v = ((1 - qa) * pa * s[k] + qa * pa * m[k] + (1 - pa) * qa * d[k]) / ra;
             p[k] = (UBYTE)((v <= 0 ? 0 : v > 1 ? 1 : v) * 255.0f + 0.5f);
         }
         p[3] = (UBYTE)(ra * 255.0f + 0.5f);
+    }
+    return 0;
+}
+
+/* mix-blend-mode: los colores de a, mezclados con lo que tiene debajo (b); su opacidad, la misma: despues se pone encima como
+   siempre (Compositing 1, 5.8) */
+LONG capa_tinte(LONG a, LONG b, LONG n, LONG modo)
+{
+    UBYTE *p = (UBYTE *)a, *q = (UBYTE *)b; LONG k;
+    for (; n > 0; n--, p += 4, q += 4) {
+        float s[3], d[3], m[3], pa, qa;
+        if (p[3] == 0 || q[3] == 0) continue;
+        pa = p[3] / 255.0f; qa = q[3] / 255.0f;
+        for (k = 0; k < 3; k++) { s[k] = p[k] / 255.0f; d[k] = q[k] / 255.0f; }
+        if (modo == 16) for (k = 0; k < 3; k++) { float v = s[k] * pa + d[k]; m[k] = ((v > 1 ? 1 : v) - (1 - pa) * d[k]) / pa; }
+        else _mez_color(modo, d, s, m);
+        for (k = 0; k < 3; k++) {
+            float v = (1 - qa) * s[k] + qa * m[k];
+            p[k] = (UBYTE)((v <= 0 ? 0 : v > 1 ? 1 : v) * 255.0f + 0.5f);
+        }
+    }
+    return 0;
+}
+
+/* src (w x h) en el centro de dst, con mg puntos mas por cada lado, que la repiten como en un espejo (backdrop-filter: blur()) */
+LONG capa_espejo(LONG dst, LONG src, LONG w, LONG h, LONG mg)
+{
+    UBYTE *d = (UBYTE *)dst, *q; LONG i, j, x, y;
+    for (j = -mg; j < h + mg; j++) {
+        y = j % (2 * h); if (y < 0) y += 2 * h; if (y >= h) y = 2 * h - 1 - y;
+        for (i = -mg; i < w + mg; i++, d += 4) {
+            x = i % (2 * w); if (x < 0) x += 2 * w; if (x >= w) x = 2 * w - 1 - x;
+            q = (UBYTE *)src + (y * w + x) * 4; d[0] = q[0]; d[1] = q[1]; d[2] = q[2]; d[3] = q[3];
+        }
     }
     return 0;
 }
@@ -420,6 +484,32 @@ static ULONG _cap_cubre(LONG px, LONG py, LONG x, LONG y, LONG w, LONG h, ULONG 
     return d >= 1 ? 255 : (ULONG)(d * 255.0f);
 }
 
+/* En la fila py, de ini a fin (sin incluirlo) la caja cubre del todo: ahí _cap_cubre da 255 y no hace falta preguntar punto a punto */
+static void _cap_tramo(LONG py, LONG x, LONG y, LONG w, LONG h, ULONG radios, LONG menos, LONG *ini, LONG *fin)
+{
+    LONG a = x, b = x + w, m = x + w / 2, r, arr;
+    *ini = *fin = x;
+    if (py < y || py >= y + h || w <= 0) return;
+    if ((LONG)radios < 0) {
+        LONG k = (-1 - (LONG)radios) * 8;
+        for (r = 0; r < 4; r++) {
+            LONG rx = _cap_radio[k + r][0] - menos, ry = _cap_radio[k + r][1] - menos;
+            if (rx <= 0 || ry <= 0) continue;
+            if (r < 2 ? py >= y + ry : py < y + h - ry) continue;
+            if (r == 0 || r == 3) { if (x + rx > a) a = x + rx; }
+            else if (x + w - rx < b) b = x + w - rx;
+        }
+    } else if (radios) {
+        arr = py - y < h / 2;
+        r = (LONG)((radios >> (arr ? 24 : 0)) & 255) - menos;
+        if (r > 0 && (arr ? py < y + r : py >= y + h - r)) { a = x + r; if (a > m) a = m; }
+        r = (LONG)((radios >> (arr ? 16 : 8)) & 255) - menos;
+        if (r > 0 && (arr ? py < y + r : py >= y + h - r)) { b = x + w - r; if (b < m) b = m; }
+    }
+    if (a < b) { *ini = a; *fin = b; }
+}
+#define _CAP_CUBRE(i, j, x, y, w, h, r, m, a, b) ((i) >= (a) && (i) < (b) ? 255UL : _cap_cubre(i, j, x, y, w, h, r, m))
+
 static LONG _cap_rx, _cap_ry, _cap_rw, _cap_rh; static ULONG _cap_rr; static int _cap_hay;
 /* Lo siguiente, solo dentro de este rectángulo (w 0: en todas partes) */
 LONG capa_dentro(LONG x, LONG y, LONG w, LONG h, LONG radios)
@@ -431,14 +521,20 @@ LONG capa_dentro(LONG x, LONG y, LONG w, LONG h, LONG radios)
 /* Una caja en x, y de la capa b (de w x h): rellena, o con g > 0 solo su borde */
 LONG capa_caja(LONG b, LONG w, LONG h, LONG x, LONG y, LONG cw, LONG ch, LONG radios, LONG g, LONG rgb, LONG alfa)
 {
-    LONG i, j;
-    for (j = y < 0 ? 0 : y; j < h && j < y + ch; j++)
+    LONG i, j, a0, a1, g0 = 0, g1 = 0, r0 = 0, r1 = 0; ULONG c0 = 255UL * alfa / 255;
+    for (j = y < 0 ? 0 : y; j < h && j < y + ch; j++) {
+        _cap_tramo(j, x, y, cw, ch, (ULONG)radios, 0, &a0, &a1);
+        if (g > 0) _cap_tramo(j, x + g, y + g, cw - 2 * g, ch - 2 * g, (ULONG)radios, g, &g0, &g1);
+        if (_cap_hay) _cap_tramo(j, _cap_rx, _cap_ry, _cap_rw, _cap_rh, _cap_rr, 0, &r0, &r1);
         for (i = x < 0 ? 0 : x; i < w && i < x + cw; i++) {
-            ULONG c = _cap_cubre(i, j, x, y, cw, ch, (ULONG)radios, 0);
+            ULONG c;
+            if (g > 0 && i >= g0 && i < g1) { i = g1 - 1; continue; }   /* (el hueco del borde) */
+            c = _CAP_CUBRE(i, j, x, y, cw, ch, (ULONG)radios, 0, a0, a1);
             if (c && g > 0) c = c * (255 - _cap_cubre(i, j, x + g, y + g, cw - 2 * g, ch - 2 * g, (ULONG)radios, g)) / 255;
-            if (c && _cap_hay) c = c * _cap_cubre(i, j, _cap_rx, _cap_ry, _cap_rw, _cap_rh, _cap_rr, 0) / 255;
-            if (c) _cap_sobre((UBYTE *)b + (j * w + i) * 4, (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, c * alfa / 255);
+            if (c && _cap_hay) c = c * _CAP_CUBRE(i, j, _cap_rx, _cap_ry, _cap_rw, _cap_rh, _cap_rr, 0, r0, r1) / 255;
+            if (c) _cap_sobre((UBYTE *)b + (j * w + i) * 4, (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, c == 255 ? c0 : c * alfa / 255);
         }
+    }
     return 0;
 }
 
@@ -470,17 +566,41 @@ LONG capa_elipse(LONG b, LONG w, LONG h, LONG x, LONG y, LONG cw, LONG ch, LONG 
 /* Una imagen (src, de sw x sh, k bytes por píxel) en x, y de la capa b, a iw x ih: cada píxel, la media de los que tapa */
 LONG capa_imagen(LONG b, LONG w, LONG h, LONG x, LONG y, LONG iw, LONG ih, LONG src, LONG sw, LONG sh, LONG k, LONG radios)
 {
-    LONG i, j, u, v;
+    LONG i, j, u, v, a0, a1, r0 = 0, r1 = 0, ue = sw / (iw > 0 ? iw : 1), ur = sw - ue * iw;
     if (iw <= 0 || ih <= 0 || sw <= 0 || sh <= 0) return 0;
     for (j = y < 0 ? 0 : y; j < h && j < y + ih; j++) {
         LONG v0 = (j - y) * sh / ih, v1 = (j - y + 1) * sh / ih;
+        LONG un, uq; UBYTE *d;
         if (v1 <= v0) v1 = v0 + 1;
-        for (i = x < 0 ? 0 : x; i < w && i < x + iw; i++) {
-            LONG u0 = (i - x) * sw / iw, u1 = (i - x + 1) * sw / iw;
-            ULONG r = 0, g = 0, a = 0, z = 0, n = 0, c = _cap_cubre(i, j, x, y, iw, ih, (ULONG)radios, 0);
-            if (c && _cap_hay) c = c * _cap_cubre(i, j, _cap_rx, _cap_ry, _cap_rw, _cap_rh, _cap_rr, 0) / 255;
+        _cap_tramo(j, x, y, iw, ih, (ULONG)radios, 0, &a0, &a1);
+        if (_cap_hay) _cap_tramo(j, _cap_rx, _cap_ry, _cap_rw, _cap_rh, _cap_rr, 0, &r0, &r1);
+        /* (un, el píxel de src donde empieza el punto: suma y sigue, sin dividir en cada uno) */
+        i = x < 0 ? 0 : x; un = (i - x) * sw / iw; uq = (i - x) * sw - un * iw; d = (UBYTE *)b + (j * w + i) * 4;
+        for (; i < w && i < x + iw; i++, d += 4) {
+            LONG u0 = un, u1;
+            ULONG r = 0, g = 0, a = 0, z = 0, n = 0, c;
+            un += ue; uq += ur; if (uq >= iw) { uq -= iw; un++; }
+            u1 = un;
+            c = _CAP_CUBRE(i, j, x, y, iw, ih, (ULONG)radios, 0, a0, a1);
+            if (c && _cap_hay) c = c * _CAP_CUBRE(i, j, _cap_rx, _cap_ry, _cap_rw, _cap_rh, _cap_rr, 0, r0, r1) / 255;
             if (!c) continue;
             if (u1 <= u0) u1 = u0 + 1;
+            if (u1 == u0 + 1 && v1 == v0 + 1) {
+                /* (uno solo: a su tamaño o más grande) */
+                const UBYTE *p = (const UBYTE *)src + (v0 * sw + u0) * k;
+                ULONG q = k == 4 ? p[3] : 255;
+                if (q) _cap_sobre(d, p[0], p[1], p[2], c == 255 ? q : q == 255 ? c : q * c / 255);
+                continue;
+            }
+            if (k != 4) {
+                for (v = v0; v < v1; v++) {
+                    const UBYTE *p = (const UBYTE *)src + (v * sw + u0) * k;
+                    for (u = u0; u < u1; u++, p += k) { r += p[0]; g += p[1]; a += p[2]; }
+                }
+                n = (ULONG)(v1 - v0) * (u1 - u0);
+                _cap_sobre(d, r / n, g / n, a / n, c);
+                continue;
+            }
             for (v = v0; v < v1; v++) {
                 const UBYTE *p = (const UBYTE *)src + (v * sw + u0) * k;
                 for (u = u0; u < u1; u++, p += k) {
@@ -488,7 +608,7 @@ LONG capa_imagen(LONG b, LONG w, LONG h, LONG x, LONG y, LONG iw, LONG ih, LONG 
                     r += p[0] * q; g += p[1] * q; a += p[2] * q; z += q; n++;
                 }
             }
-            if (z) _cap_sobre((UBYTE *)b + (j * w + i) * 4, r / z, g / z, a / z, z / n * c / 255);
+            if (z) _cap_sobre(d, r / z, g / z, a / z, z / n * c / 255);
         }
     }
     return 0;
@@ -498,32 +618,51 @@ LONG capa_imagen(LONG b, LONG w, LONG h, LONG x, LONG y, LONG iw, LONG ih, LONG 
    tw, th), sin pintar. La cobertura, por la distancia al borde: de dentro a fuera, en dos veces lo difuso */
 LONG capa_sombra(LONG b, LONG w, LONG h, LONG x, LONG y, LONG cw, LONG ch, LONG radios, LONG difuso, LONG rgb, LONG alfa)
 {
-    LONG i, j, r, m = difuso + 1;
-    float mx = (float)x + (float)cw / 2, my = (float)y + (float)ch / 2, dx, dy, d, t;
-    for (j = y - m < 0 ? 0 : y - m; j < h && j < y + ch + m; j++)
-        for (i = x - m < 0 ? 0 : x - m; i < w && i < x + cw + m; i++) {
-            ULONG tapa = _cap_hay ? _cap_cubre(i, j, _cap_rx, _cap_ry, _cap_rw, _cap_rh, _cap_rr, 0) : 0, a;
+    LONG i, j, r = 0, m = difuso + 1, r0 = 0, r1 = 0, lado; ULONG tr = (rgb >> 16) & 255, tg = (rgb >> 8) & 255, tb = rgb & 255;
+    float mx = (float)x + (float)cw / 2, my = (float)y + (float)ch / 2, dx, dy, dj, d, t, lw = (float)cw / 2, lh = (float)ch / 2;
+    for (j = y - m < 0 ? 0 : y - m; j < h && j < y + ch + m; j++) {
+        LONG recto = -1;                /* (lo que toca donde solo cuenta la altura: igual en toda la fila; -1, sin mirar) */
+        UBYTE *p;
+        if (_cap_hay) _cap_tramo(j, _cap_rx, _cap_ry, _cap_rw, _cap_rh, _cap_rr, 0, &r0, &r1);
+        dj = (float)j + 0.5f - my; dy = 0; lado = -1;
+        i = x - m < 0 ? 0 : x - m; p = (UBYTE *)b + (j * w + i) * 4;
+        for (; i < w && i < x + cw + m; i++, p += 4) {
+            ULONG tapa, a;
+            if (i >= r0 && i < r1) { p += (r1 - 1 - i) * 4; i = r1 - 1; continue; }
+            tapa = _cap_hay ? _cap_cubre(i, j, _cap_rx, _cap_ry, _cap_rw, _cap_rh, _cap_rr, 0) : 0;
             if (tapa >= 255) continue;
-            dx = (float)i + 0.5f - mx; dy = (float)j + 0.5f - my;
-            if (radios < 0) {
-                r = (-1 - radios) * 8 + (dy < 0 ? (dx < 0 ? 0 : 1) : (dx < 0 ? 3 : 2));
-                r = _cap_radio[r][0] < _cap_radio[r][1] ? _cap_radio[r][0] : _cap_radio[r][1];
-            } else
-            r = (LONG)(((ULONG)radios >> (dy < 0 ? (dx < 0 ? 24 : 16) : (dx < 0 ? 0 : 8))) & 255);
-            if (r < difuso) r = difuso;
-            if (r > cw / 2) r = cw / 2;
-            if (r > ch / 2) r = ch / 2;
-            dx = (dx < 0 ? -dx : dx) - (float)cw / 2 + r;
-            dy = (dy < 0 ? -dy : dy) - (float)ch / 2 + r;
-            if (dx > 0 && dy > 0) d = (float)sqrt(dx * dx + dy * dy) - r;
-            else d = (dx > dy ? dx : dy) - r;
-            t = difuso > 0 ? ((float)difuso - d) / (float)(2 * difuso) : 0.5f - d;
-            if (t <= 0) continue;
-            if (t > 1) t = 1;
-            if (difuso > 0) t = t * t * (3 - 2 * t);
-            a = (ULONG)(t * (float)alfa) * (255 - tapa) / 255;
-            if (a) _cap_sobre((UBYTE *)b + (j * w + i) * 4, (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, a);
+            dx = (float)i + 0.5f - mx;
+            if (lado != (dx < 0 ? 0 : 1)) {
+                /* (la esquina de este lado: en la fila solo hay dos) */
+                lado = dx < 0 ? 0 : 1; recto = -1;
+                if (radios < 0) {
+                    r = (-1 - radios) * 8 + (dj < 0 ? (dx < 0 ? 0 : 1) : (dx < 0 ? 3 : 2));
+                    r = _cap_radio[r][0] < _cap_radio[r][1] ? _cap_radio[r][0] : _cap_radio[r][1];
+                } else
+                r = (LONG)(((ULONG)radios >> (dj < 0 ? (dx < 0 ? 24 : 16) : (dx < 0 ? 0 : 8))) & 255);
+                if (r < difuso) r = difuso;
+                if (r > cw / 2) r = cw / 2;
+                if (r > ch / 2) r = ch / 2;
+                dy = (dj < 0 ? -dj : dj) - lh + r;
+            }
+            dx = (dx < 0 ? -dx : dx) - lw + r;
+            if (dx <= 0 && dx <= dy && recto >= 0) a = (ULONG)recto;
+            else {
+                if (dx > 0 && dy > 0) d = (float)sqrt(dx * dx + dy * dy) - r;
+                else d = (dx > dy ? dx : dy) - r;
+                t = difuso > 0 ? ((float)difuso - d) / (float)(2 * difuso) : 0.5f - d;
+                if (t <= 0) a = 0;
+                else {
+                    if (t > 1) t = 1;
+                    if (difuso > 0) t = t * t * (3 - 2 * t);
+                    a = (ULONG)(t * (float)alfa);
+                }
+                if (dx <= 0 && dx <= dy) recto = (LONG)a;
+            }
+            if (tapa) a = a * (255 - tapa) / 255;
+            if (a) _cap_sobre(p, tr, tg, tb, a);
         }
+    }
     return 0;
 }
 
@@ -540,6 +679,7 @@ LONG capa_texto(LONG b, LONG w, LONG h, LONG fuente, LONG estilo, const char *te
     LONG mod, extra;
     int sola = 0;
     if (!f || !t || !f->tf_CharData) return 0;
+    dash_fontweb_ready((void *)f, texto, (long)strlen(texto));     /* (las de font_from_ttf se dibujan al pintarlas) */
 #ifndef __amigaos__
     sola = !f->tf_CharLoc;      /* la topaz 8 del escritorio: ocho bytes por letra */
 #endif
@@ -623,9 +763,67 @@ LONG capa_vuelta(LONG i, LONG n, LONG e) {
     if (i >= 0 && i < 9) _cap_v[i] = v;
     return 0;
 }
+/* Lo de capa_plano sin perspectiva (scale, skew, matrix): lo que se mueve en src es igual en todos los puntos, y no hay que dividir */
+static void _cap_llano(UBYTE *d, LONG dw, LONG dh, const UBYTE *s, LONG w, LONG h)
+{
+    double m[6], ux, uy, vx, vy, pu, pv, xa, xb, ya, yb, sx[4], tx[4], sy[4], ty[4]; LONG i, j, q;
+    int cerca, grande;
+    /* (una copia: leyéndola de _cap_v, el gcc del Amiga ponía a cero el registro que la señalaba y leía de la dirección 8;
+       tools/mira_cero.py lo busca en cada compilación) */
+    for (i = 0; i < 6; i++) m[i] = _cap_v[i];
+    ux = fabs(m[0]); uy = fabs(m[1]); vx = fabs(m[3]); vy = fabs(m[4]);
+    pu = ux > uy ? ux + uy * 0.5 : uy + ux * 0.5; pv = vx > vy ? vx + vy * 0.5 : vy + vx * 0.5;
+    cerca = pu < 1.6 && pv < 1.6; grande = pu >= 64 || pv >= 64;
+    for (j = 0; j < dh; j++) {
+        double y = j + 0.5;
+        ya = m[1] * y; yb = m[4] * y;
+        for (q = 0; q < 4; q++) { y = j + (q + 0.5) / 4; sy[q] = m[1] * y; ty[q] = m[4] * y; }
+        for (i = 0; i < dw; i++, d += 4) {
+            double x = i + 0.5, u = m[0] * x + ya + m[2], v = m[3] * x + yb + m[5];
+            d[0] = d[1] = d[2] = d[3] = 0;
+            if (u < -pu || v < -pv || u > w + pu || v > h + pv) { if (!grande) continue; }
+            else if (cerca && u > pu && v > pv && u < w - pu && v < h - pv) {
+                double fu = u - 0.5, fv = v - 0.5; LONG a = (LONG)fu, b = (LONG)fv; ULONG fx, fy, r, g, z, t, f; const UBYTE *p; LONG dx = 4, dy = w * 4;
+                if (fu < a) a--;
+                if (fv < b) b--;
+                fx = (ULONG)((fu - a) * 256.0); fy = (ULONG)((fv - b) * 256.0);
+                p = s + ((b < 0 ? 0 : b) * w + (a < 0 ? 0 : a)) * 4;
+                if (a < 0 || a + 1 >= w) dx = 0;
+                if (b < 0 || b + 1 >= h) dy = 0;
+                f = ((256 - fx) * (256 - fy) * p[3]) >> 8; r = p[0] * f; g = p[1] * f; z = p[2] * f; t = f;
+                p += dx; f = (fx * (256 - fy) * p[3]) >> 8; r += p[0] * f; g += p[1] * f; z += p[2] * f; t += f;
+                p += dy; f = (fx * fy * p[3]) >> 8; r += p[0] * f; g += p[1] * f; z += p[2] * f; t += f;
+                p -= dx; f = ((256 - fx) * fy * p[3]) >> 8; r += p[0] * f; g += p[1] * f; z += p[2] * f; t += f;
+                if (t == 65280) {
+                    /* (los cuatro, opacos: r / 65280 es r / 256 / 255, y r / 256 no pasa de 65025) */
+                    r >>= 8; g >>= 8; z >>= 8;
+                    d[0] = (UBYTE)((r + 1 + (r >> 8)) >> 8); d[1] = (UBYTE)((g + 1 + (g >> 8)) >> 8); d[2] = (UBYTE)((z + 1 + (z >> 8)) >> 8); d[3] = 255;
+                } else if (t) { d[0] = (UBYTE)(r / t); d[1] = (UBYTE)(g / t); d[2] = (UBYTE)(z / t); d[3] = (UBYTE)((t + 128) >> 8); }
+                continue;
+            }
+            {   /* (el borde, o algo que encoge: 16 muestras) */
+                ULONG r = 0, g = 0, z = 0, t = 0;
+                for (q = 0; q < 4; q++) { xa = i + (q + 0.5) / 4; sx[q] = m[0] * xa; tx[q] = m[3] * xa; }
+                for (q = 0; q < 16; q++) {
+                    LONG a, b; const UBYTE *p;
+                    xa = sx[q & 3] + sy[q >> 2] + m[2]; xb = tx[q & 3] + ty[q >> 2] + m[5];
+                    if (xa < -1e-6 || xb < -1e-6 || xa > w + 1e-6 || xb > h + 1e-6) continue;
+                    a = (LONG)xa; b = (LONG)xb;
+                    if (a >= w) a = w - 1;
+                    if (b >= h) b = h - 1;
+                    p = s + (b * w + a) * 4;
+                    r += p[0] * p[3]; g += p[1] * p[3]; z += p[2] * p[3]; t += p[3];
+                }
+                if (t) { d[0] = (UBYTE)(r / t); d[1] = (UBYTE)(g / t); d[2] = (UBYTE)(z / t); d[3] = (UBYTE)((t + 8) >> 4); }
+            }
+        }
+    }
+}
+
 LONG capa_plano(LONG dst, LONG dw, LONG dh, LONG src, LONG w, LONG h)
 {
     UBYTE *d = (UBYTE *)dst; const UBYTE *s = (const UBYTE *)src; const double *m = _cap_v; LONG i, j, q;
+    if (m[6] == 0 && m[7] == 0 && m[8] == 1) { _cap_llano(d, dw, dh, s, w, h); return 0; }
     for (j = 0; j < dh; j++) for (i = 0; i < dw; i++, d += 4) {
         double x = i + 0.5, y = j + 0.5, k = m[6] * x + m[7] * y + m[8], u, v, ux, uy, vx, vy, pu, pv;
         d[0] = d[1] = d[2] = d[3] = 0;
@@ -724,19 +922,23 @@ LONG capa_tono(LONG i, LONG rgb, LONG alfa)
 }
 LONG capa_degradado(LONG b, LONG w, LONG h, LONG x, LONG y, LONG cw, LONG ch, LONG vx, LONG vy, LONG largo, LONG radios)
 {
-    LONG i, j; float fx = vx / 65536.0f, fy = vy / 65536.0f, k;
+    LONG i, j, a0, a1, r0 = 0, r1 = 0; float fx = vx / 65536.0f, fy = vy / 65536.0f, k, en, dy;
     if (largo < 1) largo = 1;
     k = 256.0f / (float)largo;
-    for (j = y < 0 ? 0 : y; j < h && j < y + ch; j++)
-        for (i = x < 0 ? 0 : x; i < w && i < x + cw; i++) {
-            ULONG c = _cap_cubre(i, j, x, y, cw, ch, (ULONG)radios, 0), t; LONG q;
-            if (c && _cap_hay) c = c * _cap_cubre(i, j, _cap_rx, _cap_ry, _cap_rw, _cap_rh, _cap_rr, 0) / 255;
+    for (j = y < 0 ? 0 : y; j < h && j < y + ch; j++) {
+        _cap_tramo(j, x, y, cw, ch, (ULONG)radios, 0, &a0, &a1);
+        if (_cap_hay) _cap_tramo(j, _cap_rx, _cap_ry, _cap_rw, _cap_rh, _cap_rr, 0, &r0, &r1);
+        i = x < 0 ? 0 : x; en = (float)(i - x) + 0.5f - cw / 2.0f; dy = ((float)(j - y) + 0.5f - ch / 2.0f) * fy;
+        for (; i < w && i < x + cw; i++, en += 1.0f) {
+            ULONG c = _CAP_CUBRE(i, j, x, y, cw, ch, (ULONG)radios, 0, a0, a1), t; LONG q;
+            if (c && _cap_hay) c = c * _CAP_CUBRE(i, j, _cap_rx, _cap_ry, _cap_rw, _cap_rh, _cap_rr, 0, r0, r1) / 255;
             if (!c) continue;
-            q = (LONG)((((float)(i - x) + 0.5f - cw / 2.0f) * fx + ((float)(j - y) + 0.5f - ch / 2.0f) * fy + largo / 2.0f) * k);
+            q = (LONG)((en * fx + dy + largo / 2.0f) * k);
             q = q < 0 ? 0 : q > 255 ? 255 : q;
             t = _cap_tono[q];
             _cap_sobre((UBYTE *)b + (j * w + i) * 4, (t >> 16) & 255, (t >> 8) & 255, t & 255, c * _cap_tono_a[q] / 255);
         }
+    }
     return 0;
 }
 
@@ -751,11 +953,64 @@ LONG capa_parada(LONG i, LONG pos, LONG rgb, LONG alfa)
     return 0;
 }
 static void _ric_poner(UBYTE *p, LONG i) { p[0] = (_ric_c[i] >> 16) & 255; p[1] = (_ric_c[i] >> 8) & 255; p[2] = _ric_c[i] & 255; p[3] = _ric_a[i]; }
+/* Dónde cambia el color: desde _ric_t0[i] (en la escala de t), el tono _ric_m[i]. En una fila hay pocos cambios, y rellenar los
+   tramos cuesta mucho menos que una raíz por punto: el fondo de una página entera, en el Amiga, 1,6 segundos */
+static LONG _ric_cambios; static float _ric_t0[1026]; static UWORD _ric_m[1026];
+static void _ric_buscar_cambios(float a, float esc)
+{
+    LONG m, v = 0, n = 1;
+    _ric_m[0] = 0;
+    for (m = 1; m <= 1025; m++) {
+        if (esc <= 0 && m < 1025) continue;
+        if (_ric_tono[m][0] == _ric_tono[v][0] && _ric_tono[m][1] == _ric_tono[v][1] && _ric_tono[m][2] == _ric_tono[v][2]
+            && _ric_tono[m][3] == _ric_tono[v][3]) continue;
+        _ric_t0[n] = esc <= 0 ? a : a + (m - 1) / esc; _ric_m[n++] = (UWORD)m; v = m;
+    }
+    _ric_cambios = n;
+}
+static void _ric_llenar(UBYTE *d, LONG n, LONG k, const UBYTE *o)
+{
+    if (n <= 0) return;
+    if (k == 4) { ULONG v, *q = (ULONG *)d; memcpy(&v, o, 4); while (n-- > 0) *q++ = v; }
+    else { UBYTE r = o[0], g = o[1], z = o[2]; while (n-- > 0) { d[0] = r; d[1] = g; d[2] = z; d += 3; } }
+}
+static LONG _ric_tope(float x, LONG w) { return x <= 0 ? 0 : x >= w ? w : (LONG)x; }
+/* Los puntos 0..w - 1 de una fila (el primero, a x0 del centro), por tramos. radial: t = raíz((x p)2 + (y q)2); si no, x p + y q + 1/2 */
+static void _ric_fila(UBYTE *d, LONG w, LONG k, LONG radial, float x0, float y, float p, float q)
+{
+    LONG i = 0, de = 0, izq = w, der = 0, medio = 0, n = _ric_cambios;
+    float v = radial ? y * y * q * q : y * q + 0.5f;
+    if (radial) { medio = _ric_tope((float)ceil(-x0), w); izq = medio; der = medio; }
+    if (!radial && p == 0) {
+        while (i + 1 < n && v >= _ric_t0[i + 1]) i++;
+        _ric_llenar(d, w, k, _ric_tono[_ric_m[i]]);
+        return;
+    }
+    /* [izq, medio) y [medio, der): lo que ya está; de: el color de lo que sigue */
+    for (i = 1; i <= n; i++) {
+        LONG a = 0, b = w; const UBYTE *o = _ric_tono[_ric_m[de]];
+        if (i < n) {
+            float x, t = _ric_t0[i];
+            if (radial) {
+                if (t <= 0 || t * t <= v) { de = i; continue; }
+                x = (float)sqrt(t * t - v) / p;
+                b = _ric_tope((float)ceil(x - x0), w); a = _ric_tope((float)floor(-x - x0) + 1, w);
+            } else {
+                x = (t - v) / p - x0;
+                if (p > 0) b = _ric_tope((float)ceil(x), w); else a = _ric_tope((float)floor(x) + 1, w);
+            }
+        }
+        if (radial || p > 0) { _ric_llenar(d + der * k, b - der, k, o); if (b > der) der = b; }
+        if (radial || p < 0) { _ric_llenar(d + a * k, izq - a, k, o); if (a < izq) izq = a; }
+        if (radial ? der >= w && izq <= 0 : p > 0 ? der >= w : izq <= 0) return;
+        de = i;
+    }
+}
 LONG capa_rica(LONG b, LONG w, LONG h, LONG k, LONG fila, LONG tipo, LONG repite, LONG cx16, LONG cy16, LONG p16, LONG q16,
     LONG sw, LONG sh, LONG ox, LONG oy, LONG rep)
 {
     float cx = cx16 / 256.0f, cy = cy16 / 256.0f, p = p16 / 16777216.0f, q = q16 / 16777216.0f, a, z, esc;
-    LONG i, j, m, c;
+    LONG i, j, m, c, tramos;
     if (_ric_n < 2 || sw < 1 || sh < 1 || w < 1) return 0;
     a = _ric_en[0]; z = _ric_en[_ric_n - 1];
     /* los colores del tramo, ya mezclados: 0, antes del primero; 1025, desde el último */
@@ -772,7 +1027,9 @@ LONG capa_rica(LONG b, LONG w, LONG h, LONG k, LONG fila, LONG tipo, LONG repite
         for (c = 0; c < 3; c++) o[c] = (UBYTE)((((_ric_c[i - 1] >> (16 - 8 * c)) & 255) * u + ((_ric_c[i] >> (16 - 8 * c)) & 255) * v) / s + 0.5f);
         o[3] = (UBYTE)(s + 0.5f);
     }
-    ox %= sw; if (ox > 0 && (rep & 1)) ox -= sw;
+    if (rep & 1) { ox %= sw; if (ox > 0) ox -= sw; }
+    if (!repite) _ric_buscar_cambios(a, esc);
+    tramos = !repite && tipo != 2 && !(ox && (rep & 1)) && _ric_cambios < sw / 2 && (tipo == 0 || (p > 0 && q > 0));
     for (j = 0; j < h; j++) {
         UBYTE *d = (UBYTE *)b + j * w * k;
         LONG ty = fila + j - oy; float y;
@@ -781,6 +1038,17 @@ LONG capa_rica(LONG b, LONG w, LONG h, LONG k, LONG fila, LONG tipo, LONG repite
             ty %= sh; if (ty < 0) ty += sh;
         } else if (ty < 0 || ty >= sh) { for (i = w * k; i > 0; i--) *d++ = 0; continue; }
         y = ty + 0.5f - cy;
+        if (tramos) {
+            LONG de = ox > 0 ? ox : 0, a1 = ox + sw < w ? ox + sw : w;
+            if (de > w) de = w;
+            if (a1 < de) a1 = de;
+            for (i = de * k; i > 0; i--) *d++ = 0;
+            _ric_fila(d, a1 - de, k, tipo, de - ox + 0.5f - cx, y, p, q);
+            d += (a1 - de) * k;
+            if (rep & 1) for (i = (w - a1) * k; i > 0; i--, d++) *d = d[-sw * k];
+            else for (i = (w - a1) * k; i > 0; i--) *d++ = 0;
+            continue;
+        }
         for (i = 0; i < w; i++, d += k) {
             LONG tx = i - ox; float x, t; const UBYTE *o;
             if (rep & 1) { if (i >= sw) { const UBYTE *de = d - sw * k; for (c = 0; c < k; c++) d[c] = de[c]; continue; } if (tx >= sw) tx -= sw; }

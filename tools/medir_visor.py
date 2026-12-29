@@ -91,7 +91,7 @@ def main():
     ap.add_argument("--memcheck", action="store_true", help="build with ./dash --memcheck (memory errors to the output)")
     ap.add_argument("--gc-siempre", action="store_true", help="dashweb GCSIEMPRE: QuickJS's cycle collector after every script and call")
     ap.add_argument("--poca-memoria", metavar="KB", help="dashweb POCAMEMORIA=KB: below that free memory the tabs behind are discarded")
-    ap.add_argument("--semillas", metavar="FICHERO,...", help="files put next to the program before it starts (its "
+    ap.add_argument("--semillas", metavar="FICHERO,...", help="files (or drawers) put next to the program before it starts (its "
                     "PROGDIR:, e.g. a Tachyon.cookies and Tachyon.almacen to look like a given machine)")
     ap.add_argument("--js-minima", metavar="KB", help="dashweb JSMINIMA=KB: below that free memory the page's JavaScript is paused")
     ap.add_argument("--cajas", metavar="TEXTO", help="dashweb CAJAS=TEXTO: when the page is whole, the boxes and layout style of the elements with TEXTO in their class (or that tag name)")
@@ -243,7 +243,9 @@ def main():
                 if args.maquina == "coffin" and iconos.is_dir():
                     shutil.copytree(iconos, Path(hd) / "iconos", dirs_exist_ok=True)
                 for f in (args.semillas or "").split(","):
-                    if f:
+                    if f and Path(f).is_dir():
+                        shutil.copytree(f, Path(hd) / Path(f).name, dirs_exist_ok=True)
+                    elif f:
                         shutil.copy(f, hd)
 
             if args.maquina == "coffin":
@@ -282,4 +284,6 @@ def main():
 
 
 if __name__ == "__main__":
+    import limpia_tmp
+    limpia_tmp.preparar()
     main()

@@ -20,6 +20,9 @@
 #include "input/filter.h"
 #include "utils/utils.h"
 
+/* (dashweb) Lo que se da de una vez al que lee cuando hay algo que convertir: cabe en pivot_buf */
+#define TROZO 60
+
 /** Input filter */
 struct parserutils_filter {
 #ifndef WITHOUT_ICONV_FILTER
@@ -32,10 +35,12 @@ struct parserutils_filter {
 	uint32_t pivot_buf[64];		/**< Conversion pivot buffer */
 
 	bool leftover;			/**< Data remains from last call */
+	uint8_t igual;			/**< (dashweb) Lo que sale como entra: 0, nada; 1, el ASCII; 2, también lo
+					 * corriente de UTF-8 */
+	bool a_medias;			/**< (dashweb) El que lee puede tener una letra a medias */
+	bool guardada;			/**< (dashweb) El que lee tiene ya una letra que no cupo */
 	uint8_t *pivot_left;		/**< Remaining pivot to write */
 	size_t pivot_len;		/**< Length of pivot remaining */
-	/* (Tachyon) the input encoding keeps ASCII as it is, is UTF-8, and no letter is half read */
-	bool ascii_same, is_utf8, clean;
 #endif
 
 	struct {
@@ -43,7 +48,6 @@ struct parserutils_filter {
 	} settings;			/**< Filter settings */
 };
 
-bool parserutils__utf8_codec_pending(parserutils_charset_codec *codec);
 static parserutils_error filter_set_defaults(parserutils_filter *input);
 static parserutils_error filter_set_encoding(parserutils_filter *input,
 		const char *enc);
@@ -81,6 +85,9 @@ parserutils_error parserutils__filter_create(const char *int_enc,
 	}
 #else
 	f->leftover = false;
+	f->igual = 0;
+	f->a_medias = false;
+	f->guardada = false;
 	f->pivot_left = NULL;
 	f->pivot_len = 0;
 #endif
@@ -166,6 +173,50 @@ parserutils_error parserutils__filter_setopt(parserutils_filter *input,
 
 	return error;
 }
+
+#ifdef WITHOUT_ICONV_FILTER
+/* (dashweb) Cuántos de los n primeros bytes salen como entran: el ASCII y, si se lee UTF-8, las letras de dos bytes y
+   las de tres de U+1000 a U+CFFF. Las demás (y lo mal escrito) las miran los conversores */
+static size_t filter_tirada(const parserutils_filter *input, const uint8_t *data, size_t n)
+{
+	const uint8_t *p = data;
+	const uint8_t *fin = data + n;
+
+	while (p < fin) {
+		uint8_t c = *p;
+
+		if (c < 0x80) {
+			p++;
+		} else if (input->igual < 2) {
+			break;
+		} else if (c >= 0xC2 && c <= 0xDF && fin - p >= 2 && (p[1] & 0xC0) == 0x80) {
+			p += 2;
+		} else if (c >= 0xE1 && c <= 0xEC && fin - p >= 3 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80) {
+			p += 3;
+		} else {
+			break;
+		}
+	}
+
+	return p - data;
+}
+
+/* (dashweb) Lo que se da de una vez a los conversores: hasta ocho letras ASCII seguidas, que así no se quedan con nada a
+   medias, o todo, si no las hay entre lo que cabe en pivot_buf (tras algo mal escrito miran hasta seis más, y cortadas
+   ahí se las comerían). Los de una letra por byte no miran nada: basta una */
+static size_t filter_trozo(const parserutils_filter *input, const uint8_t *data, size_t len)
+{
+	size_t n = 0, k = 0;
+
+	while (n < len && n < TROZO) {
+		k = data[n++] < 0x80 ? k + 1 : 0;
+		if (k == 8 || (k == 1 && input->igual == 1))
+			return n;
+	}
+
+	return len;
+}
+#endif
 
 /**
  * Process a chunk of data
@@ -258,46 +309,44 @@ parserutils_error parserutils__filter_process_chunk(parserutils_filter *input,
 		input->leftover = false;
 	}
 
-	while (*len > 0) {
+	/* (dashweb: y si el que lee se quedó con una letra que no cabía, también, aunque ya no haya más: era la última del
+	 * documento y se perdía) */
+	while (*len > 0 || input->guardada) {
 		parserutils_error read_error, write_error;
 		size_t pivot_len = sizeof(input->pivot_buf);
 		uint8_t *pivot = (uint8_t *) input->pivot_buf;
-		size_t rest = 0;
+		size_t trozo, resto;
 
-		/* (Tachyon) ASCII goes straight: nearly all of a page */
-		if (input->ascii_same && input->clean) {
-			const uint8_t *d = *data, *end = d + (*len < *outlen ? *len : *outlen);
-			uint8_t *o = *output;
-			size_t n;
-			while (d < end && *d < 0x80) *o++ = *d++;
-			n = d - *data;
-			*data = d;
-			*len -= n;
-			*output = o;
-			*outlen -= n;
-			if (*len == 0)
-				break;
-			if (*outlen == 0)
-				return PARSERUTILS_NOMEM;
+		/* (dashweb: lo que sale como entra pasa de una tirada, y no letra a letra por los dos conversores) */
+		if (input->igual > 0 && input->a_medias == false) {
+			size_t n = filter_tirada(input, *data, *len < *outlen ? *len : *outlen);
+
+			if (n > 0) {
+				memcpy(*output, *data, n);
+				*data += n;
+				*len -= n;
+				*output += n;
+				*outlen -= n;
+				if (*len == 0)
+					return PARSERUTILS_OK;
+				if (*outlen == 0)
+					return PARSERUTILS_NOMEM;
+			}
 		}
-		if (input->ascii_same) {
-			/* the others, up to where eight ASCII bytes come together: the codec never sees its text end next to
-			 * a letter, and reads a wrong one as it does in the middle of a text */
-			size_t w = 0;
-			int run = 0;
-			while (w < *len && w < 260 && run < 8) run = (*data)[w++] < 0x80 ? run + 1 : 0;
-			rest = *len - w;
-			*len = w;
-		}
+
+		trozo = *len;
+		if (input->igual > 0)
+			trozo = filter_trozo(input, *data, *len);
+		resto = *len - trozo;
+		*len = trozo;
 
 		read_error = parserutils_charset_codec_decode(input->read_codec,
 				data, len,
 				(uint8_t **) &pivot, &pivot_len);
-		if (input->ascii_same) {
-			*len += rest;
-			input->clean = read_error == PARSERUTILS_OK &&
-				!(input->is_utf8 && parserutils__utf8_codec_pending(input->read_codec));
-		}
+
+		*len += resto;
+		input->a_medias = read_error != PARSERUTILS_OK || (trozo > 0 && (*data)[-1] >= 0x80);
+		input->guardada = read_error == PARSERUTILS_NOMEM;
 
 		pivot = (uint8_t *) input->pivot_buf;
 		pivot_len = sizeof(input->pivot_buf) - pivot_len;
@@ -319,8 +368,7 @@ parserutils_error parserutils__filter_process_chunk(parserutils_filter *input,
 		}
 
 		if (read_error != PARSERUTILS_OK && 
-				read_error != PARSERUTILS_NOMEM &&
-				!(read_error == PARSERUTILS_NEEDDATA && rest > 0))
+				read_error != PARSERUTILS_NOMEM)
 			return read_error;
 	}
 
@@ -337,7 +385,7 @@ bool parserutils__filter_pending(const parserutils_filter *input)
 #ifndef WITHOUT_ICONV_FILTER
 	return false;
 #else
-	return input->leftover;
+	return input->leftover || input->guardada;
 #endif
 }
 
@@ -361,6 +409,8 @@ parserutils_error parserutils__filter_reset(parserutils_filter *input)
 	input->pivot_left = NULL;
 	input->pivot_len = 0;
 	input->leftover = false;
+	input->a_medias = false;
+	input->guardada = false;
 
 	/* Reset read codec */
 	error = parserutils_charset_codec_reset(input->read_codec);
@@ -392,7 +442,6 @@ parserutils_error filter_set_defaults(parserutils_filter *input)
 #ifdef WITHOUT_ICONV_FILTER
 	input->read_codec = NULL;
 	input->write_codec = NULL;
-	input->leftover = false;
 #endif
 
 	input->settings.encoding = 0;
@@ -449,11 +498,16 @@ parserutils_error filter_set_encoding(parserutils_filter *input,
 	error = parserutils_charset_codec_create(enc, &input->read_codec);
 	if (error != PARSERUTILS_OK)
 		return error;
-	enc = parserutils_charset_mibenum_to_name(mibenum);
-	input->ascii_same = enc != NULL && (!strncmp(enc, "UTF-8", 6) || !strncmp(enc, "ISO-8859-", 9) ||
-			!strncmp(enc, "US-ASCII", 9) || !strncmp(enc, "ANSI_X3.4-1968", 15) || !strncmp(enc, "windows-125", 11));
-	input->is_utf8 = enc != NULL && !strncmp(enc, "UTF-8", 6);
-	input->clean = true;
+
+	/* (se escribe siempre en UTF-8: parserutils_inputstream_create) */
+	input->a_medias = false;
+	input->guardada = false;
+	input->igual = 0;
+	if (mibenum == parserutils_charset_mibenum_from_name("UTF-8", SLEN("UTF-8")))
+		input->igual = 2;
+	else if (mibenum == parserutils_charset_mibenum_from_name("ISO-8859-1", SLEN("ISO-8859-1")) ||
+			mibenum == parserutils_charset_mibenum_from_name("Windows-1252", SLEN("Windows-1252")))
+		input->igual = 1;
 #endif
 
 	input->settings.encoding = mibenum;
