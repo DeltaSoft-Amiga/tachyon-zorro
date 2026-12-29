@@ -13611,3 +13611,20 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   (`offsetWidth` y `offsetHeight`). `Element.prototype` y los de HTML y SVG siguen siendo el mismo objeto.
 - Comprobado: batería de Linux, Acid3 100/100, WPT igual (dom, custom-elements, shadow-dom, domparsing y html/dom: 478 ficheros); la lista
   de incidencias de python/cpython ya no da el error. Prueba: `test_jsdom_proto_elemento`.
+
+### 2026-12-29 — `color: currentcolor`, `accent-color` y las reglas anidadas
+
+- `color: currentcolor` es el color del padre (CSS Color 4). Aquí se quedaba la palabra: el texto y los bordes salían negros, y los fondos,
+  sombras y dibujos con `currentcolor` de dentro, ni eso. Se cambia por `inherit` al poner el valor (`_poner_valor`).
+- `accent-color`: `auto` corta lo heredado, y `currentcolor` es el color del control, no el del antepasado que lo dice. La marca de una
+  casilla con el acento claro va en oscuro, como en Chrome. Las casillas y las barras usan ya la misma función que el contorno del foco
+  (`color_de_acento`).
+- `CSS.supports` y `@supports` dicen que sí a unas 60 propiedades que ya se pintaban y no estaban en la lista (`appearance`, `color-scheme`,
+  `mix-blend-mode`, `writing-mode`, `fill`...). Fuera a propósito: `font-variation-settings` (las webs cambian entonces a una letra variable, que
+  pesa más), `shape-outside`, `scroll-behavior` y `scrollbar-gutter`.
+- Un número sin unidad en una página sin doctype vale solo en las propiedades que dice Quirks Mode.
+- CSSOM: las reglas anidadas se escriben sin sangrar lo de dentro, con su `&` delante de `>`, `+` y `~`, y sin las declaraciones vacías;
+  `@font-face`, `@keyframes` y compañía no valen dentro de una regla de estilo.
+- WPT: css-ui, css-text-decor, css-logical, css-values y css-nesting, 64 subpruebas más; tres dibujos más. Ninguna menos.
+- Sin hacer: la palabra `AccentColor` con el `accent-color` de la página; `shape-outside`; que `cssText` junte `border-radius` y
+  `background-clip` con su abreviada. Prueba: `test_currentcolor_heredado`.
