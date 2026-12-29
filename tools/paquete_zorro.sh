@@ -23,7 +23,7 @@ X
 cp -r "$R/iconos" "$T/iconos"
 (cd "$T" && for ct in "$R"/catalogos/*.ct; do PYTHONPATH=$DASH python3 "$DASH/tools/catalogo.py" catalog "$ct" > /dev/null; done)
 { cat <<X
-This is Tachyon as it comes with Zorro: 0.14.3-beta of FreeMEM with changes by
+This is Tachyon as it comes with Zorro: 0.17.0-beta of FreeMEM with changes by
 DeltaSoft-Amiga (all alphabets, YouTube, light pages, speed, memory; built
 through C). Faults
 of this version are not the author's. Its source:
@@ -45,4 +45,5 @@ cp "$t/brotli/LICENSE" "$L/Brotli";                 cp "$t/lucide/LICENSE" "$L/L
 cp "$t/ryu/LICENSE-Boost" "$L/Ryu";                 cp "$t/liberation/LICENSE" "$L/Liberation"
 head -25 "$t/tjpgd/tjpgd.c" > "$L/TJpgDec"
 echo "stb_image and stb_truetype (https://github.com/nothings/stb) by Sean Barrett: public domain (or MIT)." > "$L/stb"
+head -4 "$R/lib/sufijos_lista.dash" | sed 's/^# *//' > "$L/PublicSuffixList"   # (MPL 2.0)
 ls "$T" "$T/Catalogs"
