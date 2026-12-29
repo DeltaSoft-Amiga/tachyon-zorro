@@ -31,6 +31,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import limpia_tmp
+import servidores_prueba
 
 ROOT = Path(__file__).resolve().parent.parent
 # Dash 3 (./dash --linux): ~/Projects/dash; donde aún tiene su nombre de antes, ~/Projects/FreeMEMLang
@@ -168,14 +169,8 @@ def _correr(args, t0, tests, salida):
     with ThreadPoolExecutor(args.j) as ex:
         compilados = list(ex.map(compilar, pendientes))
     # servidores: todos a la vez (cada test usa su puerto)
-    servidores = []
-    for (t, _), (ok, _) in zip(pendientes, compilados):
-        if ok:
-            for d in directives(t, "emu-server"):
-                servidores.append(subprocess.Popen([sys.executable, str(aqui / "servers" / d.split()[0])] + d.split()[1:],
-                                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=aqui))
-    if servidores:
-        time.sleep(1)
+    servidores = servidores_prueba.arrancar(
+        aqui / "servers", [d for (t, _), (ok, _) in zip(pendientes, compilados) if ok for d in directives(t, "emu-server")], cwd=aqui)
 
     # (nada de lo que abra una prueba llega al escritorio: un xdg-open que no hace nada, por delante en el PATH.
     # test_nombre_shell abría un navegador con el nombre de fichero de su prueba)

@@ -211,11 +211,8 @@ def main():
     if to_run and not os.environ.get("DASH_KICKSTART"):
         print("warning: $DASH_KICKSTART not set, FS-UAE uses AROS: results do not count", file=sys.stderr)
     for (cfg, system), group in to_run.items():
-        servers = [subprocess.Popen([sys.executable, str(ROOT / "tests" / "servers" / d.split()[0])] + d.split()[1:],
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                   for src, _, _ in group for d in directives(src, "emu-server")]
-        if servers:
-            time.sleep(1)       # let them listen
+        servers = servidores_prueba.arrancar(ROOT / "tests" / "servers",
+                                             [d for src, _, _ in group for d in directives(src, "emu-server")])
         try:
             # (los de una misma configuración van en una sola sesión del emulador: 75 s por test; con 20, al crecer los de
             # JavaScript, los últimos del grupo se quedaban sin tiempo y daban TIMEOUT en cada batería entera, y con 45,
@@ -269,5 +266,6 @@ def main():
 if __name__ == "__main__":
     sys.path.insert(0, str(ROOT / "tools"))
     import limpia_tmp
+    import servidores_prueba
     limpia_tmp.preparar()
     sys.exit(main())
