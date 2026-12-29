@@ -13628,3 +13628,12 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 - WPT: css-ui, css-text-decor, css-logical, css-values y css-nesting, 64 subpruebas más; tres dibujos más. Ninguna menos.
 - Sin hacer: la palabra `AccentColor` con el `accent-color` de la página; `shape-outside`; que `cssText` junte `border-radius` y
   `background-clip` con su abreviada. Prueba: `test_currentcolor_heredado`.
+
+### 2026-12-29 — La franja a la derecha no se repite en CoffinOS
+
+- CoffinOS en Amiberry (MUI 3.8), 104 fotos seguidas mientras la ventana se estiraba y encogía por su esquina, con una página que bloquea 0,7 s
+  de cada 1,5 y con 70 a 100 fotos a medio llegar ("Images: 73 left", como en la captura de Israel Ortuño): la barra de botones, la página y la
+  barra de estado llegan siempre al borde. Tampoco sale con la página parada.
+- Falta probar con MUI 5 y con YouTube de verdad. Ayudaría saber su versión de MUI y si la franja se va al volver a estirar la ventana.
+- Para repetirlo: `clicar.dash` tiene la acción `z DX DY`, que estira la ventana por su esquina
+  (`medir_visor.py --maquina coffin --acciones 'TÍTULO e 20 z -300 -200 e 20 z 300 200'`).
