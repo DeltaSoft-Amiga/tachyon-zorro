@@ -13552,7 +13552,7 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 
 ### 2026-12-29 — Pendiente: lo visto al grabar Tachyon en MorphOS
 
-- apple.com: el menú de arriba pierde sus entradas al acabar de cargar, y al bajar sale un cuadro negro en la segunda sección.
+- apple.com: el menú de arriba pierde sus entradas al acabar de cargar (el cuadro negro de la segunda sección, arreglado el 2026-12-29).
 - Ir de una página pesada a otra en la misma ventana (nasa.gov y luego apple.com) tardó más de 40 s; recién abierto, mucho menos.
 - Memoria con nasa.gov abierta y recién arrancado, en MorphOS: Tachyon 215 MB, Amelinium 180, Wayfarer 350. Sin nada: unos 40, 35 y 290.
 
@@ -13570,3 +13570,25 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 - `JS=` (diagnóstico) vuelve a preparar su consulta si antes de la hora se va a otra página.
 - WPT css-overflow: de 474 a 494 de 645 (los 131 ficheros). Quedan scroll-axis-lock (nuevo, 42), scrollbar-gutter (28) y los márgenes en
   modos de escritura verticales. Pruebas: `test_foto_display_flex`, `test_fuente_tope`, `test_giro_desborde_esquina`.
+
+### 2026-12-29 — apple.com: fotos por el ancho de la ventana, logotipos centrados y vídeos sin cuadro negro
+
+- `dom_img_src` se saltaba los `<source>` con `media`: siempre salía la del `<img>`. Ahora valen los que cumplen con la ventana de ahora
+  (`css_media_vale`), también al cambiar el ancho, y los de tipo `image/svg+xml`. La medida natural guarda de qué foto es
+  (`NodoRaro.nat_de`): al cambiar de `<source>` se quedaba la de antes.
+- Una foto o un campo que es él mismo un bloque con `position: relative` y `transform` se movía dos veces, la segunda con sus % de su propio
+  ancho (`_media_bloque`).
+- Un GIF pequeño sin ninguna tabla de colores (el relleno transparente de 1x1 de apple.com) se daba por roto y salía un marco gris
+  (`_gif_sin_tabla`, lib/imagen_dec.dash).
+- Un `<video muted>` sin `controls` ni `autoplay` es transparente hasta su primera imagen (`_video_adorno`): el cuadro negro de la segunda
+  sección tapaba la foto de detrás.
+- Al cambiar solo el alto de la ventana no se repasaban los `@media` que lo miran, ni los de una pestaña que no estaba delante al
+  cambiar el ancho: `estilo_cambia_vista` compara con la ventana con que se hizo el índice (sustituye a `estilo_cambia_con`). Las fotos
+  se buscan otra vez si la página tiene `<source media>` (`imagenes_otra_vista`).
+- De paso, si ningún `@media` cambia de lado el índice de reglas vale tal cual: el primer cambio del JavaScript en una página ya no
+  rehace todo el estilo.
+- Comprobado: batería de Linux, Acid3 100/100; WPT igual que antes (mediaqueries, conditional, images y position: 3024/3714 en JS; 266
+  de 328 dibujos).
+- Sin hacer: `font-feature-settings: "numr"` (los números de nota de apple.com salen a tamaño normal). El menú que pierde sus entradas en
+  MorphOS no sale en Linux.
+- Pruebas: `test_picture_media`, `test_media_alto`, `test_gif_sin_tabla`.
