@@ -13637,3 +13637,14 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 - Falta probar con MUI 5 y con YouTube de verdad. Ayudaría saber su versión de MUI y si la franja se va al volver a estirar la ventana.
 - Para repetirlo: `clicar.dash` tiene la acción `z DX DY`, que estira la ventana por su esquina
   (`medir_visor.py --maquina coffin --acciones 'TÍTULO e 20 z -300 -200 e 20 z 300 200'`).
+
+### 2026-12-29 — `env()`, y la ventana de consentimiento de Google
+
+- eab.abime.net: la ventana de consentimiento de Google (Funding Choices, la llevan muchas webs con anuncios) salía como tres rayas verticales. Su
+  ancho es `calc((100% - env(safe-area-inset-left) - env(safe-area-inset-right)) * 0.9)`, y `env()` no estaba hecho.
+- `css_env_poner` (lib/css.dash), al leer la hoja: los márgenes de pantalla con muesca y del teclado son 0px (así no se quedan como un `var()`
+  que resolver en cada elemento); los demás nombres, `var(--@env nombre, respaldo)`, igual que `attr()` e `if()`: su respaldo, o un valor que no sirve.
+  `element.style` guarda lo escrito.
+- WPT css-env: de 9 a 51 de 53. Quedan `revert-rule` en el respaldo y una llave sin cerrar. Prueba: `test_css_env`.
+- Pendiente: los dibujos de esa ventana son palabras de Material Icons y Google Symbols ("perm_identity"), que la letra cambia por un dibujo con una
+  ligadura (GSUB 4). El fichero de Google no trae los iconos en su cmap: hay que leer las ligaduras.
