@@ -13775,6 +13775,26 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   a los 2,4 s, y antes a los 4,7; diez pintadas en vez de veinte. En una página simple (3 ms) sigue pintando cada muesca y tarda lo mismo.
 - En Linux: la rueda en la página, en una caja con `overflow: auto` y en un `<iframe>` acaba donde debe. En una máquina de verdad, sin probar.
 - `tools/amiga/clicar.dash`: `w N` gira la rueda N muescas.
+- Con Dash 78374867 (main, PR 358: un aviso por muesca y los trozos de muesca se suman), repetido: diez muescas en un solo aviso bajan 600 puntos en
+  Linux y en AmigaOS 4 emulado (antes, según su código, contaban como una), y treinta trozos de 0,1, como los de un panel táctil, 180 (antes cada trozo contaba como una muesca entera). Veinte de golpe
+  en la página pesada, en Linux: una pintada. En 68k, igual que con el Dash anterior. Hasta que se compile con ese Dash o uno posterior, un panel
+  táctil corre el doble que en la 0.17.0. En máquinas de verdad y con un panel táctil de verdad, sin probar.
+
+### 2026-12-30 — El guion opcional, la raya, iconos girados y `<object>` con una página
+
+- `&shy;` se pintaba siempre como un guion ("Donau-dampf-schiff") y no dejaba cortar la línea. Ahora parte la palabra en piezas (`Pieza.guion`) y solo
+  se pinta donde se corta, contando en el ancho de la línea y en el ancho mínimo; con `hyphens: none` no hace nada. También entre dos elementos. Un
+  `Range` mide bien sus letras. Falta `hyphenate-character` y `hyphens: auto` (sin diccionarios). Prueba: `test_guion_opcional`.
+- La línea se corta por los dos lados de una raya (—) y detrás de unos puntos suspensivos, también entre dos elementos, menos junto a comillas,
+  paréntesis u otra raya (`_corta_raya`; UAX #14, B2 e IN). 22 casos comparados con Chrome.
+- Un icono con `mask-image` teñida se quedaba sin girar dentro de algo con `transform: rotate`, y sin `filter`: ahora entra en el grupo
+  (`imagenes_puntos` lo tiñe). Las flechas del índice de Wikipedia. Prueba: `test_mascara_girada`.
+- `<object data="lista.html" type="text/html">` se maqueta y se pinta como un `<iframe>` (`dom_es_iframe`); si no la encuentra, lo de dentro. La lista de
+  cambios de aros.sourceforge.io no salía. Prueba: `test_object_pagina`.
+- Un marco sin color de fondo deja ver el de la página de fuera (salía blanco).
+- WPT, dibujos de css-text y otras 23 carpetas: 2380 -> 2391 de 3489, ninguno perdido. En css-text quedan familias enteras por lo mismo: espacios
+  irrompibles junto a un `inline-block` (line-breaking-atomic, 24), `text-align: justify` en rtl, `hyphenate-character` (5), i18n (158, japonés y chino).
+- Sin arreglar: un `<iframe>` sin `src` ni nada escrito no se ve (en Chrome, su borde y su hueco).
 
 ### 2026-12-30 — Las miniaturas de una búsqueda de YouTube que se quedaban a medias
 
@@ -13791,6 +13811,19 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   ahora, 1 de 75. De dónde salen esos cortes no está claro: solo se han visto en Amiberry, y Dash da por apagada la red con
   cualquier EINTR de la pila. No se reintenta lo rechazado, lo que no existe ni un certificado malo.
 - Pruebas: `test_http_otra_vez` (falla sin el arreglo). Lo de la vuelta larga solo se ve en el Amiga: medido a mano.
+
+### 2026-12-30 — El `max-width` de una celda, y las `@media` con el ancho de la página
+
+- Una celda con `max-width` se quedaba en él aunque su columna fuera más ancha (las pestañas de las listas de modarchive.org, sueltas). Ahora mide lo que
+  su columna, y el tope cuenta al repartirlas, también en las celdas con `overflow` y `text-overflow: ellipsis`. Ocho tablas comparadas con Chrome.
+  Prueba: `test_tabla_max_width`.
+- Las `@media` y `matchMedia` contaban 16 px de la barra de desplazamiento, y `innerWidth`, `vw` y la página no: con 1184 px de página valía
+  `min-width: 1200px`, y una web que decide con CSS y con JavaScript se contradecía. Ahora todo mira el ancho de la página, sin la barra. Se probó al
+  revés (`innerWidth` con la barra), y no: las ventanas emergentes compensan con un margen una barra que aquí no se quita.
+- WPT: dibujos de tablas, `css-ui`, `css-overflow` y otras, 1318 -> 1319 de 1520; el JavaScript, igual.
+- En una tabla con su ancho, una columna en % crecía si una celda suya tenía mucho dentro: la de los autores en los hilos de amigaworld.net, del 20 %,
+  salía de más de la mitad, y tres columnas de 30 %, libre y 20 %, de 325, 39 y 225 px en vez de 177, 295 y 118. Ahora es su % o lo mínimo de lo suyo, y
+  entre todas no pasan del 100 %. Diecisiete tablas comparadas con Chrome. Prueba: `test_tabla_columnas_pc`.
 
 ### 2026-12-30 — El sonido de YouTube, sin cortes en una máquina apretada
 
