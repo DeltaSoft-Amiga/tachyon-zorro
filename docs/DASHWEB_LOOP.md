@@ -13982,3 +13982,41 @@ shields.io de los README de GitHub (texto y logo) y los logotipos sacados de Fig
 - Dibujos de SVG de WPT: 317/452 (313 antes), sin perder ninguno. Acid3, 100.
 - Pruebas: `test_svg_fotos` y `test_svg_chapa`.
 - Queda: `@font-face` de dentro de la imagen, y los textos rellenos con un degradado (salen lisos).
+
+### 2026-12-31 — Los `<script>`: cuáles corren, de qué avisan y los módulos una sola vez
+
+- **Avisos de los de la página** (`_jsdom_script_aviso`, lib/jsdom.dash). Un `<script src>` escrito en el HTML no avisaba
+  nunca: ni `load` ni `error`. Ahora avisa al acabar, también los módulos. `<script src="…" onload="empezar()">` es como
+  arrancan mapas y reCAPTCHA, y `onerror` es donde ponen el de repuesto.
+- **`window.onerror`** recibe el fallo de cualquier script (de la página, añadido, módulo o temporizador) con mensaje,
+  fichero, línea, columna y error. Antes solo el de un oyente. De uno de otro origen sin `crossorigin`, "Script error." y nada
+  más. El mensaje lleva "Uncaught " delante, como en Chrome. El C deja la excepción en `__dashweb_excepcion` y
+  `__dashweb_script_error` la recoge. El `onerror` de `<body>` recibe los cinco argumentos.
+- **Un módulo, una vez.** El que estaba dos veces en la página, o que además importaba otro, se ejecutaba cada vez que salía
+  como `<script type=module>`. En una web hecha con Vite, el trozo principal lo importan los demás y quedaba por duplicado.
+  `_js_modulo` mira `JS_IsModuleLoaded` y usa `JS_LoadModule`.
+- **Import de JSON, CSS y texto** (`with { type: 'json' }`): `_js_mod_cargar` con atributos. Un módulo con otro Content-Type
+  no vale (el index.html que dan muchos servidores por un trozo que ya no está), y el fallo es un `TypeError` con el texto de
+  Chrome, que es el que buscan los programas para recargar. Un import que ya está como JSON se da también sin su `with`: el
+  mapa de QuickJS va solo por dirección.
+- **Qué se ejecuta** (`dom_script_clase`, lib/dom.dash, y `esScriptJS` en el preludio): los 16 tipos de JavaScript, `language`
+  si no hay `type`, `for` y `event`, `nomodule`. Antes `application/x-javascript` no corría y `language=VBScript` sí. Tampoco se
+  descarga lo que no se va a ejecutar.
+- **"Ya empezó"** va en el nodo (`script_hecho`), no en una propiedad de JavaScript: vale para los clones, y los de
+  `innerHTML` nacen con ella. Los que escribe `document.write` y los de `createContextualFragment`, sin ella. Uno con
+  `type=text/plain` que luego se cambia y se vuelve a meter corre (así van los avisos de cookies). Un `<script>` vacío corre al
+  darle texto.
+- `noModule`, `async` (cierto en los creados con JavaScript), `text`, `crossOrigin` y `HTMLScriptElement.supports`.
+- **Una sombra y su anfitrión** (lib/estilo.dash): `:host` dentro de `:is()`, `:where()` y `:not()`, `:host:has()`,
+  `:host::before`, y la especificidad del argumento de `:host()`. Los radios y los formularios de una sombra no se mezclan con los
+  de fuera, sus `<script>` corren al entrar en la página, y dentro de ella `document.currentScript` es null.
+- **`offsetX` y `offsetY`** del ratón daban siempre `clientX` y `clientY`. Ahora, desde el borde de dentro del elemento
+  (`desdeObjetivo`), con `transform` y dentro de un `<svg>`. Lo usan lienzos de dibujo, deslizadores y visores de fotos.
+- WPT: the-script-element 555 → 1139 de 1439; processing-model-2 y document.write sin pérdidas.
+  Acid3, 100. Pruebas: `test_scripts_avisos`, `test_anfitrion_js`.
+- Falta: `charset` con windows-1250, `integrity`, error de `src` que no es una dirección, `unhandledrejection` como suceso, y los
+  módulos dentro de un `<iframe>`.
+- **`img { height: auto }`** con `width` y `height` en el HTML: la proporción de los atributos vale solo hasta que llega la imagen, y
+  luego manda la suya (`_imagen_otra_proporcion`, lib/imagenes.dash). Un `<img width=20 height=20>` de 80x52 mide 20x13 y no 20x20.
+  Con `width: auto` también, su tamaño natural. Si la proporción es la misma, como casi siempre, no se rehace nada. Lo natural se
+  guarda entero (`nat_w`, `nat_h`) y `estilo_img_dim` saca la medida que falta. Prueba: `test_img_alto_auto`.

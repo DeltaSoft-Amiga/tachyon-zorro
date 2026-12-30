@@ -1237,6 +1237,10 @@ end
     if cuerpo == nil
         return
     end
+    # (los <script> que entran así no corren, ni al llevarlos luego a otro sitio)
+    if str_find(html, "cript") >= 0 or str_find(html, "CRIPT") >= 0
+        _jsdom_scripts_marcar(cuerpo, true)
+    end
     for h in jsdom_hijos(cuerpo, false)
         jsdom_agregar(n, h)
     end
@@ -1348,6 +1352,7 @@ end
     raro_valor(c, n.raro.valor)
     raro_valor_u(c, n.raro.valor_u)
     raro_marcado(c, n.raro.marcado)
+    raro_script_hecho(c, n.raro.script_hecho)
     c.unicode = n.unicode
     if profundo
         for h in n.hijos
@@ -3400,6 +3405,29 @@ var jsdom_script_actual: Nodo = nil
     return jsdom_script_actual
 end
 
+# Si un <script> ya empezó (HTML, "already started"): no corre otra vez aunque lo cambien de sitio, ni corren sus clones. Con
+# poner a 1 se marca; con 0, los de dentro de n se quedan sin empezar (los que escribe document.write)
+@export func jsdom_script_hecho(n: Nodo, poner: Int) -> Int
+    if poner == 1
+        raro_script_hecho(n, true)
+    elif poner == 0
+        _jsdom_scripts_marcar(n, false)
+    end
+    if n.raro.script_hecho
+        return 1
+    end
+    return 0
+end
+
+func _jsdom_scripts_marcar(n: Nodo, v: Bool)
+    if n.tipo == DOM_ELEMENTO and n.nombre == "script"
+        raro_script_hecho(n, v)
+    end
+    for h in n.hijos
+        _jsdom_scripts_marcar(h, v)
+    end
+end
+
 # Ejecuta los <script> del documento en orden: los de dentro y los de src (http(s) o fichero,
 # relativo a base). Solo JavaScript (sin type, o type text/javascript, module no). Un error se
 # escribe en la salida y se sigue con el siguiente. Cuántos se ejecutaron.
@@ -3429,10 +3457,10 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
     for s in todos
         # (uno con nomodule es para los navegadores sin módulos: no se ejecuta. Un módulo va al final, como uno con
         # defer, también en línea: github.com los tiene todos así)
-        modulo = str_lower(str_trim(dom_atributo(s, "type"))) == "module"
-        if modulo or (dom_tiene_atributo(s, "src") and dom_tiene_atributo(s, "defer") and not dom_tiene_atributo(s, "async"))
+        clase = dom_script_clase(s)
+        if clase == 2 or (clase == 1 and dom_tiene_atributo(s, "src") and dom_tiene_atributo(s, "defer") and not dom_tiene_atributo(s, "async"))
             luego.push(s)
-        elif not dom_tiene_atributo(s, "nomodule")
+        elif clase == 1
             scripts.push(s)
         end
     end
@@ -3446,14 +3474,24 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
     remota = up.esquema == "http" or up.esquema == "https"
     en_linea = 0
     for s in scripts
-        tipo = str_lower(str_trim(dom_atributo(s, "type")))
-        if tipo == "module"
+        clase = dom_script_clase(s)
+        if s.raro.script_hecho
+            # (uno que un script de antes ha sacado de su sitio y vuelto a meter: ya corrió)
+            continue
+        end
+        if clase > 0 and (dom_tiene_atributo(s, "src") or s.hijos.length > 0)
+            raro_script_hecho(s, true)
+        end
+        if dom_tiene_atributo(s, "src") and str_trim(dom_atributo(s, "src")) == ""
+            # (un src vacío es un fallo: lo de dentro no se ejecuta)
+            _jsdom_script_aviso(js, s, false)
+        elif clase == 2
             # (uno en línea se llama como la página, con un número: sus import se resuelven contra ella)
             nombre = base
             codigo = ""
             if dom_tiene_atributo(s, "src")
                 nombre = url_text(url_resolve(u, dom_atributo(s, "src")))
-                codigo = jsdom_modulo_traer(js, nombre)
+                codigo = jsdom_modulo_traer(js, nombre, 0)
             else
                 en_linea = en_linea + 1
                 nombre = _jsdom_sin_fragmento(base) + "#modulo-" + en_linea
@@ -3462,7 +3500,13 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
             jsdom_script_actual = s
             t0 = time_ms()
             cache0 = js_cache_leidos()
-            js_evaluar_modulo(js, codigo, nombre)
+            llego = codigo != JSDOM_MODULO_NO
+            if llego
+                js_evaluar_modulo(js, codigo, nombre)
+                llego = js_modulo_falta() == 0
+            else
+                traza("no llega el módulo " + nombre)
+            end
             if traza_activa and time_ms() - t0 >= 1000
                 # (con los que importa: cuántos salieron ya compilados de la caché)
                 de_cache = ""
@@ -3473,11 +3517,17 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
             end
             var ningun_modulo: Nodo = nil
             jsdom_script_actual = ningun_modulo
-            if js_error(js) != ""
+            if codigo != JSDOM_MODULO_NO and js_error(js) != ""
                 registro_decir("JS: " + str_replace(js_error(js), "\n    ", " | "))
+                if llego
+                    _jsdom_script_error(js, false)
+                end
+            end
+            if dom_tiene_atributo(s, "src") or not llego
+                _jsdom_script_aviso(js, s, llego)
             end
             hechos = hechos + 1
-        elif tipo == "" or tipo == "text/javascript" or tipo == "application/javascript"
+        elif clase == 1
             nombre = base
             traido = false
             if dom_tiene_atributo(s, "src")
@@ -3491,6 +3541,7 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
             t0 = time_ms()
             cache0 = js_cache_leidos()
             largo = 0
+            llego = false
             if traido
                 # el traído, sin copiarlo a una variable (Dash copia el texto: el de YouTube son 10,8 MB, y tras otra
                 # página no había dos huecos así; tarea 38c8) y fuera en cuanto se ha ejecutado
@@ -3499,10 +3550,12 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
                     rc = cuerpos[nombre]
                     cuerpos.remove(nombre)
                     largo = rc.cuerpo.length
+                    llego = true
                     js_evaluar_utf8(js, rc.cuerpo, nombre)
                     rc.cuerpo = ""
                 else
                     largo = traidos[nombre].length
+                    llego = largo > 0
                     js_evaluar(js, traidos[nombre], nombre)
                 end
                 traidos.remove(nombre)
@@ -3512,6 +3565,7 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
                     codigo = _jsdom_traer(nombre, remota, pagina)
                 end
                 largo = codigo.length
+                llego = largo > 0
                 js_evaluar(js, codigo, nombre)
             end
             if traza_activa and time_ms() - t0 >= 1000
@@ -3528,6 +3582,11 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
             jsdom_script_actual = ninguno
             if js_error(js) != ""
                 registro_decir("JS: " + str_replace(js_error(js), "\n    ", " | "))
+                # (de uno de otro origen, la ventana solo sabe que falló; HTML, "muted errors")
+                _jsdom_script_error(js, nombre != base and not url_es_data(nombre) and not dom_tiene_atributo(s, "crossorigin") and url_origen(url_parse(nombre)) != url_origen(up))
+            end
+            if dom_tiene_atributo(s, "src")
+                _jsdom_script_aviso(js, s, llego)
             end
             hechos = hechos + 1
         end
@@ -3543,6 +3602,34 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
     end
     return hechos
 end
+
+# El load de un <script src> de la página, o su error si no llegó: <script src="..." onload="empezar()"> es como arrancan
+# muchos programas de fuera (mapas, reCAPTCHA), y con onerror ponen el de repuesto
+func _jsdom_script_aviso(js: Int, s: Nodo, bien: Bool)
+    jsdom_script_actual = s
+    si = "0"
+    if bien
+        si = "1"
+    end
+    js_evaluar(js, "__dashweb_script_aviso(" + si + ")", "dashweb")
+    var ninguno: Nodo = nil
+    jsdom_script_actual = ninguno
+    if js_error(js) != ""
+        registro_decir("JS: " + str_replace(js_error(js), "\n    ", " | "))
+    end
+end
+
+# La excepción que dejó un script, al evento error de la ventana (window.onerror)
+func _jsdom_script_error(js: Int, mudo: Bool)
+    m = "0"
+    if mudo
+        m = "1"
+    end
+    js_evaluar(js, "__dashweb_script_error(" + m + ")", "dashweb")
+end
+
+# Lo que da jsdom_modulo_traer si no llega (un módulo vacío sí vale)
+const JSDOM_MODULO_NO = "\x01"
 
 # === Módulos de JavaScript (import) ===
 # Lo traído de la página (recursos.dash: los <script src> y los <link rel=modulepreload>) mientras se ejecutan sus
@@ -3616,8 +3703,8 @@ func _jsdom_mod_hay(js: Int, direccion: String) -> Bool
 end
 
 # El que se pidió por adelantado, esperándolo si aún no ha llegado; nil si no se pidió
-func _jsdom_modulo_pedido(js: Int, direccion: String) -> String
-    var nada: String = nil
+func _jsdom_modulo_pedido(js: Int, direccion: String) -> Respuesta
+    var nada: Respuesta = nil
     r = _jsdom_mod_rec
     if r == nil or js != _jsdom_mod_rec_js
         return nada
@@ -3634,14 +3721,13 @@ func _jsdom_modulo_pedido(js: Int, direccion: String) -> String
         end
         recursos_esperar(r)
     end
-    t = r.traidos[direccion]
     r.traidos.remove(direccion)
-    if r.scripts.has(direccion)
-        rc = r.scripts[direccion]
-        r.scripts.remove(direccion)
-        t = utf8_a_js_ascii(rc.cuerpo)
+    if not r.scripts.has(direccion)
+        return nada
     end
-    return t
+    rc = r.scripts[direccion]
+    r.scripts.remove(direccion)
+    return rc
 end
 
 # Lo pedido y lo guardado que al final nadie importó, fuera (un import que falla deja sin cargar los que van detrás)
@@ -3700,27 +3786,75 @@ end
 
 # El código de un módulo: de lo ya traído, o se pide. Lo de la red, siempre por jsdom_modulo_pedir (recursos_pedir_modulo:
 # con los filtros de fetch); aquí solo se leen los data: y, si la página es del disco, sus ficheros
-@export func jsdom_modulo_traer(js: Int, direccion: String) -> String
+# clase: 0, JavaScript (en ASCII, con sus escapes); 1, json; 2, css; 3, texto (los tres, en UTF-8). Con otro Content-Type no
+# vale, y eso cuenta como que no llega: el index.html que muchos servidores dan por un trozo que ya no está
+@export func jsdom_modulo_traer(js: Int, direccion: String, clase: Int) -> String
     if _jsdom_mod_hay(js, direccion)
         if not _jsdom_mod_cuerpos.has(direccion)
             _jsdom_mod_traidos.remove(direccion)
-            return ""
+            return JSDOM_MODULO_NO
         end
         rc = _jsdom_mod_cuerpos[direccion]
         _jsdom_mod_cuerpos.remove(direccion)
         _jsdom_mod_traidos.remove(direccion)
-        return utf8_a_js_ascii(rc.cuerpo)
+        return _jsdom_modulo_texto(rc, clase)
     end
     if str_starts(direccion, "http:") or str_starts(direccion, "https:")
         jsdom_modulo_pedir(js, direccion)
-        t = _jsdom_modulo_pedido(js, direccion)
-        if t == nil
-            return ""
+        rp = _jsdom_modulo_pedido(js, direccion)
+        if rp == nil
+            return JSDOM_MODULO_NO
         end
-        return t
+        return _jsdom_modulo_texto(rp, clase)
     end
     origen = _jsdom_origen(js)
-    return _jsdom_traer(direccion, origen == "x" or str_starts(origen, "http:") or str_starts(origen, "https:"), origen)
+    d = _jsdom_traer(direccion, origen == "x" or str_starts(origen, "http:") or str_starts(origen, "https:"), origen)
+    if d == ""
+        return JSDOM_MODULO_NO
+    end
+    return d
+end
+
+func _jsdom_modulo_texto(r: Respuesta, clase: Int) -> String
+    t = str_lower(str_trim(r.tipo))
+    vale = t == "" or str_find(DOM_TIPOS_JS, " " + t + " ") >= 0
+    if clase == 1
+        vale = t == "application/json" or t == "text/json" or (str_ends(t, "+json") and _jsdom_tipo_bueno(t))
+    elif clase == 2
+        vale = t == "text/css"
+    elif clase == 3
+        vale = true
+    end
+    if not vale
+        traza("módulo que no vale, por su Content-Type (" + t + "): " + r.url)
+        return JSDOM_MODULO_NO
+    end
+    # (la marca de UTF-8 del principio, fuera)
+    c = r.cuerpo
+    if str_starts(c, "\xEF\xBB\xBF")
+        c = c[3:]
+    end
+    if clase > 0
+        return c
+    end
+    return utf8_a_js_ascii(c)
+end
+
+# ¿Es tipo/subtipo, los dos con letras de las que valen en HTTP?
+func _jsdom_tipo_bueno(t: String) -> Bool
+    barra = str_find(t, "/")
+    if barra < 1 or barra == t.length - 1
+        return false
+    end
+    i = 0
+    while i < t.length
+        c = str_code(t, i)
+        if i != barra and not ((c >= 48 and c <= 57) or (c >= 97 and c <= 122) or str_find("!#$%&'*+-.^_`|~", t[i:i + 1]) >= 0)
+            return false
+        end
+        i = i + 1
+    end
+    return true
 end
 
 func _jsdom_sin_fragmento(d: String) -> String

@@ -326,6 +326,21 @@ class Handler(socketserver.StreamRequestHandler):
                 kind = tipos.get(nombre, "text/html; charset=utf-8")
                 self.wfile.write(reply("200 OK", [("Content-Type", kind), ("Content-Length", str(len(data)))], data))
                 return
+        if path.startswith("/scr/"):       # small scripts and modules (test_scripts_avisos)
+            js, nombre = "text/javascript", path[5:]
+            cosas = {"a.js": (js, "f('corre a')"), "x.js": ("application/x-javascript", "f('corre x')"),
+                     "roto.js": (js, "f('corre roto'); throw new Error('fallo')"), "sintaxis.js": (js, "esto no es js"),
+                     "vacio.js": (js, ""), "m1.js": (js, "f('modulo 1 ' + (this === undefined)); export const n = 1;"),
+                     "m2.js": (js, "import { n } from './m1.js'; f('modulo 2 ' + n);"),
+                     "m3.js": (js, "import './nohay.js'; f('modulo 3');"), "m4.js": (js, "throw new Error('fallo de modulo')"),
+                     "pagina.js": ("text/html", "<p>no es un modulo"), "d.json": ("application/json", "\ufeff{\"a\": \"\u00f1\"}"),
+                     "e.css": ("text/css", "p { color: red }"), "t.txt": ("text/plain", "hola")}
+            if nombre in cosas:
+                data = cosas[nombre][1].encode("utf-8")
+                self.wfile.write(reply("200 OK", [("Content-Type", cosas[nombre][0]), ("Content-Length", str(len(data)))], data))
+            else:
+                self.wfile.write(reply("404 Not Found", [("Content-Type", "text/html"), ("Content-Length", "2")], b"no"))
+            return
         if path.startswith("/pages/"):     # files of tests/pages
             import os
             f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pages", os.path.basename(path))

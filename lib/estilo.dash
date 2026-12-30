@@ -583,6 +583,7 @@ struct Hojas
     vj_pase: Int = 0
     # Shadow DOM (tarea 81a): las reglas con :host en su última parte (las prueba el anfitrión, con las de fuera)
     host_entradas: [Entrada] = nil
+    host_pe: [Entrada] = nil             # (y las de :host::before)
     # y las de ::slotted(sel): lo de dentro del paréntesis, para los hijos del anfitrión que van en un <slot>
     slotted_entradas: [Entrada] = nil
     # y las de ::part(): para lo de dentro de las sombras de este árbol que lleve part
@@ -2641,11 +2642,16 @@ func _cumple_pseudo_prep(n: Nodo, pp: PseudoPrep) -> Bool
         end
         contexto = str_starts(pp.texto, "host-context(")
         a = n
+        var fuera: Nodo = nil
         while a != nil and a.tipo == DOM_ELEMENTO
+            _sombra_anfitrion = fuera
+            bien = false
             for sel in pp.sels
-                if estilo_cumple(a, sel)
-                    return true
-                end
+                bien = bien or estilo_cumple(a, sel)
+            end
+            _sombra_anfitrion = n
+            if bien
+                return true
             end
             if not contexto
                 return false
@@ -2676,9 +2682,74 @@ func _cumple_pseudo_prep(n: Nodo, pp: PseudoPrep) -> Bool
     return _cumple_pseudo(n, pp.texto)
 end
 
+# Lo que un compuesto dice del anfitrión, visto desde su sombra (Selectors 4, 3.2, "featureless"): solo lo nombran :host y lo
+# que lleva uno dentro. 1, lo cumple; 0, no; -1, no habla de él (".x", ":hover": ni :not(.x) lo cumple)
+func _anfitrion_dice(n: Nodo, s: SelSimple) -> Int
+    if s.et < 0
+        estilo_simple_et(s)
+    end
+    if s.et != 0 or s.id != "" or s.clases.length > 0 or s.atributos.length > 0 or s.pseudo.length == 0
+        return -1
+    end
+    if s.pprep == nil
+        s.pprep = _pseudo_preparar(s.pseudo)
+    end
+    habla = false
+    solo = true
+    r = 1
+    for pp in s.pprep
+        v = -1
+        if pp.cod == PSEUDO_HOST or pp.cod == PSEUDO_YO or pp.texto == "scope"
+            # (lo de dentro de :host() lo cumple como un elemento cualquiera)
+            v = 0
+            if _cumple_pseudo_prep(n, pp) and (pp.sels == nil or s.espacio == "" or s.espacio == estilo_espacio_de(n))
+                v = 1
+            end
+            habla = true
+        elif pp.cod == PSEUDO_NOT or pp.cod == PSEUDO_IS
+            for sel in pp.sels
+                if sel.partes.length == 1
+                    x = _anfitrion_dice(n, sel.partes[0].simple)
+                    if x > v
+                        v = x
+                    end
+                end
+            end
+            if v >= 0 and pp.cod == PSEUDO_NOT
+                v = 1 - v
+            end
+            habla = true
+            solo = false
+        elif str_starts(pp.texto, "has(")
+            # (lo que tiene es su sombra)
+            v = 0
+            if n.sombra != nil and _has_vale(n.sombra, pp.texto) == 1
+                v = 1
+            end
+            solo = false
+        end
+        if v < 0
+            return -1
+        elif v == 0
+            r = 0
+        end
+    end
+    if not habla or (s.espacio != "" and not solo)
+        # (con un @namespace por defecto lleva un "*" delante, que no lo cumple)
+        return -1
+    end
+    return r
+end
+
 # ¿Se cumple el selector, partes 0..i, con n como sujeto de la parte i?
 func _cumple_desde(n: Nodo, sel: Selector, i: Int) -> Bool
     parte = sel.partes[i]
+    if n == _sombra_anfitrion and n != nil
+        if i > 0 or (parte.simple.pseudo_elemento != "" and not _con_pseudo_elemento)
+            return false
+        end
+        return _anfitrion_dice(n, parte.simple) == 1
+    end
     if not _cumple_simple(n, parte.simple)
         return false
     end
@@ -2720,8 +2791,18 @@ func _cumple_desde(n: Nodo, sel: Selector, i: Int) -> Bool
     return false
 end
 
-# ¿Lleva :host (o :host(), :host-context())?
+# ¿Lleva :host (o :host(), :host-context())? También dentro de un :is(), :where() o :not()
 func _simple_host(s: SelSimple) -> Bool
+    for p in s.pseudo
+        if str_starts(p, "host") or (str_find(p, ":host") > 0 and (_es_alternativas(p) or str_starts(p, "not(")))
+            return true
+        end
+    end
+    return false
+end
+
+# (y sin nada de eso: solo lo puede cumplir el anfitrión)
+func _simple_solo_host(s: SelSimple) -> Bool
     for p in s.pseudo
         if str_starts(p, "host")
             return true
@@ -4621,7 +4702,7 @@ end
 
 func _arriba_del_todo(n: Nodo) -> Nodo
     a = n
-    while a.padre != nil
+    while a.padre != nil and not dom_es_sombra(a)
         a = a.padre
     end
     return a
@@ -5125,6 +5206,7 @@ func _indice_vacio(h: Hojas)
     h.indice_pe = indice_pe
     var ninguna: [Entrada] = nil
     h.host_entradas = ninguna
+    h.host_pe = ninguna
     h.slotted_entradas = ninguna
     h.part_entradas = ninguna
     var usadas: {String: Int} = nil
@@ -5324,6 +5406,21 @@ func _indexar_hoja(h: Hojas, k: Int)
                 end
                 continue
             end
+            if pe != "" and _simple_host(sel.partes[sel.partes.length - 1].simple)
+                # (:host::before: la mira el anfitrión, _cumplidas_de_otros)
+                if h.host_pe == nil
+                    var dhp: [Entrada] = []
+                    h.host_pe = dhp
+                end
+                eh = Entrada(sel, regla, autor)
+                eh.num = numero
+                eh.arbol = -100
+                eh.pe = pe
+                h.host_pe.push(eh)
+                if _simple_solo_host(sel.partes[sel.partes.length - 1].simple)
+                    continue
+                end
+            end
             if pe != ""
                 e = Entrada(sel, regla, autor)
                 _entrada_antes(e, sel)
@@ -5352,7 +5449,7 @@ func _indexar_hoja(h: Hojas, k: Int)
                     eh.arbol = -100
                     h.host_entradas.push(eh)
                     # (:host solo lo cumple el anfitrión, que mira esa lista)
-                    if regla.ambitos == nil
+                    if regla.ambitos == nil and _simple_solo_host(ultima)
                         continue
                     end
                 end
@@ -5472,6 +5569,7 @@ func _indice_crecer(h: Hojas) -> Bool
     h.universales = v.universales
     h.indice_pe = v.indice_pe
     h.host_entradas = v.host_entradas
+    h.host_pe = v.host_pe
     h.slotted_entradas = v.slotted_entradas
     h.part_entradas = v.part_entradas
     # (las --x, en otra lista: estilo_vars_seguir mira cuáles nombran las nuevas y las de antes no)
@@ -5528,6 +5626,7 @@ func _indice_quitar(h: Hojas, hoja: HojaCSS)
         h.indice_pe.remove(k)
     end
     _entradas_quitar(h.host_entradas, desde, hasta)
+    _entradas_quitar(h.host_pe, desde, hasta)
     _entradas_quitar(h.slotted_entradas, desde, hasta)
     _entradas_quitar(h.part_entradas, desde, hasta)
     # (sus :has() y lo que nombraba, con lo que aún no se ha rehecho: un elemento puede dejar de cumplir una regla suya en
@@ -6497,6 +6596,22 @@ end
 func _cumplidas_de_otros(n: Nodo, pe: String, cumplidas: [Entrada])
     if _hojas_doc == nil
         return
+    end
+    if pe != "" and n.sombra != nil
+        hs = _hojas_de_sombra(n.sombra)
+        if hs != nil and hs.host_pe != nil
+            antes_anf = _sombra_anfitrion
+            antes_pe = _con_pseudo_elemento
+            _sombra_anfitrion = n
+            _con_pseudo_elemento = true
+            for e in hs.host_pe
+                if e.pe == pe and estilo_cumple(n, e.sel)
+                    cumplidas.push(e)
+                end
+            end
+            _sombra_anfitrion = antes_anf
+            _con_pseudo_elemento = antes_pe
+        end
     end
     if dom_tiene_atributo(n, "part")
         nombres = _palabras(dom_atributo(n, "part"))
@@ -11912,6 +12027,15 @@ func _estilo_juntas(viejo: {String: String}, e: {String: String}) -> {String: St
     return r
 end
 
+# ¿Tiene un :host::before (o ::after, ...) en las hojas de su sombra?
+func _con_host_pe(n: Nodo) -> Bool
+    if n.sombra == nil
+        return false
+    end
+    hs = _hojas_de_sombra(n.sombra)
+    return hs != nil and hs.host_pe != nil and hs.host_pe.length > 0
+end
+
 # ¿Puede tener n un ::before o ::after? (alguna regla de pseudoelemento lleva su etiqueta, su id o una de sus clases;
 # antes se miraban las dos en cada elemento con textos nuevos para cada clave: el 15 % del estilo de Wikipedia, tarea 80)
 const PE_ANTES = 1
@@ -11925,7 +12049,7 @@ end
 
 # (cuáles: PE_ANTES, PE_DESPUES y PE_OTRO)
 func _pseudo_posibles(n: Nodo, hojas: Hojas) -> Int
-    if dom_hay_sombras and (dom_tiene_atributo(n, "part") or dom_slot_de(n) != nil)
+    if dom_hay_sombras and (dom_tiene_atributo(n, "part") or dom_slot_de(n) != nil or _con_host_pe(n))
         return PE_TODO
     end
     if hojas.indice_pe == nil or hojas.indice_pe.length == 0
@@ -16478,6 +16602,20 @@ func estilo_img_dim(n: Nodo, k: String) -> Int
         v = Int(dom_atributo(n, k))
         if v > 0
             return v
+        end
+        # (con la otra en el HTML, en proporción; sin proporción, la suya)
+        if n.raro.nat_w > 0 and n.raro.nat_h > 0 and n.raro.nat_modo != 2
+            if k == "width"
+                v = Int(dom_atributo(n, "height"))
+                if v > 0
+                    return n.raro.nat_w * v / n.raro.nat_h
+                end
+            else
+                v = Int(dom_atributo(n, "width"))
+                if v > 0
+                    return n.raro.nat_h * v / n.raro.nat_w
+                end
+            end
         end
     end
     if k == "width"
