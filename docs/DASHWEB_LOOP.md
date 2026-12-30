@@ -13919,3 +13919,14 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   maqueta. En el navegador salen bien.
 - `<use>` con `fill-box`: Chrome mide la caja sin su `x` ni su `y`; aquí, con ellas, como `getBBox`.
 - WPT `css/css-transforms`: 18 subpruebas y 11 dibujos más. Prueba: `test_svg_transform`.
+
+### 2026-12-30 — Los objetos de SVG en JavaScript
+
+- Los atributos que son objetos (`SVGLength`, `SVGAngle`, `SVGNumber`, `SVGRect`, `SVGPoint` y sus listas) siguen al atributo y al revés: el mismo objeto
+  cada vez, `animVal` aparte y de solo lectura, y una lista que conserva los suyos cuando cambia el atributo (`listaSvg`, lib/jsdom_preludio.js).
+- Las enumeraciones de filtros, gradientes, máscaras, patrones, `marker` y textos, con sus constantes (`OPCIONES_S`); los números de los filtros
+  (`FILTROS_S`); las clases `SVG…Element` que faltaban.
+- `SVGLength` con vw, vh, vmin, vmax y `var()`. `getBBox` da 0 en lo que no se ve. `<a>` de SVG con las partes de su dirección. `getScreenCTM` cuenta los
+  `transform` de fuera, y `getComputedStyle` el del atributo.
+- `esSvg` no puede preguntar `namespaceURI`, que llama a `esSvg`: mira solo la propiedad propia.
+- WPT, la parte de JavaScript de `svg/` (150 ficheros): de 523 a 1121 de 1318. Falta lo de los textos. Prueba: `test_svg_objetos`.
