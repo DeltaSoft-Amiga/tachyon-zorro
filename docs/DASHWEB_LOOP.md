@@ -13840,3 +13840,6 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   (`__dashweb_hoja_texto`), también las de un `@import` (`CSSImportRule.styleSheet`, con su `href`). Lo que se mete delante o detrás va en dos hojas
   aparte (`HojaJS`), sin leer otra vez la grande; si se toca una de las suyas, se escribe entera. De otro origen, `SecurityError`, como los navegadores.
   `document.fonts` sigue sin contar los `@font-face` de esas hojas. Prueba: `test_hoja_enlazada`.
+- Un servidor que frena (429) la mitad de las hojas de una página (blog.amigaguru.com: 45 de 91, a cuatro por segundo) la dejaba mal colocada hasta que
+  llegaba la última, 20 s después. Ahora las que van llegando se ponen cada dos segundos, sin gastar en eso más de la décima parte del tiempo
+  (`documento_hojas_tarde`). Prueba: `test_documento_hojas_frenadas`.
