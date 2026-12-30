@@ -4815,13 +4815,15 @@ static JSValue _jsdom_en_punto(JSContext *ctx, JSValueConst this_val, int argc, 
     return _jsdom_objeto(ctx, _doc_en_punto(d->doc, x, y, d->vista[2]));
 }
 
-/* __dashweb_formas(svg, x, y): the shapes of a <svg> at that point of the window, the top one first */
+/* __dashweb_formas(svg, x, y): the shapes of a <svg> at that point of the window, the top one first (any other element: itself, if no clip-path hides it there) */
 static JSValue _jsdom_formas(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     _JsDom *d = _jsdom_de(ctx);
     _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL, *f;
     int32_t x = 0, y = 0;
     LONG i;
     JSValue a = JS_NewArray(ctx);
+    /* (without documento.dash, nothing hides anything) */
+    if (n && !_doc_forma_en) JS_SetPropertyUint32(ctx, a, 0, _jsdom_objeto(ctx, n));
     if (!d || !d->doc || !n || !_doc_forma_en || argc < 3 || JS_ToInt32(ctx, &x, argv[1]) || JS_ToInt32(ctx, &y, argv[2])) return a;
     _jsdom_caja_al_dia(ctx, d->doc);
     for (i = 0; i < 200 && (f = _doc_forma_en(d->doc, n, x, y, d->vista[2], i)) != NULL; i++) JS_SetPropertyUint32(ctx, a, i, _jsdom_objeto(ctx, f));

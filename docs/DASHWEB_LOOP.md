@@ -13895,3 +13895,15 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   ninguno marcado y en una casilla con `indeterminate`; `:default` en el primer botón de envío; `:placeholder-shown` solo en los campos de texto; `:link`
   en `<area>`; al cambiar el `type` se vuelven a mirar todas.
 - WPT `html/semantics/selectors/pseudo-classes`: de 84 a 117 de 133. Falta: `:dir`, `designMode`. Prueba: `test_campo_patron`.
+
+### 2026-12-30 — El ratón y las medidas en las cajas giradas
+
+- El ratón (los clics, `:hover` y `elementFromPoint`) miraba una caja girada donde estaba sin girar. Ahora un grupo (`D_GIRADO`) se busca por él, con el punto
+  llevado a su caja (`_giro_punto`, `_giro_bajo` en lib/maqueta.dash): giros, planos con perspectiva y `clip-path`. Las cajas sin nada pintado, con
+  `_caja_punto`. En un contexto 3D manda el plano de delante.
+- Los planos de un `preserve-3d` se ordenaban por el centro de lo dibujado; ahora, por el de la caja de su elemento.
+- `getBoundingClientRect` cuenta la `perspective` del de fuera y `preserve-3d` (`etapas` en lib/jsdom_preludio.js: una matriz por plano).
+- Una barra de 4 a 1 girada iba siempre a 45 grados (`_girar_barra`, de cuando no se sabía girar): ahora solo las rayas finas de un icono, la de 1 px y lo
+  que se anima.
+- `offsetParent` se para en lo que lleva `transform-style: preserve-3d`. `elementsFromPoint` mira `clip-path`.
+- WPT `css/css-transforms` y `css/css-masking/hit-test`: 54 más. Los `<clipPath>` de un SVG, sin mirar. Prueba: `test_raton_girado`.

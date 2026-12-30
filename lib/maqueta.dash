@@ -117,8 +117,11 @@ struct Giro
     ay: Int = 0
     gx: Int = 0
     gy: Int = 0
+    cx2: Int = 0            # (el centro de la caja de su elemento, en medios px de la página)
+    cy2: Int = 0
     vuelta: [Double] = nil
     clave0: String = ""
+    gira: Int = 0           # (para el ratón: 1, sus dibujos están donde se ven; 2, no. _giro_aparte)
     oculto: Bool = false    # (de canto o detrás del que mira: ni él ni sus dibujos se ven)
     # opacity: de quién es el grupo, cuál de los filtros es la suya, la clave sin ella y con ella
     opaca: Nodo = nil
@@ -11318,6 +11321,7 @@ end
 
 # Lo dibujado desde antes (menos los planos sueltos), en un plano nuevo con esa matriz; false si no se puede
 func _plano_nuevo(m: Maquetador, n: Nodo, antes: Int, mt: [Double], t: String) -> Bool
+    caja = _caja_de_transform(m, n, antes)
     x1 = 1000000
     y1 = 1000000
     x2 = -1000000
@@ -11365,6 +11369,8 @@ func _plano_nuevo(m: Maquetador, n: Nodo, antes: Int, mt: [Double], t: String) -
     _subir_mezcla(g, n)
     g.m4 = mt
     g.de = n
+    g.cx2 = caja[0] * 2 + caja[2]
+    g.cy2 = caja[1] * 2 + caja[3]
     g.gx = x1
     g.gy = y1
     g.ax = x1
@@ -11552,8 +11558,9 @@ func _planos_ordenar(m: Maquetador, n: Nodo, antes: Int)
         var z: Double = 0.0
         if d.tipo == D_GIRADO and d.raro.giro.m4 != nil
             q = d.raro.giro.m4
-            var cx: Double = Double(d.raro.giro.gx) + Double(d.raro.giro.w) / 2.0
-            var cy: Double = Double(d.raro.giro.gy) + Double(d.raro.giro.h) / 2.0
+            # (el de su caja, sin lo que se sale de ella)
+            var cx: Double = Double(d.raro.giro.cx2) / 2.0
+            var cy: Double = Double(d.raro.giro.cy2) / 2.0
             z = q[8] * cx + q[9] * cy + q[11]
             if _casi(z, 0.0)
                 z = 0.0
@@ -11870,7 +11877,8 @@ func _transformar(m: Maquetador, n: Nodo, t: String, antes: Int)
         return
     end
     giro = ((giro % 360) + 360) % 360
-    if giro % 180 != 0 and total == 1 and m.pagina.dibujos[antes].tipo == D_RECT and (w >= 4 * h or h >= 4 * w)
+    # (la raya de un icono, a 45 grados como mucho; y lo que _girar_grupo no hace: una de 1 px o algo que se anima)
+    if giro % 180 != 0 and total == 1 and m.pagina.dibujos[antes].tipo == D_RECT and (w >= 4 * h or h >= 4 * w) and (_el_menor(w, h) <= 1 or estilo_se_anima(n.estilo) or (_el_menor(w, h) <= 4 and fino % 45000 == 0))
         _girar_barra(m.pagina.dibujos[antes], (giro + 22) / 45 * 45)
         fino = 0
     end
@@ -31988,6 +31996,16 @@ func maqueta_nodo_en_vista(p: Pagina, x: Int, y: Int, desde: Int) -> Nodo
         elif d.raro.pega != nil
             yy = yy - maqueta_pega_dy(d.raro.pega, desde)
         end
+        if d.raro.giro != nil and _giro_aparte(d)
+            if d.tipo == D_GIRADO
+                n = _giro_bajo(d, x, yy, 0, 0, nil, true)
+                if n != nil
+                    return n
+                end
+            end
+            i = i - 1
+            continue
+        end
         if d.nodo != nil and not d.velado and x >= d.x and x < d.x + d.ancho and yy >= d.y and yy < d.y + d.alto and not _en_hueco(d, x, yy) and not _recortado(d, x, yy)
             # (en un <iframe> que se pinta, lo de su página)
             if d.tipo == D_MARCO
@@ -32021,6 +32039,15 @@ func maqueta_nodo_bajo(doc: Nodo, p: Pagina, x: Int, y: Int, desde: Int) -> Nodo
         elif d.raro.pega != nil
             yy = yy - maqueta_pega_dy(d.raro.pega, desde)
         end
+        if d.raro.giro != nil and _giro_aparte(d)
+            if d.tipo == D_GIRADO
+                n = _giro_bajo(d, x, yy, 0, 0, doc, true)
+                if n != nil
+                    return n
+                end
+            end
+            continue
+        end
         if d.nodo == nil or d.velado or x < d.x or x >= d.x + d.ancho or yy < d.y or yy >= d.y + d.alto or _en_hueco(d, x, yy) or _recortado(d, x, yy) or _sin_raton(d.nodo) or _tras_esquina(d.nodo, x, yy, doc.caja_pase)
             continue
         end
@@ -32053,6 +32080,214 @@ func maqueta_nodo_bajo(doc: Nodo, p: Pagina, x: Int, y: Int, desde: Int) -> Nodo
         return d.nodo
     end
     return _caja_mas_dentro(doc, x, y + desde, doc.caja_pase, false)
+end
+
+# Lo de un grupo (D_GIRADO) que se busca por él y no por sus dibujos, que siguen en la lista donde estaban sin girar: lo que
+# gira, lo que va en un plano y lo que recorta clip-path. De los demás grupos (opacity, filter), por sus dibujos: el grupo entero no
+# es de nadie. Los trozos de un borde (trozo) son un dibujo más
+func _giro_aparte(d: Dibujo) -> Bool
+    g = d.raro.giro
+    if g.trozo
+        return false
+    end
+    if g.gira == 0
+        g.gira = 1
+        if _giro_mueve(g)
+            g.gira = 2
+        end
+    end
+    return g.gira == 2 or d.tipo == D_GIRADO
+end
+
+func _giro_mueve(g: Giro) -> Bool
+    if g.grados != 0 or g.vuelta != nil or g.oculto or g.puntos != nil
+        return true
+    end
+    for c in g.dibujos
+        if c.tipo == D_GIRADO and c.raro.giro != nil and not c.raro.giro.trozo and _giro_mueve(c.raro.giro)
+            return true
+        end
+    end
+    return false
+end
+
+# El punto x, y de donde está r (un D_GIRADO), en la caja de su grupo sin girar; false si no da en ella
+var _gb_x: Int = 0
+var _gb_y: Int = 0
+
+func _giro_punto(r: Dibujo, x: Int, y: Int) -> Bool
+    g = r.raro.giro
+    if g.oculto or r.ancho <= 0 or r.alto <= 0
+        return false
+    end
+    var u: Double = Double(x - r.x) + 0.5
+    var v: Double = Double(y - r.y) + 0.5
+    if r.ancho != g.dw
+        u = u * Double(g.dw) / Double(r.ancho)
+    end
+    if r.alto != g.dh
+        v = v * Double(g.dh) / Double(r.alto)
+    end
+    if g.vuelta != nil
+        q = g.vuelta
+        var k: Double = q[6] * u + q[7] * v + q[8]
+        if k < 0.000000001
+            return false
+        end
+        var a: Double = (q[0] * u + q[1] * v + q[2]) / k
+        v = (q[3] * u + q[4] * v + q[5]) / k
+        u = a
+    elif g.grados != 0
+        ang = Double(g.grados) * 3.14159265358979 / 180000.0
+        var co: Double = cos(ang)
+        var se: Double = sin(ang)
+        u = u - Double(g.px2) / 2.0
+        v = v - Double(g.py2) / 2.0
+        var b: Double = u * co + v * se
+        v = v * co - u * se + Double(g.oy2) / 2.0
+        u = b + Double(g.ox2) / 2.0
+    end
+    if u < 0.0 or v < 0.0 or u >= Double(g.w) or v >= Double(g.h)
+        return false
+    end
+    _gb_x = Int(u)
+    _gb_y = Int(v)
+    return g.puntos == nil or _en_poligono(g.puntos, g.par, _gb_x * 16 + 8, _gb_y * 16 + 8)
+end
+
+# ¿Está x, y dentro del polígono? (par: evenodd)
+func _en_poligono(ps: [Int], par: Int, x: Int, y: Int) -> Bool
+    vueltas = 0
+    cuantos = ps.length / 2
+    j = cuantos - 1
+    for i in (0..cuantos - 1)
+        xa = ps[j * 2]
+        ya = ps[j * 2 + 1]
+        xb = ps[i * 2]
+        yb = ps[i * 2 + 1]
+        j = i
+        if (ya <= y) == (yb <= y)
+            continue
+        end
+        if Double(xa) + Double(y - ya) * Double(xb - xa) / Double(yb - ya) > Double(x)
+            if par != 0
+                vueltas = 1 - vueltas
+            elif yb > ya
+                vueltas = vueltas + 1
+            else
+                vueltas = vueltas - 1
+            end
+        end
+    end
+    return vueltas != 0
+end
+
+# Lo que hay en x, y de lo de un grupo. ox, oy: lo que va de donde está r a la página sin girar, para mirar las cajas; en un plano
+# no se sabe (llano: false)
+func _giro_bajo(r: Dibujo, x: Int, y: Int, ox: Int, oy: Int, doc: Nodo, llano: Bool) -> Nodo
+    var nada: Nodo = nil
+    if x < r.x or x >= r.x + r.ancho or y < r.y or y >= r.y + r.alto or _recortado(r, x, y) or not _giro_punto(r, x, y)
+        return nada
+    end
+    g = r.raro.giro
+    lx = _gb_x
+    ly = _gb_y
+    ox = ox + r.x + (g.px2 - g.ox2) / 2
+    oy = oy + r.y + (g.py2 - g.oy2) / 2
+    if g.vuelta != nil or r.ancho != g.dw or r.alto != g.dh
+        llano = false
+    end
+    i = g.dibujos.length - 1
+    while i >= 0
+        d = g.dibujos[i]
+        i = i - 1
+        if d.tipo == D_GIRADO and d.raro.giro != nil and not d.raro.giro.trozo
+            n = _giro_bajo(d, lx, ly, ox, oy, doc, llano)
+            if n != nil
+                return n
+            end
+            continue
+        end
+        if d.nodo == nil or d.velado or d.raro.sombra or lx < d.x or lx >= d.x + d.ancho or ly < d.y or ly >= d.y + d.alto or _en_hueco(d, lx, ly) or _recortado(d, lx, ly)
+            continue
+        end
+        if doc == nil
+            return d.nodo
+        end
+        if _sin_raton(d.nodo) or (llano and _tras_esquina(d.nodo, lx + ox, ly + oy, doc.caja_pase))
+            continue
+        end
+        if d.tipo == D_TEXTO or d.nodo.tipo != DOM_ELEMENTO or d.nodo.nombre == "svg" or d.nodo.caja_pase != doc.caja_pase or not llano
+            return d.nodo
+        end
+        n = _caja_mas_dentro(d.nodo, lx + ox, ly + oy, doc.caja_pase, d.raro.fijo)
+        if n != nil
+            return n
+        end
+        return d.nodo
+    end
+    return nada
+end
+
+# El punto x, y de la página, donde caería en la de antes de girar n (transform: rotate): en _gb_x y _gb_y. Su caja ya está movida
+# y escalada, y no gira: el giro es sobre su transform-origin. false: va en un plano (_planos), que ya se ha mirado
+func _caja_punto(n: Nodo, x: Int, y: Int) -> Bool
+    _gb_x = x
+    _gb_y = y
+    e = n.estilo
+    t = _transformacion(e)
+    if t == "" or _solo_traslada(t) or estilo_se_anima(e)
+        return true
+    end
+    em = estilo_px(_val(e, "font-size", "16px"), 0, 0)
+    mt = _m4_de(t, em, n.caja_w, n.caja_h)
+    if _m4_torcida(mt)
+        return false
+    end
+    if _m4_honda(mt)
+        padre = _ps(n)
+        if padre != nil and padre.tipo == DOM_ELEMENTO and padre.estilo != nil and (_tres_d(padre.estilo) or _perspectiva_de(padre.estilo) != "")
+            return false
+        end
+    end
+    if _casi(mt[4], 0.0)
+        return true
+    end
+    centro = _origen_fino(_val(e, "transform-origin", _val(e, "-webkit-transform-origin", "50% 50%")), [n.caja_x, n.caja_y, n.caja_w, n.caja_h], em)
+    var k: Double = Double(sqrt(mt[0] * mt[0] + mt[4] * mt[4]))
+    var co: Double = mt[0] / k
+    var se: Double = mt[4] / k
+    var u: Double = Double(x) + 0.5 - centro[0]
+    var v: Double = Double(y) + 0.5 - centro[1]
+    _gb_x = Int(floor(u * co + v * se + centro[0]))
+    _gb_y = Int(floor(v * co - u * se + centro[1]))
+    return true
+end
+
+# ¿Dejan ver x, y de la vista el clip-path de n y los de fuera?
+func maqueta_en_recorte(n: Nodo, x: Int, y: Int, desde: Int) -> Bool
+    p = n
+    while p != nil and p.tipo != DOM_DOCUMENTO
+        if p.tipo == DOM_ELEMENTO and p.estilo != nil and p.caja_pase != 0 and p.estilo.has("clip-path")
+            yy = y + desde
+            if p.raro.caja_fija
+                yy = y
+            end
+            if not _caja_punto(p, x, yy)
+                return true
+            end
+            if not _en_su_recorte(p, _gb_x, _gb_y)
+                return false
+            end
+        end
+        p = dom_padre_pintado(p)
+    end
+    return true
+end
+
+func _en_su_recorte(h: Nodo, x: Int, y: Int) -> Bool
+    puntos = _recorte_de(h, h.caja_x, h.caja_y, h.caja_w, h.caja_h)
+    return puntos == nil or _en_poligono(puntos, forma_par, x * 16 + 8, y * 16 + 8)
 end
 
 # La forma número k (0, la de encima) de las del <svg> de d que hay en x, y de la página; nil si no hay tantas
@@ -32132,12 +32367,14 @@ func _sin_raton(n: Nodo) -> Bool
 end
 
 # De lo de dentro de n, la última caja de bloque (y la de más dentro) que tiene ese punto; nil si ninguna
-func _caja_mas_dentro(n: Nodo, x: Int, y: Int, pase: Int, fija: Bool) -> Nodo
+func _caja_mas_dentro(n: Nodo, x0: Int, y0: Int, pase: Int, fija: Bool) -> Nodo
     l = _vistos(n)
     i = l.length - 1
     while i >= 0
         h = l[i]
         i = i - 1
+        x = x0
+        y = y0
         if h.tipo != DOM_ELEMENTO or h.estilo == nil or h.caja_pase != pase or h.raro.caja_fija != fija
             continue
         end
@@ -32145,7 +32382,17 @@ func _caja_mas_dentro(n: Nodo, x: Int, y: Int, pase: Int, fija: Bool) -> Nodo
         if str_starts(_val(h.estilo, "z-index", ""), "-") and (_val(h.estilo, "position", "static") != "static" or _z_de_caja(h))
             continue
         end
+        if maqueta_hay_transform and _con_transform(h.estilo)
+            if not _caja_punto(h, x0, y0)
+                continue
+            end
+            x = _gb_x
+            y = _gb_y
+        end
         if x < h.caja_x or x >= h.caja_x + h.caja_w or y < h.caja_y or y >= h.caja_y + h.caja_h
+            continue
+        end
+        if h.estilo.has("clip-path") and not _en_su_recorte(h, x, y)
             continue
         end
         curva = _fuera_de_curva(h, x, y)
