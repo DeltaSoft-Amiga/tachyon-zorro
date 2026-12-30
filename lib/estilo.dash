@@ -669,6 +669,7 @@ func _estilo_leer_navegador() -> HojaCSS
     c = c + "dialog { display: block; position: absolute; left: 0; right: 0; width: fit-content; height: fit-content; margin: auto; border: 3px solid black; padding: 1em; background-color: white; color: black } dialog:not([open]) { display: none } "
     c = c + "dialog:modal { position: fixed; overflow: auto; visibility: visible; top: 0; bottom: 0; max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em) } "
     c = c + "[popover] { display: block; position: fixed; top: 0; right: 0; bottom: 0; left: 0; width: fit-content; height: fit-content; margin: auto; border: 3px solid black; padding: 0.25em; overflow: auto; background-color: white; color: black } "
+    c = c + "[inert] { interactivity: inert !important } "
     c = c + "[popover]:not(:popover-open):not(dialog[open]) { display: none } dialog:popover-open { display: block } "
     c = c + "::backdrop { display: block; position: fixed; top: 0; right: 0; bottom: 0; left: 0 } :modal::backdrop { background-color: rgba(0,0,0,0.1) } "
     c = c + "img { display: inline }"
@@ -1214,6 +1215,10 @@ func _estilo_firma_en(n: Nodo)
             end
             if estilo_link_de_hoja(n)
                 _firma_partes.push("l" + dom_atributo(n, "href") + "." + dom_atributo(n, "media") + ";")
+                hj = dom_hoja_js(n)
+                if hj != nil
+                    _firma_partes.push("j" + hj.vez + ";")
+                end
             end
         elif n.nombre == "template"
             return
@@ -1271,11 +1276,25 @@ func _estilo_recoger(h: Hojas, n: Nodo, base: Url)
         href = dom_atributo(n, "href")
         _estilo_due = n.padre
         _estilo_importe = _estilo_con_medios(n)
-        if url_es_data(href)
+        if not url_es_data(href)
+            href = url_text(url_resolve(base, href))
+        end
+        hj = dom_hoja_js(n)
+        if hj == nil
             _estilo_cargar(h, href, 0)
         else
-            _estilo_due = n.padre
-            _estilo_cargar(h, url_text(url_resolve(base, href)), 0)
+            _estilo_de_js(h, hj.cabeza, href)
+            if hj.sigue
+                _estilo_cargar(h, href, 0)
+            elif not url_es_data(href) and _traida_hay(h, href)
+                # (su texto se guarda: si no, se pediría otra vez)
+                if h.traidas_usadas != nil
+                    h.traidas_usadas[href] = _traida_de(h, href)
+                elif h.traidas_nombres != nil
+                    h.traidas_nombres[href] = 1
+                end
+            end
+            _estilo_de_js(h, hj.cola, href)
         end
         _estilo_importe = nil
     end
@@ -1288,6 +1307,20 @@ func _estilo_recoger(h: Hojas, n: Nodo, base: Url)
         _estilo_due = n
         _estilo_agregar(h, hoja_a, base, 0)
     end
+end
+
+# Las reglas que el JavaScript ha metido en la hoja de esa dirección, como una hoja más
+func _estilo_de_js(h: Hojas, texto: String, direccion: String)
+    if texto == ""
+        return
+    end
+    var base: Url = nil
+    if url_es_data(direccion)
+        base = url_parse("about:blank")
+    else
+        base = url_parse(direccion)
+    end
+    _estilo_agregar(h, _estilo_leer(h, "s\n" + direccion + "\n" + texto, texto), base, 0)
 end
 
 func _estilo_agregar(h: Hojas, hoja: HojaCSS, base: Url, nivel: Int)
@@ -1472,24 +1505,49 @@ func _css_absolutas(valor: String, base: Url) -> String
 end
 
 # Una hoja por URL: http(s), o un fichero (file: o una ruta del Amiga)
+func _estilo_de_datos(direccion: String) -> String
+    var nada: String = nil
+    dentro = temporal_datos(direccion)
+    coma = str_find(dentro, ",")
+    if coma <= 0
+        return nada
+    end
+    datos = url_deshacer(dentro[coma + 1:])
+    if str_ends(str_lower(dentro[:coma]), ";base64")
+        hoja = temporal_nuevo("hoja", "")
+        if base64_to_file(datos, hoja) < 0
+            return nada
+        end
+        datos = file_read_text(hoja)
+        file_delete(hoja)
+    end
+    return datos
+end
+
+# El texto de la hoja de esa dirección, si se ha traído para h (o para una de sus sombras); nil si no
+func estilo_texto_de(h: Hojas, direccion: String) -> String
+    var nada: String = nil
+    if url_es_data(direccion)
+        return _estilo_de_datos(direccion)
+    elif h == nil
+        return nada
+    elif h.traidas != nil and h.traidas.has(direccion)
+        return h.traidas[direccion].t
+    elif h.sombras != nil
+        for s in h.sombras
+            if s != nil and s.traidas != nil and s.traidas.has(direccion)
+                return s.traidas[direccion].t
+            end
+        end
+    end
+    return nada
+end
+
 func _estilo_cargar(h: Hojas, direccion: String, nivel: Int)
     # una hoja dentro de la dirección (data:text/css,...: Acid2; tarea 41a)
     if url_es_data(direccion)
-        dentro = temporal_datos(direccion)
-        coma = str_find(dentro, ",")
-        if coma > 0
-            datos = url_deshacer(dentro[coma + 1:])
-            if str_ends(str_lower(dentro[:coma]), ";base64")
-                hoja = temporal_nuevo("hoja", "")
-                if base64_to_file(datos, hoja) < 0
-                    return
-                end
-                datos = file_read_text(hoja)
-                file_delete(hoja)
-                if datos == nil
-                    return
-                end
-            end
+        datos = _estilo_de_datos(direccion)
+        if datos != nil
             _estilo_agregar(h, _estilo_leer(h, "d" + datos, datos), url_parse("about:blank"), nivel)
         end
         return
@@ -7096,7 +7154,7 @@ func _props_all() -> [String]
             "align-items", "align-self", "align-content", "justify-items", "justify-self", "row-gap", "column-gap",
             "grid-template-columns", "grid-template-rows", "grid-template-areas", "grid-auto-flow",
             "grid-auto-columns", "grid-auto-rows", "grid-column-start", "grid-column-end", "grid-row-start",
-            "grid-row-end", "table-layout", "caption-side", "empty-cells", "pointer-events",
+            "grid-row-end", "table-layout", "caption-side", "empty-cells", "pointer-events", "interactivity",
             "user-select", "resize", "appearance", "-webkit-appearance", "-webkit-line-clamp", "-webkit-box-orient",
             "-webkit-text-fill-color", "aspect-ratio", "mask-image", "isolation",
             "mix-blend-mode", "background-blend-mode", "backdrop-filter", "will-change", "contain", "tab-size", "hyphens", "column-count", "column-width", "column-rule-width", "column-rule-style", "column-rule-color", "column-span", "column-fill"]
@@ -7358,7 +7416,9 @@ func _declarar(ganadoras: {String: Candidata}, d: Declaracion, autor: Bool, esp:
         va_color = false
         for t in _palabras(v)
             tl = str_lower(t)
-            if (tl == "auto" and p == "outline") or _es_estilo_borde(tl)
+            if tl == "hidden" and p == "outline"
+                return
+            elif (tl == "auto" and p == "outline") or _es_estilo_borde(tl)
                 if va_tipo
                     return
                 end
@@ -7371,7 +7431,7 @@ func _declarar(ganadoras: {String: Candidata}, d: Declaracion, autor: Bool, esp:
                 va_ancho = true
                 ancho = tl
             else
-                if va_color or not (css_color_valido(t) or tl == "invert")
+                if va_color or not css_color_valido(t)
                     return
                 end
                 va_color = true
@@ -8043,7 +8103,7 @@ end
 # Las demás que se heredan y que no lee la maqueta, o que ella misma busca hacia arriba: tampoco viajan de estilo en estilo.
 # Las busca hacia arriba getComputedStyle (lib/jsdom.dash). Con su valor inicial, que un initial deja escrito: sin él,
 # valdría lo de su padre
-const HEREDA_APARTE = "cursor=auto pointer-events=auto caret-color=auto caret-shape=auto accent-color=auto hyphens=manual quotes=auto orphans=2 widows=2 image-rendering=auto text-rendering=auto text-justify=auto text-underline-offset=auto text-underline-position=auto text-decoration-skip-ink=auto text-emphasis-color=currentcolor text-emphasis-style=none text-emphasis-position=auto text-orientation=mixed text-size-adjust=auto writing-mode=horizontal-tb font-kerning=auto font-variant-caps=normal font-variant-numeric=normal font-variant-ligatures=normal font-variant-east-asian=normal font-variant-position=normal font-variant-alternates=normal font-feature-settings=normal font-optical-sizing=auto font-size-adjust=none print-color-adjust=economy forced-color-adjust=auto ruby-position=over ruby-align=space-around speak=normal -webkit-text-stroke-width=0px -webkit-text-stroke-color=currentcolor -webkit-font-smoothing=auto fill=rgb(0,0,0) fill-opacity=1 fill-rule=nonzero stroke=none stroke-width=1px stroke-opacity=1 stroke-linecap=butt stroke-linejoin=miter stroke-miterlimit=4 stroke-dasharray=none stroke-dashoffset=0px paint-order=normal clip-rule=nonzero text-anchor=start dominant-baseline=auto shape-rendering=auto marker-start=none marker-mid=none marker-end=none"
+const HEREDA_APARTE = "cursor=auto pointer-events=auto interactivity=auto caret-color=auto caret-shape=auto accent-color=auto hyphens=manual quotes=auto orphans=2 widows=2 image-rendering=auto text-rendering=auto text-justify=auto text-underline-offset=auto text-underline-position=auto text-decoration-skip-ink=auto text-emphasis-color=currentcolor text-emphasis-style=none text-emphasis-position=auto text-orientation=mixed text-size-adjust=auto writing-mode=horizontal-tb font-kerning=auto font-variant-caps=normal font-variant-numeric=normal font-variant-ligatures=normal font-variant-east-asian=normal font-variant-position=normal font-variant-alternates=normal font-feature-settings=normal font-optical-sizing=auto font-size-adjust=none print-color-adjust=economy forced-color-adjust=auto ruby-position=over ruby-align=space-around speak=normal -webkit-text-stroke-width=0px -webkit-text-stroke-color=currentcolor -webkit-font-smoothing=auto fill=rgb(0,0,0) fill-opacity=1 fill-rule=nonzero stroke=none stroke-width=1px stroke-opacity=1 stroke-linecap=butt stroke-linejoin=miter stroke-miterlimit=4 stroke-dasharray=none stroke-dashoffset=0px paint-order=normal clip-rule=nonzero text-anchor=start dominant-baseline=auto shape-rendering=auto marker-start=none marker-mid=none marker-end=none"
 var _hereda_aparte: {String: String} = nil
 
 # Su valor inicial, o "" si p no es una de ellas
@@ -9164,6 +9224,21 @@ func estilo_partes_cuantas() -> Int
     return _partes_cuantas
 end
 
+# Un <button> sin estilo de la página lo dibuja el pintor o es una caja con lo de fábrica según lo que lleve dentro
+# (_boton_de_fabrica): si el JavaScript se lo cambia, otra vez el suyo
+func _estilo_boton(t: Toque, hojas: Hojas) -> Bool
+    b = t.nodo
+    if t.tipo == TOQUE_ENTRA
+        b = b.padre
+    end
+    if b == nil or b.nombre != "button" or b.estilo == nil or b.padre == nil or b.padre.tipo != DOM_ELEMENTO
+        return true
+    elif _boton_con_elementos(b) == b.estilo.has("border-top-style")
+        return true
+    end
+    return _estilo_subarbol(b, hojas)
+end
+
 func _estilo_toque(t: Toque, hojas: Hojas) -> Bool
     n = t.nodo
     var sin_vias: {String: {String: Int}} = nil
@@ -9175,6 +9250,9 @@ func _estilo_toque(t: Toque, hojas: Hojas) -> Bool
     end
     if n.tipo != DOM_ELEMENTO
         return true
+    end
+    if t.tipo >= TOQUE_CONTENIDO and not _estilo_boton(t, hojas)
+        return false
     end
     if t.tipo == TOQUE_ATRIBUTO
         var rasgos: [String] = []
@@ -11227,10 +11305,11 @@ func _her_de(e: {String: String}) -> Int
     return _her_sig
 end
 
+# (o con letras de fuera de Latin-1, que el pintor no sabe poner: como _boton_propio de lib/maqueta.dash)
 func _boton_con_elementos(n: Nodo) -> Bool
     hay = false
     for h in n.hijos
-        if h.tipo == DOM_ELEMENTO
+        if h.tipo == DOM_ELEMENTO or (h.tipo == DOM_TEXTO and h.unicode != nil and h.unicode != "")
             return true
         elif str_trim(dom_texto(h)) != ""
             hay = true

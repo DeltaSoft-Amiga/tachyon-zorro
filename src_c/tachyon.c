@@ -4931,6 +4931,31 @@ static JSValue _jsdom_version(JSContext *ctx, JSValueConst this_val, int argc, J
 /* __dashweb_hojas_num(): sube con cada cambio del texto de algún <style> */
 static JSValue _jsdom_hojas_num(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) { return JS_NewInt32(ctx, dom_version_de_hojas() & 0x3fffffff); }
 
+/* __dashweb_hoja_texto(n, address): the text of a style sheet that came from outside (a <link>, an @import) of n's document;
+   undefined if it is not here yet */
+static JSValue _jsdom_hoja_texto(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    _Dash_Nodo *n = argc > 1 ? _jsdom_nodo(ctx, argv[0]) : NULL;
+    char *u = n ? _jsdom_arg(ctx, argc, argv, 1) : NULL;
+    STRPTR t;
+    if (!u) return JS_UNDEFINED;
+    t = jsdom_hoja_texto(n, (STRPTR)u);
+    _jsdom_soltar(u);
+    return t && *t ? _jsdom_cadena(ctx, t) : JS_UNDEFINED;
+}
+
+/* __dashweb_hoja_poner(link, head, keep, tail): what the page changed in the rules of a <link>'s sheet (HojaJS, lib/dom.dash) */
+static JSValue _jsdom_hoja_poner(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    _Dash_Nodo *n = argc > 3 ? _jsdom_nodo(ctx, argv[0]) : NULL;
+    char *a, *b;
+    if (!n) return JS_UNDEFINED;
+    a = _jsdom_arg(ctx, argc, argv, 1);
+    b = _jsdom_arg(ctx, argc, argv, 3);
+    if (a && b) { jsdom_hoja_poner(n, (STRPTR)a, JS_ToBool(ctx, argv[2]), (STRPTR)b); _jsdom_tocado(ctx, n); }
+    _jsdom_soltar(a);
+    _jsdom_soltar(b);
+    return JS_UNDEFINED;
+}
+
 /* __dashweb_calc_num(): sube con todo lo que puede cambiar un estilo o una caja mientras corre un script (un cambio del DOM, una maqueta, o algo
    que se apunta como cambio sin tocarlo: el foco, lo marcado). getComputedStyle recuerda con el lo que ya calculo */
 static JSValue _jsdom_calc_num(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -5596,6 +5621,8 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_traza", JS_NewCFunction(m->ctx, _jsdom_traza_js, "__dashweb_traza", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_version", JS_NewCFunction(m->ctx, _jsdom_version, "__dashweb_version", 0));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_calc_num", JS_NewCFunction(m->ctx, _jsdom_calc_num, "__dashweb_calc_num", 0));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_hoja_texto", JS_NewCFunction(m->ctx, _jsdom_hoja_texto, "__dashweb_hoja_texto", 2));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_hoja_poner", JS_NewCFunction(m->ctx, _jsdom_hoja_poner, "__dashweb_hoja_poner", 4));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_hojas_num", JS_NewCFunction(m->ctx, _jsdom_hojas_num, "__dashweb_hojas_num", 0));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_url_facil", JS_NewCFunction(m->ctx, _jsdom_url_facil, "__dashweb_url_facil", 4));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_galletas", JS_NewCFunction(m->ctx, _jsdom_galletas, "__dashweb_galletas", 1));

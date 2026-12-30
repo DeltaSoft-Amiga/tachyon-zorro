@@ -13825,6 +13825,32 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   salía de más de la mitad, y tres columnas de 30 %, libre y 20 %, de 325, 39 y 225 px en vez de 177, 295 y 118. Ahora es su % o lo mínimo de lo suyo, y
   entre todas no pasan del 100 %. Diecisiete tablas comparadas con Chrome. Prueba: `test_tabla_columnas_pc`.
 
+### 2026-12-30 — Las letras y los signos que faltaban, y las hojas de `<link>` desde el JavaScript
+
+- Letras: una palabra que no estaba entera en ninguna página de códigos se quedaba en Latin-1 ("H₂O" como "H?O", "Tiếng Việt" como "Ti?ng Vi?t",
+  "España▼" como "Españav"). Ahora va por trozos, cada uno con la página que lo tiene y pegado al de antes (`letras_tramo`, `_letras_por_trozos`). Cuatro
+  páginas más de las Liberation: subíndices, monedas y bloques; alfabeto fonético; vietnamita; y el resto del latino (esperanto, pinyin, sánscrito).
+- `TachyonSignos.ttf` pasa de 126 signos a 359 (▾ ▸ ↗ ⇒ ❯ ⋮ ∈ ⊂ ₽ ①..., 57 KB), en tres páginas (`tools/signos_ttf.py`). Los códigos que la Liberation no
+  tiene (♡ ♢ ♤ ♧) salían como un cuadrito. Los signos separados por espacios se montaban unos sobre otros: esa fuente no tiene espacio
+  (`letras_sin_espacio`).
+- Un `<button>` sin estilo propio con signos se maqueta como una caja, con su marco de fábrica; y si el JavaScript le cambia lo de dentro, se rehace
+  su estilo (`_estilo_boton`; con `innerHTML` ya perdía el marco). Faltan los signos en `value` y `placeholder`, que son atributos en Latin-1.
+  Pruebas: `test_letras_trozos`, `test_letras_dibujos`.
+- CSSOM: `cssRules` de la hoja de un `<link>` estaba siempre vacía, y lo que se metía con `insertRule` se perdía. Ahora se leen del texto que se trajo
+  (`__dashweb_hoja_texto`), también las de un `@import` (`CSSImportRule.styleSheet`, con su `href`). Lo que se mete delante o detrás va en dos hojas
+  aparte (`HojaJS`), sin leer otra vez la grande; si se toca una de las suyas, se escribe entera. De otro origen, `SecurityError`, como los navegadores.
+  `document.fonts` sigue sin contar los `@font-face` de esas hojas. Prueba: `test_hoja_enlazada`.
+- Un servidor que frena (429) la mitad de las hojas de una página (blog.amigaguru.com: 45 de 91, a cuatro por segundo) la dejaba mal colocada hasta que
+  llegaba la última, 20 s después. Ahora las que van llegando se ponen cada dos segundos, sin gastar en eso más de la décima parte del tiempo
+  (`documento_hojas_tarde`). Prueba: `test_documento_hojas_frenadas`.
+- css-ui (WPT `css/css-ui`, 91 subpruebas más): `interactivity`, que también hace de atributo `inert`, y lo inerte ya no recibe el ratón
+  (`_sin_raton`, lib/maqueta.dash); `outline-width` cuenta aunque no haya estilo, `outline-color: auto`, `outline-offset: inset`, `hidden` e `invert` fuera;
+  `cursor` con sus imágenes comprobadas; `caret-color` con dos colores; `user-select` con sus palabras. Prueba: `test_css_interfaz`.
+- Campos de formulario (WPT `the-input-element`, de 1534 a 1873 de 2011): en un grupo de radio queda un solo marcado también al entrar uno en el árbol o al
+  cambiarle el `type`, el `name` o el `form`, y el grupo se busca en toda la página (`form="..."`); Tab pasa una vez por grupo; `showPicker()` (sin ventana
+  que abrir: comprueba y gasta la activación); `<input type=color>` con `alpha` y `colorspace`; el cursor, al principio, en un campo que pasa a ser de texto.
+  Falta: `pattern` y `setCustomValidity` en `:invalid`; el ancho y el alto de `<input type=image>` sin pintar. Prueba: `test_campos_tipo`.
+
 ### 2026-12-30 — El sonido de YouTube, sin cortes en una máquina apretada
 
 - En un A1200 con PiStorm y Pi 3 se oía entrecortado (lo contó Miguel, de C= Amiga Factory). El sonido de un vídeo solo se leía
