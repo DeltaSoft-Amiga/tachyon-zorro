@@ -13775,3 +13775,19 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   a los 2,4 s, y antes a los 4,7; diez pintadas en vez de veinte. En una página simple (3 ms) sigue pintando cada muesca y tarda lo mismo.
 - En Linux: la rueda en la página, en una caja con `overflow: auto` y en un `<iframe>` acaba donde debe. En una máquina de verdad, sin probar.
 - `tools/amiga/clicar.dash`: `w N` gira la rueda N muescas.
+
+### 2026-12-30 — Las miniaturas de una búsqueda de YouTube que se quedaban a medias
+
+- Con otro programa ocupando el procesador del Amiga, la búsqueda se paraba en "faltan 73": tres fotos puestas y la ventana,
+  si se estiraba, sin rehacer (lo contó Israel Ortuño). Repetido en CoffinOS emulado con un programa que gasta todo a prioridad 0. La vuelta de Tachyon
+  duraba hasta 25 s (con la traza puesta): `_imagen_peque` abría el fichero de cada foto en espera, en todas las vueltas, y cada
+  ida al disco espera a que el otro programa suelte el procesador (80 ms). Ahora se mira una vez (`Pedida.peque`) y una vuelta
+  no empieza nada nuevo pasados `IMAGENES_VUELTA_MS`. Sin traza contesta en 0,1-0,8 s, donde tardaba 1-2,6. Con la máquina
+  libre, las 71 fotos tardan 2,3 s y antes 3,7 (una medida de cada).
+- Queda: mientras el otro programa siga, las fotos no avanzan. Se decodifican a prioridad -1 (`image_decode_start` de Dash) y no
+  les toca nunca. Hace falta poder subírsela desde Dash.
+- Una conexión que se corta mientras se abre (TLS a medias, "la red se ha apagado") se intenta otra vez, una sola, y una imagen
+  que llega a medias también: con el procesador lento (sin JIT) se perdían de 6 a 9 de las 71 fotos, y la página decía "Listo";
+  ahora, 1 de 75. De dónde salen esos cortes no está claro: solo se han visto en Amiberry, y Dash da por apagada la red con
+  cualquier EINTR de la pila. No se reintenta lo rechazado, lo que no existe ni un certificado malo.
+- Pruebas: `test_http_otra_vez` (falla sin el arreglo). Lo de la vuelta larga solo se ve en el Amiga: medido a mano.

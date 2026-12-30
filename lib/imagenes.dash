@@ -225,6 +225,8 @@ struct Pedida
     dec_t0: Int = 0             # cuándo empezó a decodificarse (traza)
     frenos: Int = 0             # las veces que el servidor pidió esperar (http_frenada) y hasta cuándo
     desde: Int = 0
+    cortada: Bool = false       # ya se pidió otra vez porque llegó a medias
+    peque: Int = -1             # ¿es pequeña? (_imagen_peque); -1, sin mirar
     medida: Bool = false        # (su tamaño ya se miró en su fichero: imagenes_saber_medidas)
     mirada: Bool = false        # (y si es un SVG: _imagen_svg)
     espera_v: Int = -1          # si espera a que la pidan (_imagen_aparcada), y la versión de lo que mira para saberlo
@@ -238,13 +240,22 @@ const IMAGEN_PEQUE_BYTES = 6000
 const IMAGEN_PEQUE_PIXELES = 10000
 const IMAGENES_AQUI_MS = 40
 
+#
+# Se mira una vez, y no en cada vuelta mientras espera su turno: son varias idas al disco por imagen, y con otro programa
+# ocupando el procesador cada una espera a que le toque otra vez (80 ms). Con las 73 miniaturas de una búsqueda de YouTube la
+# vuelta duraba 25 s, con la ventana sin atender
 func _imagen_peque(p: Pedida) -> Bool
-    n = file_size(p.fichero)
-    if n <= 0 or n > IMAGEN_PEQUE_BYTES
-        return false
+    if p.peque < 0
+        p.peque = 0
+        n = file_size(p.fichero)
+        if n > 0 and n <= IMAGEN_PEQUE_BYTES
+            wh = imagen_fichero_medidas(p.fichero)
+            if wh != 0 and (wh / 65536) * (wh % 65536) <= IMAGEN_PEQUE_PIXELES
+                p.peque = 1
+            end
+        end
     end
-    wh = imagen_fichero_medidas(p.fichero)
-    return wh != 0 and (wh / 65536) * (wh % 65536) <= IMAGEN_PEQUE_PIXELES
+    return p.peque == 1
 end
 
 # Una imagen grande no se decodifica entera si el HTML ya dice a qué tamaño se ve (width y height)
@@ -256,6 +267,8 @@ const IMAGEN_MAX_ALTO = 1024
 var imagenes_a_la_vez: Int = 6
 # Decodificando a la vez, cada una en su proceso (con una sola, freemem.space tardaba unos 5 s más)
 const IMAGENES_DECODIFICANDO = 4
+# Lo que puede durar una vuelta empezando cosas nuevas (bajar, sacar de la caché, mirar la que llegó); lo demás, en la siguiente
+const IMAGENES_VUELTA_MS = 150
 const IMAGENES_ESPERAN_SITIO = 3000
 # Las fuentes van aparte, con sus propias descargas: si no, las imágenes esperaban detrás (freemem.space: 4 pesos
 # de Inter de 325 KB y 4 de Font Awesome; las imágenes empezaban a bajarse a los 28 s)
@@ -1095,6 +1108,10 @@ func imagenes_avanzar(im: Imagenes, doc: Nodo) -> Int
                 _imagen_avisar(im, p.src, 0)
                 continue
             end
+            if p.peque < 0 and time_ms() - t0 > IMAGENES_VUELTA_MS
+                i = i + 1
+                continue
+            end
             _pedida_svg(im, p)
             aqui = _imagen_peque(p)
             if aqui and time_ms() - t0 > IMAGENES_AQUI_MS
@@ -1142,6 +1159,10 @@ func imagenes_avanzar(im: Imagenes, doc: Nodo) -> Int
             continue
         else
             es_fuente = p.fuente != ""
+            if p.carga == nil and time_ms() - t0 > IMAGENES_VUELTA_MS
+                i = i + 1
+                continue
+            end
             if p.carga == nil and ((not es_fuente and activas < imagenes_a_la_vez) or (es_fuente and fuentes < fuentes_a_la_vez and not im.solo_vistas)) and not http_frenado()
                 http_para_cache(im.sitio, im.uso_cache, "")
                 http_de(_pedida_de(im, p), COOKIES_RECURSO)
@@ -1156,6 +1177,11 @@ func imagenes_avanzar(im: Imagenes, doc: Nodo) -> Int
                     if r.error == "" and r.estado >= 200 and r.estado < 300
                         p.llegada = true
                         continue                     # (a decodificarse, en esta misma vuelta si le toca)
+                    end
+                    if r.error != "" and r.estado >= 200 and r.estado < 300 and not p.cortada
+                        # (se cortó a mitad de la imagen: otra vez desde el principio, una sola)
+                        p.cortada = true
+                        continue
                     end
                     p.desde = http_frenada(r, p.direccion, p.frenos)
                     if p.desde != 0
