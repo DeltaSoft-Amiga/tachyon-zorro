@@ -13791,3 +13791,20 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   ahora, 1 de 75. De dónde salen esos cortes no está claro: solo se han visto en Amiberry, y Dash da por apagada la red con
   cualquier EINTR de la pila. No se reintenta lo rechazado, lo que no existe ni un certificado malo.
 - Pruebas: `test_http_otra_vez` (falla sin el arreglo). Lo de la vuelta larga solo se ve en el Amiga: medido a mano.
+
+### 2026-12-30 — El sonido de YouTube, sin cortes en una máquina apretada
+
+- En un A1200 con PiStorm y Pi 3 se oía entrecortado (lo contó Miguel, de C= Amiga Factory). El sonido de un vídeo solo se leía
+  cuando le tocaba a la imagen: llevaba unos 116 ms por delante, menos que uno de los dos búferes de Paula (200), y cualquier
+  retraso lo dejaba sin nada que tocar.
+- Ahora `dwv_siguiente` lee por delante (`dwv_adelantar`): hasta 800 ms de sonido, y las imágenes que hay en medio esperan
+  copiadas en una cola (48 como mucho). Con menos de 300 ms se lee lo que haga falta de una vez; con más, de cuatro en cuatro
+  paquetes por imagen. Un salto vacía la cola.
+- `audio_write_s16` (Paula) ya no despierta a su tarea por cada paquete si los dos búferes están en marcha: cada despertar
+  soltaba la CPU, 43 veces por segundo, y con otro programa a la misma prioridad se perdía el turno entero (80 ms).
+- Medido en CoffinOS (Amiberry), un vídeo de 360p de YouTube, las dos versiones a la vez, veces que Paula se quedó sin nada en
+  unos 30 s: con otro programa gastando todo a prioridad 0, 118 -> 0 (787 -> 852 imágenes); sin JIT, 443 -> 0 (460 -> 398).
+  Con la máquina libre no había cortes en ninguna. En un Amiga de verdad no está probado. MorphOS y AmigaOS 4 (AHI) llevan
+  la lectura por delante, sin medir.
+- La traza lo cuenta cada 5 s: "vídeo: sonido, N ms por delante lo menos, N cortes".
+- Prueba: `test_video_adelanto`, en Linux y en el Amiga.
