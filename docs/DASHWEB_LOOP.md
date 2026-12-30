@@ -13850,3 +13850,18 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   cambiarle el `type`, el `name` o el `form`, y el grupo se busca en toda la página (`form="..."`); Tab pasa una vez por grupo; `showPicker()` (sin ventana
   que abrir: comprueba y gasta la activación); `<input type=color>` con `alpha` y `colorspace`; el cursor, al principio, en un campo que pasa a ser de texto.
   Falta: `pattern` y `setCustomValidity` en `:invalid`; el ancho y el alto de `<input type=image>` sin pintar. Prueba: `test_campos_tipo`.
+- Fotos con el Orientation de su EXIF (las del móvil salían tumbadas): se enderezan al decodificarlas (`imagen_puntos`, `_enderezar`,
+  lib/imagen_dec.dash) y su tamaño sale de `imagen_fichero_medidas` ya cambiado; en `<img>`, fondos, bordes, máscaras, `<canvas>` y cajas giradas.
+  Falta `image-orientation: none` y el EXIF de los PNG. Pruebas: `test_imagen_giro` y, en una página, `test_img_otro_load`.
+- `<img>`: `currentSrc`, `fetchPriority`, `loading` y `decoding` con sus palabras, `new Image()` como el de los navegadores; el mismo `src` puesto otra
+  vez da otro `load` (y `srcset`, `sizes`, `crossorigin`, `referrerpolicy` y los `<source>` de su `<picture>`); el `load` de la página espera al de sus
+  imágenes, que con una página del disco llegaba después; `type` con parámetros en `<source>`; un `src` con espacios alrededor; `drawImage` de una
+  `<img>` con solo `srcset`. WPT `the-img-element`: de 378 a 534 de 626.
+- Un campo avisa con `select` también al cambiar `selectionStart`, `selectionEnd` o `selectionDirection`.
+- Transiciones de CSS, lo que cuenta el JavaScript (WPT `css/css-transitions`, de 1756 a 2090 de 2313): `transitionend` llega aunque se escuche después
+  de cambiar la clase o el `style`, o con la transición a medias (`anterior` y `enMarcha` en el preludio, con el estilo de la última vez que se calculó,
+  `@antes`, y las que se están pintando, `@corre`); una que se esconde antes de empezar no avisa; el alto ya no avisa varias veces, que se vigilaba el
+  medido, distinto en cada fotograma; una medida en `em` transiciona al cambiar la letra; con muchos elementos leídos en una tarea, pasados los 100 ms, se
+  siguen mirando los últimos (antes, ninguno); `transition: none` calcula `transition-property: none`, y `style.transitionDuration` lee la del atajo.
+- Un elemento recién creado con `transition` se pintaba moviéndose desde cero hasta su sitio: aparece ya con su estilo (`transicion_estilo`).
+  Pruebas: `test_transicion_tarde` y `test_transicion_muchas`. Falta: las de los pseudoelementos no avisan, y `TransitionEvent.animation`.

@@ -27,9 +27,205 @@ end
 func _imgdec(fichero: String, maxw: Int, maxh: Int) -> Int
     _gif_sin_tabla(fichero)
     if maxw >= 1280 and maxh >= 1024
-        return image_decode(fichero, -maxw, -maxh)
+        return imagen_puntos(fichero, -maxw, -maxh)
     end
-    return image_decode(fichero, maxw, maxh)
+    return imagen_puntos(fichero, maxw, maxh)
+end
+
+# === Las fotos giradas (el Orientation de su EXIF) ===
+# El móvil guarda la foto como la ve el sensor y apunta cómo hay que ponerla. Se endereza al decodificarla; el tamaño de lo
+# decodificado no se puede cambiar, así que de las que quedan a lo alto se lleva la cuenta: su ancho y su alto se piden con
+# imagen_puntos_ancho e imagen_puntos_alto, y se liberan con imagen_puntos_soltar
+var _giradas: [Int] = []
+
+# image_decode, con la foto ya derecha
+func imagen_puntos(fichero: String, maxw: Int, maxh: Int) -> Int
+    giro = imagen_giro(fichero)
+    d = 0
+    if giro >= 5
+        d = image_decode(fichero, maxh, maxw)
+    else
+        d = image_decode(fichero, maxw, maxh)
+    end
+    _enderezar(d, giro)
+    return d
+end
+
+func imagen_puntos_ancho(d: Int) -> Int
+    if _girada(d) >= 0
+        return image_decoded_height(d)
+    end
+    return image_decoded_width(d)
+end
+
+func imagen_puntos_alto(d: Int) -> Int
+    if _girada(d) >= 0
+        return image_decoded_width(d)
+    end
+    return image_decoded_height(d)
+end
+
+func imagen_puntos_soltar(d: Int)
+    i = _girada(d)
+    if i >= 0
+        _giradas.remove(i)
+    end
+    image_decoded_free(d)
+end
+
+func _girada(d: Int) -> Int
+    i = 0
+    while i < _giradas.length
+        if _giradas[i] == d
+            return i
+        end
+        i = i + 1
+    end
+    return -1
+end
+
+# El Orientation del EXIF de un JPEG, de 1 (tal cual) a 8; 1 si no lo dice
+const GIRO_LEIDO = 2048
+func imagen_giro(fichero: String) -> Int
+    f = file_open(fichero, 1005)
+    if f == 0
+        return 1
+    end
+    giro = 1
+    b = buffer_alloc(GIRO_LEIDO)
+    if b != 0
+        giro = jpeg_giro(b, file_read(f, b, GIRO_LEIDO))
+        buffer_free(b)
+    end
+    file_close(f)
+    return giro
+end
+
+# (con los n primeros bytes del fichero en b)
+func jpeg_giro(b: Int, n: Int) -> Int
+    if n < 40 or buffer_get_byte(b, 0) != 255 or buffer_get_byte(b, 1) != 216
+        return 1
+    end
+    i = 2
+    while i + 24 < n and buffer_get_byte(b, i) == 255
+        c = buffer_get_byte(b, i + 1)
+        if c < 224 and c != 219
+            # (los datos de la foto: el EXIF va antes)
+            return 1
+        elif c == 225 and str_from_buffer(b, i + 4, 4) == "Exif"
+            return _tiff_giro(b, i + 10, n)
+        end
+        i = i + 2 + _tiff16(b, i + 2, false)
+    end
+    return 1
+end
+
+func _tiff_giro(b: Int, t: Int, n: Int) -> Int
+    al_reves = buffer_get_byte(b, t) == 73
+    p = _tiff16(b, t + 4, al_reves) * 65536 + _tiff16(b, t + 6, al_reves)
+    if al_reves
+        p = _tiff16(b, t + 6, true) * 65536 + _tiff16(b, t + 4, true)
+    end
+    if p < 8 or p > n
+        return 1
+    end
+    p = t + p
+    if p + 2 > n
+        return 1
+    end
+    quedan = _tiff16(b, p, al_reves)
+    p = p + 2
+    while quedan > 0 and p + 12 <= n
+        if _tiff16(b, p, al_reves) == 274
+            v = _tiff16(b, p + 8, al_reves)
+            if v >= 1 and v <= 8
+                return v
+            end
+            return 1
+        end
+        quedan = quedan - 1
+        p = p + 12
+    end
+    return 1
+end
+
+func _tiff16(b: Int, i: Int, al_reves: Bool) -> Int
+    if al_reves
+        return buffer_get_byte(b, i + 1) * 256 + buffer_get_byte(b, i)
+    end
+    return buffer_get_byte(b, i) * 256 + buffer_get_byte(b, i + 1)
+end
+
+# Los píxeles de d, puestos derechos (sin memoria para ello, se quedan como están)
+func _enderezar(d: Int, giro: Int)
+    if d == 0 or giro < 2
+        return
+    end
+    k = 3
+    if image_decoded_alpha(d)
+        k = 4
+    end
+    w = image_decoded_width(d)
+    h = image_decoded_height(d)
+    largo = w * h * k
+    b = buffer_alloc(largo)
+    if b == 0
+        return
+    end
+    p = image_decoded_pixels(d)
+    # (de dónde sale el primero, y lo que se mueve allí con cada columna y cada fila de aquí)
+    de = 0
+    col = 1
+    fila = w
+    ancho = w
+    alto = h
+    if giro == 2 or giro == 3
+        col = -1
+    end
+    if giro == 3 or giro == 4
+        fila = -w
+    end
+    if giro >= 5
+        ancho = h
+        alto = w
+        col = w
+        fila = 1
+        if giro == 6 or giro == 7
+            col = -w
+        end
+        if giro == 7 or giro == 8
+            fila = -1
+        end
+    end
+    if col < 0
+        de = de - col * (ancho - 1)
+    end
+    if fila < 0
+        de = de - fila * (alto - 1)
+    end
+    col = col * k
+    q = b
+    y = 0
+    while y < alto
+        s = p + (de + y * fila) * k
+        fin = q + ancho * k
+        while q < fin
+            buffer_set_byte(q, 0, buffer_get_byte(s, 0))
+            buffer_set_byte(q, 1, buffer_get_byte(s, 1))
+            buffer_set_byte(q, 2, buffer_get_byte(s, 2))
+            if k == 4
+                buffer_set_byte(q, 3, buffer_get_byte(s, 3))
+            end
+            q = q + k
+            s = s + col
+        end
+        y = y + 1
+    end
+    buffer_copy(p, 0, b, 0, largo)
+    buffer_free(b)
+    if giro >= 5
+        _giradas.push(d)
+    end
 end
 
 # Un GIF sin ninguna tabla de colores (el transparente de 1x1 que apple.com pone de relleno en todas sus fotos) vale en los
@@ -101,8 +297,13 @@ func _imgdec_imagen(d: Int, tinte: Int) -> Int
     if tinte >= 0
         imagen_tenir(d, tinte)
     end
-    img = image_from_decoded(d)
-    image_decoded_free(d)
+    img = 0
+    if _girada(d) >= 0
+        img = image_from_rgb(image_decoded_pixels(d), imagen_puntos_ancho(d), imagen_puntos_alto(d), image_decoded_alpha(d))
+    else
+        img = image_from_decoded(d)
+    end
+    imagen_puntos_soltar(d)
     return img
 end
 
@@ -158,6 +359,7 @@ end
 
 struct Decodificando
     tarea: Int
+    giro: Int = 1       # el Orientation de su EXIF
     tinte: Int = -1     # una máscara (mask-image): todos los píxeles de este color (0xRRGGBB), con su transparencia
 end
 
@@ -172,11 +374,18 @@ func imagen_empezar(fichero: String, maxw: Int, maxh: Int) -> Decodificando
         w = -maxw
         h = -maxh
     end
-    t = image_decode_start(fichero, w, h)
+    giro = imagen_giro(fichero)
+    t = 0
+    if giro >= 5
+        t = image_decode_start(fichero, h, w)
+    else
+        t = image_decode_start(fichero, w, h)
+    end
     if t == 0
         return nada
     end
     d = Decodificando(t)
+    d.giro = giro
     imagen_alguna_en_marcha()     # (fuera de la lista las que ya acabaron)
     _imagen_en_marcha.push(d)
     return d
@@ -212,6 +421,7 @@ end
 func _imagen_terminar(d: Decodificando) -> Int
     r = image_decode_finish(d.tarea)
     d.tarea = 0
+    _enderezar(r, d.giro)
     return r
 end
 
@@ -235,16 +445,16 @@ func _imgdec_texto(d: Int, x: Int, y: Int) -> String
     if d == 0
         return "no"
     end
-    w = image_decoded_width(d)
+    w = imagen_puntos_ancho(d)
     k = 3
     if image_decoded_alpha(d)
         k = 4
     end
     p = image_decoded_pixels(d) + (y * w + x) * k
-    r = "" + w + "x" + image_decoded_height(d) + " alfa=" + image_decoded_alpha(d) + " " + buffer_get_byte(p, 0) + "," + buffer_get_byte(p, 1) + "," + buffer_get_byte(p, 2)
+    r = "" + w + "x" + imagen_puntos_alto(d) + " alfa=" + image_decoded_alpha(d) + " " + buffer_get_byte(p, 0) + "," + buffer_get_byte(p, 1) + "," + buffer_get_byte(p, 2)
     if k == 4
         r = r + "," + buffer_get_byte(p, 3)
     end
-    image_decoded_free(d)
+    imagen_puntos_soltar(d)
     return r
 end

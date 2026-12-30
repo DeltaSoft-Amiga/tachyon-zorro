@@ -4026,11 +4026,12 @@ static JSValue _forma_lista(JSContext *ctx, JSValueConst this_val, int argc, JSV
     return _col_nueva(ctx, n, tipo, s, JS_UNDEFINED);
 }
 
-/* magic 0: el <form> de un campo; 1: form.reset() sin avisar; 2: un <select> sin ninguna opcion elegida */
+/* magic 0: el <form> de un campo; 1: form.reset() sin avisar; 2: un <select> sin ninguna opcion elegida; 3: la direccion que le toca a una <img> */
 static JSValue _forma_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic) {
     _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL;
     if (!n) return JS_NULL;
     if (magic == 0) return _jsdom_objeto(ctx, jsdom_form_de(n));
+    if (magic == 3) return _jsdom_cadena(ctx, jsdom_img_src(n));
     if (magic == 1) jsdom_restablecer(n);
     else jsdom_sin_opcion(n);
     _jsdom_tocado(ctx, n);
@@ -4584,7 +4585,8 @@ static JSValue _jsdom_calculado(JSContext *ctx, JSValueConst this_val, int argc,
     if (!n) return JS_NewString(ctx, "");
     p = _jsdom_arg(ctx, argc, argv, 1);
     if (!p) return JS_EXCEPTION;
-    if (jsdom_al_pedir_estilo) {
+    /* ("@antes color": lo que valia la ultima vez que se calculo, sin ponerlo al dia) */
+    if (jsdom_al_pedir_estilo && strncmp(p, "@antes", 6)) {
         _JsDom *d = _jsdom_de(ctx);
         if (d && d->doc) jsdom_al_pedir_estilo(jsdom_doc_de_caja(n, d->doc), n);
     }
@@ -5613,6 +5615,7 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_lista", JS_NewCFunction(m->ctx, _forma_lista, "__dashweb_lista", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_form_de", JS_NewCFunctionMagic(m->ctx, _forma_js, "__dashweb_form_de", 1, JS_CFUNC_generic_magic, 0));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_restablecer", JS_NewCFunctionMagic(m->ctx, _forma_js, "__dashweb_restablecer", 1, JS_CFUNC_generic_magic, 1));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_img_src", JS_NewCFunctionMagic(m->ctx, _forma_js, "__dashweb_img_src", 1, JS_CFUNC_generic_magic, 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_sin_opcion", JS_NewCFunctionMagic(m->ctx, _forma_js, "__dashweb_sin_opcion", 1, JS_CFUNC_generic_magic, 2));
     JS_SetPropertyStr(m->ctx, global, "window", JS_DupValue(m->ctx, global));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_reloj", JS_NewCFunction(m->ctx, _jsdom_reloj, "__dashweb_reloj", 0));
