@@ -13907,3 +13907,15 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   que se anima.
 - `offsetParent` se para en lo que lleva `transform-style: preserve-3d`. `elementsFromPoint` mira `clip-path`.
 - WPT `css/css-transforms` y `css/css-masking/hit-test`: 54 más. Los `<clipPath>` de un SVG, sin mirar. Prueba: `test_raton_girado`.
+
+### 2026-12-30 — El transform de CSS dentro de los SVG
+
+- `transform`, `translate`, `rotate` y `scale` del CSS no se aplicaban a lo de dentro de un `<svg>`: solo el atributo. Ahora `svg_transform_de`
+  (lib/svg_punto.dash) da el que manda, con su `transform-origin` (0 0 por omisión) y su `transform-box`, y lo usan el dibujo, el ratón y el JavaScript
+  (`getCTM`, `getBoundingClientRect`, `getBBox`, `getComputedStyle`). También en las animaciones: antes, solo el `scale` de un `<circle>`, cambiándole el radio.
+- Un `<svg>` con una animación de `transform` dentro se rasteriza entero en cada fotograma (`_documento_svg_por_trozos` no vale ahí). En el Amiga, sin medir.
+- `transform-box: content-box` en las cajas normales, y sus valores en `CSS.supports` y en el estilo calculado.
+- Las `cssbox-*` y `svgbox-*` de WPT dan 571 píxeles en el corredor de dibujos: es el texto de error que escriben cuando leen el estilo antes de la primera
+  maqueta. En el navegador salen bien.
+- `<use>` con `fill-box`: Chrome mide la caja sin su `x` ni su `y`; aquí, con ellas, como `getBBox`.
+- WPT `css/css-transforms`: 18 subpruebas y 11 dibujos más. Prueba: `test_svg_transform`.

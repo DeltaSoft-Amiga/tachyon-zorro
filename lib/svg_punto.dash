@@ -101,6 +101,376 @@ func svg_lado(n: Nodo, cual: String, de: Double, siempre: Double) -> Double
     return Double(estilo_px(v, 16, Int(de)))
 end
 
+# === El transform de lo de dentro de un <svg>: el del CSS (transform, translate, rotate y scale, con su transform-origin y su
+# transform-box) o el de su atributo ===
+
+# Como el atributo de SVG ("matrix(...)" si es el del CSS); "" si no lleva
+func svg_transform_de(n: Nodo) -> String
+    if n.nombre == "svg" and not _sp_de_dentro(n)
+        # (el de fuera lo gira la maqueta, con toda la caja)
+        return dom_atributo(n, "transform")
+    end
+    if n.raro.svg_sobre != nil and n.raro.svg_sobre.has("@transform")
+        # (el de este fotograma)
+        return n.raro.svg_sobre["@transform"]
+    end
+    return svg_transform_con(n, _sp_css(n, "transform"))
+end
+
+# Con ese transform ("" si no lleva ninguno en el CSS: el del atributo)
+func svg_transform_con(n: Nodo, t: String) -> String
+    todo = _sp_sueltas(n) + t
+    atributo = dom_atributo(n, "transform")
+    if todo == "none" or (todo == "" and (atributo == "" or atributo == "none"))
+        return ""
+    end
+    origen = _sp_css(n, "transform-origin")
+    if origen == "" and _sp_de_objeto(n)
+        origen = "0 0"
+    end
+    if todo == "" and origen == ""
+        return atributo
+    end
+    hay_caja = origen != "" or str_find(todo, "%") >= 0
+    var ref: [Double] = [0.0, 0.0, 0.0, 0.0]
+    if hay_caja
+        ref = _sp_referencia(n)
+    end
+    em = 16
+    if n.estilo != nil
+        em = estilo_px(n.estilo.get("font-size", "16px"), 0, 0)
+    end
+    var m: [Double] = nil
+    if todo == ""
+        m = svg_matriz(atributo)
+    else
+        m = _sp_matriz(todo, ref[2], ref[3], em)
+    end
+    if origen != ""
+        var ox: Double = ref[0]
+        var oy: Double = ref[1]
+        partes = _sp_palabras(str_lower(origen))
+        if partes.length > 0
+            a = partes[0]
+            b = "center"
+            if partes.length > 1
+                b = partes[1]
+            end
+            if a == "top" or a == "bottom" or b == "left" or b == "right"
+                cambio = a
+                a = b
+                b = cambio
+            end
+            ox = ox + _sp_medida(a, ref[2], em)
+            oy = oy + _sp_medida(b, ref[3], em)
+        end
+        var ida: [Double] = [1.0, 0.0, 0.0, 1.0, ox, oy]
+        var vuelta: [Double] = [1.0, 0.0, 0.0, 1.0, 0.0 - ox, 0.0 - oy]
+        m = matriz_por(matriz_por(ida, m), vuelta)
+    end
+    if m[0] == 1.0 and m[1] == 0.0 and m[2] == 0.0 and m[3] == 1.0 and m[4] == 0.0 and m[5] == 0.0
+        return ""
+    end
+    r = "matrix("
+    for v in m
+        r = r + str_from_double(v, 6) + " "
+    end
+    return r + ")"
+end
+
+func _sp_de_dentro(n: Nodo) -> Bool
+    a = n.padre
+    while a != nil
+        if a.nombre == "svg"
+            return true
+        elif a.nombre == "foreignobject"
+            return false
+        end
+        a = a.padre
+    end
+    return false
+end
+
+# ¿Se mide contra su caja y no contra lo que se ve del <svg>?
+func _sp_de_objeto(n: Nodo) -> Bool
+    cual = str_lower(_sp_css(n, "transform-box"))
+    return cual == "fill-box" or cual == "content-box" or cual == "stroke-box" or cual == "border-box"
+end
+
+func _sp_palabras(v: String) -> [String]
+    var r: [String] = []
+    for p in css_partir(str_replace(str_replace(v, "\t", " "), "\n", " "), 32)
+        if str_trim(p) != ""
+            r.push(str_trim(p))
+        end
+    end
+    return r
+end
+
+# translate, rotate y scale, que van delante del transform
+func _sp_sueltas(n: Nodo) -> String
+    e = n.estilo
+    if e == nil
+        return ""
+    end
+    r = ""
+    for k in ["translate", "rotate", "scale"]
+        v = str_lower(e.get(k, "none"))
+        if v != "none" and v != ""
+            partes = _sp_palabras(v)
+            if k == "rotate" and partes.length > 1
+                if partes[0] == "x" or partes[0] == "y" or partes[0] == "z"
+                    r = r + "rotate" + partes[0] + "(" + partes[1] + ") "
+                elif partes[1] == "x" or partes[1] == "y" or partes[1] == "z"
+                    r = r + "rotate" + partes[1] + "(" + partes[0] + ") "
+                end
+            else
+                r = r + k + "(" + str_replace(v, " ", ",") + ") "
+            end
+        end
+    end
+    return r
+end
+
+# La propiedad del CSS de n, también la de un style="" de un SVG suelto, al que nadie le ha calculado el estilo
+func _sp_css(n: Nodo, cual: String) -> String
+    if n.estilo != nil and n.estilo.has(cual)
+        return str_trim(n.estilo[cual])
+    end
+    s = dom_atributo(n, "style")
+    if s == "" or str_find(s, cual) < 0
+        return ""
+    end
+    r = ""
+    for d in css_partir(s, 59)
+        p = str_find(d, ":")
+        if p > 0 and str_lower(str_trim(d[:p])) == cual
+            r = str_trim(d[p + 1:])
+        end
+    end
+    return r
+end
+
+# La caja contra la que se miden: x, y, ancho y alto. Si no se dice otra cosa, lo que se ve del <svg> que lo lleva
+func _sp_referencia(n: Nodo) -> [Double]
+    dentro = _sp_vista(n)
+    var r: [Double] = [0.0, 0.0, dentro[0], dentro[1]]
+    if not _sp_de_objeto(n)
+        return r
+    end
+    cual = str_lower(_sp_css(n, "transform-box"))
+    # (la suya, sin su transform)
+    var l: [SvgForma] = []
+    var nadie: Nodo = nil
+    antes = _sp_sin_giro
+    _sp_sin_giro = n
+    _sp_uno(l, n, matriz_nada(), dentro, nadie, 0)
+    _sp_sin_giro = antes
+    var caja: [Double] = []
+    for f in l
+        if f.clase != FORMA_GRUPO and f.caja.length == 4
+            var g: Double = 0.0
+            # (un trazo que no crece no cuenta)
+            if (cual == "stroke-box" or cual == "border-box") and _sp_valor(f.pinta, "stroke", "none") != "none" and str_find(_sp_css(f.pinta, "vector-effect") + dom_atributo(f.pinta, "vector-effect"), "non-scaling-stroke") < 0
+                nums = svg_numeros(_sp_valor(f.pinta, "stroke-width", "1"))
+                if nums.length > 0
+                    g = nums[0] / 2.0
+                end
+            end
+            var c: [Double] = [f.caja[0] - g, f.caja[1] - g, f.caja[2] + g, f.caja[3] + g]
+            caja_con(caja, c, matriz_nada())
+        end
+    end
+    if caja.length < 4
+        return [0.0, 0.0, 0.0, 0.0]
+    end
+    return [caja[0], caja[1], caja[2] - caja[0], caja[3] - caja[1]]
+end
+
+# Lo que mide, en sus unidades, el <svg> que lleva a n
+func _sp_vista(n: Nodo) -> [Double]
+    s = n.padre
+    while s != nil and s.nombre != "svg"
+        s = s.padre
+    end
+    if s == nil
+        return [0.0, 0.0]
+    end
+    var fuera: [Double] = [Double(s.caja_w), Double(s.caja_h)]
+    if _sp_de_dentro(s)
+        fuera = _sp_vista(s)
+    end
+    return svg_medida_dentro(s, svg_lado(s, "width", fuera[0], fuera[0]), svg_lado(s, "height", fuera[1], fuera[1]))
+end
+
+# "x y ancho alto" de la caja contra la que se miden el origen y los % de un elemento; "" si no es de dentro de un <svg>
+func svg_caja_ref(n: Nodo) -> String
+    if not _sp_de_dentro(n)
+        return ""
+    end
+    r = _sp_referencia(n)
+    return _sp_n(r[0]) + _sp_n(r[1]) + _sp_n(r[2]) + _sp_n(r[3])
+end
+
+var _sp_sin_giro: Nodo = nil
+
+func _sp_medida(v: String, de: Double, em: Int) -> Double
+    if v == "center"
+        return de / 2.0
+    elif v == "left" or v == "top"
+        return 0.0
+    elif v == "right" or v == "bottom"
+        return de
+    elif str_ends(v, "%")
+        return str_to_double(v[:v.length - 1]) * de / 100.0
+    elif str_ends(v, "px")
+        return str_to_double(v[:v.length - 2])
+    end
+    nums = svg_numeros(v)
+    c = 0
+    if v != ""
+        c = str_code(v, v.length - 1)
+    end
+    if nums.length == 1 and ((c >= 48 and c <= 57) or c == 46)
+        return nums[0]
+    end
+    return Double(estilo_px(v, em, Int(de)))
+end
+
+# En radianes
+func _sp_angulo(v: String) -> Double
+    var k: Double = 0.017453292519943295
+    n = v
+    if str_ends(v, "grad")
+        k = 0.015707963267948967
+        n = v[:v.length - 4]
+    elif str_ends(v, "deg")
+        n = v[:v.length - 3]
+    elif str_ends(v, "rad")
+        k = 1.0
+        n = v[:v.length - 3]
+    elif str_ends(v, "turn")
+        k = 6.283185307179586
+        n = v[:v.length - 4]
+    end
+    return str_to_double(n) * k
+end
+
+func _sp_factor(v: String) -> Double
+    if str_ends(v, "%")
+        return str_to_double(v[:v.length - 1]) / 100.0
+    end
+    return str_to_double(v)
+end
+
+# Un transform de CSS, en el plano
+func _sp_matriz(t: String, w: Double, h: Double, em: Int) -> [Double]
+    m = matriz_nada()
+    resto = str_lower(t)
+    while true
+        p = str_find(resto, "(")
+        if p < 0
+            return m
+        end
+        # (hasta su paréntesis: puede llevar un calc())
+        hondo = 0
+        q = p
+        while q < resto.length
+            c = str_code(resto, q)
+            if c == 40
+                hondo = hondo + 1
+            elif c == 41
+                hondo = hondo - 1
+                if hondo == 0
+                    break
+                end
+            end
+            q = q + 1
+        end
+        f = str_trim(str_replace(resto[:p], ",", " "))
+        var a: [String] = []
+        for x in css_partir(resto[p + 1:q], 44)
+            if str_find(x, "(") < 0 and str_find(str_trim(x), " ") > 0
+                # (sin comas, como en el atributo)
+                for y in _sp_palabras(x)
+                    a.push(y)
+                end
+            else
+                a.push(str_trim(x))
+            end
+        end
+        if q >= resto.length
+            resto = ""
+        else
+            resto = resto[q + 1:]
+        end
+        if a.length == 0
+            continue
+        end
+        var n: [Double] = matriz_nada()
+        if f == "matrix" and a.length == 6
+            for i in (0..5)
+                n[i] = _sp_factor(a[i])
+            end
+        elif f == "matrix3d" and a.length == 16
+            n[0] = _sp_factor(a[0])
+            n[1] = _sp_factor(a[1])
+            n[2] = _sp_factor(a[4])
+            n[3] = _sp_factor(a[5])
+            n[4] = _sp_factor(a[12])
+            n[5] = _sp_factor(a[13])
+        elif f == "translate" or f == "translate3d" or f == "translatex"
+            n[4] = _sp_medida(a[0], w, em)
+            if a.length > 1
+                n[5] = _sp_medida(a[1], h, em)
+            end
+        elif f == "translatey"
+            n[5] = _sp_medida(a[0], h, em)
+        elif f == "scale" or f == "scale3d"
+            n[0] = _sp_factor(a[0])
+            n[3] = n[0]
+            if a.length > 1
+                n[3] = _sp_factor(a[1])
+            end
+        elif f == "scalex"
+            n[0] = _sp_factor(a[0])
+        elif f == "scaley"
+            n[3] = _sp_factor(a[0])
+        elif f == "rotatex"
+            n[3] = Double(cos(_sp_angulo(a[0])))
+        elif f == "rotatey"
+            n[0] = Double(cos(_sp_angulo(a[0])))
+        elif f == "rotate" or f == "rotatez" or (f == "rotate3d" and a.length == 4 and _sp_factor(a[0]) == 0.0 and _sp_factor(a[1]) == 0.0)
+            var g: Double = _sp_angulo(a[a.length - 1])
+            if f == "rotate" and a.length == 3
+                # (rotate(45 10 10), del atributo)
+                g = _sp_angulo(a[0])
+            elif f == "rotate3d" and _sp_factor(a[2]) < 0.0
+                g = 0.0 - g
+            end
+            n[0] = Double(cos(g))
+            n[1] = Double(sin(g))
+            n[2] = 0.0 - n[1]
+            n[3] = n[0]
+            if f == "rotate" and a.length == 3
+                var gx: Double = _sp_medida(a[1], w, em)
+                var gy: Double = _sp_medida(a[2], h, em)
+                n[4] = gx - n[0] * gx - n[2] * gy
+                n[5] = gy - n[1] * gx - n[3] * gy
+            end
+        elif f == "skew" or f == "skewx"
+            n[2] = Double(tan(_sp_angulo(a[0])))
+            if a.length > 1
+                n[1] = Double(tan(_sp_angulo(a[1])))
+            end
+        elif f == "skewy"
+            n[1] = Double(tan(_sp_angulo(a[0])))
+        end
+        m = matriz_por(m, n)
+    end
+    return m
+end
+
 func svg_formas_de(n: Nodo, w: Int, h: Int) -> SvgFormas
     var l: [SvgForma] = []
     r = SvgFormas(n, dom_version, w, h, l)
@@ -118,16 +488,13 @@ func _sp_dentro(l: [SvgForma], n: Nodo, m: [Double], dentro: [Double], suyo: Nod
 end
 
 func _sp_uno(l: [SvgForma], h: Nodo, antes: [Double], dentro: [Double], suyo: Nodo, hondo: Int)
-    if hondo > 40 or h.estilo == nil or h.estilo.get("display", "") == "none" or not dom_svg_vale(h)
+    if hondo > 40 or (h.estilo != nil and h.estilo.get("display", "") == "none") or not dom_svg_vale(h)
         return
     end
     nm = h.nombre
-    giro = h.estilo.get("transform", "")
-    if giro == "" or giro == "none"
-        giro = dom_atributo(h, "transform")
-    end
-    if giro == "none"
-        giro = ""
+    giro = ""
+    if h != _sp_sin_giro
+        giro = svg_transform_de(h)
     end
     # (siempre una nueva: m = antes y luego otra cosa soltaba dos veces la de quien llama)
     m = matriz_por(antes, svg_matriz(giro))
