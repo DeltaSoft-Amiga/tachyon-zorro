@@ -13807,3 +13807,16 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   ahora, 1 de 75. De dónde salen esos cortes no está claro: solo se han visto en Amiberry, y Dash da por apagada la red con
   cualquier EINTR de la pila. No se reintenta lo rechazado, lo que no existe ni un certificado malo.
 - Pruebas: `test_http_otra_vez` (falla sin el arreglo). Lo de la vuelta larga solo se ve en el Amiga: medido a mano.
+
+### 2026-12-30 — El `max-width` de una celda, y las `@media` con el ancho de la página
+
+- Una celda con `max-width` se quedaba en él aunque su columna fuera más ancha (las pestañas de las listas de modarchive.org, sueltas). Ahora mide lo que
+  su columna, y el tope cuenta al repartirlas, también en las celdas con `overflow` y `text-overflow: ellipsis`. Ocho tablas comparadas con Chrome.
+  Prueba: `test_tabla_max_width`.
+- Las `@media` y `matchMedia` contaban 16 px de la barra de desplazamiento, y `innerWidth`, `vw` y la página no: con 1184 px de página valía
+  `min-width: 1200px`, y una web que decide con CSS y con JavaScript se contradecía. Ahora todo mira el ancho de la página, sin la barra. Se probó al
+  revés (`innerWidth` con la barra), y no: las ventanas emergentes compensan con un margen una barra que aquí no se quita.
+- WPT: dibujos de tablas, `css-ui`, `css-overflow` y otras, 1318 -> 1319 de 1520; el JavaScript, igual.
+- En una tabla con su ancho, una columna en % crecía si una celda suya tenía mucho dentro: la de los autores en los hilos de amigaworld.net, del 20 %,
+  salía de más de la mitad, y tres columnas de 30 %, libre y 20 %, de 325, 39 y 225 px en vez de 177, 295 y 118. Ahora es su % o lo mínimo de lo suyo, y
+  entre todas no pasan del 100 %. Diecisiete tablas comparadas con Chrome. Prueba: `test_tabla_columnas_pc`.
