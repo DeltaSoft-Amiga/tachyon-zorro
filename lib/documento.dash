@@ -148,6 +148,7 @@ struct Documento
     cuantos_v: Int = -1
     aparte: [Nodo] = nil           # cajas fuera de la vista maquetadas solas, sin dibujos en la página (maqueta_aparte)
     scripts_luego: Bool = false    # ya se puede pintar, pero sus scripts están por ejecutar (documento_scripts)
+    hojas_a_medias: Bool = false   # y se pinta sin las hojas que frenó el servidor (documento_hojas_tarde)
     hojas_vecinas: Hojas = nil     # las de la página de antes, si sigue viva: las iguales no se leen otra vez
     sin_guardar: Bool = false      # llegó con Cache-Control: no-store (lib/viva.dash)
     definidos: {String: Int} = nil # los elementos propios que ha definido su JavaScript (:defined, estilo_definidos)
@@ -434,7 +435,10 @@ func _documento_borde(n: Nodo, lado: String) -> Int
 end
 
 @export func documento_desborde(doc: Nodo, n: Nodo, lado: Int) -> Int
-    if lado >= 2
+    if lado == 6
+        # (las milésimas de su zoom: currentCSSZoom)
+        return estilo_zoom_de(n.estilo)
+    elif lado >= 2
         # (el grueso de su borde: clientTop, clientLeft...)
         lados = ["top", "right", "bottom", "left"]
         return _documento_borde(n, lados[lado - 2])
@@ -1469,8 +1473,16 @@ func documento_avanzar(d: Documento) -> Bool
     end
     con_js = documento_quiere_js(d.doc)
     antes = documento_pintar_antes and con_js
-    if faltan > 0 and (not antes or recursos_faltan_hojas(d.recursos))
+    if faltan > 0 and not antes
         return false
+    end
+    if faltan > 0 and recursos_faltan_hojas(d.recursos)
+        if not recursos_hojas_frenadas(d.recursos)
+            return false
+        end
+        traza("el servidor frena las hojas que faltan: a pintar sin ellas")
+        recursos_hojas_vacias(d.recursos)
+        d.hojas_a_medias = true
     end
     t0 = time_ms()
     d.t_recursos = t0 - d.t_creado
@@ -1588,7 +1600,7 @@ func documento_scripts(d: Documento) -> Bool
         return false
     end
     recursos_avanzar(d.recursos)
-    if recursos_pendientes(d.recursos) > 0
+    if recursos_pendientes(d.recursos) > 0 or d.hojas_a_medias
         return false
     end
     # (en el Amiga, unos segundos para las imágenes de lo que se ve: los scripts pueden acaparar la CPU mucho rato, y con
@@ -1622,9 +1634,34 @@ func documento_scripts(d: Documento) -> Bool
     return true
 end
 
+# Las hojas que frenó el servidor, cuando ya están todas: el estilo y la maqueta otra vez, con ellas; true si se hizo.
+# (Antes que los scripts, que miden)
+func documento_hojas_tarde(d: Documento) -> Bool
+    if not d.hojas_a_medias or d.recursos == nil or recursos_faltan_hojas(d.recursos)
+        return false
+    end
+    t0 = time_ms()
+    d.hojas_a_medias = false
+    _documento_despodar(d)
+    _documento_hojas_con(d, d.recursos.traidos)
+    d.hojas_firma = estilo_firma(d.doc)
+    estilo_aplicar(d.doc, d.hojas)
+    d.zoom_texto = estilo_zoom_texto
+    maqueta_conservar = false
+    imagenes_pedir_fuentes(d.im, estilo_caras(d.hojas))
+    imagenes_letras_sabidas(d.im)
+    imagenes_pedir_en(d.im, d.doc, documento_base(d))
+    if d.pagina != nil and d.ancho > 0
+        documento_maquetar(d, d.ancho)
+    end
+    traza("las hojas que frenó el servidor, puestas en " + (time_ms() - t0) + " ms")
+    return true
+end
+
 # Se paró la carga: la página se queda como está, sin sus scripts
 func documento_sin_scripts(d: Documento)
     d.im.solo_vistas = false
+    d.hojas_a_medias = false
     if d.scripts_luego
         recursos_cancelar(d.recursos)
         _documento_sin_recursos(d)

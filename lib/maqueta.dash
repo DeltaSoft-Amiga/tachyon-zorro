@@ -1824,6 +1824,14 @@ end
 # paquete; "" si no lo hay (el Amiga). En maqueta_letra_cursiva, si ya es cursiva
 var maqueta_letra_cursiva: Bool = false
 func maqueta_letra_fichero(familia: String, peso: Int, cursiva: Bool) -> String
+    if familia == LETRAS_DIBUJOS_TTF
+        # (los signos que no están en la suya ni en la del paquete)
+        maqueta_letra_cursiva = false
+        if file_exists(_libre_carpeta() + familia)
+            return _libre_carpeta() + familia
+        end
+        return ""
+    end
     estilo = "normal"
     if cursiva
         estilo = "italic"
@@ -10210,6 +10218,9 @@ func _telon(m: Maquetador, html: Nodo, ancho: Int)
             d.alto = _mayor_de(k[3] - o[0] - o[2], 0)
             dib_sobra(d, [_mayor_de(d.y, 0), _mayor_de(ancho - d.x - d.ancho, 0), 200000, _mayor_de(d.x, 0)])
         end
+        # (debajo de todo también al volver a ordenar la lista, cuando una caja se maqueta sola)
+        d.capa = CAPA_LIENZO
+        d.cat = 0
         r.push(d)
     end
     if r.length == 0
@@ -22234,16 +22245,29 @@ func _alzado(m: Maquetador, n: Nodo) -> Int
         end
         return lh - a - sd
     end
-    lh = tam * 115 / 100
-    if str_find(va, "%") >= 0 and n.estilo.has("line-height") and n.estilo["line-height"] != "normal"
-        v = n.estilo["line-height"]
+    return _px(n.estilo, "vertical-align", _lh_del_alzado(n.estilo, va, tam))
+end
+
+# El line-height que cuenta para un vertical-align en %
+func _lh_del_alzado(e: {String: String}, va: String, tam: Int) -> Int
+    if str_find(va, "%") >= 0 and e.has("line-height") and e["line-height"] != "normal"
+        v = e["line-height"]
         c = str_code(v, v.length - 1)
         if (c >= 48 and c <= 57) or c == 46
             v = v + "em"
         end
-        lh = estilo_px(v, tam, tam)
+        return estilo_px(v, tam, tam)
     end
-    return _px(n.estilo, "vertical-align", lh)
+    return tam * 115 / 100
+end
+
+# Lo que sube una caja o una imagen con vertical-align en px, em o %
+func _alza_caja(e: {String: String}, va: String) -> Int
+    tam = estilo_px(_val(e, "font-size", "16px"), 0, 0)
+    if str_ends(va, "%")
+        return _px(e, "vertical-align", _lh_del_alzado(e, va, tam))
+    end
+    return _alza_px(va, tam)
 end
 
 # Lo que suben a n su vertical-align y los de los elementos en línea que lo llevan
@@ -22441,8 +22465,8 @@ func _pieza_caja(m: Maquetador, n: Nodo, piezas: [Pieza], enlace: String)
     # vertical-align con una longitud (px, em de su letra): la caja sube eso sobre la línea base (las cajas en escalera
     # de Acid3, con vertical-align: 2em; tarea 41c)
     va = _val(n.estilo, "vertical-align", "baseline")
-    if va != "" and (str_ends(va, "px") or str_ends(va, "em")) and (str_code(va, 0) == 45 or (str_code(va, 0) >= 48 and str_code(va, 0) <= 57) or str_code(va, 0) == 46)
-        base = base + _alza_px(va, estilo_px(_val(n.estilo, "font-size", "16px"), 0, 0))
+    if va != "" and (str_ends(va, "px") or str_ends(va, "em") or str_ends(va, "%")) and (str_code(va, 0) == 45 or (str_code(va, 0) >= 48 and str_code(va, 0) <= 57) or str_code(va, 0) == 46)
+        base = base + _alza_caja(n.estilo, va)
     elif va == "middle"
         base = _base_en_medio(n, h)
     end
@@ -22524,8 +22548,8 @@ func _base_de_imagen(n: Nodo, e: {String: String}, h: Int) -> Int
         return h / 2
     end
     c = str_code(va, 0)
-    if (c == 45 or c == 46 or (c >= 48 and c <= 57)) and (str_ends(va, "px") or str_ends(va, "em"))
-        return h + _alza_px(va, estilo_px(_val(e, "font-size", "16px"), 0, 0))
+    if (c == 45 or c == 46 or (c >= 48 and c <= 57)) and (str_ends(va, "px") or str_ends(va, "em") or str_ends(va, "%"))
+        return h + _alza_caja(e, va)
     end
     tam = 16
     if _ps(n) != nil and _ps(n).tipo == DOM_ELEMENTO and _ps(n).estilo != nil
@@ -22697,12 +22721,28 @@ func _lados_campo(e: {String: String}) -> Int
 end
 
 func _hueco_campo(e: {String: String}, l: String) -> Int
-    r = 2
+    return _hueco_campo_de(e, l, 2)
+end
+
+# ¿Un control que ha perdido el aspecto del sistema? (appearance: none)
+func maqueta_sin_aspecto(e: {String: String}) -> Bool
+    return e != nil and (_val(e, "appearance", "") == "none" or _val(e, "-webkit-appearance", "") == "none")
+end
+
+# Lo que ocupa a un lado la flecha de un desplegable y lo que deja delante de su texto; nada sin el aspecto del sistema
+const DESPLEGABLE_FLECHA = 20
+const DESPLEGABLE_DELANTE = 4
+
+func _hueco_campo_de(e: {String: String}, l: String, fabrica: Int) -> Int
+    r = fabrica
     if e.has("padding-" + l)
         r = _px(e, "padding-" + l, 0)
     end
     if e.has("border-" + l + "-style")
         return r + _borde(e, l)
+    end
+    if fabrica == 0
+        return r + 1
     end
     return r + 2
 end
@@ -22748,6 +22788,15 @@ func _altos_campo(n: Nodo, e: {String: String}) -> Int
         end
     end
     return r
+end
+
+# Lo que hay entre la caja de un campo y su width y su height
+func maqueta_campo_lados(n: Nodo) -> Int
+    return _lados_control(n, n.estilo)
+end
+
+func maqueta_campo_altos(n: Nodo) -> Int
+    return _altos_campo(n, n.estilo)
 end
 
 # El ancho de n letras de un campo de texto, como en los navegadores: la media de la letra y, en las que no son de ancho
@@ -22879,7 +22928,12 @@ func _control_dibujar(m: Maquetador, n: Nodo, fuente: Int, enlace: String, x: In
         dib_espaciado(ctl, _hueco_campo(n.estilo, "left"))
         ctl.radio = _hueco_campo(n.estilo, "right")
         if n.nombre == "select"
-            dib_espaciado(ctl, ctl.raro.espaciado + 3)
+            izq = _hueco_campo_de(n.estilo, "left", 0)
+            ctl.radio = _hueco_campo_de(n.estilo, "right", 0)
+            if not maqueta_sin_aspecto(n.estilo)
+                izq = izq + DESPLEGABLE_DELANTE
+            end
+            dib_espaciado(ctl, izq)
         end
     end
     if _casilla_de_pagina(n)
@@ -23043,7 +23097,13 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
         b = h - baja
         alto_letra = 1
     elif n.nombre == "select"
+        # (con field-sizing: content, lo que mide la elegida)
+        justo = _val(e, "field-sizing", "fixed") == "content" and formulario_lista(n) == 0
+        elegida = formulario_opcion(n)
         for o in formulario_filas(n)
+            if justo and o != elegida
+                continue
+            end
             wo = font_text_width(formulario_fila_texto(o))
             if o.padre != n and o.nombre == "option"
                 # (las de un <optgroup>, con su sangría)
@@ -23054,7 +23114,10 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
             end
         end
         # (con el sitio de su flecha, su relleno y sus bordes; de 1 px si la página no dice)
-        w = w + 22 + _px(e, "padding-left", 0) + _px(e, "padding-right", 0)
+        w = w + _px(e, "padding-left", 0) + _px(e, "padding-right", 0)
+        if not maqueta_sin_aspecto(e)
+            w = w + DESPLEGABLE_FLECHA
+        end
         if e.has("border-left-style")
             w = w + _borde(e, "left") + _borde(e, "right")
         else
@@ -23152,8 +23215,11 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
         if filas <= 0
             filas = 2
         end
-        w = cols * font_text_width("n") + _lados_campo(e) - 2
-        h = filas * alto_texto + 6
+        w = cols * font_text_width("n") + _lados_campo(e)
+        if not e.has("border-left-style")
+            w = w - 2
+        end
+        h = filas * alto_texto + _altos_campo(n, e)
         if f != m.topaz
             # (con el sitio de su barra; se apoya entero en la línea)
             w = w + 15
@@ -23227,6 +23293,17 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
             hc = alto_texto + _altos_campo(n, e)
             if tipo == "file"
                 hc = hc + 6
+            end
+        elif f != m.topaz and formulario_lista(n) == 0
+            # (los bordes, de 1 px si la página no dice; con el aspecto del sistema, 1 más arriba y abajo)
+            if not e.has("border-top-style")
+                hc = hc + 1
+            end
+            if not e.has("border-bottom-style")
+                hc = hc + 1
+            end
+            if not maqueta_sin_aspecto(e)
+                hc = hc + 2
             end
         elif hc < h
             hc = h
@@ -24102,14 +24179,29 @@ func _fuente_palabra(cruda: String, palabra: String, f: Int, tam: Int, estilo: I
     if str_lower(letras_transformar(utf8_a_latin1(cruda), transformar, sigue)) != str_lower(palabra) or not letras_palabra(cruda, transformar, sigue)
         return 0
     end
+    if letras_pagina == LETRAS_DIBUJOS and _con_ascii(letras_bytes)
+        # (esa fuente no tiene letras: _con_dibujos)
+        return 0
+    end
     r = letras_fuente(f, letras_pagina)
-    if r == 0 and (letras_pagina == LETRAS_CIRILICA or letras_pagina == LETRAS_GRIEGA or (letras_pagina == LETRAS_SIGNOS and not _con_letras(letras_bytes)))
+    if r == 0 and (letras_pagina == LETRAS_CIRILICA or letras_pagina == LETRAS_GRIEGA or letras_pagina == LETRAS_DIBUJOS or (letras_pagina == LETRAS_SIGNOS and not _con_letras(letras_bytes)))
         # (una fuente de la web: los navegadores ponen las letras que no tiene con otra; aquí, la palabra entera; los
         # signos, si van solos)
         fichero = _fichero_libre("helvetica", estilo)
         r = letras_fuente_de(letras_base(fichero, tam, _libre_lleva), letras_pagina)
     end
     return r
+end
+
+func _con_ascii(t: String) -> Bool
+    i = 0
+    while i < t.length
+        if str_code(t, i) < 128
+            return true
+        end
+        i = i + 1
+    end
+    return false
 end
 
 func _con_letras(t: String) -> Bool
@@ -24936,6 +25028,11 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
                         if fp != 0
                             palabra = letras_bytes
                             font_use(fp)
+                        elif _con_dibujos(crudas[cual], palabra, hubo, f, tam, estilo, transformar, sigue and cual == 0, ls, palabras, blancos, anchos, fuentes)
+                            cual = cual + 1
+                            hubo = false
+                            i = j
+                            continue
                         end
                     end
                     cual = cual + 1
@@ -25270,6 +25367,69 @@ func _con_otra(palabra: String, hubo: Bool, faltan: String, f: Int, estilo: Int,
         end
         i = j
     end
+end
+
+# Una palabra con dibujos y letras ("✓Envío"): cada parte con su fuente, pegadas. false si no los lleva o no hay con qué
+func _con_dibujos(cruda: String, palabra: String, hubo: Bool, f: Int, tam: Int, estilo: Int, transformar: String, sigue: Bool, ls: Int, palabras: [String], blancos: [Int], anchos: [Int], fuentes: [Int]) -> Bool
+    var trozos: [String] = []
+    var suyas: [Int] = []
+    n = cruda.length
+    alguno = false
+    junto = ""
+    i = 0
+    while i < n
+        dibujo = str_code(cruda, i) >= 226 and letras_es_dibujo(utf8_code(cruda, i))
+        j = i
+        while j < n and (str_code(cruda, j) >= 226 and letras_es_dibujo(utf8_code(cruda, j))) == dibujo
+            j = utf8_next(cruda, j)
+        end
+        t = letras_transformar(utf8_a_latin1(cruda[i:j]), transformar, sigue or i > 0)
+        junto = junto + t
+        fp = 0
+        if texto_fuera_de_latin1(cruda[i:j])
+            fp = _fuente_palabra(cruda[i:j], t, f, tam, estilo, transformar, sigue or i > 0)
+            if fp != 0
+                t = letras_bytes
+            end
+        end
+        if dibujo
+            if fp == 0
+                return false
+            end
+            alguno = true
+        end
+        if t != ""
+            trozos.push(t)
+            suyas.push(fp)
+        end
+        i = j
+    end
+    if not alguno or str_lower(junto) != str_lower(palabra)
+        return false
+    end
+    i = 0
+    while i < trozos.length
+        t = trozos[i]
+        if suyas[i] != 0
+            font_use(suyas[i])
+        end
+        palabras.push(t)
+        if i > 0
+            blancos.push(3)
+        elif hubo
+            blancos.push(1)
+        else
+            blancos.push(0)
+        end
+        anchos.push(font_text_width(t) + ls * t.length)
+        fuentes.push(suyas[i])
+        if suyas[i] != 0
+            font_use(f)
+            font_style(estilo)
+        end
+        i = i + 1
+    end
+    return true
 end
 
 func _es_minuscula(c: Int) -> Bool
@@ -30475,8 +30635,15 @@ end
 
 # Un título, al medir: ensancha la tabla lo que pide su palabra más larga, no su texto entero (CSS Tables 3, 3.8.1)
 func _titulo_medido(m: Maquetador, h: Nodo, x: Int, y: Int) -> Int
-    marca = _dibujo(D_TEXTO, x, y, _ancho_flotante(m, h, 1), 1, 0)
-    marca.nodo = h
+    # (a nombre de la tabla: esa medida ya lleva el relleno y el borde del título, y a nombre suyo se contaban otra vez. Y sin
+    # los de la tabla, que quedan debajo de él: _titulo)
+    t = _pa(h)
+    w = _ancho_flotante(m, h, 1)
+    if t != nil and t.estilo != nil
+        w = _mayor_de(w - _borde(t.estilo, "left") - _borde(t.estilo, "right") - _px(t.estilo, "padding-left", 0) - _px(t.estilo, "padding-right", 0), 0)
+    end
+    marca = _dibujo(D_TEXTO, x, y, w, 1, 0)
+    marca.nodo = t
     m.pagina.dibujos.push(marca)
     return 1
 end
@@ -30844,8 +31011,14 @@ func _colapsar_bordes(t: Nodo)
             g = _bc_gana(_bc_gana(cb[k * 4 + 2], fb[(r - 1) * 4 + 2]), g)
         end
         _bc_poner(ce, 0, g, g.w / 2, false)
-        if r == 0 and g.w - g.w / 2 > contorno[0]
-            contorno[0] = g.w - g.w / 2
+        # (una celda anónima se rehace en cada medida y no guarda su mitad: la del contorno, entera en la tabla)
+        anon = not _es_hijo(cel.nodo.padre, cel.nodo)
+        mitad = g.w - g.w / 2
+        if anon
+            mitad = g.w
+        end
+        if r == 0 and mitad > contorno[0]
+            contorno[0] = mitad
             gan_contorno[0] = g
         end
         # abajo
@@ -30857,8 +31030,12 @@ func _colapsar_bordes(t: Nodo)
             g = _bc_gana(g, _bc_gana(fb[(ul + 1) * 4], cb[k * 4]))
         end
         _bc_poner(ce, 2, g, g.w - g.w / 2, false)
-        if ul == nf - 1 and g.w / 2 > contorno[2]
-            contorno[2] = g.w / 2
+        mitad = g.w / 2
+        if anon
+            mitad = g.w
+        end
+        if ul == nf - 1 and mitad > contorno[2]
+            contorno[2] = mitad
             gan_contorno[2] = g
         end
         # izquierda
@@ -30870,8 +31047,12 @@ func _colapsar_bordes(t: Nodo)
             g = _bc_gana(cb[k * 4 + 1], g)
         end
         _bc_poner(ce, 3, g, g.w / 2, false)
-        if c == 0 and g.w - g.w / 2 > contorno[3]
-            contorno[3] = g.w - g.w / 2
+        mitad = g.w - g.w / 2
+        if anon
+            mitad = g.w
+        end
+        if c == 0 and mitad > contorno[3]
+            contorno[3] = mitad
             gan_contorno[3] = g
         end
         # derecha
@@ -30883,8 +31064,12 @@ func _colapsar_bordes(t: Nodo)
             g = _bc_gana(g, cb[k * 4 + 3])
         end
         _bc_poner(ce, 1, g, g.w - g.w / 2, false)
-        if c + cel.cols >= ncols and g.w / 2 > contorno[1]
-            contorno[1] = g.w / 2
+        mitad = g.w / 2
+        if anon
+            mitad = g.w
+        end
+        if c + cel.cols >= ncols and mitad > contorno[1]
+            contorno[1] = mitad
             gan_contorno[1] = g
         end
     end

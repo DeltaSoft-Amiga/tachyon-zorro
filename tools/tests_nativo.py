@@ -68,6 +68,7 @@ def carpeta(salida: Path) -> Path:
     abre el sistema (datatypes) y aquí no hay quien; lo que miran las pruebas (tamaños, carga, fondos) es lo mismo"""
     d = salida / "tests"
     (d / "pages").mkdir(parents=True)
+    (salida / "third_party").symlink_to(ROOT / "third_party")      # (servers/http.py: /signos.ttf)
     for f in (ROOT / "tests").iterdir():
         if f.name == "servers":       # (sirven los ficheros de ../pages: los de aquí)
             shutil.copytree(f, d / f.name, ignore=shutil.ignore_patterns("__pycache__"))

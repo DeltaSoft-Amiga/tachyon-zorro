@@ -48,6 +48,8 @@ for SIS in $SISTEMAS; do
     mkdir -p "$B/Tachyon/fuentes"
     cp "$R"/third_party/liberation/*.ttf "$B/Tachyon/fuentes/"
     cp "$R/third_party/liberation/LICENSE" "$B/Tachyon/Licencias/Liberation"
+    cp "$R/third_party/signos/TachyonSignos.ttf" "$B/Tachyon/fuentes/"
+    cp "$R/third_party/signos/LICENSE" "$B/Tachyon/Licencias/DejaVu"
     head -4 "$R/lib/sufijos_lista.dash" | sed 's/^# *//' > "$B/Tachyon/Licencias/PublicSuffixList"   # los dominios compartidos (MPL 2.0)
     (cd "$B/Tachyon" && for ct in "$R"/catalogos/*.ct; do python3 "$DASH/tools/catalogo.py" catalog "$ct" >/dev/null; done)
     cp "$R/LICENSE" "$B/Tachyon/Licencias/Tachyon"

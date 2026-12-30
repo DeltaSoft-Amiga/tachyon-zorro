@@ -4123,7 +4123,11 @@ static JSValue _jsdom_tamano(JSContext *ctx, JSValueConst this_val, int magic) {
     _JSDOM_ESTE;
     doc = _jsdom_caja_al_dia(ctx, n);
     if (n->tipo != DOM_ELEMENTO || (n->nombre && !strcmp((const char *)n->nombre, "br"))) return JS_NewInt32(ctx, 0);
-    if (jsdom_caja_valida(n, doc)) return JS_NewInt32(ctx, jsdom_caja_libre(n, magic ? 3 : 2));
+    if (jsdom_caja_valida(n, doc)) {
+        /* (sin su zoom de CSS; CSSOM View) */
+        LONG v = jsdom_caja_libre(n, magic ? 3 : 2), z = v && _doc_desborde ? _doc_desborde(doc, n, 6) : 1000;
+        return JS_NewInt32(ctx, z == 1000 || z <= 0 ? v : (v * 1000 + z / 2) / z);
+    }
     if (doc->caja_pase || !jsdom_visible(n)) return JS_NewInt32(ctx, 0);
     return JS_NewInt32(ctx, magic ? 16 : 100);
 }

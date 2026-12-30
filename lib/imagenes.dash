@@ -2171,6 +2171,70 @@ func _svg_a_medida(delante: String, detras: String, vista: Bool, w: Int, h: Int)
     return r + detras
 end
 
+# (nanosvg busca yMid con minúscula)
+const SVG_ENCAJA = " preserveAspectRatio=\"xMidYMid yMid meet\""
+
+# ¿w x h tiene la proporción de a x b, con un px de holgura?
+func _misma_proporcion(w: Int, h: Int, a: Int, b: Int) -> Bool
+    if w <= 0 or h <= 0 or a <= 0 or b <= 0
+        return true
+    end
+    suyo = Float(w) * Float(b) / Float(a) - Float(h)
+    otro = Float(h) * Float(a) / Float(b) - Float(w)
+    return (suyo <= 1.0 and suyo >= -1.0) or (otro <= 1.0 and otro >= -1.0)
+end
+
+# Lo que vale un atributo de raiz (lo que va entre "<svg" y ">"), y ella sin él
+func _svg_saca(raiz: String, nombre: String) -> [String]
+    i = str_find(raiz, nombre + "=")
+    while i > 0 and str_code(raiz, i - 1) > 32
+        i = str_find_from(raiz, nombre + "=", i + 1)
+    end
+    j = i + nombre.length + 1
+    if i <= 0 or j >= raiz.length
+        return ["", raiz]
+    end
+    k = str_find_from(raiz, raiz[j:j + 1], j + 1)
+    if k < 0
+        return ["", raiz]
+    end
+    return [raiz[j + 1:k], raiz[:i] + raiz[k + 1:]]
+end
+
+# Un SVG con viewBox en una caja de otra proporción: se dibuja en ella con su preserveAspectRatio (por omisión, centrado
+# y sin deformarse). 0 si no hace falta o no lo tiene
+func _svg_en_caja(im: Imagenes, src: String, img: Int, w: Int, h: Int) -> Int
+    if im.svg_ficheros == nil or not im.svg_ficheros.has(src) or w > 2048 or h > 2048 or w < 1 or h < 1 or _misma_proporcion(w, h, image_width(img), image_height(img))
+        return 0
+    end
+    if imagenes_svg_modo(src) == 2
+        # (sin proporción: el viewBox de su copia se lo ha puesto _svg_a_medida)
+        return 0
+    end
+    t = file_read_text(im.svg_ficheros[src])
+    a = str_find(t, "<svg")
+    if a < 0
+        return 0
+    end
+    j = str_find_from(t, ">", a)
+    if j < 0
+        return 0
+    end
+    raiz = _svg_saca(_svg_saca(t[a + 4:j], "width")[1], "height")[1]
+    if _svg_saca(raiz, "viewBox")[0] == "" or str_starts(_svg_saca(raiz, "preserveAspectRatio")[0], "none")
+        return 0
+    end
+    if str_find(raiz, "preserveAspectRatio") < 0
+        raiz = SVG_ENCAJA + raiz
+    end
+    f = temporal_nuevo("img", "")
+    im.ficheros.push(f)
+    if not file_write_text(f, _svg_a_medida(t[:a], raiz + t[j:], false, w, h))
+        return 0
+    end
+    return _cargar_a_de(src, f, w, h)
+end
+
 # Un SVG de esos a w x h; 0 si no lo es
 func _svg_elastico(im: Imagenes, src: String, w: Int, h: Int) -> Int
     if _svg_elasticos == nil or im.svg_ficheros == nil or not im.svg_ficheros.has(src) or w > 2048 or h > 2048 or w < 1 or h < 1
@@ -2258,6 +2322,7 @@ func _imagen_svg_medidas(im: Imagenes, src: String, fichero: String) -> String
     resto = ""
     fondo = ""
     sin_proporcion = false
+    con_ajuste = false
     largo = t.length
     j = a + 4
     while j < largo and str_code(t, j) != 62
@@ -2301,8 +2366,9 @@ func _imagen_svg_medidas(im: Imagenes, src: String, fichero: String) -> String
                 vb = valor
             elif nombre == "style" and str_find(valor, "background") >= 0
                 fondo = _svg_fondo_raiz(valor)
-            elif nombre == "preserveAspectRatio" and str_starts(valor, "none")
-                sin_proporcion = true
+            elif nombre == "preserveAspectRatio"
+                con_ajuste = true
+                sin_proporcion = str_starts(valor, "none")
             end
         end
         j = fin + 1
@@ -2349,9 +2415,6 @@ func _imagen_svg_medidas(im: Imagenes, src: String, fichero: String) -> String
         resto = " xmlns=\"http://www.w3.org/2000/svg\""
         vb = ""
     end
-    if w != "" and h != "" and not vacio and (vb != "" or str_find(t, "%") < 0)
-        return fichero
-    end
     vw = 0
     vh = 0
     var partes: [String] = []
@@ -2366,6 +2429,17 @@ func _imagen_svg_medidas(im: Imagenes, src: String, fichero: String) -> String
     end
     # (con preserveAspectRatio="none" se deforma: no tiene proporción)
     con_vb = vw > 0 and vh > 0 and not sin_proporcion
+    # (con viewBox y sin preserveAspectRatio, centrado y sin deformarse; nanosvg, si no lo pone, lo estira: la lupa de las
+    # miniaturas de Wikipedia, de 15x11 con un viewBox de 11x15)
+    encaja = con_vb and not con_ajuste
+    if w != "" and h != "" and not vacio and (vb != "" or str_find(t, "%") < 0)
+        if not encaja or _misma_proporcion(estilo_px(w, 16, 0), estilo_px(h, 16, 0), vw, vh)
+            return fichero
+        end
+    end
+    if encaja
+        resto = resto + SVG_ENCAJA
+    end
     nw = 300
     nh = 150
     if w != "" and h != ""
@@ -2597,6 +2671,9 @@ func imagenes_a_tamano(im: Imagenes, src: String, ancho: Int, alto: Int) -> Int
     clave = src + " " + ancho + " " + alto
     if not im.escaladas.has(clave)
         copia = _svg_elastico(im, src, ancho, alto)
+        if copia == 0
+            copia = _svg_en_caja(im, src, img, ancho, alto)
+        end
         if copia == 0 and im.svg_ficheros != nil and im.svg_ficheros.has(src) and (ancho > image_width(img) or alto > image_height(img)) and ancho <= 2048 and alto <= 2048
             # (un SVG que se ve mayor: dibujado otra vez a ese tamaño, no estirado)
             copia = _cargar_a_de(src, im.svg_ficheros[src], ancho, alto)

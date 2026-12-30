@@ -47,6 +47,7 @@ DATOS = []
 MODULOS = []          # /mod/: the ones asked
 TARDA = [0, 0, 0]    # /tarda/: being served now, asked, and the most at the same time
 CERROJO = threading.Lock()
+FRENADAS = {}        # /frenada/: the ones already refused once
 CACHE = {}           # /cache/: [times served whole, times "304", the last request headers seen] of each name
 
 
@@ -143,6 +144,22 @@ class Handler(socketserver.StreamRequestHandler):
         if path in ("/r307", "/r308", "/r303"):   # una redirección que guarda el método (307, 308) o pasa a GET (303)
             codigo = path[2:]
             self.wfile.write(reply(codigo + " Redirect", [("Location", "/eco"), ("Content-Length", "0")]))
+            return
+        if path == "/signos.ttf":
+            import os
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "third_party", "signos", "TachyonSignos.ttf"), "rb") as f:
+                b = f.read()
+            self.wfile.write(reply("200 OK", [("Content-Type", "font/ttf"), ("Content-Length", str(len(b)))], b))
+            return
+        if path.startswith("/frenada/"):   # /frenada/S/CSS: 429 with Retry-After: S the first time, then that sheet
+            from urllib.parse import unquote
+            _, _, s, css = path.split("/", 3)
+            if path not in FRENADAS:
+                FRENADAS[path] = 1
+                self.wfile.write(reply("429 Too Many Requests", [("Retry-After", s), ("Content-Length", "0")]))
+                return
+            css = unquote(css).encode()
+            self.wfile.write(reply("200 OK", [("Content-Type", "text/css"), ("Content-Length", str(len(css)))], css))
             return
         if path.startswith("/hinchado/"):  # /hinchado/N/NAME?...&range=A-B (as YouTube): that fragmented MP4 of tests/pages
             # with N bytes of nothing (a free atom) before each fragment; without a range, only its size

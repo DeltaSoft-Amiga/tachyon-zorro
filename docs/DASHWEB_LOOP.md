@@ -13694,3 +13694,54 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   cambio del JavaScript solo repintaba su zona, la foto recién decodificada quedaba sin pintar (su marco, vacío) hasta el siguiente pintado entero.
   Se veía siempre en Big Book of Amiga Hardware, con su barra animada. Ahora queda apuntado (`Imagenes.de_paso`) y en la misma vuelta se repinta el
   rectángulo de esas fotos (`documento_de_paso`, `repintar_trozo`); un pintado entero lo quita. Prueba: `test_documento_de_paso`.
+
+### 2026-12-29 — El fondo de la página, un desplegable a su medida y el tirador de los `<textarea>`
+
+- La imagen de fondo de `<body>` que pasa a la página (`_telon`) iba la primera de la lista, pero con la clave de un texto: al maquetar sola una caja
+  con `z-index`, `_por_capas` volvía a ordenar y la ponía encima de todo lo que no lo tuviera. En amigaos.net solo se veían el cielo y el menú.
+  Ahora lleva `CAPA_LIENZO`. Prueba: `test_documento_fondo_sola`.
+- `<select>` como en Chrome (10 casos medidos, iguales): con `appearance: none` no guarda sitio para la flecha ni deja 4 px delante del texto; su
+  relleno cuenta también con el aspecto del sistema; el borde y el relleno propios cuentan en el alto; `field-sizing: content` lo deja en lo que mide
+  la opción elegida. El de Amigatronics perdía la última letra. Prueba: `test_desplegable_medidas`.
+- `<textarea>` sin `width` o `height`: su relleno y su borde cuentan (7 casos medidos con Chrome, iguales).
+- `resize` en un `<textarea>` (`lib/tirador.dash`, de fábrica `both`): su esquina se pinta y se arrastra; cambia el `width` y el `height` de su `style`
+  y avisa a los `ResizeObserver`. Falta en las demás cajas (`overflow` distinto de `visible`). Prueba: `test_tirador`.
+- Amiga Future esconde su agenda con pantallas de 800 puntos: es el Chrome sin ventana, ya estaba apuntado.
+
+### 2026-12-29 — Pintar sin las hojas que el servidor frena, los signos sueltos y `<details name>`
+
+- Un servidor que contesta 429 a parte de las hojas de estilo dejaba la página en blanco hasta tenerlas todas (18 s en una web con unas 70 hojas y un
+  tope de cuatro o cinco por segundo). Si lo único que falta son hojas frenadas, a los 2 s se pinta con las que hay (`recursos_hojas_frenadas`,
+  `RECURSOS_HOJAS_FRENO`) y se rehace el estilo cuando llegan (`documento_hojas_tarde`); los scripts siguen esperando a las hojas. Primer pintado: de
+  17,9 s a 2,9. Prueba: `test_documento_hojas_frenadas`.
+- Los signos que no trae la letra de la página (✓ ✗ ★ ❄ ☎ ✉ ☰...) salían como "v" o "*", y en `<canvas>` como un cuadrito. En Linux y Windows van
+  ahora con `third_party/signos/TachyonSignos.ttf` (126 signos de DejaVu Sans, 30 KB; la hace `tools/signos_ttf.py`), también dentro de una palabra
+  ("✓Envío"). Los emojis de color, en negro (✅ como ✔). Sin el fichero, como antes: es el caso del Amiga. Falta en el texto de un `<button>` sin
+  estilo propio. Prueba: `test_letras_dibujos`.
+- `vertical-align` en % en una imagen o una caja en línea: cuenta sobre su `line-height` (se quedaba en la línea base; las filas del foro de Pouët
+  medían 23 px y no 20). Prueba: `test_maqueta_vertical_align`.
+- `<details>`: de los que comparten `name` en su árbol solo queda uno abierto (al abrirlo, al cambiarle el nombre, al meterlo en la página, con
+  `innerHTML` y con `DOMParser`); `toggle` sale al cambiar `open` como sea, no solo con el clic, y si se repite antes de darse es uno, el último;
+  ir a un `#ancla` abre los cerrados que esconden su destino. También sin JavaScript (`dom_detalles`, `_dom_revelar`). WPT, the-details-element:
+  10 -> 40 de 43. Falta: el resumen de fábrica de un `<details>` sin `<summary>`. Prueba: `test_documento_detalles`.
+- WPT, dibujos de css-inline, linebox, css-text, normal-flow y css-ui: 280 de 307, igual que antes. Acid3 100/100.
+
+### 2026-12-30 — CSSOM View y las miniaturas de Wikipedia
+
+- CSSOM View (`lib/jsdom_preludio.js`): `client*`, `offset*` y `scroll*` sin el zoom de CSS, y `currentCSSZoom`; en un campo de texto, el relleno de
+  los lados no cuenta en `client*` (igual que Chrome); `getBoxQuads`, `convertPointFromNode`, `convertQuadFromNode` y `convertRectFromNode`;
+  `scrollingElement` y `compatMode` de un documento sin doctype, también en un `<iframe>`; `offsetParent` da la celda o la tabla de lo que no está
+  posicionado, y lo que hace de contenedor de algo fijo; `checkVisibility` con todas sus opciones; `MediaQueryList` avisa en orden; `getClientRects` de
+  un elemento en línea partido, con su borde y su relleno. WPT, cssom-view: 1761 -> 2063 de 2576. De lo que falta, casi todo pide desplazar la
+  página de lado. Una caja más ancha que la ventana se sigue quedando en lo que cabe (client-props-zoom). Prueba: `test_documento_vista`.
+- `calc()` con un % en una caja de más de 2147 px, o con `vw` en una ventana de más de 2147, se pasaba de 32 bits y daba cualquier cosa (`_en_cien`).
+  La maqueta mide a 4000 px lo más ancho de una caja que se ajusta a lo de dentro: las miniaturas de Wikipedia, con
+  `max-width: calc(100% - 8px)`, salían sin foto y con el pie en una columna de una letra (lo contó Ferrán García). Pruebas: `test_calc_ancho_grande`,
+  `test_figura_miniatura`.
+- El título de una tabla sin ancho la ensanchaba con su relleno contado dos veces; y con los bordes unidos, una tabla sin celdas propias perdía la mitad
+  de su borde.
+- Un fichero SVG con `viewBox` y sin `preserveAspectRatio` se estiraba en una caja de otra proporción; ahora va centrado y sin deformarse
+  (`SVG_ENCAJA`, `_svg_en_caja`). Prueba: `test_svg_encaja`.
+- `url("...")` con comillas escapadas dentro se cortaba en la primera: las flechas del índice de Wikipedia no salían. Prueba: `test_css_url_escapada`.
+- El índice lateral de Wikipedia se esconde con ventanas de menos de 1120 px también en Chrome: queda en el botón de al lado del título.
+- WPT, dibujos de 20 carpetas: 3473 de 4103, ninguno perdido y uno ganado (calc-rounding-002). Acid3 100/100.
