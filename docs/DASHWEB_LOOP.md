@@ -13945,3 +13945,19 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 - Un `.svg` abierto solo es ahora una página con su `<svg>` (`svg_a_html`, lib/html5.dash), con textos, enlaces y JavaScript; por la red era una `<img>`.
 - `tools/wpt.py` cuenta también las pruebas `.svg` (452 en `svg/`; antes solo las `.html`): pasan 216. WPT de JavaScript: de 1121 a 1202 de 1318.
 - Pruebas: `test_svg_letras`, `test_svg_suelto`.
+
+### 2026-12-31 — Las formas y los colores de los SVG, y los iconos de otro fichero
+
+- `<use href="iconos.svg#lupa">`: se pide el fichero (del mismo servidor, hasta 600 KB; uno para todos) y su símbolo se dibuja con el color del sitio
+  (`_uso_pedir`, `_uso_poner` en lib/imagenes.dash; `NodoRaro.uso`). Sigue los cambios del `href` con JavaScript. Antes no salía nada.
+- Las medidas se escriben ya resueltas para nanosvg (`_svg_medidas`): CSS, `var()`, `calc()`, tantos por ciento del `<svg>` de dentro, `rx` y `ry` que faltan,
+  `d: path()`. Una forma sin ancho, alto o radio no se dibuja. Las `--x` que nombra un atributo de un SVG ya no se tiran al leer las hojas (`_vars_svg`).
+- `currentcolor` es el de cada elemento; dentro de un `<use>`, el de quien lo pone. `context-fill` y `context-stroke` en `<use>` y en marcadores.
+- Los degradados se escriben con toda su cadena de `href`, `gradientTransform` del CSS y `fr` (corriendo las paradas: nanosvg no lo sabe), y se copian los
+  que están en otro `<svg>` de la página. Un `url()` que no existe usa el color de reserva.
+- Los marcadores heredan de su `<marker>` y no de la línea; en un trazado cerrado, el primero y el último miran a los dos lados; el atributo `marker` no existe.
+- `foto.svg#svgView(viewBox(…))` y `foto.svg#vista`, con un `<view>`: ese trozo (`_imagen_svg_vista`). `#xywh=` no: Chrome tampoco.
+- `pathLength` a cero, y `path-length` en el CSS. `vector-effect: non-scaling-stroke` con la escala de todos los de fuera.
+- En los `<svg>` de dentro, `<symbol>` y `<use>`, el `width` y el `height` del CSS no cuentan, solo los atributos.
+- Los dibujos de `svg/` en WPT: de 216 a 313 de 452, sin perder ninguno. Falta: heredar del sitio dentro de un `<use>`, imágenes dentro de un SVG que es una
+  imagen, `color-interpolation: linearRGB`, unidades vw y vh dentro de una imagen. Pruebas: `test_svg_formas`, `test_svg_uso_fuera`.
