@@ -13865,3 +13865,21 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   siguen mirando los últimos (antes, ninguno); `transition: none` calcula `transition-property: none`, y `style.transitionDuration` lee la del atajo.
 - Un elemento recién creado con `transition` se pintaba moviéndose desde cero hasta su sitio: aparece ya con su estilo (`transicion_estilo`).
   Pruebas: `test_transicion_tarde` y `test_transicion_muchas`. Falta: las de los pseudoelementos no avisan, y `TransitionEvent.animation`.
+
+### 2026-12-30 — El sonido de YouTube, sin cortes en una máquina apretada
+
+- En un A1200 con PiStorm y Pi 3 se oía entrecortado (lo contó Miguel, de C= Amiga Factory). El sonido de un vídeo solo se leía
+  cuando le tocaba a la imagen: llevaba unos 116 ms por delante, menos que uno de los dos búferes de Paula (200), y cualquier
+  retraso lo dejaba sin nada que tocar.
+- Ahora `dwv_siguiente` lee por delante (`dwv_adelantar`): hasta 800 ms de sonido, y las imágenes que hay en medio esperan
+  copiadas en una cola (48 como mucho). Con menos de 300 ms se lee lo que haga falta de una vez; con más, de cuatro en cuatro
+  paquetes por imagen. Un salto vacía la cola.
+- `audio_write_s16` (Paula) ya no despierta a su tarea por cada paquete si los dos búferes están en marcha: cada despertar
+  soltaba la CPU, 43 veces por segundo, y con otro programa a la misma prioridad se perdía el turno entero (80 ms).
+- Medido en CoffinOS (Amiberry), un vídeo de 360p de YouTube, las dos versiones a la vez, veces que Paula se quedó sin nada en
+  unos 30 s: con otro programa gastando todo a prioridad 0, 118 -> 0 (787 -> 852 imágenes); sin JIT, 443 -> 0 (460 -> 398).
+  Con la máquina libre no había cortes en ninguna. En un Amiga de verdad no está probado. En MorphOS emulado, el
+  mismo vídeo entero, con 740 ms por delante y sus 1095 imágenes (con AHI no se cuentan los cortes: la traza dice siempre 0).
+  Para AmigaOS 4 compila; no se ha ejecutado.
+- La traza lo cuenta cada 5 s: "vídeo: sonido, N ms por delante lo menos, N cortes".
+- Prueba: `test_video_adelanto`, en Linux y en el Amiga.

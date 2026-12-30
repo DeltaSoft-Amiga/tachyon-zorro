@@ -395,7 +395,12 @@ void audio_write_s16(mr_audio *a, const short *pcm,
                             (signed char)(r >> 8));
     }
     Permit();
-    if (a->worker_task && a->wake_sig >= 0)
+    /* (dashweb) With both chip buffers in flight there is nothing for the
+     * worker to do: the completion of either wakes it. Waking it for every
+     * AAC packet (43 a second) made the player give up the CPU each time, and
+     * with another busy program at its priority it waited a whole quantum. */
+    if (a->worker_task && a->wake_sig >= 0
+        && (!a->running || active_request_count(a) < NBUF))
         Signal(a->worker_task, 1UL << a->wake_sig);
 }
 
