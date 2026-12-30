@@ -13708,3 +13708,10 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 - Si YouTube no da el vídeo porque pide iniciar sesión (`LOGIN_REQUIRED`: la edad, o su control de robots), se dice así (`youtube_pide_sesion`), y
   la traza también. No se esquiva: ni cambiar el saludo TLS ni nada parecido para que no lo note.
 - Prueba: `test_video_fallo`. Visto en Linux y en MorphOS emulado (el recuadro y la barra). Las pruebas de vídeo del Amiga, sin pasar.
+
+### 2026-12-30 — La rueda baja el doble
+
+- Una muesca de la rueda baja 60 puntos, unas tres líneas de texto, como en Firefox; eran 30 en todos los sistemas y se quedaba corto (lo contó
+  Javier de las Rivas, en AmigaOS 4). `RUEDA_PASO`, para la página, sus cajas y marcos, y los paneles de Inspeccionar.
+- Medido con cinco muescas, preguntando `scrollY`: 300 en Linux, en 68k (RTG) y en AmigaOS 4; antes, 150 en Linux.
+- Dash da una muesca por aviso, aunque el aviso traiga varias (`WheelY` en AmigaOS 4, `wheel.y` en SDL): al girar deprisa se pueden perder.
