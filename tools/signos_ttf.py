@@ -1,19 +1,31 @@
 #!/usr/bin/env python3
 """Makes third_party/signos/TachyonSignos.ttf: the pictures (check marks, stars, snowflakes, phones...) that the Liberation
 fonts lack, taken from DejaVu Sans. Same units, ascent and descent as Liberation Sans, so a line does not change its
-height; no hinting. Prints the code page for lib/letras.dash (_LETRAS_DIBUJOS): bytes 128 to 255, in hexadecimal.
+height; no hinting. Prints the code pages for lib/letras.dash (_LETRAS_DIBUJOS, _LETRAS_FLECHAS and _LETRAS_MATES): bytes
+128 to 255 of each one, in hexadecimal.
 
     tools/signos_ttf.py /usr/share/fonts/TTF/DejaVuSans.ttf third_party/signos/TachyonSignos.ttf
 """
 import struct
 import sys
 
-CODIGOS = """2605 2606 2600 2601 2602 2603 260E 260F 2610 2611 2612 2614 2615 261B 261D 261E 2620 2622 2623 262E 262F 2630 2638
+PAGINAS = ["""2605 2606 2600 2601 2602 2603 260E 260F 2610 2611 2612 2614 2615 261B 261D 261E 2620 2622 2623 262E 262F 2630 2638
 2639 2661 2662 2664 2667 2668 266D 266E 266F 267B 2690 2691 2692 2693 2694 2696 2699 269B 26A0 26A1 2702 2706 2707 2708 2709
 270C 270D 270E 270F 2710 2711 2712 2713 2714 2715 2716 2717 2718 2719 271A 271D 2720 2722 2726 2727 2729 272A 272F 2730 2731
 2733 2734 2735 2736 2738 273B 273F 2740 2741 2743 2744 2745 2746 2747 274B 274F 2756 2758 2762 2763 2764 2765 2766 2767 2776
 2777 2778 2779 277A 277B 277C 277D 277E 277F 2794 2798 2799 279C 279D 279E 27A1 27A2 27A4 27A8 2B05 2B06 2B07 21BA 21BB 21A9
-21AA 2318 21E8"""
+21AA 2318 21E8""",
+           """2196 2197 2198 2199 21A6 21B0 21B1 21B2 21B3 21B4 21B5 21B6 21B7 21C4 21C5 21C6 21CC 21D0 21D1 21D2 21D3 21D5 21E4
+21E5 21E6 21E7 21E9 21EA 21F5 27F5 27F6 27F7 25A2 25A3 25B3 25B4 25B5 25B6 25B7 25B8 25B9 25BD 25BE 25BF 25C0 25C1 25C2 25C3
+25C6 25C7 25C8 25C9 25CE 25E2 25E3 25E4 25E5 25EF 25FB 25FC 25FD 25FE 2B21 2B22 2B24 276C 276D 276E 276F 2770 2771 22EE 22EF
+22F1 2303 2304 2325 2326 2327 232B 2328 2387 23CE 23CF 2654 2655 2656 2657 2658 2659 265A 265B 265C 265D 265E 265F 2680 2681
+2682 2683 2684 2685 2672 267A 267E 267F 26AA 26AB 2648 2649 264A 264B 264C 264D 264E 264F 2650 2651 2652 2653 2695 26A5 262A
+262C""",
+           """2460 2461 2462 2463 2464 2465 2466 2467 2468 2469 2200 2203 2204 2205 2207 2208 2209 220B 2213 2217 2218 221D 2220
+2225 2227 2228 222A 222C 222E 2234 2235 223C 2243 2245 226A 226B 2282 2283 2284 2286 2287 2295 2296 2297 2299 22A2 22A4 22A5
+22C0 22C1 22C2 22C3 22C5 22C6 2308 2309 230A 230B 27E8 27E9 27EA 27EB 2102 210D 2115 2119 211A 211D 2124 2135 2103 2109 210F
+2111 211C 2153 2154 2155 2156 2157 2158 2159 215A 2070 2071 207A 207B 207C 207D 207E 208A 208B 208C 208D 208E 20B9 20BD 2160
+2161 2162 2163 2164 2165 2166 2167 2168 2169 216A 216B"""]
 ASCENSO, DESCENSO, HUECO = 1854, -434, 67      # (Liberation Sans)
 
 
@@ -56,10 +68,12 @@ def main(origen, destino):
                         if not g:
                             continue
                     mapa[x] = (g + suma[k]) & 0xFFFF
-    codigos = [int(x, 16) for x in CODIGOS.split()]
+    paginas = [[int(x, 16) for x in p.split()] for p in PAGINAS]
+    codigos = [x for p in paginas for x in p]
     faltan = [hex(x) for x in codigos if not mapa.get(x)]
     assert not faltan, faltan
-    assert len(set(codigos)) == len(codigos) <= 128, len(codigos)
+    assert len(set(codigos)) == len(codigos), len(codigos)
+    assert max(len(p) for p in paginas) <= 128, [len(p) for p in paginas]
 
     viejos, nuevos = [0], {0: 0}
 
@@ -145,7 +159,8 @@ def main(origen, destino):
     struct.pack_into(">I", todo, todo.index(bytes(head)) + 8, (0xB1B0AFBA - cuenta(bytes(todo))) & 0xFFFFFFFF)
     open(destino, "wb").write(todo)
     print("%d signs, %d glyphs, %d bytes" % (len(codigos), n, len(todo)), file=sys.stderr)
-    print("".join("%04X" % x for x in codigos).ljust(512, "0"))
+    for p in paginas:
+        print("".join("%04X" % x for x in p).ljust(512, "0"))
 
 
 if __name__ == "__main__":

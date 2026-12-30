@@ -13824,3 +13824,19 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 - En una tabla con su ancho, una columna en % crecía si una celda suya tenía mucho dentro: la de los autores en los hilos de amigaworld.net, del 20 %,
   salía de más de la mitad, y tres columnas de 30 %, libre y 20 %, de 325, 39 y 225 px en vez de 177, 295 y 118. Ahora es su % o lo mínimo de lo suyo, y
   entre todas no pasan del 100 %. Diecisiete tablas comparadas con Chrome. Prueba: `test_tabla_columnas_pc`.
+
+### 2026-12-30 — Las letras y los signos que faltaban, y las hojas de `<link>` desde el JavaScript
+
+- Letras: una palabra que no estaba entera en ninguna página de códigos se quedaba en Latin-1 ("H₂O" como "H?O", "Tiếng Việt" como "Ti?ng Vi?t",
+  "España▼" como "Españav"). Ahora va por trozos, cada uno con la página que lo tiene y pegado al de antes (`letras_tramo`, `_letras_por_trozos`). Cuatro
+  páginas más de las Liberation: subíndices, monedas y bloques; alfabeto fonético; vietnamita; y el resto del latino (esperanto, pinyin, sánscrito).
+- `TachyonSignos.ttf` pasa de 126 signos a 359 (▾ ▸ ↗ ⇒ ❯ ⋮ ∈ ⊂ ₽ ①..., 57 KB), en tres páginas (`tools/signos_ttf.py`). Los códigos que la Liberation no
+  tiene (♡ ♢ ♤ ♧) salían como un cuadrito. Los signos separados por espacios se montaban unos sobre otros: esa fuente no tiene espacio
+  (`letras_sin_espacio`).
+- Un `<button>` sin estilo propio con signos se maqueta como una caja, con su marco de fábrica; y si el JavaScript le cambia lo de dentro, se rehace
+  su estilo (`_estilo_boton`; con `innerHTML` ya perdía el marco). Faltan los signos en `value` y `placeholder`, que son atributos en Latin-1.
+  Pruebas: `test_letras_trozos`, `test_letras_dibujos`.
+- CSSOM: `cssRules` de la hoja de un `<link>` estaba siempre vacía, y lo que se metía con `insertRule` se perdía. Ahora se leen del texto que se trajo
+  (`__dashweb_hoja_texto`), también las de un `@import` (`CSSImportRule.styleSheet`, con su `href`). Lo que se mete delante o detrás va en dos hojas
+  aparte (`HojaJS`), sin leer otra vez la grande; si se toca una de las suyas, se escribe entera. De otro origen, `SecurityError`, como los navegadores.
+  `document.fonts` sigue sin contar los `@font-face` de esas hojas. Prueba: `test_hoja_enlazada`.

@@ -2045,7 +2045,8 @@ func _subrayar(m: Maquetador, p: Pieza, x: Int, y: Int)
     i = n - 1
     k = 0
     largo = p.ancho - p.sub_menos
-    while i >= 0 and k < 4
+    # (detrás de la raya, el texto de cada pieza: una por palabra si son de signos)
+    while i >= 0 and k < 16
         d = m.pagina.dibujos[i]
         if d.tipo == D_LINEA and d.estilo == 7 and d.y == y and d.raro.sub_de == p.sub_de and d.color == p.sub_color and d.alto == p.sub_grosor and x >= d.x + d.ancho and x - (d.x + d.ancho) <= p.alto + p.espacio
             d.ancho = x + largo - d.x
@@ -22724,8 +22725,9 @@ func _boton_propio(n: Nodo) -> Bool
     if e.has("background-color") or e.has("border-top-style") or _val(e, "appearance", "") == "none" or _val(e, "-webkit-appearance", "") == "none"
         return true
     end
+    # (y con letras de fuera de Latin-1: el pintor solo sabe poner las otras)
     for h in _hijos(n)
-        if h.tipo == DOM_ELEMENTO
+        if h.tipo == DOM_ELEMENTO or (h.tipo == DOM_TEXTO and h.unicode != nil and h.unicode != "")
             return true
         end
     end
@@ -24204,14 +24206,23 @@ func _fuente_palabra(cruda: String, palabra: String, f: Int, tam: Int, estilo: I
     if str_lower(letras_transformar(utf8_a_latin1(cruda), transformar, sigue)) != str_lower(palabra) or not letras_palabra(cruda, transformar, sigue)
         return 0
     end
-    if letras_pagina == LETRAS_DIBUJOS and _con_ascii(letras_bytes)
-        # (esa fuente no tiene letras: _con_dibujos)
+    if letras_de_dibujos(letras_pagina) and _con_ascii(letras_bytes)
+        # (esa fuente no tiene letras: _letras_por_trozos)
         return 0
     end
+    r = _fuente_pagina(f, tam, estilo)
+    if r == 0 and letras_de_dibujos(letras_pagina) and letras_palabra_parecida(cruda, transformar, sigue)
+        r = _fuente_pagina(f, tam, estilo)
+    end
+    return r
+end
+
+# La fuente f, o la del paquete, con la página de letras_bytes
+func _fuente_pagina(f: Int, tam: Int, estilo: Int) -> Int
     r = letras_fuente(f, letras_pagina)
-    if r == 0 and (letras_pagina == LETRAS_CIRILICA or letras_pagina == LETRAS_GRIEGA or letras_pagina == LETRAS_DIBUJOS or (letras_pagina == LETRAS_SIGNOS and not _con_letras(letras_bytes)))
-        # (una fuente de la web: los navegadores ponen las letras que no tiene con otra; aquí, la palabra entera; los
-        # signos, si van solos)
+    if r == 0 and (letras_pagina == LETRAS_CIRILICA or letras_pagina == LETRAS_GRIEGA or not _con_letras(letras_bytes))
+        # (una fuente de la web: los navegadores ponen las letras que no tiene con otra; aquí, la palabra entera, o el
+        # trozo que no tenga ninguna de las de siempre)
         fichero = _fichero_libre("helvetica", estilo)
         r = letras_fuente_de(letras_base(fichero, tam, _libre_lleva), letras_pagina)
     end
@@ -25067,7 +25078,7 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
                         if fp != 0
                             palabra = letras_bytes
                             font_use(fp)
-                        elif _con_dibujos(crudas[cual], palabra, hubo, f, tam, estilo, transformar, sigue and cual == 0, ls, palabras, blancos, anchos, fuentes)
+                        elif _letras_por_trozos(crudas[cual], palabra, hubo, f, tam, estilo, transformar, sigue and cual == 0, ls, palabras, blancos, anchos, fuentes)
                             cual = cual + 1
                             hubo = false
                             i = j
@@ -25096,7 +25107,7 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
                 pegado = 0
                 q = 0
                 # (con la raya, el guion largo y los puntos suspensivos en sus bytes de Windows)
-                rayas = fp != 0 and letras_pagina != LETRAS_SIGNOS and letras_pagina != LETRAS_DIBUJOS
+                rayas = fp != 0 and letras_pagina < LETRAS_SIGNOS
                 while q < palabra.length - 1
                     cq = str_code(palabra, q)
                     cn = str_code(palabra, q + 1)
@@ -25442,8 +25453,9 @@ func _con_otra(palabra: String, hubo: Bool, faltan: String, f: Int, estilo: Int,
     end
 end
 
-# Una palabra con dibujos y letras ("✓Envío"): cada parte con su fuente, pegadas. false si no los lleva o no hay con qué
-func _con_dibujos(cruda: String, palabra: String, hubo: Bool, f: Int, tam: Int, estilo: Int, transformar: String, sigue: Bool, ls: Int, palabras: [String], blancos: [Int], anchos: [Int], fuentes: [Int]) -> Bool
+# Una palabra que no está entera en ninguna página ("✓Envío", "España▼", "H₂O" con una fuente de la web): cada parte con
+# su fuente, pegadas. false si no hay con qué pintar ninguna de las de fuera de Latin-1
+func _letras_por_trozos(cruda: String, palabra: String, hubo: Bool, f: Int, tam: Int, estilo: Int, transformar: String, sigue: Bool, ls: Int, palabras: [String], blancos: [Int], anchos: [Int], fuentes: [Int]) -> Bool
     var trozos: [String] = []
     var suyas: [Int] = []
     n = cruda.length
@@ -25451,11 +25463,7 @@ func _con_dibujos(cruda: String, palabra: String, hubo: Bool, f: Int, tam: Int, 
     junto = ""
     i = 0
     while i < n
-        dibujo = str_code(cruda, i) >= 226 and letras_es_dibujo(utf8_code(cruda, i))
-        j = i
-        while j < n and (str_code(cruda, j) >= 226 and letras_es_dibujo(utf8_code(cruda, j))) == dibujo
-            j = utf8_next(cruda, j)
-        end
+        j = letras_tramo(cruda, i)
         t = letras_transformar(utf8_a_latin1(cruda[i:j]), transformar, sigue or i > 0)
         junto = junto + t
         fp = 0
@@ -25463,16 +25471,21 @@ func _con_dibujos(cruda: String, palabra: String, hubo: Bool, f: Int, tam: Int, 
             fp = _fuente_palabra(cruda[i:j], t, f, tam, estilo, transformar, sigue or i > 0)
             if fp != 0
                 t = letras_bytes
+                alguno = true
             end
         end
-        if dibujo
-            if fp == 0
-                return false
+        k = 0
+        q = 0
+        while fp != 0 and q < t.length - 1
+            if _dudosa(t, q)
+                trozos.push(t[k:q + 1])
+                suyas.push(fp)
+                k = q + 1
             end
-            alguno = true
+            q = q + 1
         end
-        if t != ""
-            trozos.push(t)
+        if k < t.length
+            trozos.push(t[k:])
             suyas.push(fp)
         end
         i = j
@@ -27439,7 +27452,7 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
                 _relativo(m, p.nodo, i_img, ancho, _alto_definido, -1)
             end
             actual = nil
-        elif actual != nil and actual.fuente == p.fuente and not (p.pegada and p.espacio == 0 and letras_es_variante(p.fuente)) and actual.estilo == p.estilo and actual.color == p.color and actual.enlace == p.enlace and actual.nodo == p.nodo and actual.raro.espaciado == p.espaciado and not (p.chica > 0 and p.espacio > 0) and not (_hay_word_spacing and (p.espacio > 0 or _acaba_en_duro(actual.texto)) and _con_word_spacing(p.nodo)) and not (justas != nil and p.espacio > 0) and p.tab == 0 and actual.raro.borde != MARCA_TAB
+        elif actual != nil and actual.fuente == p.fuente and not (p.pegada and p.espacio == 0 and letras_es_variante(p.fuente)) and not (p.espacio > 0 and letras_sin_espacio(p.fuente)) and actual.estilo == p.estilo and actual.color == p.color and actual.enlace == p.enlace and actual.nodo == p.nodo and actual.raro.espaciado == p.espaciado and not (p.chica > 0 and p.espacio > 0) and not (_hay_word_spacing and (p.espacio > 0 or _acaba_en_duro(actual.texto)) and _con_word_spacing(p.nodo)) and not (justas != nil and p.espacio > 0) and p.tab == 0 and actual.raro.borde != MARCA_TAB
             actual.texto = actual.texto + _espacios(p.espacio, actual) + p.texto
             actual.ancho = cx + p.ancho - actual.x
             if sombra != nil

@@ -1214,6 +1214,10 @@ func _estilo_firma_en(n: Nodo)
             end
             if estilo_link_de_hoja(n)
                 _firma_partes.push("l" + dom_atributo(n, "href") + "." + dom_atributo(n, "media") + ";")
+                hj = dom_hoja_js(n)
+                if hj != nil
+                    _firma_partes.push("j" + hj.vez + ";")
+                end
             end
         elif n.nombre == "template"
             return
@@ -1271,11 +1275,25 @@ func _estilo_recoger(h: Hojas, n: Nodo, base: Url)
         href = dom_atributo(n, "href")
         _estilo_due = n.padre
         _estilo_importe = _estilo_con_medios(n)
-        if url_es_data(href)
+        if not url_es_data(href)
+            href = url_text(url_resolve(base, href))
+        end
+        hj = dom_hoja_js(n)
+        if hj == nil
             _estilo_cargar(h, href, 0)
         else
-            _estilo_due = n.padre
-            _estilo_cargar(h, url_text(url_resolve(base, href)), 0)
+            _estilo_de_js(h, hj.cabeza, href)
+            if hj.sigue
+                _estilo_cargar(h, href, 0)
+            elif not url_es_data(href) and _traida_hay(h, href)
+                # (su texto se guarda: si no, se pediría otra vez)
+                if h.traidas_usadas != nil
+                    h.traidas_usadas[href] = _traida_de(h, href)
+                elif h.traidas_nombres != nil
+                    h.traidas_nombres[href] = 1
+                end
+            end
+            _estilo_de_js(h, hj.cola, href)
         end
         _estilo_importe = nil
     end
@@ -1288,6 +1306,20 @@ func _estilo_recoger(h: Hojas, n: Nodo, base: Url)
         _estilo_due = n
         _estilo_agregar(h, hoja_a, base, 0)
     end
+end
+
+# Las reglas que el JavaScript ha metido en la hoja de esa dirección, como una hoja más
+func _estilo_de_js(h: Hojas, texto: String, direccion: String)
+    if texto == ""
+        return
+    end
+    var base: Url = nil
+    if url_es_data(direccion)
+        base = url_parse("about:blank")
+    else
+        base = url_parse(direccion)
+    end
+    _estilo_agregar(h, _estilo_leer(h, "s\n" + direccion + "\n" + texto, texto), base, 0)
 end
 
 func _estilo_agregar(h: Hojas, hoja: HojaCSS, base: Url, nivel: Int)
@@ -1472,24 +1504,49 @@ func _css_absolutas(valor: String, base: Url) -> String
 end
 
 # Una hoja por URL: http(s), o un fichero (file: o una ruta del Amiga)
+func _estilo_de_datos(direccion: String) -> String
+    var nada: String = nil
+    dentro = temporal_datos(direccion)
+    coma = str_find(dentro, ",")
+    if coma <= 0
+        return nada
+    end
+    datos = url_deshacer(dentro[coma + 1:])
+    if str_ends(str_lower(dentro[:coma]), ";base64")
+        hoja = temporal_nuevo("hoja", "")
+        if base64_to_file(datos, hoja) < 0
+            return nada
+        end
+        datos = file_read_text(hoja)
+        file_delete(hoja)
+    end
+    return datos
+end
+
+# El texto de la hoja de esa dirección, si se ha traído para h (o para una de sus sombras); nil si no
+func estilo_texto_de(h: Hojas, direccion: String) -> String
+    var nada: String = nil
+    if url_es_data(direccion)
+        return _estilo_de_datos(direccion)
+    elif h == nil
+        return nada
+    elif h.traidas != nil and h.traidas.has(direccion)
+        return h.traidas[direccion].t
+    elif h.sombras != nil
+        for s in h.sombras
+            if s != nil and s.traidas != nil and s.traidas.has(direccion)
+                return s.traidas[direccion].t
+            end
+        end
+    end
+    return nada
+end
+
 func _estilo_cargar(h: Hojas, direccion: String, nivel: Int)
     # una hoja dentro de la dirección (data:text/css,...: Acid2; tarea 41a)
     if url_es_data(direccion)
-        dentro = temporal_datos(direccion)
-        coma = str_find(dentro, ",")
-        if coma > 0
-            datos = url_deshacer(dentro[coma + 1:])
-            if str_ends(str_lower(dentro[:coma]), ";base64")
-                hoja = temporal_nuevo("hoja", "")
-                if base64_to_file(datos, hoja) < 0
-                    return
-                end
-                datos = file_read_text(hoja)
-                file_delete(hoja)
-                if datos == nil
-                    return
-                end
-            end
+        datos = _estilo_de_datos(direccion)
+        if datos != nil
             _estilo_agregar(h, _estilo_leer(h, "d" + datos, datos), url_parse("about:blank"), nivel)
         end
         return
@@ -9164,6 +9221,21 @@ func estilo_partes_cuantas() -> Int
     return _partes_cuantas
 end
 
+# Un <button> sin estilo de la página lo dibuja el pintor o es una caja con lo de fábrica según lo que lleve dentro
+# (_boton_de_fabrica): si el JavaScript se lo cambia, otra vez el suyo
+func _estilo_boton(t: Toque, hojas: Hojas) -> Bool
+    b = t.nodo
+    if t.tipo == TOQUE_ENTRA
+        b = b.padre
+    end
+    if b == nil or b.nombre != "button" or b.estilo == nil or b.padre == nil or b.padre.tipo != DOM_ELEMENTO
+        return true
+    elif _boton_con_elementos(b) == b.estilo.has("border-top-style")
+        return true
+    end
+    return _estilo_subarbol(b, hojas)
+end
+
 func _estilo_toque(t: Toque, hojas: Hojas) -> Bool
     n = t.nodo
     var sin_vias: {String: {String: Int}} = nil
@@ -9175,6 +9247,9 @@ func _estilo_toque(t: Toque, hojas: Hojas) -> Bool
     end
     if n.tipo != DOM_ELEMENTO
         return true
+    end
+    if t.tipo >= TOQUE_CONTENIDO and not _estilo_boton(t, hojas)
+        return false
     end
     if t.tipo == TOQUE_ATRIBUTO
         var rasgos: [String] = []
@@ -11227,10 +11302,11 @@ func _her_de(e: {String: String}) -> Int
     return _her_sig
 end
 
+# (o con letras de fuera de Latin-1, que el pintor no sabe poner: como _boton_propio de lib/maqueta.dash)
 func _boton_con_elementos(n: Nodo) -> Bool
     hay = false
     for h in n.hijos
-        if h.tipo == DOM_ELEMENTO
+        if h.tipo == DOM_ELEMENTO or (h.tipo == DOM_TEXTO and h.unicode != nil and h.unicode != "")
             return true
         elif str_trim(dom_texto(h)) != ""
             hay = true
