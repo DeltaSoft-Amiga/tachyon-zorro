@@ -580,6 +580,7 @@ struct Pieza
     tab: Int = 0             # un tabulador: cada cuántos px hay una parada (su ancho sale de dónde cae en la línea)
     otras: [Pieza] = nil     # sus palabras con el ::first-line que le toque, si cae en la primera línea (_primera_poner)
     suyo: Bool = false       # el blanco de delante (espacio) es de dentro de su elemento: lo cubren su fondo y su caja
+    guion: Int = 0           # detrás va un guion opcional (&shy;): lo que mide el que se pinta si la línea se corta ahí
 end
 
 # Un número en hexadecimal ("e60a"); 0 si no lo es
@@ -4456,7 +4457,7 @@ func maqueta_rodillo_a(p: Pagina, doc: Nodo, r: Rodillo, vertical: Bool, d: Int)
 end
 
 # Dónde está cada letra de los textos sueltos de n, para Range.getClientRects: por cada trozo pintado, "x y alto" y el
-# ancho de sus letras (con s delante, un espacio), y ; al final
+# ancho de sus letras (con s delante, un espacio; con g, un guion), y ; al final
 func maqueta_letras(p: Pagina, n: Nodo) -> String
     r = ""
     if p == nil
@@ -4471,6 +4472,8 @@ func maqueta_letras(p: Pagina, n: Nodo) -> String
                 r = r + " "
                 if str_code(d.texto, i) == 32 or (str_code(d.texto, i) == 160 and _val(n.estilo, "white-space", "") == "break-spaces")
                     r = r + "s"
+                elif str_code(d.texto, i) == 45
+                    r = r + "g"
                 end
                 r = r + (font_text_width(d.texto[i:i + 1]) + d.raro.espaciado)
             end
@@ -8547,7 +8550,7 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     end
     # un <iframe> de bloque sin width: el suyo (el atributo o 300 px), no todo el ancho (CSS 2.1 10.3.4; WPT
     # block-replaced-height-004)
-    if n.nombre == "iframe" and not es_media and _val(e, "width", "auto") == "auto"
+    if not es_media and _val(e, "width", "auto") == "auto" and dom_es_iframe(n)
         wi = Int(dom_atributo(n, "width"))
         if wi <= 0
             wi = 300
@@ -8720,7 +8723,7 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     # height en %: del alto del contenedor, si es fijo (_alto_definido); los hijos ven el de esta caja
     alto_pct = -1
     alto_ref = _alto_cien()
-    if not _alto_leido and (_alto_en_cien(e) or (e.has("max-height") and _medida_en_cien(e["max-height"])) or (e.has("min-height") and _medida_en_cien(e["min-height"])) or n.nombre == "iframe")
+    if not _alto_leido and (_alto_en_cien(e) or (e.has("max-height") and _medida_en_cien(e["max-height"])) or (e.has("min-height") and _medida_en_cien(e["min-height"])) or dom_es_iframe(n))
         _alto_leido = true
     end
     de_una = false
@@ -8876,7 +8879,7 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
         end
         maqueta_corte = corte_antes
         _cat_atomica = cat_antes
-    elif n.nombre == "iframe" and not es_media
+    elif not es_media and dom_es_iframe(n)
         # (su contenido no se pinta: el alto, el del atributo o 150 px, como en los navegadores; height="50%", del alto
         # fijo de su contenedor, y si no lo tiene, 150: WPT normal-flow block-replaced-height-007)
         ah = dom_atributo(n, "height")
@@ -9277,7 +9280,7 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     if imagen_mascara != nil
         imagen_mascara.alto = bt + pt + alto + pb + bb
     end
-    if n.nombre == "iframe" and not dom_es_youtube(dom_atributo(n, "src"))
+    if not es_media and dom_es_iframe(n) and not dom_es_youtube(dom_atributo(n, "src"))
         hueco = _dibujo(D_MARCO, cx, cy, interior, alto_caja - bt - bb - pt - pb, 0)
         hueco.nodo = n
         m.pagina.dibujos.push(hueco)
@@ -12196,7 +12199,8 @@ func _componible(d: Dibujo) -> Bool
     elif d.tipo == D_IMAGEN
         return d.nodo != nil and (d.nodo.nombre == "img" or d.nodo.nombre == "svg" or d.nodo.nombre == "image")
     elif d.tipo == D_FONDO
-        return d.estilo == 0 and d.nodo != nil and d.nodo.estilo != nil and _val(d.nodo.estilo, "background-attachment", "scroll") != "fixed"
+        # (estilo 1, una máscara teñida: imagenes_puntos)
+        return d.nodo != nil and d.nodo.estilo != nil and (d.estilo == 1 or d.estilo == 0 and _val(d.nodo.estilo, "background-attachment", "scroll") != "fixed")
     end
     return false
 end
@@ -15210,7 +15214,7 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
     alto_abs = ""
     alto_css = _val(e, "height", "auto")
     # (un <iframe> no se estira: mide lo suyo)
-    estirado = tiene_t and tiene_b and alto_css == "auto" and not es_tabla and al == "" and n.nombre != "iframe"
+    estirado = tiene_t and tiene_b and alto_css == "auto" and not es_tabla and al == "" and not dom_es_iframe(n)
     en_cien = _alto_en_cien(e)
     at = _px(e, "top", ch)
     ab = _px(e, "bottom", ch)
@@ -17282,8 +17286,8 @@ func _piezas_medir(piezas: [Pieza])
         if linea + hueco + fin_max > _celda_max
             _celda_max = linea + hueco + fin_max
         end
-        if trozo + fin > _celda_min
-            _celda_min = trozo + fin
+        if trozo + fin + p.guion > _celda_min
+            _celda_min = trozo + fin + p.guion
         end
         linea = linea + hueco + p.ancho
         trozo = trozo + p.ancho
@@ -17925,7 +17929,7 @@ func _ancho_flotante_medir(m: Maquetador, h: Nodo, ancho: Int) -> Int
         end
         return w + caja + extra
     end
-    if h.nombre == "iframe"
+    if dom_es_iframe(h)
         # un <iframe> que flota o es inline-block: su ancho (el atributo o 300 px), no el de lo de dentro, que no se
         # pinta (medía 0; WPT inline-block-replaced-height-004)
         w = Int(dom_atributo(h, "width"))
@@ -21366,7 +21370,7 @@ end
 func _piezas(m: Maquetador, n: Nodo, e_padre: {String: String}, piezas: [Pieza], enlace: String)
     # (lo de dentro de un <iframe> no se pinta nunca, ni texto ni elementos: los checkbox que la prueba 55 de Acid3
     # mete en un iframe salían junto a las instrucciones)
-    if n.padre != nil and n.padre.tipo == DOM_ELEMENTO and n.padre.nombre == "iframe"
+    if n.padre != nil and n.padre.tipo == DOM_ELEMENTO and dom_es_iframe(n.padre)
         return
     end
     if n.tipo == DOM_TEXTO
@@ -24111,15 +24115,23 @@ func _palabras_crudas(u: String) -> [String]
             i = i + 1
         end
         j = i
-        while j < n and str_code(u, j) != 32 and not (str_code(u, j) >= 9 and str_code(u, j) <= 13 and str_code(u, j) != 11)
+        while j < n and str_code(u, j) != 32 and not (str_code(u, j) >= 9 and str_code(u, j) <= 13 and str_code(u, j) != 11) and not _guion_opcional(u, j)
             j = j + 1
         end
         if j > i
             r.push(u[i:j])
         end
         i = j
+        while i + 1 < n and _guion_opcional(u, i)
+            i = i + 2
+        end
     end
     return r
+end
+
+# ¿Hay un guion opcional (U+00AD) en el byte i de un texto en UTF-8?
+func _guion_opcional(u: String, i: Int) -> Bool
+    return str_code(u, i) == 194 and i + 1 < u.length and str_code(u, i + 1) == 173
 end
 
 # ¿El texto de antes de n, en su misma línea, acaba en una letra? (la palabra de n empieza en él: "W<b>wide</b>")
@@ -24682,7 +24694,7 @@ end
 func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piezas: [Pieza], enlace: String, elemento: Nodo, nodo_texto: Nodo)
     # (lo de dentro de un <iframe> no se pinta nunca: es el texto de reserva de los navegadores sin marcos; el "FAIL" de
     # los iframes de Acid3, tarea 41c)
-    if elemento != nil and elemento.nombre == "iframe"
+    if elemento != nil and dom_es_iframe(elemento)
         return
     end
     texto = texto_dom
@@ -24860,6 +24872,9 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
     end
     if ws == "pre"
         # cada línea tal cual; los saltos de línea cortan
+        if str_find(texto, str_char(173)) >= 0 and str_find(texto, str_char(195)) < 0
+            texto = str_replace(texto, str_char(173), "")
+        end
         var crudas_pre: [String] = nil
         if letras_hay and nodo_texto != nil and nodo_texto.unicode != nil
             crudas_pre = str_split(nodo_texto.unicode, "\n")
@@ -25015,9 +25030,20 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
             if c == 32 or c == 9 or c == 10 or c == 13 or c == 12
                 hubo = true
                 i = i + 1
+            elif c == 173
+                # (un guion opcional, &shy;: la palabra de delante, si va pegada, lo lleva detrás: 4 de más en blancos. Detrás de
+                # un 195 no lo es: es la "í" de un texto que sigue en UTF-8)
+                if not hubo and blancos.length > 0 and blancos[blancos.length - 1] < 4
+                    blancos[blancos.length - 1] = blancos[blancos.length - 1] + 4
+                end
+                i = i + 1
             else
                 j = i
-                while j < n and str_code(texto, j) != 32 and str_code(texto, j) != 9 and str_code(texto, j) != 10 and str_code(texto, j) != 13 and str_code(texto, j) != 12
+                while j < n
+                    c = str_code(texto, j)
+                    if (c == 173 and (j == 0 or str_code(texto, j - 1) != 195)) or (c <= 32 and (c == 32 or c == 10 or c == 9 or c == 13 or c == 12))
+                        break
+                    end
                     j = j + 1
                 end
                 palabra = texto[i:j]
@@ -25056,17 +25082,21 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
                 trozo0 = 0
                 pegado = 0
                 q = 0
+                # (con la raya, el guion largo y los puntos suspensivos en sus bytes de Windows)
+                rayas = fp != 0 and letras_pagina != LETRAS_SIGNOS and letras_pagina != LETRAS_DIBUJOS
                 while q < palabra.length - 1
                     cq = str_code(palabra, q)
                     cn = str_code(palabra, q + 1)
                     corta = false
                     junta = fp != 0 and _dudosa(palabra, q)
                     if cq == 63 and cn != 47 and cn != 63
-                        corta = true
-                    elif (cq == 45 or (fp != 0 and (cq == 150 or cq == 151))) and q > 0 and _es_letra(str_code(palabra, q - 1)) and _es_letra(cn)
-                        corta = true
+                        corta = q + 1 - trozo0 >= 2
+                    elif (cq == 45 or (rayas and cq == 150)) and q > 0 and _es_letra(str_code(palabra, q - 1)) and _es_letra(cn)
+                        corta = q + 1 - trozo0 >= 2
+                    elif rayas and (cq == 151 or cn == 151 or cq == 133)
+                        corta = _corta_raya(cq, cn)
                     end
-                    if junta or (corta and q + 1 - trozo0 >= 2)
+                    if junta or corta
                         t = palabra[trozo0:q + 1]
                         palabras.push(t)
                         if trozo0 > 0
@@ -25123,6 +25153,12 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
         while k < palabras.length
             resto = palabras[k]
             como = blancos[k]
+            blando = 0
+            if como >= 4
+                blando = 4
+                como = como - 4
+            end
+            de_antes = como
             corte = str_find(resto, str_char(160))
             while corte >= 0
                 fin = corte + str_char(160).length
@@ -25139,8 +25175,8 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
             end
             if resto != ""
                 pals.push(resto)
-                blas.push(como)
-                if como == 3 and blancos[k] != 3
+                blas.push(como + blando)
+                if como == 3 and de_antes != 3
                     ancs.push(font_text_width(resto) + ls * resto.length)
                 else
                     ancs.push(anchos[k])
@@ -25162,8 +25198,19 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
     sin_cortes = e["white-space"] == "nowrap"
     primera = true
     k = 0
+    if texto.length > 0 and str_code(texto, 0) == 173 and not sin_cortes and piezas.length > 0
+        # (el guion opcional detrás de otro elemento: "<b>Donau</b>&shy;schiff")
+        _guion_a(piezas[piezas.length - 1], e)
+        font_use(f)
+        font_style(estilo)
+    end
     while k < palabras.length
-        hubo_blanco = blancos[k] == 1
+        como = blancos[k]
+        con_guion = como >= 4
+        if con_guion
+            como = como - 4
+        end
+        hubo_blanco = como == 1
         # un blanco antes cuenta una vez: si la pieza anterior ya acaba en espacio, no otro
         espacio = 0
         if (hubo_blanco or m.blanco > 0) and not (piezas.length > 0 and _termina_en_blanco(piezas))
@@ -25201,7 +25248,7 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
         pz.sub_sep = sub_sep
         pz.sub_raya = sub_raya
         pz.sub_de = sub_de
-        if not hubo_blanco and not pendiente and piezas.length > 0 and blancos[k] != 2
+        if not hubo_blanco and not pendiente and piezas.length > 0 and como != 2
             anterior = piezas[piezas.length - 1]
             # (tras una imagen, un control o un inline-block se puede cortar: WPT inline-block-width-002b)
             if _solo_hueco(anterior)
@@ -25209,18 +25256,30 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
             else
                 pz.pegada = not anterior.salto and not anterior.imagen and not anterior.video and not anterior.control and anterior.caja == nil and not str_ends(anterior.texto, " ")
             end
+            if pz.pegada and pz.texto != ""
+                # (tras un guion opcional se puede, y al lado de una raya: "uno&mdash;<b>dos</b>")
+                q = _ultima_de_verdad(piezas)
+                if q >= 0 and piezas[q].texto != ""
+                    pz.pegada = piezas[q].guion == 0 and not _corta_raya(str_code(piezas[q].texto, piezas[q].texto.length - 1), str_code(pz.texto, 0))
+                end
+            end
         end
-        if blancos[k] == 3
+        if como == 3
             pz.pegada = true
         end
         if sin_cortes and piezas.length > 0 and (not primera or hubo_blanco)
             pz.pegada = true
         end
+        if con_guion and not sin_cortes
+            _guion_a(pz, e)
+            font_use(f)
+            font_style(estilo)
+        end
         primera = false
         piezas.push(pz)
         k = k + 1
     end
-    hubo_blanco = blanco_final or (palabras.length == 0 and texto.length > 0)
+    hubo_blanco = blanco_final or (palabras.length == 0 and texto.length > 0 and str_code(texto, 0) != 173)
     if hubo_blanco and palabras.length == 0 and _pegado_a(piezas) and piezas[piezas.length - 1].nodo != elemento and bl == 0
         # (solo un blanco, de un elemento con fondo: suyo, para que se vea; "a<span class=raya> </span>b")
         pz = Pieza(" ", espacio_ancho + ls, alto, base, f, estilo, color, tachado, enlace, 0, false, false)
@@ -25241,6 +25300,7 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
     if hubo_blanco and piezas.length > 0
         # el blanco final se nota en la siguiente palabra (de otro elemento)
         ultima = piezas[piezas.length - 1]
+        ultima.guion = 0
         if ultima.imagen or ultima.video or ultima.control or ultima.caja != nil or ultima.chica > 0 or bl != 0 or _solo_hueco(ultima) or (ultima.nodo != elemento and not ultima.salto and not str_ends(ultima.texto, " "))
             # (tras una imagen, un control o un inline-block, el blanco va delante de lo siguiente: pegado a la caja
             # la ensanchaba y, al final de la línea, la última del menú de freemem.space bajaba a otra; tras el hueco
@@ -25437,6 +25497,29 @@ func _es_minuscula(c: Int) -> Bool
 end
 
 # Una letra o un dígito (ASCII, o cualquier carácter por encima de 127)
+# Se le pone a p el guion opcional que lleva detrás, si se puede cortar por él (hyphens)
+func _guion_a(p: Pieza, e: {String: String})
+    if p.texto == "" or p.fuente == 0 or p.imagen or p.caja != nil or str_ends(p.texto, " ") or _val(e, "hyphens", _val(e, "-webkit-hyphens", "manual")) == "none"
+        return
+    end
+    font_use(p.fuente)
+    font_style(p.estilo)
+    p.guion = _mayor_de(font_text_width("-") + p.espaciado, 1)
+end
+
+# ¿Se puede cortar la línea entre las letras a y b, si una es la raya (151) o la primera los puntos suspensivos (133)? (UAX #14,
+# clases B2 e IN: por los dos lados de la raya, menos junto a comillas, paréntesis, otra raya o lo que cierra)
+func _corta_raya(a: Int, b: Int) -> Bool
+    if b <= 32 or b == 160 or b == 171 or b == 187 or (b >= 145 and b <= 148) or b == 133 or b == 150 or str_find("!\"'),-./:;?]}", str_char(b)) >= 0
+        return false
+    elif a == 133
+        return _es_letra(b)
+    elif a == 151
+        return b != 151
+    end
+    return b == 151 and a > 32 and a != 160 and a != 161 and a != 171 and a != 187 and a != 191 and not (a >= 145 and a <= 148) and str_find("\"'([{", str_char(a)) < 0
+end
+
 func _es_letra(c: Int) -> Bool
     return (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c > 127
 end
@@ -25937,7 +26020,11 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
                 end
             end
         end
-        if linea.length > 0 and not _solo_blancos(p) and (forzado or de_una or estorba or (ocupado + hueco + p.ancho > lw - sangria - menos and ocupado + hueco + p.ancho - _cuelga_con(linea, p) > lw - sangria - menos))
+        guion = 0
+        if p.guion > 0 and linea.length > 0
+            guion = _guion_cuenta(piezas, i_pieza, p, lw - sangria - menos - ocupado - hueco)
+        end
+        if linea.length > 0 and not _solo_blancos(p) and (forzado or de_una or estorba or (ocupado + hueco + p.ancho + guion > lw - sangria - menos and ocupado + hueco + p.ancho + guion - _cuelga_con(linea, p) > lw - sangria - menos))
             # (el blanco del final de una palabra cuelga fuera de la línea: no cuenta para ver si cabe)
             # se corta antes de la última pieza no pegada: las pegadas pasan juntas a la siguiente
             k = linea.length
@@ -25975,6 +26062,11 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
                 quedan = quedan - 1
                 _linea_corta = quedan == 0
                 dib0 = m.pagina.dibujos.length
+                j = _ultima_de_verdad(linea)
+                if j >= 0 and linea[j].guion > 0
+                    # (se corta por un guion opcional: ahora se ve)
+                    linea[j] = _pieza_trozo(linea[j], linea[j].texto + "-", true)
+                end
                 cy = cy + _poner_linea(m, linea, x + lx + sangria, cy, lw - sangria, e1, 0)
                 if sangrado != 0
                     _sangria_contar(m, dib0, x + lx, sangrado)
@@ -26075,6 +26167,21 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
         _linea_ultima = false
     end
     return cy - y
+end
+
+# Lo que cuenta el guion opcional de p para ver si cabe en libre px: nada si cabe el resto de su palabra, que no se corta
+func _guion_cuenta(piezas: [Pieza], i: Int, p: Pieza, libre: Int) -> Int
+    w = p.ancho
+    q = p
+    while q.guion > 0 and i < piezas.length and w <= libre
+        q = piezas[i]
+        w = w + q.espacio + q.ancho
+        i = i + 1
+    end
+    if w - _cuelga(q) <= libre
+        return 0
+    end
+    return p.guion
 end
 
 # Dónde empieza la última línea que puso _lineas y lo que le queda libre (para un flotante en medio de un texto)
