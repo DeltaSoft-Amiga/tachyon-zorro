@@ -13694,3 +13694,8 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   cambio del JavaScript solo repintaba su zona, la foto recién decodificada quedaba sin pintar (su marco, vacío) hasta el siguiente pintado entero.
   Se veía siempre en Big Book of Amiga Hardware, con su barra animada. Ahora queda apuntado (`Imagenes.de_paso`) y en la misma vuelta se repinta el
   rectángulo de esas fotos (`documento_de_paso`, `repintar_trozo`); un pintado entero lo quita. Prueba: `test_documento_de_paso`.
+
+### 2026-12-29 — Chipnotik en la página de inicio
+
+- La página de inicio enlaza también Chipnotik (`https://chipnotik.freemem.space/`), con su texto en los nueve catálogos
+  (746). En Linux se abre pulsando la casilla y se ve como en Chrome.
