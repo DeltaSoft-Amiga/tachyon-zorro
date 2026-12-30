@@ -13843,3 +13843,10 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 - Un servidor que frena (429) la mitad de las hojas de una página (blog.amigaguru.com: 45 de 91, a cuatro por segundo) la dejaba mal colocada hasta que
   llegaba la última, 20 s después. Ahora las que van llegando se ponen cada dos segundos, sin gastar en eso más de la décima parte del tiempo
   (`documento_hojas_tarde`). Prueba: `test_documento_hojas_frenadas`.
+- css-ui (WPT `css/css-ui`, 91 subpruebas más): `interactivity`, que también hace de atributo `inert`, y lo inerte ya no recibe el ratón
+  (`_sin_raton`, lib/maqueta.dash); `outline-width` cuenta aunque no haya estilo, `outline-color: auto`, `outline-offset: inset`, `hidden` e `invert` fuera;
+  `cursor` con sus imágenes comprobadas; `caret-color` con dos colores; `user-select` con sus palabras. Prueba: `test_css_interfaz`.
+- Campos de formulario (WPT `the-input-element`, de 1534 a 1873 de 2011): en un grupo de radio queda un solo marcado también al entrar uno en el árbol o al
+  cambiarle el `type`, el `name` o el `form`, y el grupo se busca en toda la página (`form="..."`); Tab pasa una vez por grupo; `showPicker()` (sin ventana
+  que abrir: comprueba y gasta la activación); `<input type=color>` con `alpha` y `colorspace`; el cursor, al principio, en un campo que pasa a ser de texto.
+  Falta: `pattern` y `setCustomValidity` en `:invalid`; el ancho y el alto de `<input type=image>` sin pintar. Prueba: `test_campos_tipo`.
