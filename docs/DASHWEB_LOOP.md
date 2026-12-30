@@ -13699,3 +13699,12 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 
 - La página de inicio enlaza también Chipnotik (`https://chipnotik.freemem.space/`), con su texto en los nueve catálogos
   (746). En Linux se abre pulsando la casilla y se ve como en Chrome.
+
+### 2026-12-29 — Un vídeo que falla lo dice
+
+- Al fallar un vídeo, la barra se quedaba en "Video: asking YouTube..." y su recuadro en "...": `videos_a_la_vista` solo pinta los que han
+  empezado, y el que falla vuelve a enseñar su cartel, que solo sale en un pintado entero. Ahora `videos_fallo` da el motivo una vez, y con él se
+  repinta la página y se escribe en la barra. Los motivos pasan por el catálogo (747 a 752): estaban fijos en castellano.
+- Si YouTube no da el vídeo porque pide iniciar sesión (`LOGIN_REQUIRED`: la edad, o su control de robots), se dice así (`youtube_pide_sesion`), y
+  la traza también. No se esquiva: ni cambiar el saludo TLS ni nada parecido para que no lo note.
+- Prueba: `test_video_fallo`. Visto en Linux y en MorphOS emulado (el recuadro y la barra). Las pruebas de vídeo del Amiga, sin pasar.
