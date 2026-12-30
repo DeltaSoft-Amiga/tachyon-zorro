@@ -4825,6 +4825,15 @@ static JSValue _jsdom_svg_transform(JSContext *ctx, JSValueConst this_val, int a
     return _jsdom_cadena(ctx, jsdom_svg_transform(n, argc > 1));
 }
 
+/* __dashweb_svg_texto(el): the characters of a SVG text, "x y advance rotation ascent descent shift shown", separated by commas */
+static JSValue _jsdom_svg_texto(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    _JsDom *d = _jsdom_de(ctx);
+    _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL;
+    if (!n) return JS_NewString(ctx, "");
+    if (d && d->doc) _jsdom_caja_al_dia(ctx, d->doc);
+    return _jsdom_cadena(ctx, jsdom_svg_texto(n));
+}
+
 /* __dashweb_formas(svg, x, y): the shapes of a <svg> at that point of the window, the top one first (any other element: itself, if no clip-path hides it there) */
 static JSValue _jsdom_formas(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     _JsDom *d = _jsdom_de(ctx);
@@ -5753,6 +5762,7 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_color", JS_NewCFunction(m->ctx, _jsdom_color, "__dashweb_color", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_es_svg", JS_NewCFunction(m->ctx, _jsdom_es_svg, "__dashweb_es_svg", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_svg_transform", JS_NewCFunction(m->ctx, _jsdom_svg_transform, "__dashweb_svg_transform", 1));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_svg_texto", JS_NewCFunction(m->ctx, _jsdom_svg_texto, "__dashweb_svg_texto", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_formas", JS_NewCFunction(m->ctx, _jsdom_formas, "__dashweb_formas", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_en_punto", JS_NewCFunction(m->ctx, _jsdom_en_punto, "__dashweb_en_punto", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_cerca", JS_NewCFunction(m->ctx, _jsdom_cerca_js, "__dashweb_cerca", 3));

@@ -13930,3 +13930,18 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   `transform` de fuera, y `getComputedStyle` el del atributo.
 - `esSvg` no puede preguntar `namespaceURI`, que llama a `esSvg`: mira solo la propiedad propia.
 - WPT, la parte de JavaScript de `svg/` (150 ficheros): de 523 a 1121 de 1318. Falta lo de los textos. Prueba: `test_svg_objetos`.
+
+### 2026-12-30 — Los textos de SVG, letra a letra
+
+- `lib/svg_texto.dash` (nuevo) coloca las letras de un `<text>`: `x`, `y`, `dx`, `dy` y `rotate` de sus `<tspan>`, `text-anchor` por trozos, `textLength`,
+  `<textPath>` (también `side="right"`), `writing-mode`, `letter-spacing`, líneas base y blancos. Lo usan el dibujo (`_svg_texto`, lib/maqueta.dash) y el
+  JavaScript (`maqueta_svg_texto`): una sola cuenta. Antes, un `<text>` era una línea de un color, siempre derecha.
+- Las letras seguidas van en un dibujo; lo girado, en un grupo (`_girar_grupo`), y lo inclinado, estirado o del revés, en un plano (`_svg_plano`), con una
+  letra más grande para que no salga borroso. `fill` con transparencia, `stroke`, degradados lineales (un color por letra), subrayados.
+- El contorno sin relleno se pinta con las letras del color liso de detrás: sobre otro dibujo no queda hueco. En el Amiga la transparencia se mezcla con ese
+  mismo color.
+- El texto va encima de la imagen del `<svg>`: una forma que se pinta después y lo tapa, aquí no lo tapa. Sin hacer: `inline-size`, `shape-inside`,
+  `::first-letter`, letras de derecha a izquierda.
+- Un `.svg` abierto solo es ahora una página con su `<svg>` (`svg_a_html`, lib/html5.dash), con textos, enlaces y JavaScript; por la red era una `<img>`.
+- `tools/wpt.py` cuenta también las pruebas `.svg` (452 en `svg/`; antes solo las `.html`): pasan 216. WPT de JavaScript: de 1121 a 1202 de 1318.
+- Pruebas: `test_svg_letras`, `test_svg_suelto`.

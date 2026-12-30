@@ -22,6 +22,7 @@ import "fuente_web.dash"
 import "letras.dash"
 import "svg_camino.dash"
 import "svg_punto.dash"
+import "svg_texto.dash"
 import "agente.dash"
 
 const D_RECT = 1
@@ -16055,6 +16056,634 @@ func _svg_lejos(a: Double, b: Double) -> Bool
     return a - b > 0.0005 or b - a > 0.0005
 end
 
+# === Los <text> de un <svg> ===
+
+# La fuente de cada letra a esa escala, y lo que ocupa (en las unidades del dibujo)
+func _svg_letras_medir(m: Maquetador, l: [SvgLetra], escala: Double)
+    var de: Nodo = nil
+    f = 0
+    estilo = 0
+    tam = 0
+    var ls: Double = 0.0
+    var ws: Double = 0.0
+    var sube: Double = 0.0
+    var baja: Double = 0.0
+    var base: Double = 0.0
+    cambia = ""
+    for u in l
+        if u.n != de
+            de = u.n
+            e = de.estilo
+            var suyo: Double = svg_texto_tam(de)
+            tam = Int(suyo * escala + 0.5)
+            if tam < 4
+                tam = 4
+            end
+            familia = svg_texto_valor(de, "font-family", "sans-serif")
+            f = _fuente_ancha(m, familia, tam, _cara_de(e))
+            estilo = _estilo_con(f, _estilo_texto(e))
+            font_use(f)
+            font_style(estilo)
+            sube = Double(font_baseline()) / escala
+            baja = Double(font_height() - font_baseline()) / escala
+            base = svg_texto_base(de, sube, baja)
+            ls = 0.0
+            ws = 0.0
+            v = svg_texto_valor(de, "letter-spacing", "normal")
+            if v != "normal"
+                ls = svg_texto_medida(v, suyo, suyo)
+            end
+            v = svg_texto_valor(de, "word-spacing", "normal")
+            if v != "normal"
+                ws = svg_texto_medida(v, suyo, suyo)
+            end
+            cambia = svg_texto_valor(de, "text-transform", "none")
+        end
+        if cambia != "none" and u.cruda == ""
+            u.t = letras_transformar(u.t, cambia, false)
+        end
+        if u.cruda != ""
+            # (de otro alfabeto, o un signo: con su página de letras, si la hay)
+            u.t = utf8_a_latin1(u.cruda)
+            otra = 0
+            if letras_hay and letras_palabra(u.cruda, cambia, false)
+                otra = letras_fuente(f, letras_pagina)
+            end
+            if otra != 0
+                u.t = letras_bytes
+            else
+                otra = f
+            end
+            u.fuente = otra
+            font_use(otra)
+            font_style(estilo)
+        else
+            u.fuente = f
+            font_use(f)
+            font_style(estilo)
+        end
+        u.estilo = estilo
+        u.tam = tam
+        u.sube = sube
+        u.baja = baja
+        u.base = base
+        u.avance = Double(font_text_width(u.t)) / escala
+        u.ancha = u.avance
+        u.pegada = ls == 0.0 and ws == 0.0
+        if not u.pegada
+            blancos = str_split(u.t, " ").length - 1
+            u.avance = u.avance + ls * Double(u.t.length) + ws * Double(blancos)
+        end
+    end
+    font_style(0)
+end
+
+# El <linearGradient> o <radialGradient> de un fill="url(#id)"; nil si no lo es
+func _svg_degradado(n: Nodo, v: String) -> Nodo
+    var nada: Nodo = nil
+    p = str_find(v, "#")
+    q = str_find(v, ")")
+    if p < 0 or q < p
+        return nada
+    end
+    raiz = n
+    while raiz.padre != nil
+        raiz = raiz.padre
+    end
+    de = dom_por_id(raiz, str_trim(str_replace(str_replace(v[p + 1:q], "\"", ""), "'", "")))
+    if de == nil or (de.nombre != "lineargradient" and de.nombre != "radialgradient")
+        return nada
+    end
+    return de
+end
+
+# Sus <stop>, o los del que señala
+func _svg_stops(de: Nodo) -> [Nodo]
+    var stops: [Nodo] = []
+    a = de
+    for vez in (0..4)
+        for h in a.hijos
+            if h.tipo == DOM_ELEMENTO and h.nombre == "stop"
+                stops.push(h)
+            end
+        end
+        id = dom_atributo(a, "href")
+        if id == ""
+            id = dom_atributo(a, "xlink:href")
+        end
+        if stops.length > 0 or not str_starts(id, "#")
+            break
+        end
+        raiz = a
+        while raiz.padre != nil
+            raiz = raiz.padre
+        end
+        b = dom_por_id(raiz, id[1:])
+        if b == nil
+            break
+        end
+        a = b
+    end
+    return stops
+end
+
+func _svg_stop(s: Nodo) -> Int
+    v = svg_texto_valor(s, "stop-color", "black")
+    if str_lower(v) == "currentcolor"
+        v = svg_texto_valor(s, "color", "black")
+    end
+    c = css_color_opaco(v)
+    if c < 0
+        c = 0
+    end
+    return c
+end
+
+# El degradado lineal de un fill, para las letras que ocupan esa caja (x, y, ancho, alto); nil si no se puede
+func _svg_relleno(n: Nodo, caja: [Int]) -> Dibujo
+    var nada: Dibujo = nil
+    v = str_trim(svg_texto_valor(n, "fill", "black"))
+    if caja[2] <= 0 or caja[3] <= 0 or not str_starts(v, "url(")
+        return nada
+    end
+    de = _svg_degradado(n, v)
+    if de == nil or de.nombre != "lineargradient" or dom_tiene_atributo(de, "gradienttransform") or dom_atributo(de, "gradientunits") == "userSpaceOnUse"
+        return nada
+    end
+    stops = _svg_stops(de)
+    if stops.length < 2
+        return nada
+    end
+    var x1: Double = svg_lado(de, "x1", 1.0, 0.0)
+    var y1: Double = svg_lado(de, "y1", 1.0, 0.0)
+    var dx: Double = svg_lado(de, "x2", 1.0, 1.0) - x1
+    var dy: Double = svg_lado(de, "y2", 1.0, 0.0) - y1
+    hacia = ""
+    var desde: Double = 0.0
+    var largo: Double = 1.0
+    if dy == 0.0 and dx != 0.0
+        hacia = "to right"
+        desde = x1
+        largo = dx
+    elif dx == 0.0 and dy != 0.0
+        hacia = "to bottom"
+        desde = y1
+        largo = dy
+    elif dx == 0.0
+        return nada
+    else
+        hacia = str_from_double(Double(atan2(dx * Double(caja[2]), 0.0 - dy * Double(caja[3]))) * 57.29577951308232, 2) + "deg"
+    end
+    r = "linear-gradient(" + hacia
+    for s in stops
+        var o: Double = 0.0
+        t = str_trim(dom_atributo(s, "offset"))
+        nums = svg_numeros(t)
+        if nums.length > 0
+            o = nums[0]
+            if str_ends(t, "%")
+                o = o / 100.0
+            end
+        end
+        c = _svg_stop(s)
+        color = "rgb(" + c / 65536 + "," + c / 256 % 256 + "," + c % 256 + ")"
+        r = r + ", " + color + " " + str_from_double((desde + o * largo) * 100.0, 3) + "%"
+    end
+    g = _degradado(r + ")", caja[0], caja[1], caja[2])
+    if g != nil
+        g.alto = caja[3]
+    end
+    return g
+end
+
+# Un color de SVG (fill o stroke); -1: ninguno
+func _svg_color(n: Nodo, cual: String, siempre: String) -> Int
+    v = str_trim(svg_texto_valor(n, cual, siempre))
+    if str_find(v, "var(") >= 0
+        v = str_trim(estilo_resolver_var(v, n))
+    end
+    if v == "none" or v == ""
+        return -1
+    end
+    if str_starts(v, "url(")
+        # (un degradado: el color de en medio)
+        q = str_find(v, ")")
+        de = _svg_degradado(n, v)
+        if de != nil
+            stops = _svg_stops(de)
+            if stops.length == 0
+                return -1
+            end
+            return _svg_stop(stops[stops.length / 2])
+        end
+        # (y detrás del url(), lo que se pone si no está)
+        v = str_trim(v[q + 1:])
+        if v == "" or v == "none"
+            return -1
+        end
+    end
+    if str_lower(v) == "currentcolor"
+        v = svg_texto_valor(n, "color", "black")
+    end
+    return css_color_opaco(v)
+end
+
+# De 0 a 1000, lo que se ve de las letras de n: el color, fill-opacity (o los del trazo) y la opacity de los suyos hasta el <svg>
+func _svg_opaca(n: Nodo, cual: String) -> Int
+    v = str_trim(svg_texto_valor(n, cual, "black"))
+    mil = 1000
+    if v != "none" and not str_starts(v, "url(") and str_find(v, "var(") < 0
+        if str_lower(v) == "currentcolor"
+            v = svg_texto_valor(n, "color", "black")
+        end
+        mil = css_alfa(v) * 1000 / 255
+    end
+    o = str_trim(svg_texto_valor(n, cual + "-opacity", "1"))
+    nums = svg_numeros(o)
+    if nums.length > 0
+        var x: Double = nums[0]
+        if str_ends(o, "%")
+            x = x / 100.0
+        end
+        if x < 0.0
+            x = 0.0
+        elif x > 1.0
+            x = 1.0
+        end
+        mil = Int(Double(mil) * x + 0.5)
+    end
+    if not maqueta_grupos
+        # (la opacity la mezcla _opacar_hasta)
+        return mil
+    end
+    a = n
+    while a != nil and a.tipo == DOM_ELEMENTO and a.nombre != "svg"
+        _k(a)
+        mil = mil * a.k.k_opaca / 1000
+        a = a.padre
+    end
+    return mil
+end
+
+# El color liso que hay detrás de un <svg>
+func _svg_detras(n: Nodo) -> Int
+    a = n
+    while a != nil and a.tipo == DOM_ELEMENTO
+        if a.estilo != nil and a.estilo.has("background-color") and css_alfa(a.estilo["background-color"]) == 255
+            return css_color_opaco(a.estilo["background-color"])
+        end
+        a = _ps(a)
+    end
+    return 16777215
+end
+
+func _svg_raya(m: Maquetador, u: SvgLetra, x: Int, y: Int, largo: Int, grueso: Int, color: Int, enlace: String)
+    ln = _dibujo(D_LINEA, x, y, largo, grueso, color)
+    ln.estilo = 7
+    ln.nodo = u.n
+    ln.enlace = enlace
+    m.pagina.dibujos.push(ln)
+end
+
+# Unas letras seguidas, desde u; mh, de sus unidades a la página
+func _svg_trozo(m: Maquetador, d: Dibujo, u: SvgLetra, t: String, mh: [Double], escala: Double, recta: Bool, caja: [Int])
+    if str_trim(t) == "" or svg_texto_valor(u.n, "visibility", "visible") != "visible"
+        return
+    end
+    var fx: Double = mh[0] * u.cx + mh[2] * u.cy + mh[4]
+    var fy: Double = mh[1] * u.cx + mh[3] * u.cy + mh[5]
+    px = _svg_redondo(fx)
+    py = _svg_redondo(fy)
+    color = _svg_color(u.n, "fill", "black")
+    trazo = _svg_color(u.n, "stroke", "none")
+    grueso = 0
+    if trazo >= 0
+        var g: Double = svg_texto_medida(svg_texto_valor(u.n, "stroke-width", "1"), 100.0, svg_texto_tam(u.n)) * escala
+        if g < 0.6
+            trazo = -1
+        else
+            grueso = Int(g / 2.0 + 0.3)
+            if color < 0
+                # (sin relleno: el contorno y, encima, las letras del color del fondo; las pequeñas, llenas)
+                grueso = 0
+                if u.tam >= 20
+                    grueso = 1
+                    color = _svg_detras(u.n)
+                end
+            elif grueso > u.tam / 12 and not str_starts(svg_texto_valor(u.n, "paint-order", "normal"), "stroke")
+                color = -1
+            end
+        end
+    end
+    if color < 0 and trazo < 0
+        return
+    end
+    if not maqueta_grupos
+        # (en el Amiga no se compone: mezclado con el color liso de detrás)
+        mil = _svg_opaca(u.n, "fill")
+        if color >= 0 and mil < 995
+            color = _mezclado(color, _svg_detras(u.n), mil)
+        end
+        mil = _svg_opaca(u.n, "stroke")
+        if trazo >= 0 and mil < 995
+            trazo = _mezclado(trazo, _svg_detras(u.n), mil)
+        end
+    end
+    antes = m.pagina.dibujos.length
+    # (lo que se va a estirar, con una letra más grande)
+    var suya: Double = 1.0
+    f = u.fuente
+    plana = not recta or u.estira < 0.995 or u.estira > 1.005
+    if plana and _midiendo == 0
+        suya = u.estira * Double(sqrt(mh[0] * mh[0] + mh[1] * mh[1])) / escala
+        if suya < 1.0
+            suya = 1.0
+        elif suya > 3.0
+            suya = 3.0
+        end
+        if u.tam > 60
+            suya = 1.0
+        end
+        grande = Int(Double(u.tam) * suya + 0.5)
+        suya = Double(grande) / Double(u.tam)
+        f = _fuente_ancha(m, svg_texto_valor(u.n, "font-family", "sans-serif"), grande, _cara_de(u.n.estilo))
+    end
+    font_use(f)
+    font_style(u.estilo)
+    w = font_text_width(t)
+    y = py - font_baseline() + _svg_redondo(u.base * escala * suya)
+    alto = font_height()
+    linea = y + font_baseline()
+    font_style(0)
+    for vez in (0..1)
+        c = trazo
+        r = grueso
+        if vez == 1
+            c = color
+            r = 0
+        end
+        if c < 0
+            continue
+        end
+        for k in (0..8)
+            ox = (k % 3 - 1) * r
+            oy = (k / 3 - 1) * r
+            if r == 0 and k != 4
+                continue
+            end
+            td = _dibujo(D_TEXTO, px + ox, y + oy, w, alto, c)
+            td.texto = t
+            td.fuente = f
+            td.estilo = u.estilo
+            td.nodo = u.n
+            td.enlace = d.enlace
+            m.pagina.dibujos.push(td)
+            if vez == 1 and caja != nil
+                relleno = _svg_relleno(u.n, caja)
+                if relleno != nil
+                    dib_relleno(td, relleno)
+                    dib_cw(td, td.x - caja[0])
+                    dib_ch(td, td.y - caja[1])
+                end
+            end
+        end
+    end
+    if color < 0
+        color = trazo
+    end
+    a = u.n
+    while a != nil and a.tipo == DOM_ELEMENTO and a.nombre != "svg"
+        deco = _val(a.estilo, "text-decoration", "none")
+        if deco != "none"
+            fino = _el_mayor(1, (u.tam + 7) / 14)
+            if str_find(deco, "underline") >= 0
+                _svg_raya(m, u, px, linea + _el_mayor(1, u.tam / 10), w, fino, color, d.enlace)
+            end
+            if str_find(deco, "overline") >= 0
+                _svg_raya(m, u, px, y, w, fino, color, d.enlace)
+            end
+            if str_find(deco, "line-through") >= 0
+                _svg_raya(m, u, px, linea - u.tam * 3 / 10, w, fino, color, d.enlace)
+            end
+            break
+        end
+        a = a.padre
+    end
+    if _midiendo != 0
+        return
+    end
+    # el giro y lo que se estira
+    var va: Double = u.giro
+    if not plana
+        va = va + Double(atan2(mh[1], mh[0])) * 57.29577951308232
+        grados = _svg_redondo(va * 1000.0) % 360000
+        if grados < 0
+            grados = grados + 360000
+        end
+        if grados > 50 and grados < 359950
+            _girar_grupo(m, u.n, antes, grados, px, py)
+        end
+    else
+        var co: Double = Double(cos(va / 57.29577951308232))
+        var se: Double = Double(sin(va / 57.29577951308232))
+        var q: [Double] = [mh[0], mh[1], mh[2], mh[3], 0.0, 0.0]
+        var gira: [Double] = [co * u.estira / escala, se * u.estira / escala, (0.0 - se) / escala, co / escala, 0.0, 0.0]
+        for i in (0..3)
+            gira[i] = gira[i] / suya
+        end
+        q = matriz_por(q, gira)
+        q[4] = fx - q[0] * Double(px) - q[2] * Double(py)
+        q[5] = fy - q[1] * Double(px) - q[3] * Double(py)
+        _svg_plano(m, antes, q)
+    end
+    mil = _svg_opaca(u.n, "fill")
+    if color == trazo
+        mil = _svg_opaca(u.n, "stroke")
+    end
+    if maqueta_grupos and mil < 995
+        # (transparente del todo: ni se pinta)
+        if mil <= 0
+            for i in (antes..m.pagina.dibujos.length - 1)
+                m.pagina.dibujos[i].velado = true
+            end
+        else
+            _filtrar_grupo(m, antes, [F_OPACO, mil * 10, 0, 0, 0, 0])
+        end
+    end
+end
+
+# Lo dibujado desde antes, con una matriz (inclinado, estirado o del revés)
+func _svg_plano(m: Maquetador, antes: Int, q: [Double])
+    l = m.pagina.dibujos
+    x1 = 1000000
+    y1 = 1000000
+    x2 = -1000000
+    y2 = -1000000
+    for i in (antes..l.length - 1)
+        if not _girable(l[i])
+            return
+        end
+        x1 = _el_menor(x1, l[i].x)
+        y1 = _el_menor(y1, l[i].y)
+        x2 = _el_mayor(x2, l[i].x + l[i].ancho)
+        y2 = _el_mayor(y2, l[i].y + l[i].alto)
+    end
+    w = x2 - x1
+    h = y2 - y1
+    if w < 1 or h < 1 or w > 4000 or h > 4000 or w * h > 1000000
+        return
+    end
+    var lista: [Dibujo] = []
+    g = Giro(lista, w, h, 0, 0, 0, 0, 0, w, h)
+    clave = "t" + w + " " + h
+    for i in (antes..l.length - 1)
+        clave = clave + _al_grupo(g, l[i], x1, y1)
+    end
+    g.clave0 = clave
+    g.m4 = [q[0], q[2], 0.0, q[4], q[1], q[3], 0.0, q[5], 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    g.gx = x1
+    g.gy = y1
+    ultimo = l[l.length - 1]
+    r = _dibujo(D_GIRADO, x1, y1, w, h, 0)
+    r.capa = ultimo.capa
+    r.pos = ultimo.pos
+    r.cat = ultimo.cat
+    dib_giro(r, g)
+    _plano_poner(r)
+    # (ya no lo cambia nadie: como un grupo girado)
+    var nada: [Double] = nil
+    g.m4 = nada
+    l.push(r)
+end
+
+func _svg_texto(m: Maquetador, d: Dibujo, h: Nodo, mh: [Double], dentro: [Double])
+    var det: Double = mh[0] * mh[3] - mh[1] * mh[2]
+    var sx: Double = Double(sqrt(mh[0] * mh[0] + mh[1] * mh[1]))
+    if h.estilo == nil or sx < 0.00001 or (det < 0.0000001 and det > -0.0000001)
+        return
+    end
+    svg_texto_dentro(dentro[0], dentro[1])
+    l = svg_texto_letras(h, false)
+    if l.length == 0
+        return
+    end
+    var escala: Double = matriz_escala(mh)
+    var sy: Double = det / sx
+    var torcida: Double = (mh[0] * mh[2] + mh[1] * mh[3]) / (sx * sx)
+    recta = sy > sx * 0.99 and sy < sx * 1.01 and torcida < 0.01 and torcida > -0.01
+    _svg_letras_medir(m, l, escala)
+    svg_texto_colocar(h, l, dentro)
+    var cerca: Double = 0.4 / escala
+    # (derecho del todo: lo que ocupa entero, por si se rellena con un degradado)
+    var caja: [Int] = nil
+    if recta and mh[1] < 0.001 and mh[1] > -0.001
+        var x0: Double = 1.0e9
+        var y0: Double = 1.0e9
+        var x1: Double = -1.0e9
+        var y1: Double = -1.0e9
+        for u in l
+            if u.giro != 0.0 or u.estira != 1.0
+                x1 = -2.0e9
+                break
+            end
+            if u.cx < x0
+                x0 = u.cx
+            end
+            if u.cx + u.avance > x1
+                x1 = u.cx + u.avance
+            end
+            if u.cy + u.base - u.sube < y0
+                y0 = u.cy + u.base - u.sube
+            end
+            if u.cy + u.base + u.baja > y1
+                y1 = u.cy + u.base + u.baja
+            end
+        end
+        if x1 > x0 and y1 > y0
+            caja = [_svg_redondo(mh[0] * x0 + mh[4]), _svg_redondo(mh[3] * y0 + mh[5]), _svg_redondo(mh[0] * (x1 - x0)), _svg_redondo(mh[3] * (y1 - y0))]
+        end
+    end
+    i = 0
+    while i < l.length
+        u = l[i]
+        i = i + 1
+        if not u.ve
+            continue
+        end
+        t = u.t
+        # las que siguen en línea, en el mismo dibujo
+        if u.pegada and u.estira == 1.0
+            var co: Double = Double(cos(u.giro / 57.29577951308232))
+            var se: Double = Double(sin(u.giro / 57.29577951308232))
+            var x: Double = u.cx + u.avance * co
+            var y: Double = u.cy + u.avance * se
+            while i < l.length
+                s = l[i]
+                if s.n != u.n or s.fuente != u.fuente or not s.ve or not s.pegada or s.estira != 1.0 or s.giro - u.giro > 0.05 or u.giro - s.giro > 0.05 or s.cx - x > cerca or x - s.cx > cerca or s.cy - y > cerca or y - s.cy > cerca
+                    break
+                end
+                t = t + s.t
+                x = s.cx + s.avance * co
+                y = s.cy + s.avance * se
+                i = i + 1
+            end
+        end
+        _svg_trozo(m, d, u, t, mh, escala, recta, caja)
+    end
+end
+
+# Para el JavaScript: por cada letra de h, "x y avance giro sube baja base se ve", en las unidades del dibujo
+var _svgt_de: Nodo = nil
+var _svgt_num: Int = -1
+var _svgt_dice: String = ""
+
+func maqueta_svg_texto(h: Nodo, version: Int) -> String
+    if h == _svgt_de and version == _svgt_num
+        return _svgt_dice
+    end
+    raiz = h
+    while raiz != nil and raiz.nombre != "text"
+        raiz = raiz.padre
+    end
+    if raiz == nil or raiz.estilo == nil or h.estilo == nil
+        return ""
+    end
+    dentro = svg_mide_dentro(raiz)
+    svg_texto_dentro(dentro[0], dentro[1])
+    l = svg_texto_letras(raiz, true)
+    if l.length > 0
+        # (una letra diminuta o enorme se mide a otro tamaño)
+        var escala: Double = 1.0
+        var tam: Double = svg_texto_tam(raiz)
+        if tam > 0.0 and (tam < 7.0 or tam > 200.0)
+            escala = 100.0 / tam
+        end
+        var nada: [Dibujo] = []
+        m = Maquetador(Pagina(nada, 0, 0, 0), _fuentes_abiertas, _topaz)
+        _svg_letras_medir(m, l, escala)
+        svg_texto_colocar(raiz, l, dentro)
+    end
+    var r: [String] = []
+    for u in l
+        a = u.n
+        while a != nil and a != h
+            a = a.padre
+        end
+        if a == nil
+            continue
+        end
+        ve = "1"
+        if not u.ve
+            ve = "0"
+        end
+        r.push(str_from_double(u.cx, 5) + " " + str_from_double(u.cy, 5) + " " + str_from_double(u.avance, 5) + " " + str_from_double(u.giro, 5) + " " + str_from_double(u.sube, 5) + " " + str_from_double(u.baja, 5) + " " + str_from_double(u.base, 5) + " " + ve)
+    end
+    _svgt_de = h
+    _svgt_num = version
+    _svgt_dice = str_join(r, ",")
+    return _svgt_dice
+end
+
 # mt: de las unidades de n a la página; dentro: lo que mide su <svg>, para los %
 func _svg_textos_de(m: Maquetador, d: Dibujo, n: Nodo, mt: [Double], dentro: [Double])
     for h in n.hijos
@@ -16071,69 +16700,7 @@ func _svg_textos_de(m: Maquetador, d: Dibujo, n: Nodo, mt: [Double], dentro: [Do
         # (sin transform, la de nada)
         mh = matriz_por(mt, svg_matriz(tr))
         if h.nombre == "text"
-            t = str_trim(str_replace(dom_texto(h), "\n", " "))
-            if t != ""
-                e = h.estilo
-                fs = 16
-                if dom_atributo(h, "font-size") != ""
-                    fs = estilo_px(dom_atributo(h, "font-size"), 16, 0)
-                elif e != nil and e.has("font-size")
-                    fs = estilo_px(e["font-size"], 0, 0)
-                end
-                tam = Int(Double(fs) * matriz_escala(mh))
-                if tam < 6
-                    tam = 6
-                end
-                familia = "sans-serif"
-                if e != nil and e.has("font-family")
-                    familia = e["font-family"]
-                end
-                estilo = 0
-                peso = dom_atributo(h, "font-weight")
-                if peso == "" and e != nil and e.has("font-weight")
-                    peso = e["font-weight"]
-                end
-                if peso == "bold" or (peso.length >= 3 and str_code(peso, 0) <= 57 and Int(peso) >= 600)
-                    estilo = EST_NEGRITA
-                end
-                f = _fuente_ancha(m, familia, tam, 100 + 1000 * estilo)
-                font_use(f)
-                estilo = _estilo_con(f, estilo)
-                font_style(estilo)
-                w = font_text_width(t)
-                var tx: Double = svg_lado(h, "x", dentro[0], 0.0)
-                var ty: Double = svg_lado(h, "y", dentro[1], 0.0)
-                x = Int(mh[0] * tx + mh[2] * ty + mh[4])
-                y = Int(mh[1] * tx + mh[3] * ty + mh[5]) - font_baseline()
-                ancla = dom_atributo(h, "text-anchor")
-                if ancla == "" and e != nil and e.has("text-anchor")
-                    ancla = e["text-anchor"]
-                end
-                if ancla == "middle"
-                    x = x - w / 2
-                elif ancla == "end"
-                    x = x - w
-                end
-                color = -1
-                relleno = estilo_resolver_var(dom_atributo(h, "fill"), h)
-                if relleno != "" and relleno != "none"
-                    color = css_color_opaco(relleno)
-                end
-                if color < 0 and e != nil and e.has("fill") and e["fill"] != "none"
-                    color = css_color_opaco(e["fill"])
-                end
-                if color < 0
-                    color = 0
-                end
-                td = _dibujo(D_TEXTO, x, y, w, font_height(), color)
-                td.texto = t
-                td.fuente = f
-                td.estilo = estilo
-                td.nodo = h
-                td.enlace = d.enlace
-                m.pagina.dibujos.push(td)
-                font_style(0)
-            end
+            _svg_texto(m, d, h, mh, dentro)
         elif h.nombre == "foreignobject" or h.nombre == "image"
             previos = m.pagina.dibujos.length
             _svg_ajeno(m, h, mh, dentro)

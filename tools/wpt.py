@@ -35,7 +35,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from emu_run import run_programs          # noqa: E402
 from medir_visor import MAQUINAS          # noqa: E402
 
-MATCH = re.compile(r'<link[^>]+rel=["\']?match["\']?[^>]*>', re.I)
+MATCH = re.compile(r'<(?:\w+:)?link[^>]+rel=["\']?match["\']?[^>]*>', re.I)
 HREF = re.compile(r'href=["\']([^"\']+)["\']', re.I)
 FUZZY = re.compile(r'<meta\s[^>]*name=["\']?fuzzy["\']?[^>]*>', re.I)
 CONTENT = re.compile(r'content=["\']([^"\']+)["\']', re.I)
@@ -64,7 +64,7 @@ def margen(prueba, ref):
 def pares(carpeta):
     r = []
     for f in sorted((WPT / carpeta).iterdir()):
-        if f.suffix not in (".html", ".htm", ".xht", ".xhtml") or "-ref" in f.stem or f.stem.endswith("ref"):
+        if f.suffix not in (".html", ".htm", ".xht", ".xhtml", ".svg") or "-ref" in f.stem or f.stem.endswith("ref"):
             continue
         try:
             t = f.read_text(errors="replace")

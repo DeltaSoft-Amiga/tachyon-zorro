@@ -1,0 +1,742 @@
+# Las letras de un <text> de SVG, cada una en su sitio: los x, y, dx, dy y rotate del <text> y de sus <tspan>, text-anchor,
+# textLength, <textPath> y writing-mode. Con esto las pinta la maqueta y responde el JavaScript (getStartPositionOfChar,
+# getComputedTextLength, getBBox...).
+#
+#   l = svg_texto_letras(text, false)      # sus letras (true: de una en una; si no, juntas las que nada separa)
+#   # quien tiene las fuentes pone el avance, el sube y el baja de cada una
+#   svg_texto_colocar(text, l, dentro)     # y quedan con su sitio y su giro, en las unidades de text
+
+import "dom.dash"
+import "estilo.dash"
+import "svg_camino.dash"
+import "svg_punto.dash"
+import "texto.dash"
+
+struct SvgLetra
+    t: String
+    n: Nodo                  # el elemento donde está
+    via: Nodo = nil          # su <textPath>
+    dice: Int = 0            # lo que ponen los atributos: 1, x; 2, y; 4, rotate; 8, dx; 16, dy
+    x: Double = 0.0
+    y: Double = 0.0
+    dx: Double = 0.0
+    dy: Double = 0.0
+    giro: Double = 0.0       # en grados
+    avance: Double = 0.0     # lo que ocupa, con su letter-spacing
+    sube: Double = 0.0       # de la línea base a lo alto y a lo bajo de la letra
+    baja: Double = 0.0
+    ancha: Double = 0.0      # lo que mide sin nada más
+    base: Double = 0.0       # lo que la bajan dominant-baseline y baseline-shift: solo al pintarla
+    a: Double = 0.0          # a lo largo de la línea y a lo ancho, al colocarla
+    b: Double = 0.0
+    cx: Double = 0.0         # dónde empieza, al final
+    cy: Double = 0.0
+    trozo: Bool = false      # la primera de un trozo que se alinea aparte
+    estira: Double = 1.0     # lengthAdjust="spacingAndGlyphs"
+    ve: Bool = true          # false: se sale de su camino
+    derecha: Bool = false    # en vertical, de pie: las chinas y japonesas, y todas con text-orientation: upright
+    pegada: Bool = true      # sin letter-spacing ni word-spacing
+    cruda: String = ""       # lo que no cabe en Latin-1, en UTF-8
+    fuente: Int = 0
+    estilo: Int = 0
+    tam: Int = 0
+end
+
+var _sx: [SvgLetra] = nil
+var _sx_blanco: Bool = true      # lo último es un blanco (al empezar, también: no se pinta)
+var _sx_guarda: Bool = false     # y es de los que se respetan
+var _sx_con: [Nodo] = nil        # los que llevan textLength, con la primera letra y la siguiente a la última
+var _sx_desde: [Int] = nil
+var _sx_hasta: [Int] = nil
+
+func svg_texto_letras(h: Nodo, sueltas: Bool) -> [SvgLetra]
+    var l: [SvgLetra] = []
+    var c: [Nodo] = []
+    var i: [Int] = []
+    var j: [Int] = []
+    _sx = l
+    _sx_con = c
+    _sx_desde = i
+    _sx_hasta = j
+    _sx_blanco = true
+    _sx_guarda = false
+    # (xml:space vale también para lo de dentro)
+    guarda = false
+    a = h.padre
+    while a != nil and a.tipo == DOM_ELEMENTO
+        v = dom_atributo(a, "xml:space")
+        if v != ""
+            guarda = v == "preserve"
+            break
+        end
+        a = a.padre
+    end
+    var nada: Nodo = nil
+    _sx_anda(h, sueltas, guarda, nada)
+    if _sx_blanco and not _sx_guarda and l.length > 0
+        # (el blanco del final no cuenta)
+        u = l[l.length - 1]
+        u.t = u.t[:u.t.length - 1]
+        if u.t == ""
+            l.pop()
+        end
+    end
+    return l
+end
+
+# Lo que vale una propiedad que se hereda
+func svg_texto_valor(n: Nodo, cual: String, siempre: String) -> String
+    a = n
+    while a != nil and a.tipo == DOM_ELEMENTO
+        if a.estilo != nil
+            v = str_trim(a.estilo.get(cual, ""))
+            if v != "" and v != "inherit"
+                return v
+            end
+        end
+        a = a.padre
+    end
+    return siempre
+end
+
+# El tamaño de su letra
+func svg_texto_tam(n: Nodo) -> Double
+    v = svg_texto_valor(n, "font-size", "16px")
+    c = str_code(v, 0)
+    if c >= 48 and c <= 57
+        l = svg_numeros(v)
+        if l.length > 0
+            return l[0]
+        end
+    end
+    return Double(estilo_px(v, 16, 16))
+end
+
+# Una medida ("10", "1.2em", "50%") en las unidades del dibujo
+func svg_texto_medida(v: String, de: Double, tam: Double) -> Double
+    l = svg_numeros(v)
+    if l.length == 0
+        return 0.0
+    end
+    i = v.length
+    while i > 0 and (str_code(v, i - 1) >= 65 or str_code(v, i - 1) == 37)
+        i = i - 1
+    end
+    u = str_lower(v[i:])
+    if u == "" or u == "px"
+        return l[0]
+    elif u == "em"
+        return l[0] * tam
+    elif u == "%"
+        return l[0] * de / 100.0
+    elif u == "ex" or u == "ch"
+        return l[0] * tam / 2.0
+    end
+    return Double(estilo_px(v, Int(tam + 0.5), Int(de)))
+end
+
+func _sx_lista(v: String) -> [String]
+    var r: [String] = []
+    for p in str_split(str_replace(str_replace(str_replace(v, ",", " "), "\n", " "), "\t", " "), " ")
+        if p != ""
+            r.push(p)
+        end
+    end
+    return r
+end
+
+func _sx_varios(v: String) -> Bool
+    return v != "" and _sx_lista(v).length > 1
+end
+
+# ¿Van sus letras de una en una?
+func _sx_sueltas(n: Nodo) -> Bool
+    if n.nombre == "textpath" or dom_atributo(n, "rotate") != "" or dom_atributo(n, "textlength") != ""
+        return true
+    end
+    if _sx_varios(dom_atributo(n, "x")) or _sx_varios(dom_atributo(n, "y")) or _sx_varios(dom_atributo(n, "dx")) or _sx_varios(dom_atributo(n, "dy"))
+        return true
+    end
+    ls = svg_texto_valor(n, "letter-spacing", "normal")
+    ws = svg_texto_valor(n, "word-spacing", "normal")
+    return (ls != "normal" and ls != "0" and ls != "0px") or (ws != "normal" and ws != "0" and ws != "0px")
+end
+
+func _sx_anda(n: Nodo, sueltas: Bool, guarda: Bool, via: Nodo)
+    if n.estilo != nil and n.estilo.get("display", "") == "none"
+        return
+    end
+    primera = _sx.length
+    una = sueltas or _sx_sueltas(n)
+    g = guarda
+    esp = dom_atributo(n, "xml:space")
+    if esp == "preserve"
+        g = true
+    elif esp == "default"
+        g = false
+    end
+    ws = svg_texto_valor(n, "white-space", "")
+    if (str_starts(ws, "pre") and ws != "pre-line") or ws == "break-spaces"
+        g = true
+    end
+    camino = via
+    if n.nombre == "textpath"
+        camino = n
+    end
+    for h in n.hijos
+        if h.tipo == DOM_TEXTO
+            if h.unicode != nil and h.unicode != ""
+                _sx_crudo(n, h.unicode, una, g, camino)
+            else
+                _sx_texto(n, h.texto, una, g, camino)
+            end
+        elif h.tipo == DOM_ELEMENTO and (h.nombre == "tspan" or h.nombre == "a" or h.nombre == "textpath")
+            _sx_anda(h, una, g, camino)
+        end
+    end
+    if _sx.length == primera
+        return
+    end
+    _sx_ponen(n, primera)
+    if dom_atributo(n, "textlength") != ""
+        _sx_con.push(n)
+        _sx_desde.push(primera)
+        _sx_hasta.push(_sx.length)
+    end
+end
+
+func _sx_texto(n: Nodo, t: String, sueltas: Bool, guarda: Bool, via: Nodo)
+    r = ""
+    i = 0
+    ini = 0
+    # (trozo a trozo: lo que hay entre dos blancos que cambian)
+    while i < t.length
+        c = str_code(t, i)
+        if c == 32 or c == 10 or c == 9 or c == 13
+            r = r + t[ini:i]
+            if guarda or not _sx_blanco
+                r = r + " "
+            end
+            _sx_blanco = true
+            _sx_guarda = guarda
+            ini = i + 1
+        else
+            _sx_blanco = false
+        end
+        i = i + 1
+    end
+    r = r + t[ini:]
+    if r == ""
+        return
+    end
+    if not sueltas
+        u = SvgLetra(r, n)
+        u.via = via
+        _sx.push(u)
+        return
+    end
+    for k in (0..r.length - 1)
+        u = SvgLetra(r[k:k + 1], n)
+        u.via = via
+        _sx.push(u)
+    end
+end
+
+# Un texto en UTF-8: lo de Latin-1, como los demás; lo otro, de una en una
+func _sx_crudo(n: Nodo, u: String, sueltas: Bool, guarda: Bool, via: Nodo)
+    i = 0
+    ini = 0
+    while i < u.length
+        if str_code(u, i) < 196
+            i = utf8_next(u, i)
+            continue
+        end
+        if i > ini
+            _sx_texto(n, utf8_a_latin1(u[ini:i]), sueltas, guarda, via)
+        end
+        j = utf8_next(u, i)
+        c = utf8_code(u, i)
+        s = SvgLetra(utf8_a_latin1(u[i:j]), n)
+        s.cruda = u[i:j]
+        if (c >= 8203 and c <= 8207) or (c >= 8234 and c <= 8238) or (c >= 8288 and c <= 8297) or c == 65279 or (c >= 65024 and c <= 65039)
+            # (los que dicen hacia dónde va el texto, o el dibujo de un signo: no se ven)
+            s.t = ""
+            s.cruda = ""
+        end
+        s.derecha = c >= 4352 and (c <= 4607 or (c >= 11904 and c <= 55215) or (c >= 63744 and c <= 64255) or (c >= 65072 and c <= 65103) or (c >= 65281 and c <= 65376) or c >= 126976)
+        s.via = via
+        _sx.push(s)
+        _sx_blanco = false
+        if sueltas and utf8_code(u, i) > 65535
+            # (para el JavaScript son dos)
+            s = SvgLetra("", n)
+            s.via = via
+            _sx.push(s)
+        end
+        i = j
+        ini = i
+    end
+    if i > ini
+        _sx_texto(n, utf8_a_latin1(u[ini:i]), sueltas, guarda, via)
+    end
+end
+
+# Los atributos de n a las letras suyas que no tengan ya los de un elemento de más dentro
+func _sx_ponen(n: Nodo, primera: Int)
+    bit = 1
+    for cual in ["x", "y", "rotate", "dx", "dy"]
+        v = dom_atributo(n, cual)
+        if v != "" and not (n.nombre == "textpath" and bit < 4)
+            l = _sx_lista(v)
+            k = 0
+            for i in (primera.._sx.length - 1)
+                if k >= l.length
+                    if bit != 4 or l.length == 0
+                        break
+                    end
+                    # (rotate: el último, para las demás)
+                    k = l.length - 1
+                end
+                u = _sx[i]
+                if u.dice / bit % 2 == 0
+                    u.dice = u.dice + bit
+                    # (los % se ponen al colocar: aún no se sabe lo que mide el <svg>)
+                    var q: Double = svg_texto_medida(l[k], _sx_ancho, svg_texto_tam(n))
+                    if bit == 2 or bit == 16
+                        q = svg_texto_medida(l[k], _sx_alto, svg_texto_tam(n))
+                    end
+                    if bit == 1
+                        u.x = q
+                    elif bit == 2
+                        u.y = q
+                    elif bit == 4
+                        u.giro = q
+                    elif bit == 8
+                        u.dx = q
+                    else
+                        u.dy = q
+                    end
+                end
+                k = k + 1
+            end
+        end
+        bit = bit * 2
+    end
+end
+
+# Contra lo que van los % de sus atributos: lo que mide el <svg> por dentro (antes de svg_texto_letras)
+var _sx_ancho: Double = 0.0
+var _sx_alto: Double = 0.0
+func svg_texto_dentro(ancho: Double, alto: Double)
+    _sx_ancho = ancho
+    _sx_alto = alto
+end
+
+# Hacia dónde van las letras: 0, a la derecha; 1, hacia abajo; -1, hacia arriba
+func svg_texto_modo(h: Nodo) -> Int
+    v = str_lower(svg_texto_valor(h, "writing-mode", ""))
+    if v == ""
+        v = str_lower(dom_atributo(h, "writing-mode"))
+    end
+    if v == "sideways-lr"
+        return -1
+    elif v == "tb" or v == "tb-rl" or v == "vertical-rl" or v == "vertical-lr" or v == "sideways-rl"
+        return 1
+    end
+    return 0
+end
+
+# ¿Va de arriba abajo con las letras centradas en su línea? (writing-mode: vertical-*; en sideways-*, no)
+func svg_texto_centrado(h: Nodo) -> Bool
+    v = str_lower(svg_texto_valor(h, "writing-mode", dom_atributo(h, "writing-mode")))
+    return v == "tb" or v == "tb-rl" or str_starts(v, "vertical")
+end
+
+func svg_texto_colocar(h: Nodo, l: [SvgLetra], dentro: [Double])
+    if l.length == 0
+        return
+    end
+    modo = svg_texto_modo(h)
+    de_pie = svg_texto_centrado(h)
+    if de_pie
+        for u in l
+            como = svg_texto_valor(u.n, "text-orientation", "mixed")
+            u.derecha = como == "upright" or (u.derecha and como == "mixed")
+            if u.derecha
+                u.avance = svg_texto_tam(u.n) * Double(u.t.length)
+            end
+        end
+    end
+    var a: Double = 0.0
+    var b: Double = 0.0
+    var antes: Nodo = nil
+    for u in l
+        if u.via != nil and u.via != antes
+            # (un <textPath> empieza donde su camino)
+            a = 0.0
+            b = 0.0
+            u.trozo = true
+        end
+        antes = u.via
+        con_x = u.dice % 2 == 1
+        con_y = u.dice / 2 % 2 == 1
+        if con_x or con_y
+            u.trozo = true
+        end
+        if modo == 0
+            if con_x
+                a = u.x
+            end
+            if con_y
+                b = u.y
+            end
+            a = a + u.dx
+            b = b + u.dy
+        else
+            if con_y
+                a = u.y * Double(modo)
+            end
+            if con_x
+                b = u.x
+            end
+            a = a + u.dy * Double(modo)
+            b = b + u.dx
+        end
+        u.a = a
+        u.b = b
+        a = a + u.avance
+    end
+    l[0].trozo = true
+    for k in (0.._sx_con.length - 1)
+        if k < _sx_con.length
+            _sx_estirar(l, _sx_con[k], _sx_desde[k], _sx_hasta[k], dentro)
+        end
+    end
+    _sx_anclar(l)
+    for u in l
+        if modo == 0
+            u.cx = u.a
+            u.cy = u.b
+        else
+            u.cx = u.b
+            u.cy = u.a * Double(modo)
+            if u.derecha and de_pie
+                u.cx = u.cx - u.ancha / 2.0
+                u.cy = u.cy + u.sube
+                u.pegada = false
+            elif u.via == nil
+                u.giro = u.giro + 90.0 * Double(modo)
+            end
+        end
+    end
+    _sx_por_camino(l, dentro)
+end
+
+# textLength: sus letras ocupan eso, con los huecos más anchos o con las letras estiradas; lo de detrás se corre
+func _sx_estirar(l: [SvgLetra], n: Nodo, desde: Int, hasta: Int, dentro: [Double])
+    fin = hasta
+    if fin > l.length
+        fin = l.length
+    end
+    var quiere: Double = svg_texto_medida(dom_atributo(n, "textlength"), dentro[0], svg_texto_tam(n))
+    if quiere <= 0.0 or fin <= desde
+        return
+    end
+    var x0: Double = l[desde].a
+    var x1: Double = l[desde].a
+    for i in (desde..fin - 1)
+        u = l[i]
+        if u.a < x0
+            x0 = u.a
+        end
+        if u.a + u.avance > x1
+            x1 = u.a + u.avance
+        end
+    end
+    if x1 <= x0
+        return
+    end
+    var mas: Double = quiere - (x1 - x0)
+    if str_lower(dom_atributo(n, "lengthadjust")) == "spacingandglyphs"
+        var k: Double = quiere / (x1 - x0)
+        for i in (desde..fin - 1)
+            u = l[i]
+            u.a = x0 + (u.a - x0) * k
+            u.avance = u.avance * k
+            u.estira = u.estira * k
+        end
+    else
+        huecos = fin - desde - 1
+        if huecos > 0
+            for i in (desde..fin - 1)
+                l[i].a = l[i].a + mas * Double(i - desde) / Double(huecos)
+            end
+        end
+    end
+    i = fin
+    while i < l.length and not l[i].trozo
+        l[i].a = l[i].a + mas
+        i = i + 1
+    end
+end
+
+# text-anchor, trozo a trozo
+func _sx_anclar(l: [SvgLetra])
+    i = 0
+    while i < l.length
+        j = i + 1
+        while j < l.length and not l[j].trozo
+            j = j + 1
+        end
+        ancla = svg_texto_valor(l[i].n, "text-anchor", "start")
+        if svg_texto_valor(l[i].n, "direction", "ltr") == "rtl"
+            if ancla == "start"
+                ancla = "end"
+            elif ancla == "end"
+                ancla = "start"
+            end
+        end
+        if ancla == "middle" or ancla == "end"
+            var x0: Double = l[i].a
+            var x1: Double = l[i].a
+            for k in (i..j - 1)
+                if l[k].a < x0
+                    x0 = l[k].a
+                end
+                if l[k].a + l[k].avance > x1
+                    x1 = l[k].a + l[k].avance
+                end
+            end
+            var va: Double = l[i].a - x1
+            if ancla == "middle"
+                va = l[i].a - (x0 + x1) / 2.0
+            end
+            for k in (i..j - 1)
+                l[k].a = l[k].a + va
+            end
+        end
+        i = j
+    end
+end
+
+# === Por un camino ===
+
+var _sx_puntos: [Double] = nil       # el del último <textPath>: sus puntos y a qué distancia del principio está cada uno
+var _sx_lejos: [Double] = nil
+
+func _sx_camino(via: Nodo, dentro: [Double])
+    var p: [Double] = []
+    var q: [Double] = []
+    _sx_puntos = p
+    _sx_lejos = q
+    var c: Camino = nil
+    var m: [Double] = matriz_nada()
+    d = str_trim(dom_atributo(via, "path"))
+    if d != "" and d != "none"
+        c = camino_leer(d)
+    end
+    if c == nil or c.puntos.length < 2
+        id = str_trim(dom_atributo(via, "href"))
+        if id == ""
+            id = str_trim(dom_atributo(via, "xlink:href"))
+        end
+        if not str_starts(id, "#")
+            return
+        end
+        raiz = via
+        while raiz.padre != nil
+            raiz = raiz.padre
+        end
+        de = dom_por_id(raiz, id[1:])
+        if de == nil
+            return
+        end
+        c = svg_camino_de(de, dentro)
+        if c == nil
+            return
+        end
+        m = svg_matriz(svg_transform_de(de))
+    end
+    if str_lower(str_trim(dom_atributo(via, "side"))) == "right"
+        c = _sx_del_reves(c)
+    end
+    var va: Double = 0.0
+    i = 0
+    t = 0
+    while i + 1 < c.puntos.length
+        var x: Double = m[0] * c.puntos[i] + m[2] * c.puntos[i + 1] + m[4]
+        var y: Double = m[1] * c.puntos[i] + m[3] * c.puntos[i + 1] + m[5]
+        if t < c.trozos.length and c.trozos[t] == i
+            # (otro trozo del camino: se salta)
+            t = t + 1
+        elif i > 0
+            var ax: Double = x - p[i - 2]
+            var ay: Double = y - p[i - 1]
+            va = va + Double(sqrt(ax * ax + ay * ay))
+        end
+        p.push(x)
+        p.push(y)
+        q.push(va)
+        i = i + 2
+    end
+end
+
+# El camino recorrido desde el final (side="right": las letras, por el otro lado)
+func _sx_del_reves(c: Camino) -> Camino
+    r = camino_nuevo()
+    k = c.trozos.length - 1
+    fin = c.puntos.length
+    while k >= 0
+        r.trozos.push(r.puntos.length)
+        i = fin - 2
+        while i >= c.trozos[k]
+            r.puntos.push(c.puntos[i])
+            r.puntos.push(c.puntos[i + 1])
+            i = i - 2
+        end
+        fin = c.trozos[k]
+        k = k - 1
+    end
+    return r
+end
+
+# x, y y el ángulo a esa distancia del principio
+func _sx_en(s: Double) -> [Double]
+    p = _sx_puntos
+    q = _sx_lejos
+    i = 1
+    while i < q.length - 1 and q[i] < s
+        i = i + 1
+    end
+    while i > 1 and q[i] - q[i - 1] < 0.000001
+        i = i - 1
+    end
+    var l: Double = q[i] - q[i - 1]
+    if l < 0.000001
+        l = 1.0
+    end
+    var vx: Double = (p[i * 2] - p[i * 2 - 2]) / l
+    var vy: Double = (p[i * 2 + 1] - p[i * 2 - 1]) / l
+    var t: Double = s - q[i - 1]
+    var r: [Double] = [p[i * 2 - 2] + vx * t, p[i * 2 - 1] + vy * t, vx, vy]
+    return r
+end
+
+func _sx_por_camino(l: [SvgLetra], dentro: [Double])
+    var antes: Nodo = nil
+    var total: Double = 0.0
+    var sale: Double = 0.0
+    for u in l
+        if u.via == nil
+            continue
+        end
+        if u.via != antes
+            antes = u.via
+            _sx_camino(u.via, dentro)
+            total = 0.0
+            if _sx_lejos.length > 1
+                total = _sx_lejos[_sx_lejos.length - 1]
+            end
+            sale = 0.0
+            v = dom_atributo(u.via, "startoffset")
+            if v != ""
+                sale = svg_texto_medida(v, total, svg_texto_tam(u.via))
+                if str_find(v, "%") < 0
+                    sale = sale * _sx_regla(u.via, total)
+                end
+            end
+        end
+        if total <= 0.0
+            u.ve = false
+            continue
+        end
+        var medio: Double = sale + u.a + u.avance / 2.0
+        if medio < 0.0 or medio > total
+            u.ve = false
+        end
+        if medio < 0.0
+            medio = 0.0
+        elif medio > total
+            medio = total
+        end
+        e = _sx_en(medio)
+        u.cx = e[0] - e[2] * u.avance / 2.0 - e[3] * u.b
+        u.cy = e[1] - e[3] * u.avance / 2.0 + e[2] * u.b
+        u.giro = u.giro + Double(atan2(e[3], e[2])) * 57.29577951308232
+    end
+end
+
+# El pathLength del camino: startOffset va en esa medida
+func _sx_regla(via: Nodo, total: Double) -> Double
+    if str_trim(dom_atributo(via, "path")) != ""
+        return 1.0
+    end
+    id = str_trim(dom_atributo(via, "href"))
+    if id == ""
+        id = str_trim(dom_atributo(via, "xlink:href"))
+    end
+    raiz = via
+    while raiz.padre != nil
+        raiz = raiz.padre
+    end
+    if not str_starts(id, "#")
+        return 1.0
+    end
+    de = dom_por_id(raiz, id[1:])
+    if de == nil
+        return 1.0
+    end
+    n = svg_numeros(dom_atributo(de, "pathlength"))
+    if n.length > 0 and n[0] == 0.0
+        # (todo cae más allá del final)
+        return 1.0e9
+    end
+    if n.length == 0 or n[0] < 0.0
+        return 1.0
+    end
+    return total / n[0]
+end
+
+# Lo que baja de la línea base una letra de n (dominant-baseline y baseline-shift), con lo que sube y baja la suya
+func svg_texto_base(n: Nodo, sube: Double, baja: Double) -> Double
+    var r: Double = 0.0
+    v = ""
+    if n.estilo != nil
+        v = str_lower(str_trim(n.estilo.get("alignment-baseline", "")))
+    end
+    if v == "" or v == "auto" or v == "baseline"
+        v = str_lower(svg_texto_valor(n, "dominant-baseline", "auto"))
+    end
+    if v == "middle"
+        # (a media altura de una x)
+        r = svg_texto_tam(n) * 0.26
+    elif v == "central" or (v == "auto" and svg_texto_centrado(n))
+        r = (sube - baja) / 2.0
+    elif v == "hanging"
+        r = sube * 0.8
+    elif v == "mathematical"
+        r = sube / 2.0
+    elif v == "text-before-edge" or v == "text-top" or v == "before-edge"
+        r = sube
+    elif v == "text-after-edge" or v == "ideographic" or v == "text-bottom" or v == "after-edge"
+        r = 0.0 - baja
+    end
+    a = n
+    while a != nil and a.tipo == DOM_ELEMENTO and a.nombre != "svg"
+        if a.estilo != nil
+            v = str_lower(str_trim(a.estilo.get("baseline-shift", "")))
+            if v == "super"
+                r = r - (sube + baja) / 3.0 - 1.0
+            elif v == "sub"
+                r = r + (sube + baja) / 5.0 + 1.0
+            elif v != "" and v != "baseline"
+                r = r - svg_texto_medida(v, svg_texto_tam(a), svg_texto_tam(a))
+            end
+        end
+        if a.nombre == "text"
+            break
+        end
+        a = a.padre
+    end
+    return r
+end
