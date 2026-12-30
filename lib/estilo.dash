@@ -1794,7 +1794,7 @@ func _cumple_pseudo(n: Nodo, p: String) -> Bool
         cv = _campo_valido(n)
         return cv >= 0 and (cv == 1) == (p == "user-valid")
     elif p == "in-range" or p == "out-of-range"
-        if n.nombre != "input" or not (dom_tiene_atributo(n, "min") or dom_tiene_atributo(n, "max")) or _desactivado(n) or dom_tiene_atributo(n, "readonly")
+        if n.nombre != "input" or not _campo_con_limites(n) or _desactivado(n) or dom_tiene_atributo(n, "readonly")
             return false
         end
         return _campo_fuera(n, _campo_texto(n)) == (p == "out-of-range")
@@ -1807,8 +1807,23 @@ func _cumple_pseudo(n: Nodo, p: String) -> Bool
     elif p == "open"
         return (n.nombre == "details" or n.nombre == "dialog") and dom_tiene_atributo(n, "open")
     elif p == "default"
-        return (n.nombre == "option" and dom_tiene_atributo(n, "selected")) or (n.nombre == "input" and dom_tiene_atributo(n, "checked"))
+        if n.nombre == "button" or n.nombre == "input"
+            t = str_lower(dom_atributo(n, "type"))
+            if n.nombre == "input" and (t == "checkbox" or t == "radio")
+                return dom_tiene_atributo(n, "checked")
+            end
+            return _boton_que_envia(n) and _primero_que_envia(n)
+        end
+        return n.nombre == "option" and dom_tiene_atributo(n, "selected")
     elif p == "indeterminate"
+        if n.nombre == "input"
+            t = str_lower(dom_atributo(n, "type"))
+            if t == "checkbox"
+                return n.raro.dudoso and not dom_tiene_atributo(n, "switch")
+            end
+            # (un grupo de radio sin ninguno marcado; sin name, él solo)
+            return t == "radio" and not dom_marcado(n) and (dom_atributo(n, "name") == "" or not _grupo_marcado(_arriba_del_todo(n), dom_atributo(n, "name"), _su_form(n)))
+        end
         return n.nombre == "progress" and not dom_tiene_atributo(n, "value")
     elif str_starts(p, "dir(")
         return _direccion(n) == str_lower(str_trim(p[4:p.length - 1]))
@@ -1818,12 +1833,8 @@ func _cumple_pseudo(n: Nodo, p: String) -> Bool
         return _es_titulo(n, p[8:p.length - 1])
     elif p == "placeholder-shown"
         # (un campo con placeholder y sin nada escrito)
-        if (n.nombre == "input" or n.nombre == "textarea") and dom_tiene_atributo(n, "placeholder")
-            v = n.raro.valor
-            if v == nil
-                v = dom_atributo(n, "value")
-            end
-            return v == ""
+        if (n.nombre == "textarea" or n.nombre == "input" and str_find(" checkbox radio range color date month week time datetime-local file hidden submit reset button image ", " " + str_lower(dom_atributo(n, "type")) + " ") < 0) and dom_tiene_atributo(n, "placeholder")
+            return _campo_texto(n) == ""
         end
         return false
     elif p == "scope"
@@ -1850,7 +1861,7 @@ func _cumple_pseudo(n: Nodo, p: String) -> Bool
     elif p == "only-child"
         return _es_primero(n) and _es_ultimo(n)
     elif p == "link" or p == "any-link"
-        return n.nombre == "a" and dom_tiene_atributo(n, "href") and (n != _visita_de or p == "any-link")
+        return (n.nombre == "a" or n.nombre == "area") and dom_tiene_atributo(n, "href") and (n != _visita_de or p == "any-link")
     elif p == "visited"
         return n == _visita_de
     elif p == "root"
@@ -2648,7 +2659,7 @@ func _cumple_pseudo_prep(n: Nodo, pp: PseudoPrep) -> Bool
     elif c == PSEUDO_YO
         return n == _filtro_yo
     elif c == PSEUDO_LINK
-        return n.nombre == "a" and dom_tiene_atributo(n, "href") and (n != _visita_de or pp.texto == "any-link")
+        return (n.nombre == "a" or n.nombre == "area") and dom_tiene_atributo(n, "href") and (n != _visita_de or pp.texto == "any-link")
     elif c == PSEUDO_ROOT
         return n.padre != nil and n.padre.tipo == DOM_DOCUMENTO
     elif c == PSEUDO_FIRST_CHILD or c == PSEUDO_LAST_CHILD or c == PSEUDO_ONLY_CHILD
@@ -4356,6 +4367,8 @@ var estilo_usa_contorno: Bool = false
 var estilo_anillo: Bool = false
 var estilo_usa_foco: Bool = false      # alguna hoja nombra :focus, :focus-within o :focus-visible
 var estilo_usa_foco_dentro: Bool = false   # y alguna, :focus-within: también cambia en los de arriba
+var estilo_usa_valido: Bool = false      # (:valid, :invalid y las de user-)
+var estilo_usa_grupo: Bool = false       # (:indeterminate y :default)
 
 func _rasgo_de_pseudo(p: String) -> String
     if p == "hover"
@@ -4374,10 +4387,16 @@ func _rasgo_de_pseudo(p: String) -> String
         estilo_usa_foco = true
         return ":focus"
     elif p == "valid" or p == "invalid" or p == "user-valid" or p == "user-invalid" or p == "in-range" or p == "out-of-range" or p == "placeholder-shown"
+        if str_ends(p, "valid")
+            estilo_usa_valido = true
+        end
         return "[value"
     elif p == "disabled" or p == "enabled"
         return "[disabled"
     elif p == "checked" or p == "indeterminate" or p == "default"
+        if p != "checked"
+            estilo_usa_grupo = true
+        end
         # (jsdom_marcar y formulario_marcar lo avisan con ese nombre, también el de un <option>)
         return "[checked"
     elif p == "required" or p == "optional"
@@ -4406,6 +4425,9 @@ func _campo_texto(n: Nodo) -> String
     return dom_atributo(n, "value")
 end
 
+# ¿Cumple el valor entero el pattern? 1: sí; 0: no; -1: no se sabe (src_c/tachyon.c)
+@extern("js") func campo_patron(patron: String, valor: String) -> Int
+
 # 1: vale; 0: no vale; -1: no se valida
 func _campo_valido(n: Nodo) -> Int
     if n.nombre == "form" or n.nombre == "fieldset"
@@ -4426,11 +4448,17 @@ func _campo_valido(n: Nodo) -> Int
     if n.nombre == "button"
         if t == "button" or t == "reset"
             return -1
+        elif n.raro.mal_aviso
+            return 0
         end
         return 1
     end
     if n.nombre == "input" and (t == "hidden" or t == "button" or t == "reset")
         return -1
+    end
+    if n.raro.mal_aviso
+        # (setCustomValidity)
+        return 0
     end
     exige = dom_tiene_atributo(n, "required")
     if n.nombre == "input" and (t == "checkbox" or t == "radio")
@@ -4464,12 +4492,28 @@ func _campo_valido(n: Nodo) -> Int
         if str_find(v, ":") < 1
             return 0
         end
-    elif t == "number" or t == "range"
+    elif t == "number" or _campo_de_fecha(t)
         if _campo_fuera(n, v)
             return 0
         end
     end
+    if n.nombre == "input" and dom_tiene_atributo(n, "pattern") and (t == "email" or t == "url" or not _campo_sin_patron(t))
+        if t == "email" and dom_tiene_atributo(n, "multiple")
+            for uno in str_split(v, ",")
+                if campo_patron(dom_atributo(n, "pattern"), str_trim(uno)) == 0
+                    return 0
+                end
+            end
+        elif campo_patron(dom_atributo(n, "pattern"), v) == 0
+            return 0
+        end
+    end
     return 1
+end
+
+# Los tipos de <input> en los que pattern no dice nada
+func _campo_sin_patron(t: String) -> Bool
+    return t != "" and str_find(" number range date month week time datetime-local color file image submit checkbox radio ", " " + t + " ") >= 0
 end
 
 func _hijos_validos(n: Nodo) -> Bool
@@ -4507,9 +4551,120 @@ func _opcion_elegida(n: Nodo) -> Nodo
 end
 
 # Un número fuera de su min o su max
+# ¿Tiene límites? Un min o un max en los tipos que los miran, y los de type=range siempre
+func _campo_con_limites(n: Nodo) -> Bool
+    t = str_lower(dom_atributo(n, "type"))
+    if t == "range"
+        return true
+    end
+    return (t == "number" or _campo_de_fecha(t)) and (dom_atributo(n, "min") != "" or dom_atributo(n, "max") != "")
+end
+
+func _campo_de_fecha(t: String) -> Bool
+    return t == "date" or t == "time" or t == "month" or t == "week" or t == "datetime-local"
+end
+
+# ¿Va la fecha o la hora a detrás de b? Son textos que se ordenan solos; "10:00" y "10:00:00" son la misma
+func _fecha_mayor(a: String, b: String) -> Bool
+    i = 0
+    while i < a.length or i < b.length
+        x = 48
+        y = 48
+        if i < a.length
+            x = str_code(a, i)
+        end
+        if i < b.length
+            y = str_code(b, i)
+        end
+        # (lo que falta en la más corta: ":00" o ".000"; y entre fecha y hora vale "T" o un espacio)
+        if (i >= a.length and (y == 58 or y == 46)) or (i >= b.length and (x == 58 or x == 46)) or ((x == 84 or x == 32) and (y == 84 or y == 32))
+            i = i + 1
+            continue
+        elif x != y
+            return x > y
+        end
+        i = i + 1
+    end
+    return false
+end
+
+func _boton_que_envia(n: Nodo) -> Bool
+    t = str_lower(dom_atributo(n, "type"))
+    if n.nombre == "button"
+        return t != "button" and t != "reset"
+    end
+    return n.nombre == "input" and (t == "submit" or t == "image")
+end
+
+func _su_form(n: Nodo) -> Nodo
+    p = n.padre
+    while p != nil and p.nombre != "form"
+        p = p.padre
+    end
+    return p
+end
+
+func _arriba_del_todo(n: Nodo) -> Nodo
+    a = n
+    while a.padre != nil
+        a = a.padre
+    end
+    return a
+end
+
+# (:default: el primer botón de envío de su formulario, el que pulsa la tecla Return)
+func _primero_que_envia(n: Nodo) -> Bool
+    f = _su_form(n)
+    return f != nil and _primer_envio(f) == n
+end
+
+func _primer_envio(a: Nodo) -> Nodo
+    var r: Nodo = nil
+    for h in a.hijos
+        if h.tipo == DOM_ELEMENTO
+            if _boton_que_envia(h)
+                return h
+            end
+            r = _primer_envio(h)
+            if r != nil
+                return r
+            end
+        end
+    end
+    return r
+end
+
+func _grupo_marcado(a: Nodo, nombre: String, f: Nodo) -> Bool
+    for h in a.hijos
+        if h.tipo == DOM_ELEMENTO
+            if h.nombre == "input" and dom_marcado(h) and dom_atributo(h, "name") == nombre and str_lower(dom_atributo(h, "type")) == "radio" and _su_form(h) == f
+                return true
+            elif _grupo_marcado(h, nombre, f)
+                return true
+            end
+        end
+    end
+    return false
+end
+
 func _campo_fuera(n: Nodo, v: String) -> Bool
     if v == ""
         return false
+    end
+    t = str_lower(dom_atributo(n, "type"))
+    if t == "range"
+        # (su valor se queda siempre entre los dos)
+        return false
+    elif _campo_de_fecha(t)
+        a = dom_atributo(n, "min")
+        b = dom_atributo(n, "max")
+        bajo = a != "" and _fecha_mayor(a, v)
+        alto = b != "" and _fecha_mayor(v, b)
+        if t == "time" and a != "" and b != "" and _fecha_mayor(a, b)
+            # (las horas dan la vuelta: de 22:00 a 6:00)
+            return bajo and alto
+        end
+        return bajo or alto
     end
     x = css_decimal_por(v, 1000)
     if dom_tiene_atributo(n, "min") and x < css_decimal_por(dom_atributo(n, "min"), 1000)
@@ -8778,6 +8933,7 @@ func _estilo_aplicar_partes_ya(doc: Nodo, hojas: Hojas, toques: [Toque]) -> Bool
             orden.push(t)
         end
     end
+    _toques_de_campos(toques, orden)
     if not _estilo_vars_estrena(doc, hojas, toques)
         if traza_activa
             traza("estilo entero: una --x nueva en un style")
@@ -9237,6 +9393,58 @@ func _estilo_boton(t: Toque, hojas: Hojas) -> Bool
         return true
     end
     return _estilo_subarbol(b, hojas)
+end
+
+# :valid e :invalid: lo que cambia en un campo (también required, pattern...) lo ven él, su <form> y su <fieldset>, y
+# lo que entra o sale, los de arriba. Son cambios de "value", que es como se apuntan esas pseudoclases (_pseudo_rasgo)
+func _toques_de_campos(toques: [Toque], orden: [Toque])
+    var ultimo: Nodo = nil
+    for t in toques
+        n = t.nodo
+        if n == nil or n.tipo != DOM_ELEMENTO or t.tipo == TOQUE_TODO or (t.tipo == TOQUE_ATRIBUTO and str_find(" value checked required pattern type min max step disabled readonly multiple ", " " + t.nombre + " ") < 0)
+            continue
+        end
+        if t.tipo == TOQUE_ATRIBUTO
+            if t.nombre == "type" and n.nombre == "input"
+                # (con otro tipo puede ser otra cosa: :checked, :read-write, :required)
+                orden.push(Toque(TOQUE_ATRIBUTO, n, "checked", "", "x"))
+                orden.push(Toque(TOQUE_ATRIBUTO, n, "required", "", "x"))
+                orden.push(Toque(TOQUE_ATRIBUTO, n, "readonly", "", "x"))
+            end
+            if t.nombre != "value"
+                orden.push(Toque(TOQUE_ATRIBUTO, n, "value", "", "x"))
+            end
+            if estilo_usa_grupo and (t.nombre == "checked" or t.nombre == "type")
+                _toques_del_grupo(_su_form(n), n, orden)
+            end
+        end
+        if not estilo_usa_valido or (n.padre == ultimo and ultimo != nil)
+            continue
+        end
+        ultimo = n.padre
+        p = n
+        while p != nil and p.tipo == DOM_ELEMENTO
+            if (p.nombre == "form" or p.nombre == "fieldset") and (p != n or t.tipo != TOQUE_ATRIBUTO)
+                orden.push(Toque(TOQUE_ATRIBUTO, p, "value", "", "x"))
+            end
+            p = p.padre
+        end
+    end
+end
+
+# :indeterminate y :default: marcar un radio, o cambiar un botón, cambia también a los otros de su <form>
+func _toques_del_grupo(a: Nodo, menos: Nodo, orden: [Toque])
+    if a == nil
+        a = _arriba_del_todo(menos)
+    end
+    for h in a.hijos
+        if h.tipo == DOM_ELEMENTO
+            if h != menos and (h.nombre == "button" or h.nombre == "input" and str_find(" radio submit image ", " " + str_lower(dom_atributo(h, "type")) + " ") >= 0)
+                orden.push(Toque(TOQUE_ATRIBUTO, h, "checked", "", "x"))
+            end
+            _toques_del_grupo(h, menos, orden)
+        end
+    end
 end
 
 func _estilo_toque(t: Toque, hojas: Hojas) -> Bool

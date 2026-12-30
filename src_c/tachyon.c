@@ -333,6 +333,7 @@ typedef struct _JsMotorS {
 } _JsMotor;
 static _JsMotor *_js_vivos = NULL;
 static STRPTR (*_js_blob_de)(STRPTR) = NULL;
+static LONG (*_js_patron_de)(STRPTR, STRPTR) = NULL;
 static STRPTR _js_blob_datos(STRPTR direccion);
 
 /* js_gc_siempre: the cycle collector after every script, call and job (to find reference-count bugs) */
@@ -1237,6 +1238,79 @@ static STRPTR _js_blob_datos(STRPTR direccion)
 STRPTR js_blob_datos(STRPTR direccion)
 {
     return _js_blob_de ? _js_blob_de(direccion) : _dash_str_dup((STRPTR)"", TRUE);
+}
+/* campo_patron(pattern, value) (lib/estilo.dash, :invalid): 1, the whole value matches the pattern of an <input>; 0, it
+   does not; -1, not a valid expression, or a program without lib/documento.dash (which sets the pointer: the others do
+   not ask for QuickJS when linking). With the regular expressions of QuickJS (the v flag, as HTML says), on a small
+   engine of its own: the style of a page is worked out before its scripts, or without them. The last few answers are
+   kept: a style is worked out many times */
+LONG campo_patron(STRPTR patron, STRPTR valor)
+{
+    return _js_patron_de ? _js_patron_de(patron, valor) : -1;
+}
+#include "libregexp.h"
+static LONG _js_patron_probar(JSContext *ctx, const char *patron, const char *valor, int solo)
+{
+    size_t n = strlen(patron);
+    char *u = (char *)malloc(2 * n + 7), *q = u, err[64];
+    uint8_t *bc, **cap;
+    LONG r = -1;
+    int len = 0;
+    if (!u) return -1;
+    if (!solo) { memcpy(q, "^(?:", 4); q += 4; }
+    for (; *patron; patron++) {
+        unsigned char c = (unsigned char)*patron;
+        if (c < 128) *q++ = (char)c;
+        else { *q++ = (char)(0xC0 | c >> 6); *q++ = (char)(0x80 | (c & 63)); }
+    }
+    if (!solo) { memcpy(q, ")$", 2); q += 2; }
+    *q = 0;
+    bc = lre_compile(&len, err, sizeof(err), u, (size_t)(q - u), LRE_FLAG_UNICODE_SETS, ctx);
+    free(u);
+    if (!bc) return -1;
+    if (solo) r = 1;
+    else if ((cap = (uint8_t **)calloc((size_t)lre_get_alloc_count(bc) + 1, sizeof(*cap)))) {
+        r = lre_exec(cap, bc, (const uint8_t *)valor, 0, (int)strlen(valor), 0, ctx);
+        if (r < 0) r = -1;
+        free(cap);
+    }
+    lre_realloc(ctx, bc, 0);
+    return r;
+}
+/* (an expression that goes round and round: as if it matched) */
+static ULONG _js_patron_t0 = 0;
+static int _js_patron_corta(JSRuntime *rt, void *o) { return _js_ms() - _js_patron_t0 > 250UL; }
+static LONG _js_patron(STRPTR patron, STRPTR valor)
+{
+    static JSRuntime *rt = NULL;
+    static JSContext *ctx = NULL;
+    static struct { char *p, *v; LONG r; } sabidos[8];
+    static int cual = 0;
+    const char *p = (const char *)patron, *v = (const char *)valor;
+    LONG r;
+    int i;
+    if (!p || !v) return -1;
+    for (i = 0; i < 8; i++) if (sabidos[i].p && !strcmp(sabidos[i].p, p) && !strcmp(sabidos[i].v, v)) return sabidos[i].r;
+    if (!ctx) {
+        if (!rt && !(rt = JS_NewRuntime())) return -1;
+        JS_SetMaxStackSize(rt, _js_pila_tope());
+        JS_SetInterruptHandler(rt, _js_patron_corta, NULL);
+        if (!(ctx = JS_NewContextRaw(rt))) return -1;
+    }
+    JS_UpdateStackTop(rt);
+    _js_patron_t0 = _js_ms();
+    /* (the pattern on its own first: "a)|(b" is not one, though it is between the brackets) */
+    r = _js_patron_probar(ctx, p, v, 1);
+    if (r > 0) r = _js_patron_probar(ctx, p, v, 0);
+    i = cual;
+    cual = (cual + 1) & 7;
+    free(sabidos[i].p);
+    free(sabidos[i].v);
+    sabidos[i].p = strdup(p);
+    sabidos[i].v = strdup(v);
+    if (!sabidos[i].p || !sabidos[i].v) { free(sabidos[i].p); free(sabidos[i].v); sabidos[i].p = sabidos[i].v = NULL; }
+    sabidos[i].r = r;
+    return r;
 }
 /* ==== Módulos de JavaScript (<script type="module">, import, import()) ====
    Cada módulo se llama por su dirección entera: un import se resuelve contra la del que lo pide (jsdom_modulo_url,
@@ -6445,6 +6519,7 @@ void _documento_enganchar(void)
     _lz_da_imagen = _documento_lienzo_imagen_c;
     jsdom_al_pedir_caja = _documento_por_js_c;
     jsdom_al_pedir_estilo = _documento_estilo_c;
+    _js_patron_de = _js_patron;
     _doc_desborde = _documento_desborde_c;
     _doc_en_punto = _documento_en_punto_c;
     _doc_forma_en = _documento_forma_en_c;

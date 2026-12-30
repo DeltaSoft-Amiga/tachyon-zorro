@@ -13883,3 +13883,15 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   Para AmigaOS 4 compila; no se ha ejecutado.
 - La traza lo cuenta cada 5 s: "vídeo: sonido, N ms por delante lo menos, N cortes".
 - Prueba: `test_video_adelanto`, en Linux y en el Amiga.
+
+### 2026-12-30 — Las pseudoclases de los campos
+
+- `:valid` e `:invalid` miran `pattern` y `setCustomValidity`. El patrón lo prueba `campo_patron` (src_c/tachyon.c) con las expresiones regulares de
+  QuickJS (la v, como dice HTML) en un motor pequeño aparte: el estilo se calcula antes de que haya JavaScript, y en páginas que no lo llevan. Guarda
+  las ocho últimas respuestas y corta a los 250 ms. `_documento_enganchar` se llama al nacer cualquier documento, no solo con JavaScript.
+- Lo que cambia en un campo (el valor, `required`, `pattern`, `min`, `type`...) rehace también el estilo de su `<form>` y su `<fieldset>`, que se quedaban
+  como estaban, y lo que entra o sale de ellos (`_toques_de_campos`, lib/estilo.dash).
+- `:in-range` y `:out-of-range` con fechas, semanas y horas, también las que dan la vuelta (de 22:00 a 6:00); `:indeterminate` en un grupo de radio sin
+  ninguno marcado y en una casilla con `indeterminate`; `:default` en el primer botón de envío; `:placeholder-shown` solo en los campos de texto; `:link`
+  en `<area>`; al cambiar el `type` se vuelven a mirar todas.
+- WPT `html/semantics/selectors/pseudo-classes`: de 84 a 117 de 133. Falta: `:dir`, `designMode`. Prueba: `test_campo_patron`.
