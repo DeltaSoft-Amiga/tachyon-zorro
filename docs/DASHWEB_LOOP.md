@@ -13961,3 +13961,24 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 - En los `<svg>` de dentro, `<symbol>` y `<use>`, el `width` y el `height` del CSS no cuentan, solo los atributos.
 - Los dibujos de `svg/` en WPT: de 216 a 313 de 452, sin perder ninguno. Falta: heredar del sitio dentro de un `<use>`, imágenes dentro de un SVG que es una
   imagen, `color-interpolation: linearRGB`, unidades vw y vh dentro de una imagen. Pruebas: `test_svg_formas`, `test_svg_uso_fuera`.
+
+### 2026-12-31 — Las fotos y los textos de un SVG que es una imagen
+
+Un SVG puesto con `<img>` o de fondo salía sin sus `<image>` ni sus `<text>`: nanosvg no los conoce. Así van las chapas de
+shields.io de los README de GitHub (texto y logo) y los logotipos sacados de Figma, Canva o Inkscape (una foto dentro).
+
+- **`lib/svg_fotos.dash` (nuevo).** Donde va una foto o un texto se deja una marca en el SVG que se escribe para nanosvg, y
+  `svg_decodificar` lo dibuja por partes: lo de antes, la foto o las letras, y lo de después. Así lo que va encima las tapa, y
+  valen dentro de un `clip-path`, una máscara o un `<pattern>`, que ya iban por capas. Recto va directo; girado, inclinado o
+  estirado, en una capa aparte que se pone con su matriz.
+- **Fotos:** solo `data:` (una imagen no pide nada de fuera), con `preserveAspectRatio` y `opacity`; como mucho, 200 por SVG. Con
+  una foto dentro se admite hasta 1 MB de fichero.
+- **Textos:** el documento del SVG recibe sus estilos (`<style>`, clases) y se guarda con la imagen; `maqueta_svg_suelto` coloca las
+  letras con lo mismo que las de un `<svg>` de la página (`textLength`, `text-anchor`, `tspan`, `textPath`), a la escala a la que
+  se dibuja: ampliado sale nítido. Se sueltan en `imagenes_liberar`.
+- Un `<rect rx>` como único trozo de un `clip-path` recortaba recto: ahora va por la máscara y sale redondo.
+- Una imagen que llegaba antes de la primera maqueta se quedaba sin letras: la letra de base se abre si aún no lo está.
+- En Linux, una chapa con logo cuesta 0,8 ms al escribirla y 1,3 ms al dibujarla. En el Amiga, sin medir.
+- Dibujos de SVG de WPT: 317/452 (313 antes), sin perder ninguno. Acid3, 100.
+- Pruebas: `test_svg_fotos` y `test_svg_chapa`.
+- Queda: `@font-face` de dentro de la imagen, y los textos rellenos con un degradado (salen lisos).
