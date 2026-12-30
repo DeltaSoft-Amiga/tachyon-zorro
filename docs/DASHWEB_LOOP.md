@@ -13837,7 +13837,8 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   soltaba la CPU, 43 veces por segundo, y con otro programa a la misma prioridad se perdía el turno entero (80 ms).
 - Medido en CoffinOS (Amiberry), un vídeo de 360p de YouTube, las dos versiones a la vez, veces que Paula se quedó sin nada en
   unos 30 s: con otro programa gastando todo a prioridad 0, 118 -> 0 (787 -> 852 imágenes); sin JIT, 443 -> 0 (460 -> 398).
-  Con la máquina libre no había cortes en ninguna. En un Amiga de verdad no está probado. MorphOS y AmigaOS 4 (AHI) llevan
-  la lectura por delante, sin medir.
+  Con la máquina libre no había cortes en ninguna. En un Amiga de verdad no está probado. En MorphOS emulado, el
+  mismo vídeo entero, con 740 ms por delante y sus 1095 imágenes (con AHI no se cuentan los cortes: la traza dice siempre 0).
+  Para AmigaOS 4 compila; no se ha ejecutado.
 - La traza lo cuenta cada 5 s: "vídeo: sonido, N ms por delante lo menos, N cortes".
 - Prueba: `test_video_adelanto`, en Linux y en el Amiga.
