@@ -207,6 +207,7 @@ struct Ventana
     con_adelante: Bool = false
     empezada: Int = 0        # time_ms de cuando se pidió la página (para medir la carga entera)
     aviso_scroll: Bool = false   # la vista se movió: el evento scroll del JavaScript, en el siguiente tic
+    pinta_luego: Bool = false    # y está sin pintar (pintar_luego)
     animando: Bool = false       # alguna animación de CSS viva: un fotograma en cada tic (unos 15 por segundo)
     fotograma: Int = 0           # time_ms del último fotograma pintado
     anim_en: Int = 0             # time_ms del siguiente (con animando) y con qué desplazamiento se hizo el último
@@ -565,6 +566,7 @@ func dw_inicio() -> String
     h = h + "<a href=\"tachyon:historial\"><b>" + tr(146, "History") + "</b>" + tr(147, "What you have seen") + "</a>"
     h = h + "<a href=\"tachyon:buscadores\"><b>" + tr(148, "Search engine") + "</b>" + tr(149, "Which one to search with") + "</a>"
     h = h + "<a href=\"https://hangar.freemem.space/\"><b>Hangar</b>" + tr(571, "All the Amiga software, ready to install") + "</a>"
+    h = h + "<a href=\"https://chipnotik.freemem.space/\"><b>Chipnotik</b>" + tr(746, "Chip music, to search and play") + "</a>"
     h = h + "<a href=\"https://aminet.net/\"><b>Aminet</b>" + tr(150, "Software for the Amiga") + "</a>"
     h = h + "<a href=\"https://amigaworld.net/\"><b>AmigaWorld.net</b>" + tr(151, "News and forums") + "</a>"
     h = h + "<a href=\"" + tr(158, "https://en.wikipedia.org/") + "\"><b>Wikipedia</b>" + tr(152, "The free encyclopedia") + "</a>"
@@ -655,6 +657,47 @@ func ocupado_fin()
             mui_set_text(w.v.estado, dw_ocupada_antes)
         end
     end
+end
+
+# === La página se mueve ===
+# Se pinta cuando ya no queda nada por atender, y no en cada paso: la ventana se pinta entera, y con la rueda deprisa en una
+# página pesada (0,2 s cada vez en un 68040 con JIT) la página seguía bajando varios segundos después de soltarla. Si los
+# avisos no paran, se pinta de todos modos cada PINTA_LUEGO_MAX ms
+const PINTA_LUEGO_MAX = 250
+var dw_pinta_luego: Bool = false
+var dw_pinta_luego_ms: Int = 0      # desde cuándo espera
+
+func pintar_luego(w: Ventana)
+    w.pinta_luego = true
+    if not dw_pinta_luego
+        dw_pinta_luego = true
+        dw_pinta_luego_ms = time_ms()
+    end
+end
+
+# El evento que ya espera, y 0 si no hay (o si ya toca pintar), con la página pintada
+func evento_o_pintar() -> Int
+    ev = 0
+    if time_ms() - dw_pinta_luego_ms < PINTA_LUEGO_MAX
+        ev = mui_poll_event()
+        if ev != 0 and ev != ID_TIC
+            return ev
+        end
+    end
+    dw_vuelta = time_ms()
+    dw_gasto_evento = ID_SCROLL
+    dw_pinta_luego = false
+    for w in dw_ventanas
+        if w.pinta_luego
+            w.pinta_luego = false
+            if w.abierta
+                mui_canvas_redraw(w.v.pagina)
+            end
+        end
+    end
+    ocupado_fin()
+    gasto_vuelta()
+    return ev
 end
 
 func modo_carga(w: Ventana, cargando: Bool)
@@ -1672,6 +1715,7 @@ func pinta_en(k: Int, x: Int, y: Int, ancho: Int, alto: Int)
         return
     end
     pintar(w.actual.pagina, w.actual.im, w.desde, x, y, ancho, alto)
+    w.pinta_luego = false
     w.actual.im.de_paso = false
     if w.busca != nil
         buscar_pintar(w, x, y, ancho, alto)
@@ -4838,6 +4882,14 @@ func tic(w: Ventana)
             end
         end
     end
+    if w.actual != nil and w.actual.videos != nil
+        fallo = videos_fallo(w.actual.videos)
+        if fallo != ""
+            traza("vídeo: " + fallo)
+            mui_canvas_redraw(w.v.pagina)
+            dw_estado(w, fallo)
+        end
+    end
     if w.actual != nil and w.actual.videos != nil and time_ms() - w.estado_video > 1000
         e = dw_video_estado(videos_estado(w.actual.videos))
         if e != ""
@@ -6291,7 +6343,7 @@ func marco_mover(w: Ventana, en: MarcoEn, y: Int) -> Bool
         jsdom_evento(w.actual.js, en.marco.el, "marco:desplazado")
         temporizadores(w)
     end
-    mui_canvas_redraw(w.v.pagina)
+    pintar_luego(w)
     return true
 end
 
@@ -6306,7 +6358,7 @@ func rodado(w: Ventana, r: Rodillo)
         end
         temporizadores(w)
     end
-    mui_canvas_redraw(w.v.pagina)
+    pintar_luego(w)
 end
 
 # Un <input type=range>: su bola va donde está el ratón; con el botón pulsado, con él (arrastrar)
@@ -6466,6 +6518,10 @@ func rodillo_rueda(w: Ventana, n: Int) -> Bool
     rodado(w, r)
     return true
 end
+
+# Lo que baja una muesca de la rueda, en puntos: unas tres líneas de texto, como en Firefox. Eran 30, y se quedaba corto
+# (lo contó Javier de las Rivas, en AmigaOS 4)
+const RUEDA_PASO = 60
 
 # Un paso de la rueda en la página. Primero, el JavaScript, si escucha (wheel): puede cancelarlo. Luego la caja de debajo, el
 # marco o la página. Como en Chrome, los pasos seguidos son del que empezó: al llegar una caja a su tope, la página de detrás
@@ -7751,7 +7807,13 @@ Main
             # que decodifican imágenes al acabar (0: una de ellas)
             ocupado_fin()
             gasto_vuelta()
-            ev = mui_wait_event_signals(task_signal() | rexx_signal())
+            ev = 0
+            if dw_pinta_luego
+                ev = evento_o_pintar()
+            end
+            if ev == 0
+                ev = mui_wait_event_signals(task_signal() | rexx_signal())
+            end
             dw_vuelta = time_ms()
             for t in dw_ventanas
                 # (pintado ya lo que se ve de una página larga, su maqueta entera: antes que nada)
@@ -7922,7 +7984,7 @@ Main
                 rueda = mui_canvas_wheel(w.v.insp_estilos)
                 tecla = mui_canvas_key(w.v.insp_estilos)
                 if rueda != 0
-                    mui_set_value(w.v.insp_estilos_barra, mui_get_value(w.v.insp_estilos_barra) - rueda * 30)
+                    mui_set_value(w.v.insp_estilos_barra, mui_get_value(w.v.insp_estilos_barra) - rueda * RUEDA_PASO)
                 elif tecla == 0x4D
                     mui_set_value(w.v.insp_estilos_barra, mui_get_value(w.v.insp_estilos_barra) + 20)
                 elif tecla == 0x4C
@@ -7934,7 +7996,7 @@ Main
                 rueda = mui_canvas_wheel(w.v.insp_lienzo)
                 tecla = mui_canvas_key(w.v.insp_lienzo)
                 if rueda != 0
-                    mui_set_value(w.v.insp_barra, mui_get_value(w.v.insp_barra) - rueda * 30)
+                    mui_set_value(w.v.insp_barra, mui_get_value(w.v.insp_barra) - rueda * RUEDA_PASO)
                 elif tecla == 0x4D
                     mui_set_value(w.v.insp_barra, mui_get_value(w.v.insp_barra) + 20)
                 elif tecla == 0x4C
@@ -8135,7 +8197,7 @@ Main
                     w.desde_volver = -1
                 end
                 w.desde = mui_get_value(w.v.barra)
-                mui_canvas_redraw(w.v.pagina)
+                pintar_luego(w)
                 # (las imágenes perezosas que ahora quedan cerca empiezan a bajarse: el tic otra vez)
                 if w.actual != nil
                     imagenes_hasta(w.actual.im, w.desde, mui_height(w.v.pagina))
@@ -8173,7 +8235,7 @@ Main
                 elif w.lista != nil and lista_vale(w) and tecla >= 0
                     lista_tecla(w, tecla)
                 elif rueda != 0
-                    rueda_paso(w, 0 - rueda * 30)
+                    rueda_paso(w, 0 - rueda * RUEDA_PASO)
                 elif tecla == 0x42 and w.actual != nil and w.actual.js == 0
                     tab_sin_js(w)
                 elif tecla >= 0 and not js_tecla(w, "tecla", tecla)

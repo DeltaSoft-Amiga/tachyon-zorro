@@ -13745,3 +13745,33 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
 - `url("...")` con comillas escapadas dentro se cortaba en la primera: las flechas del índice de Wikipedia no salían. Prueba: `test_css_url_escapada`.
 - El índice lateral de Wikipedia se esconde con ventanas de menos de 1120 px también en Chrome: queda en el botón de al lado del título.
 - WPT, dibujos de 20 carpetas: 3473 de 4103, ninguno perdido y uno ganado (calc-rounding-002). Acid3 100/100.
+
+### 2026-12-29 — Chipnotik en la página de inicio
+
+- La página de inicio enlaza también Chipnotik (`https://chipnotik.freemem.space/`), con su texto en los nueve catálogos
+  (746). En Linux se abre pulsando la casilla y se ve como en Chrome.
+
+### 2026-12-29 — Un vídeo que falla lo dice
+
+- Al fallar un vídeo, la barra se quedaba en "Video: asking YouTube..." y su recuadro en "...": `videos_a_la_vista` solo pinta los que han
+  empezado, y el que falla vuelve a enseñar su cartel, que solo sale en un pintado entero. Ahora `videos_fallo` da el motivo una vez, y con él se
+  repinta la página y se escribe en la barra. Los motivos pasan por el catálogo (747 a 752): estaban fijos en castellano.
+- Si YouTube no da el vídeo porque pide iniciar sesión (`LOGIN_REQUIRED`: la edad, o su control de robots), se dice así (`youtube_pide_sesion`), y
+  la traza también. No se esquiva: ni cambiar el saludo TLS ni nada parecido para que no lo note.
+- Prueba: `test_video_fallo`. Visto en Linux y en MorphOS emulado (el recuadro y la barra). Las pruebas de vídeo del Amiga, sin pasar.
+
+### 2026-12-30 — La rueda baja el doble
+
+- Una muesca de la rueda baja 60 puntos, unas tres líneas de texto, como en Firefox; eran 30 en todos los sistemas y se quedaba corto (lo contó
+  Javier de las Rivas, en AmigaOS 4). `RUEDA_PASO`, para la página, sus cajas y marcos, y los paneles de Inspeccionar.
+- Medido con cinco muescas, preguntando `scrollY`: 300 en Linux, en 68k (RTG) y en AmigaOS 4; antes, 150 en Linux.
+- Dash da una muesca por aviso, aunque el aviso traiga varias (`WheelY` en AmigaOS 4, `wheel.y` en SDL): al girar deprisa se pueden perder.
+
+### 2026-12-30 — Al girar la rueda deprisa se pinta una vez, y no una por muesca
+
+- Al moverse la página, o una caja o un marco de dentro, se pinta cuando ya no queda nada por atender (`pintar_luego`, `evento_o_pintar`) y, si
+  los avisos no paran, cada 250 ms (`PINTA_LUEGO_MAX`). Antes, la ventana entera en cada muesca.
+- Medido en 68k (RTG, 68040 con JIT), veinte muescas seguidas en una página con 240 tarjetas de sombras y degradados (0,2 s cada pintada): quieta
+  a los 2,4 s, y antes a los 4,7; diez pintadas en vez de veinte. En una página simple (3 ms) sigue pintando cada muesca y tarda lo mismo.
+- En Linux: la rueda en la página, en una caja con `overflow: auto` y en un `<iframe>` acaba donde debe. En una máquina de verdad, sin probar.
+- `tools/amiga/clicar.dash`: `w N` gira la rueda N muescas.
