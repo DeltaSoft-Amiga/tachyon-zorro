@@ -13775,6 +13775,10 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   a los 2,4 s, y antes a los 4,7; diez pintadas en vez de veinte. En una página simple (3 ms) sigue pintando cada muesca y tarda lo mismo.
 - En Linux: la rueda en la página, en una caja con `overflow: auto` y en un `<iframe>` acaba donde debe. En una máquina de verdad, sin probar.
 - `tools/amiga/clicar.dash`: `w N` gira la rueda N muescas.
+- Con Dash 78374867 (main, PR 358: un aviso por muesca y los trozos de muesca se suman), repetido: diez muescas en un solo aviso bajan 600 puntos en
+  Linux y en AmigaOS 4 emulado (antes, según su código, contaban como una), y treinta trozos de 0,1, como los de un panel táctil, 180 (antes cada trozo contaba como una muesca entera). Veinte de golpe
+  en la página pesada, en Linux: una pintada. En 68k, igual que con el Dash anterior. Hasta que se compile con ese Dash o uno posterior, un panel
+  táctil corre el doble que en la 0.17.0. En máquinas de verdad y con un panel táctil de verdad, sin probar.
 
 ### 2026-12-30 — El guion opcional, la raya, iconos girados y `<object>` con una página
 
