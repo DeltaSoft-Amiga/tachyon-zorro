@@ -14020,3 +14020,27 @@ shields.io de los README de GitHub (texto y logo) y los logotipos sacados de Fig
   luego manda la suya (`_imagen_otra_proporcion`, lib/imagenes.dash). Un `<img width=20 height=20>` de 80x52 mide 20x13 y no 20x20.
   Con `width: auto` también, su tamaño natural. Si la proporción es la misma, como casi siempre, no se rehace nada. Lo natural se
   guarda entero (`nat_w`, `nat_h`) y `estilo_img_dim` saca la medida que falta. Prueba: `test_img_alto_auto`.
+
+### 2026-12-31 — Los manejadores (onclick) en su puesto, `<frameset>` como document.body y las promesas sin recoger
+
+- **El puesto de un manejador** (`puestoManejador`, `conManejador`, `cambiaManejador`, lib/jsdom_preludio.js): `onclick = f` y
+  `onclick="..."` ocupan un sitio en la lista de los oyentes de su tipo (`l.m`), el de cuando se pusieron. Antes iban siempre los
+  primeros. Cambiar la función no lo mueve; `null` o quitar el atributo lo saca. El de un atributo que ya venía en la página entra
+  antes que los oyentes que se pongan después, sin mirar nada hasta entonces.
+- **El atributo manda si se cambia**: `el.onclick = f` y luego `setAttribute("onclick", ...)` seguía con `f`.
+- **Se compila una vez por texto** (`compilar`), y no en cada evento; `el.onclick === el.onclick`; su texto y su nombre son los de
+  los navegadores (`function onclick(event) {...}`). Si no compila, avisa a `window.onerror` una vez. Los de un documento sin ventana
+  (createHTMLDocument, DOMParser, `<template>`) no corren.
+- **Un evento que llega a `<body>`** no llama a los de la ventana (`body.onresize`): solo a los de ella, una vez. El `onload` de
+  `<body>` va detrás de los oyentes que puso el `<head>`.
+- **`document.body` de una página de marcos es su `<frameset>`** (antes null, y su `onload` no corría).
+- **`unhandledrejection` y `rejectionhandled`** (`_js_rechazos_decir`, src_c/tachyon.c): al acabar los trabajos, con su promesa y su
+  motivo; `preventDefault()` quita el aviso de la consola. El texto solo se prepara si se va a decir. Los de un Worker, solo a la consola.
+- **`webkitAnimationEnd` y los suyos**: quien solo escucha el nombre de WebKit lo recibe (DOM, "legacy event types"). Los
+  `onanimationend="..."` de la página, también.
+- `MessageEvent`: `initMessageEvent`, `ports` congelado.
+- Despachar 3000 eventos en un árbol de 20 de hondo (Linux): con un `onmouseover="..."`, de 109-163 ms a 53-60; sin ninguno, de 62-97 a 47-50.
+- WPT: webappapis/scripting/events, processing-model-2 y dom/events, de 1610 a 2116 de 2288, sin perder ninguna. Prueba:
+  `test_manejadores_orden`.
+- Sin hacer: los `on...` están también en `Element.prototype` (87); los oyentes de un marco quitado siguen corriendo (15);
+  `pagereveal` y `pageswap` tienen su manejador, pero no se dan.

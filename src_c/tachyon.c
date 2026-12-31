@@ -743,17 +743,23 @@ static void *_jm_realloc(JSMallocState *s, void *q, size_t n) {
 }
 static const JSMallocFunctions _jm_funciones = { _jm_malloc, _jm_free, _jm_realloc, _jm_tamano };
 
-static void _js_rechazos_decir(void);
+static int _js_rechazos_decir(void);
+static int _js_rech_n;
 /* The jobs waiting (Promise.then, async functions): run them all, up to a limit */
 static void _js_trabajos(JSRuntime *rt) {
     JSContext *c;
-    int i;
+    int i, v;
     ULONG marca = _jm_marca;
     _js_empieza();
-    for (i = 0; i < 10000 && JS_ExecutePendingJob(rt, &c) > 0; i++) ;
+    for (v = 0; v < 20; v++) {
+        for (i = 0; i < 10000 && JS_ExecutePendingJob(rt, &c) > 0; i++) ;
+        if (!_js_rech_n) break;
+        /* (what a page does in unhandledrejection leaves jobs) */
+        _jm_marca = marca;
+        if (!_js_rechazos_decir()) break;
+    }
     /* (la marca de lo que se evaluó antes, que aún dirá su error: si se quedó sin memoria, que lo diga así) */
     _jm_marca = marca;
-    _js_rechazos_decir();
 #ifdef _JS_GUARDAS
     _jg_todo();
 #endif
@@ -1003,18 +1009,68 @@ static char *_js_excepcion(JSContext *ctx) {
 /* (256: con 16, al llenarse se decÃ­an todas, tambiÃ©n las que iban a capturarse en el siguiente trabajo; YouTube
    rechaza a la vez unas 80 bÃºsquedas de iconos en la cachÃ© que luego captura, y salÃ­an 80 "undefined") */
 #define _JS_RECHAZOS 256
-static void *_js_rech_p[_JS_RECHAZOS];
-static char *_js_rech_t[_JS_RECHAZOS];
-static int _js_rech_n = 0;
-static void _js_rechazos_decir(void) {
-    int i;
-    for (i = 0; i < _js_rech_n; i++) {
-        PutStr((CONST_STRPTR)"JS (promesa sin capturar): ");
-        PutStr((CONST_STRPTR)_js_rech_t[i]);
-        PutStr((CONST_STRPTR)"\n");
-        free(_js_rech_t[i]);
+typedef struct { _JsMotor *m; JSContext *ctx; JSValue promesa, motivo; ULONG serie; } _JSRechazo;
+static _JSRechazo _js_rech[_JS_RECHAZOS];
+static int _js_rech_n;
+static ULONG _js_rech_serie = 0;
+static int _js_rech_dichas = 0;      /* (some told already: when somebody catches one, rejectionhandled) */
+static void _js_rech_fuera(int i) {
+    JS_FreeValue(_js_rech[i].ctx, _js_rech[i].promesa);
+    JS_FreeValue(_js_rech[i].ctx, _js_rech[i].motivo);
+    JS_FreeContext(_js_rech[i].ctx);
+    _js_rech_n--;
+    memmove(_js_rech + i, _js_rech + i + 1, sizeof(_JSRechazo) * (_js_rech_n - i));
+}
+static char *_js_rech_texto(JSContext *ctx, JSValueConst motivo);
+/* call a function of the prelude with these: 1 if it returned true */
+static int _js_rech_llamar(JSContext *ctx, const char *nombre, int argc, JSValueConst *argv) {
+    JSValue g = JS_GetGlobalObject(ctx), f = JS_GetPropertyStr(ctx, g, nombre), r;
+    int si = 0;
+    if (JS_IsFunction(ctx, f)) {
+        r = JS_Call(ctx, f, g, argc, argv);
+        if (JS_IsException(r)) JS_FreeValue(ctx, JS_GetException(ctx));
+        else si = JS_ToBool(ctx, r) == 1;
+        JS_FreeValue(ctx, r);
     }
-    _js_rech_n = 0;
+    JS_FreeValue(ctx, f);
+    JS_FreeValue(ctx, g);
+    return si;
+}
+/* the ones noted until now: unhandledrejection in the window, and to the output if the page does not cancel it. How many */
+static int _js_rechazos_decir(void) {
+    ULONG hasta = _js_rech_serie;
+    int n = 0;
+    while (_js_rech_n && (LONG)(_js_rech[0].serie - hasta) < 0) {
+        _JSRechazo r = _js_rech[0];
+        JSContext *c = r.m->ctx;
+        JSValueConst a[2];
+        char *s;
+        r.ctx = JS_DupContext(r.ctx);
+        r.promesa = JS_DupValue(r.ctx, r.promesa);
+        r.motivo = JS_DupValue(r.ctx, r.motivo);
+        _js_rech_fuera(0);
+        n++;
+        s = _js_rech_texto(r.ctx, r.motivo);
+        a[0] = r.promesa;
+        a[1] = r.motivo;
+        /* (the ones of a Worker are only said) */
+        if (c == r.ctx) _js_rech_dichas = 1;
+        if (c != r.ctx || !_js_rech_llamar(c, "__dashweb_rechazo", 2, a)) {
+            PutStr((CONST_STRPTR)"JS (promesa sin capturar): ");
+            PutStr((CONST_STRPTR)(s ? s : "?"));
+            PutStr((CONST_STRPTR)"\n");
+        }
+        free(s);
+        JS_FreeValue(r.ctx, r.promesa);
+        JS_FreeValue(r.ctx, r.motivo);
+        JS_FreeContext(r.ctx);
+    }
+    return n;
+}
+/* the ones of a runtime that goes */
+static void _js_rech_soltar(_JsMotor *m) {
+    int i;
+    for (i = 0; i < _js_rech_n; ) if (_js_rech[i].m == m) _js_rech_fuera(i); else i++;
 }
 /* what is said of a rejection: its reason and where it comes from */
 static char *_js_rech_texto(JSContext *ctx, JSValueConst motivo) {
@@ -1036,39 +1092,24 @@ static char *_js_rech_texto(JSContext *ctx, JSValueConst motivo) {
 /* the ones noted since the n0th with this reason, out: the promises inside a module that failed, whose error is told by
    the module itself */
 static void _js_rech_quitar(JSContext *ctx, int n0, JSValueConst motivo) {
-    char *r = _js_rech_n > n0 ? _js_rech_texto(ctx, motivo) : NULL;
     int i;
-    for (i = r ? n0 : _js_rech_n; i < _js_rech_n; )
-        if (strcmp(_js_rech_t[i], r)) i++;
-        else {
-            free(_js_rech_t[i]);
-            _js_rech_n--;
-            _js_rech_p[i] = _js_rech_p[_js_rech_n];
-            _js_rech_t[i] = _js_rech_t[_js_rech_n];
-        }
-    free(r);
+    for (i = n0; i < _js_rech_n; ) if (JS_StrictEq(ctx, _js_rech[i].motivo, motivo)) _js_rech_fuera(i); else i++;
 }
 static void _js_rechazo(JSContext *ctx, JSValueConst promesa, JSValueConst motivo, JS_BOOL atendida, void *op) {
-    char *r;
-    void *clave = JS_VALUE_GET_PTR(promesa);
     int i;
     if (atendida) {
         for (i = 0; i < _js_rech_n; i++)
-            if (_js_rech_p[i] == clave) {
-                free(_js_rech_t[i]);
-                _js_rech_n--;
-                _js_rech_p[i] = _js_rech_p[_js_rech_n];
-                _js_rech_t[i] = _js_rech_t[_js_rech_n];
-                break;
-            }
+            if (JS_VALUE_GET_PTR(_js_rech[i].promesa) == JS_VALUE_GET_PTR(promesa)) { _js_rech_fuera(i); return; }
+        if (_js_rech_dichas && ctx == ((_JsMotor *)op)->ctx) _js_rech_llamar(ctx, "__dashweb_recogida", 1, &promesa);
         return;
     }
-    r = _js_rech_texto(ctx, motivo);
-    if (!r) return;
     if (_js_rech_n == _JS_RECHAZOS) _js_rechazos_decir();
-    _js_rech_p[_js_rech_n] = clave;
-    _js_rech_t[_js_rech_n] = r;
-    _js_rech_n++;
+    if (_js_rech_n == _JS_RECHAZOS) return;
+    _js_rech[_js_rech_n].m = op;
+    _js_rech[_js_rech_n].ctx = JS_DupContext(ctx);
+    _js_rech[_js_rech_n].promesa = JS_DupValue(ctx, promesa);
+    _js_rech[_js_rech_n].motivo = JS_DupValue(ctx, motivo);
+    _js_rech[_js_rech_n++].serie = _js_rech_serie++;
 }
 #ifdef JS_PERFIL
 /* the profile's samples: a VBlank interrupt server (50 a second) while a runtime lives */
@@ -1175,7 +1216,7 @@ LONG js_nuevo(void)
         /* a page whose JavaScript wants more gets "out of memory" in its script, instead of leaving the whole
            Amiga without memory (Next.js on commodoremalacca.club took the 128 MB of the RTG machine) */
         JS_SetMemoryLimit(m->rt, _js_memoria_tope());
-        JS_SetHostPromiseRejectionTracker(m->rt, _js_rechazo, NULL);
+        JS_SetHostPromiseRejectionTracker(m->rt, _js_rechazo, m);
         JS_SetInterruptHandler(m->rt, _js_interrumpir, NULL);
         /* las funciones largas de los scripts de mÃ¡s de 4 KB, al llamarlas por primera vez (quickjs/js_perezosa.h): una
            pÃ¡gina llama a una parte de lo que trae. TACHYON_JS_ENTERO (variable de entorno), todo de una vez */
@@ -2163,6 +2204,7 @@ void js_liberar(LONG js)
        GitHub pesaban un 4 % de la visita; solo los finalizadores de aquí, que sueltan los nodos y los lienzos) */
     if (m->pool) JS_AbandonRuntime(m->rt);
 #endif
+    _js_rech_soltar(m);
     if (m->liberar_extra) m->liberar_extra(m);
 #ifndef JS_PERFIL
     if (m->pool) {
