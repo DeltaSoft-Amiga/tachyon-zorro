@@ -13805,7 +13805,7 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   no empieza nada nuevo pasados `IMAGENES_VUELTA_MS`. Sin traza contesta en 0,1-0,8 s, donde tardaba 1-2,6. Con la máquina
   libre, las 71 fotos tardan 2,3 s y antes 3,7 (una medida de cada).
 - Queda: mientras el otro programa siga, las fotos no avanzan. Se decodifican a prioridad -1 (`image_decode_start` de Dash) y no
-  les toca nunca. Hace falta poder subírsela desde Dash.
+  les toca nunca. Hace falta poder subírsela desde Dash. (Hecho el 31-12: "Las fotos avanzan aunque otro programa...".)
 - Una conexión que se corta mientras se abre (TLS a medias, "la red se ha apagado") se intenta otra vez, una sola, y una imagen
   que llega a medias también: con el procesador lento (sin JIT) se perdían de 6 a 9 de las 71 fotos, y la página decía "Listo";
   ahora, 1 de 75. De dónde salen esos cortes no está claro: solo se han visto en Amiberry, y Dash da por apagada la red con
@@ -14044,3 +14044,20 @@ shields.io de los README de GitHub (texto y logo) y los logotipos sacados de Fig
   `test_manejadores_orden`.
 - Sin hacer: los `on...` están también en `Element.prototype` (87); los oyentes de un marco quitado siguen corriendo (15);
   `pagereveal` y `pageswap` tienen su manejador, pero no se dan.
+
+### 2026-12-31 — Las fotos avanzan aunque otro programa gaste todo el procesador
+
+- Lo que quedaba de las miniaturas de YouTube paradas (lo contó Israel Ortuño). Dash ya tiene `task_set_priority` (ba133786, su PR 359):
+  desde aquí, Tachyon se compila con ese Dash o uno posterior.
+- **Una sonda** (`imagen_ahogada`, lib/imagen_dec.dash): una tarea a -1 que no hace nada, lanzada cuando una foto lleva 150 ms en
+  ello. Si Tachyon duerme 350 ms (`imagen_dormido`, desde el bucle principal) y la sonda no ha acabado, a -1 no le toca a nadie: las
+  fotos suben a la prioridad de Tachyon durante 5 s. Luego vuelven a -1 y se mira otra vez. Por el tiempo que lleva una foto
+  no se sabe: puede ser solo grande, y subida le quitaría el procesador a la ventana. Solo cuenta lo que duerme Tachyon, porque si es
+  él quien calcula tampoco les toca, y eso es lo que se quiere.
+- **Al cerrar una página** se espera a sus fotos a medias (`_imagen_terminar`): a -1, con otro programa calculando, esperaba
+  hasta que el otro acabase. Ahora se sube antes la que se espera.
+- CoffinOS emulado, búsqueda con unas 73 fotos y otro programa calculando sin parar a prioridad 0, dos pasadas: sin esto, "faltan 69"
+  y "faltan 73" a los 6 s igual que al principio; con esto, de 69 a 58 y de 69 a 61, con las que se ven ya puestas. La ventana
+  contesta algo más despacio mientras llegan: de media 0,26 s y 0,25 s antes, 0,37 s y 0,36 s ahora (la peor, de 0,5 a 1,0). Con la
+  máquina libre, igual que antes (73 fotos en 3,3 s y 74 en 3,6) y la sonda no salta nunca.
+- Prueba: `test_imagen_ahogada` (en el Amiga falla sin el arreglo; en Linux el sistema reparte los núcleos y no distingue).

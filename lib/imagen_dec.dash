@@ -10,6 +10,7 @@
 #
 # Una imagen más grande que ancho x alto se reduce hasta caber (para no gastar memoria ni tiempo en
 # píxeles que no se van a ver); la proporción se guarda.
+import "traza.dash"
 
 # La imagen del fichero decodificada aquí (cabe en maxw x maxh, reducida si es más grande); 0 si el
 # formato no es de estos o picture.datatype es anterior a V43
@@ -361,6 +362,7 @@ struct Decodificando
     tarea: Int
     giro: Int = 1       # el Orientation de su EXIF
     tinte: Int = -1     # una máscara (mask-image): todos los píxeles de este color (0xRRGGBB), con su transparencia
+    subida: Bool = false        # a la prioridad del programa (imagen_subir)
 end
 
 # Empieza a decodificar el fichero en otro proceso, con prioridad -1 (avanza cuando el programa espera);
@@ -406,6 +408,72 @@ func imagen_alguna_en_marcha() -> Bool
     return false
 end
 
+# === Cuando otro programa gasta todo el procesador ===
+# A -1 no se decodifica nada mientras otro programa calcula a prioridad 0 (las miniaturas de YouTube que se quedaban paradas;
+# lo contó Israel Ortuño). Pero una foto que tarda puede ser solo grande, y a la prioridad de Tachyon le quitaría el
+# procesador a la ventana. Se sabe con una sonda: una tarea a -1 que no hace nada. Si tampoco ella acaba, es que a -1 no le
+# toca a nadie, y las fotos suben a la prioridad del programa. Pasado un rato se vuelve a mirar.
+const SONDA_DESDE_MS = 150        # lo que lleva una foto en ello para mirar qué pasa
+const SONDA_ESPERA_MS = 350       # lo que Tachyon duerme esperando a la sonda: con cuatro fotos a -1 le toca antes (80 ms cada una)
+const SONDA_SUENO_MS = 150        # lo que cuenta como mucho una siesta (dentro puede haber pintado la ventana)
+const AHOGO_MS = 5000             # lo que dura el veredicto
+
+var _sonda: Int = 0
+var _sonda_dormido: Int = 0
+var _ahogo_hasta: Int = 0
+
+func _sonda_nada(n: Int) -> Int
+    return n
+end
+
+# El bucle principal ha dormido ms milisegundos: solo entonces les puede tocar a las de -1 (si es Tachyon quien calcula,
+# que no avancen no dice nada)
+func imagen_dormido(ms: Int)
+    if ms > SONDA_SUENO_MS
+        _sonda_dormido = _sonda_dormido + SONDA_SUENO_MS
+    else
+        _sonda_dormido = _sonda_dormido + ms
+    end
+end
+
+# En cada vuelta con alguna foto decodificándose (desde: cuándo empezó la que más lleva). ¿Hay que subirlas?
+func imagen_ahogada(desde: Int) -> Bool
+    t = time_ms()
+    if _sonda != 0
+        if task_done(_sonda)
+            task_free(_sonda)
+            _sonda = 0
+        elif _sonda_dormido > SONDA_ESPERA_MS
+            # (a la prioridad del programa acaba enseguida, y se recoge en otra vuelta)
+            if _ahogo_hasta == 0
+                traza("otro programa gasta el procesador: las fotos, a la prioridad de Tachyon")
+            end
+            _ahogo_hasta = t + AHOGO_MS
+            task_set_priority(_sonda, 0)
+        end
+    end
+    if _ahogo_hasta != 0 and t > _ahogo_hasta
+        _ahogo_hasta = 0
+    end
+    if _ahogo_hasta == 0 and _sonda == 0 and t - desde > SONDA_DESDE_MS
+        _sonda = task_start_with(_sonda_nada, 0, 8192, -1)
+        _sonda_dormido = 0
+    end
+    return _ahogo_hasta != 0
+end
+
+# A la prioridad del programa, o de vuelta a -1 (para mirar otra vez: subidas, a la sonda no la dejarían ellas)
+func imagen_subir(d: Decodificando, si: Bool)
+    if d.subida != si
+        d.subida = si
+        if si
+            task_set_priority(d.tarea, 0)
+        else
+            task_set_priority(d.tarea, -1)
+        end
+    end
+end
+
 # ¿Ya ha terminado? (no espera)
 func imagen_lista(d: Decodificando) -> Bool
     return image_decode_ready(d.tarea)
@@ -419,6 +487,10 @@ end
 
 # Lo decodificado por la tarea (0 si nada), con la tarea ya liberada
 func _imagen_terminar(d: Decodificando) -> Int
+    # (si hay que esperarla, a la prioridad del programa: a -1, con otro programa calculando, no acabaría)
+    if d.tarea != 0 and not image_decode_ready(d.tarea)
+        imagen_subir(d, true)
+    end
     r = image_decode_finish(d.tarea)
     d.tarea = 0
     _enderezar(r, d.giro)
