@@ -376,6 +376,9 @@ void JS_SetGCThreshold(JSRuntime *rt, size_t gc_threshold);
 void JS_HoldGC(JSRuntime *rt, JS_BOOL hold); /* Tachyon: no GC until hold = FALSE */
 /* Tachyon: a property whose value is what fn(name) returns, called the first time somebody looks at it ('flags': JS_PROP_C_W_E) */
 int JS_DefineLazyProperty(JSContext *ctx, JSValueConst this_obj, JSAtom prop, JSValueConst fn, int flags);
+/* Tachyon: the own properties of src, with their descriptors, into dst, but those skip() says ('text': Latin-1, NULL for symbols, numbers and others) */
+int JS_CopyOwnProperties(JSContext *ctx, JSValueConst dst, JSValueConst src,
+                         JS_BOOL (*skip)(JSContext *ctx, void *opaque, JSAtom prop, const uint8_t *text, uint32_t len), void *opaque);
 /* (Tachyon) lo más que crece la memoria del motor entre dos recogidas, si la mitad de lo que lleva es más (0: sin tope) */
 void JS_SetGCMargin(JSRuntime *rt, size_t margin);
 /* use 0 to disable maximum stack size check */

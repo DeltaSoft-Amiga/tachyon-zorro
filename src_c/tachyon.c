@@ -4563,7 +4563,7 @@ static JSValue _jsdom_esperar(JSContext *ctx, JSValueConst this_val, int argc, J
 
 /* __dashweb_dda(obj): el objeto se porta como document.all en los navegadores ([[IsHTMLDDA]], anexo B de ECMAScript):
    typeof da "undefined", es falso y == null, pero no === undefined (polymer-resin de YouTube lo distingue así) */
-/* __dashweb_perezosa(objeto, nombre, f): una propiedad que vale lo que devuelva f(nombre), llamada la primera vez que alguien la
+/* __dashweb_perezosa(objeto, nombre, f, se lista): una propiedad que vale lo que devuelva f(nombre), llamada la primera vez que alguien la
    mira: lo que casi ninguna página usa no se monta al empezar */
 static JSValue _jsdom_perezosa(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     JSAtom k;
@@ -4571,9 +4571,32 @@ static JSValue _jsdom_perezosa(JSContext *ctx, JSValueConst this_val, int argc, 
     if (argc < 3) return JS_UNDEFINED;
     k = JS_ValueToAtom(ctx, argv[1]);
     if (k == JS_ATOM_NULL) return JS_EXCEPTION;
-    r = JS_DefineLazyProperty(ctx, argv[0], k, argv[2], JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE);
+    r = JS_DefineLazyProperty(ctx, argv[0], k, argv[2], JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE | (argc > 3 && JS_ToBool(ctx, argv[3]) ? JS_PROP_ENUMERABLE : 0));
     JS_FreeAtom(ctx, k);
     return r < 0 ? JS_EXCEPTION : JS_UNDEFINED;
+}
+
+/* __dashweb_repartir(a, de, no): en a, las propiedades de "de" menos las que tenga "no" y las de dentro (__x) y las constantes (X_Y) */
+static JS_BOOL _jsdom_no_reparte(JSContext *ctx, void *o, JSAtom k, const uint8_t *t, uint32_t n) {
+    uint32_t i;
+    if (!t) return 0;
+    if (n > 1 && t[0] == '_' && t[1] == '_') return 1;
+    for (i = 0; i < n && ((t[i] >= 'A' && t[i] <= 'Z') || t[i] == '_'); i++) {}
+    if (n && i == n) return 1;
+    return JS_GetOwnProperty(ctx, NULL, *(JSValueConst *)o, k) > 0;
+}
+
+static JSValue _jsdom_repartir(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    if (argc < 3 || !JS_IsObject(argv[2])) return JS_UNDEFINED;
+    return JS_CopyOwnProperties(ctx, argv[0], argv[1], _jsdom_no_reparte, &argv[2]) < 0 ? JS_EXCEPTION : JS_UNDEFINED;
+}
+
+/* __dashweb_nombra(f, nombre, largo): f, con su name y, si se da, su length */
+static JSValue _jsdom_nombra(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    if (argc < 2 || !JS_IsObject(argv[0])) return JS_UNDEFINED;
+    if (JS_DefinePropertyValueStr(ctx, argv[0], "name", JS_DupValue(ctx, argv[1]), JS_PROP_CONFIGURABLE) < 0) return JS_EXCEPTION;
+    if (argc > 2 && JS_DefinePropertyValueStr(ctx, argv[0], "length", JS_DupValue(ctx, argv[2]), JS_PROP_CONFIGURABLE) < 0) return JS_EXCEPTION;
+    return JS_DupValue(ctx, argv[0]);
 }
 
 static JSValue _jsdom_dda(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
@@ -5889,6 +5912,8 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_esperar", JS_NewCFunction(m->ctx, _jsdom_esperar, "__dashweb_esperar", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_cancelar", JS_NewCFunction(m->ctx, _jsdom_cancelar, "__dashweb_cancelar", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_dda", JS_NewCFunction(m->ctx, _jsdom_dda, "__dashweb_dda", 1));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_repartir", JS_NewCFunction(m->ctx, _jsdom_repartir, "__dashweb_repartir", 3));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_nombra", JS_NewCFunction(m->ctx, _jsdom_nombra, "__dashweb_nombra", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_perezosa", JS_NewCFunction(m->ctx, _jsdom_perezosa, "__dashweb_perezosa", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_galleta", JS_NewCFunction(m->ctx, _jsdom_galleta, "__dashweb_galleta", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_almacen", JS_NewCFunction(m->ctx, _jsdom_almacen, "__dashweb_almacen", 1));

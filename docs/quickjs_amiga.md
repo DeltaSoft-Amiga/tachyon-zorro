@@ -267,7 +267,10 @@ solo prohíbe dentro: `/` y `|` o dos signos seguidos. `new RegExp("http://a.es"
 37. `JS_DefineLazyProperty(ctx, objeto, nombre, f, flags)` (`quickjs.c`, `quickjs.h`; 2026-12-31): una propiedad que vale lo que devuelva
     `f(nombre)`, llamada la primera vez que se lee, se pide su descripción o se nombra en un guion; `in` y `hasOwnProperty` no la llaman, y se
     puede pisar o borrar antes. Mientras corre `f`, vale `undefined`. Va por el mismo camino que las `AUTOINIT` de QuickJS (`JS_AUTOINIT_ID_LLAMAR`).
-    El preludio la usa como `perezosa(objeto, nombre, f)`.
+    El preludio la usa como `perezosa(objeto, nombre, f)`; con un cuarto argumento cierto, la propiedad sale al recorrer el objeto.
+38. `JS_CopyOwnProperties(ctx, destino, origen, salta, opaco)` (`quickjs.c`, `quickjs.h`; 2026-12-31): copia las propiedades propias con sus
+    descripciones, menos las que diga `salta(ctx, opaco, prop, texto, largo)`. Con ella reparte el preludio lo de `Node.prototype` entre los demás
+    prototipos (`__dashweb_repartir`), que era un bucle de `getOwnPropertyDescriptor` y `defineProperty`.
 
 ## Textos sin pasar por UTF-8
 

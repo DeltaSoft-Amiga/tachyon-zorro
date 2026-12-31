@@ -9,6 +9,8 @@ src_c/preludio.c (lo llaman tools/build_pegamento.sh y tools/build_anfitrion.sh)
 Se hace en el PC con su propio QuickJS (cc, o CC_PC): el Amiga ni lo compila (varios MB un momento y segundos la primera
 vez) ni lleva su texto. Solo se rehace si cambia el JS, QuickJS o esto."""
 
+import hashlib
+import json
 import os
 import re
 import subprocess
@@ -21,6 +23,39 @@ SAL = ROOT / "build" / "preludio"
 Q = ROOT / "third_party" / "quickjs"
 
 
+def constantes(t: str) -> str:
+    """var X = __constante(function () { ... return tabla; }); -> var X = {"a":1,...}: lo que no cambia de una página a otra se calcula
+    aquí, y no cada vez que se abre una. Dentro solo se puede usar el JavaScript de
+    siempre y las tablas de más arriba"""
+    hechas = SAL / "constantes.json"
+    saber = json.loads(hechas.read_text(encoding="utf-8")) if hechas.exists() else {}
+    usadas = {}
+    antes = {}
+
+    def una(m):
+        cuerpo = "\n".join(l.strip() for l in m.group(2).splitlines() if l.strip() and not l.strip().startswith("//"))
+        # (las de más arriba que nombre, también)
+        cuerpo = "".join(f"var {n} = {v};\n" for n, v in antes.items() if re.search(rf"\b{n}\b", cuerpo)) + cuerpo
+        k = hashlib.sha256(cuerpo.encode()).hexdigest()
+        if k not in saber:
+            f = SAL / f"constante.{os.getpid()}.js"
+            f.write_text("JSON.stringify((function () {'use strict';\n" + cuerpo + "\n})())", encoding="utf-8")
+            r = subprocess.run([str(compilador("le")), "-e", str(f)], capture_output=True, text=True)
+            f.unlink()
+            if r.returncode != 0:
+                sys.exit(f"lib/jsdom_preludio.js: no sale {m.group(1).strip()}: {r.stderr.strip()}")
+            saber[k] = json.dumps(json.loads(r.stdout), separators=(",", ":"))
+        usadas[k] = antes[m.group(1).split()[1]] = saber[k]
+        return m.group(1) + saber[k] + ";\n"
+
+    t = re.sub(r"^(    var \w+ = )__constante\(function \(\) \{\n(.*?)^    \}\);\n", una, t, flags=re.M | re.S)
+    if "__constante(" in re.sub(r"^ *//.*$", "", t, flags=re.M):
+        sys.exit("lib/jsdom_preludio.js: un __constante mal escrito (var X = __constante(function () { ... }); a 4 espacios)")
+    if usadas:
+        hechas.write_text(json.dumps(usadas), encoding="utf-8")
+    return t
+
+
 def texto() -> str:
     # (todo el preludio es una sola función: con dos de arriba del mismo nombre, la última pisa a la otra sin avisar)
     vistas = set()
@@ -29,7 +64,7 @@ def texto() -> str:
             sys.exit(f"lib/jsdom_preludio.js: la función {n} está dos veces")
         vistas.add(n)
     lineas = []
-    for l in FUENTE.read_text(encoding="utf-8").splitlines():
+    for l in constantes(FUENTE.read_text(encoding="utf-8")).splitlines():
         l = l.strip()
         if not l or l.startswith("//"):
             continue

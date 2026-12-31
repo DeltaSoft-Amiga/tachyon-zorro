@@ -8819,6 +8819,74 @@ static int JS_AutoInitProperty(JSContext *ctx, JSObject *p, JSAtom prop,
     return 0;
 }
 
+/* (Tachyon) copia en dst las propiedades propias de src, con sus descripciones, menos las que diga salta(o, nombre, texto, largo): el texto
+   en Latin-1, o NULL si es un simbolo, un numero o lleva letras de fuera */
+int JS_CopyOwnProperties(JSContext *ctx, JSValueConst dst, JSValueConst src,
+                         JS_BOOL (*salta)(JSContext *ctx, void *o, JSAtom prop, const uint8_t *texto, uint32_t largo), void *o)
+{
+    JSObject *pd, *ps;
+    int i;
+
+    if (!JS_IsObject(dst) || !JS_IsObject(src)) {
+        JS_ThrowTypeErrorNotAnObject(ctx);
+        return -1;
+    }
+    pd = JS_VALUE_GET_OBJ(dst);
+    ps = JS_VALUE_GET_OBJ(src);
+    if (pd == ps)
+        return 0;
+    for (i = 0; i < ps->shape->prop_count; i++) {
+        JSShapeProperty *prs = get_shape_prop(ps->shape) + i;
+        JSProperty *pr;
+        JSAtom atom = prs->atom;
+        JSValueConst val = JS_UNDEFINED, ge = JS_UNDEFINED, se = JS_UNDEFINED;
+        int flags;
+
+        if (atom == JS_ATOM_NULL)
+            continue;
+        if (salta) {
+            const uint8_t *t = NULL;
+            uint32_t n = 0;
+
+            if (!__JS_AtomIsTaggedInt(atom)) {
+                JSAtomStruct *q = ctx->rt->atom_array[atom];
+                if (q->atom_type == JS_ATOM_TYPE_STRING && !q->is_wide_char) {
+                    t = q->u.str8;
+                    n = q->len;
+                }
+            }
+            if (salta(ctx, o, atom, t, n))
+                continue;
+        }
+        if ((prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
+            if (JS_AutoInitProperty(ctx, ps, atom, &ps->prop[i], prs))
+                return -1;
+            prs = get_shape_prop(ps->shape) + i;
+        }
+        pr = &ps->prop[i];
+        flags = (prs->flags & JS_PROP_C_W_E) | JS_PROP_HAS_CONFIGURABLE | JS_PROP_HAS_ENUMERABLE;
+        switch (prs->flags & JS_PROP_TMASK) {
+        case JS_PROP_GETSET:
+            if (pr->u.getset.getter)
+                ge = JS_MKPTR(JS_TAG_OBJECT, pr->u.getset.getter);
+            if (pr->u.getset.setter)
+                se = JS_MKPTR(JS_TAG_OBJECT, pr->u.getset.setter);
+            flags = (flags & ~JS_PROP_WRITABLE) | JS_PROP_HAS_GET | JS_PROP_HAS_SET;
+            break;
+        case JS_PROP_VARREF:
+            val = *pr->u.var_ref->pvalue;
+            flags |= JS_PROP_HAS_VALUE | JS_PROP_HAS_WRITABLE;
+            break;
+        default:
+            val = pr->u.value;
+            flags |= JS_PROP_HAS_VALUE | JS_PROP_HAS_WRITABLE;
+        }
+        if (JS_DefineProperty(ctx, dst, atom, val, ge, se, flags | JS_PROP_THROW) < 0)
+            return -1;
+    }
+    return 0;
+}
+
 #ifdef JS_PERFIL
 static JSValue JS_GetPropertyInternal_r(JSContext *ctx, JSValueConst obj, JSAtom prop, JSValueConst this_obj, BOOL throw_ref_error);
 JSValue JS_GetPropertyInternal(JSContext *ctx, JSValueConst obj, JSAtom prop, JSValueConst this_obj, BOOL throw_ref_error)

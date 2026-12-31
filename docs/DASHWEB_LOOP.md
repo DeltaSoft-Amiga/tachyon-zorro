@@ -14229,3 +14229,20 @@ clases de HTML (6 % entre las dos).
 Pendiente, de antes: los elementos de SVG no tienen su `constructor` (`circle.constructor.name` da `EventTarget`), y `SVGCircleElement.prototype` es el de `Element`.
 
 Prueba: `test_js_primer_uso`.
+
+### 2026-12-31 — Tablas del preludio calculadas al compilar, y las clases de HTML en su primer uso
+
+- `__constante(function () { ... return tabla; })` en `lib/jsdom_preludio.js`: `tools/preludio.py` la calcula al compilar y deja su JSON en el sitio.
+  Se escribe `    var X = __constante(function () {` ... `    });`, a cuatro espacios, y dentro solo valen el JavaScript de siempre y las tablas de más
+  arriba. Así van `TABLAS_CSS`, `PALABRAS_SOLO`, `HTML_DE` (etiquetas y clases) y `HTML_FILAS` (los atributos reflejados de cada etiqueta).
+- Las clases de HTML, sus prototipos y sus atributos reflejados se montan cuando alguien toca una etiqueta de esa clase. Un atributo reflejado se añade
+  en `HTML_FILAS`; lo que cambie uno de ellos después va en `alProto('etiqueta', f)`, y lo que se ponga en la clase, en `alClase('HTMLxElement', f)`.
+- También en su primer uso: las hojas de estilo (`cssom()`), IndexedDB (`idb()`), `document.fonts` (`letrasPagina()`), las barras de la ventana,
+  `window.external` y la escucha de `resize` de `visualViewport`.
+- El reparto de prototipos y el nombre de las funciones, en C (`__dashweb_repartir`, `__dashweb_nombra`; `docs/quickjs_amiga.md`, 38).
+
+Linux, en el mismo rato: de 5,5 a 3,8 ms por página. Amiga emulado (FS-UAE, 040 con JIT): de entre 640 y 780 a entre 413 y 468 ms. El volcado de lo que ve una página es el mismo salvo el nombre de `Option`, que antes salía vacío,
+y que las clases de IndexedDB, `Image` y `Option` ya no salen al recorrer `window`, como en Chrome.
+
+Lo siguiente que más pesa: leer la función grande del preludio (0,67 ms: crea unas 3.000 funciones, y casi todas se usan), las tablas de `atributos` y
+`metodos` del final, las animaciones y los `on...` de los elementos.
