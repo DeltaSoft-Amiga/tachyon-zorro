@@ -237,6 +237,9 @@ NULL y la limpieza de stdio de libnix la usaba después (arreglado en Dash, D25)
 `get_class_atom` (libregexp.c) también lee los caracteres sueltos de fuera de los corchetes, y allí aplicaba lo que `v`
 solo prohíbe dentro: `/` y `|` o dos signos seguidos. `new RegExp("http://a.es", "v")` daba SyntaxError. Ahora mira
 `inclass`.
+30. `for await` que acaba solo (`js_iterator_get_value_done` en `quickjs.c`; 2026-12-31): no dejaba el iterador en `undefined`, como
+    hace `js_for_of_next`, y `OP_iterator_close` llamaba a su `return()` aunque el bucle hubiera llegado al final. El bytecode es
+    el mismo.
 
 ## Textos sin pasar por UTF-8
 

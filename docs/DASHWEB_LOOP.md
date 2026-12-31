@@ -14058,3 +14058,31 @@ shields.io de los README de GitHub (texto y logo) y los logotipos sacados de Fig
 - WPT: the-select-element, the-textarea-element y the-form-element, de 276 a 292 de 320. Prueba: `test_formularios_ajustes`.
 - Desde hoy se compila con el Dash de `ba133786` (`task_set_priority`; la red no se da por apagada por un EINTR). La batería de Linux
   pasa entera con él.
+
+### 2026-12-31 — fetch, Headers, Request, Response, Blob, File, FileReader y ReadableStream, como dicen Fetch, File API y Streams
+
+Reescritos en el preludio. Lo que cambiaba algo en páginas de verdad:
+
+- `fetch` con un `FormData` mandaba un separador (`boundary`) en la cabecera y otro en el cuerpo: el servidor no podía leerlo. Ahora
+  el cuerpo se hace una vez, al crear la `Request`.
+- Con un `Accept` o un `Accept-Language` de la página salían dos cabeceras: el suyo y el de siempre (`_http_peticion_con`).
+- `new Response(blob)`, `response.blob()` y los ficheros de `formData()` pasaban por texto y estropeaban los binarios. El cuerpo es
+  `CU` = `{t, b, f, tipo, usado, varios}` (texto, bytes o flujo) y solo se convierte cuando hace falta.
+- Lo que está mal en los argumentos de `fetch` llega por la promesa, y no como una excepción. `redirect` (`error`, `manual`),
+  `credentials`, `keepalive` y `signal` hacen lo suyo; las cabeceras de una respuesta de la red no se pueden cambiar.
+- `response.json()` y `text()` quitan el BOM. `body` es `null` si no hay cuerpo (204, 304, HEAD). `Response.json`, `Response.error` y
+  `Response.redirect`.
+- `ReadableStream`: por dentro, `s[FL]` lee sin promesas (`toma`); `pull` se llama solo si alguien espera o falta para llenar la cola
+  (uno que no metía nada se llamaba sin fin); `tee`, `pipeTo`, `from`, lector con búfer propio (BYOB) y `for await`.
+- `Blob`: `slice` con la vista del trozo, `stream()` a trozos de 64 KB, `endings`; un `ArrayBuffer` ya pasado a otro sitio cuenta como
+  vacío. `File` se conserva en `structuredClone`, y `postMessage` de un puerto pasa los `ArrayBuffer`.
+- `FileReader`: cada aviso en su vuelta y sin `progress` si no hay nada que leer; `readAsText` usa el juego que dice el tipo del Blob, y
+  el BOM manda.
+- Una `Request` de una dirección `blob:` se queda con su Blob aunque luego se revoque.
+- Un `<script>` cuyo servidor dice que es una imagen, un sonido, un vídeo o CSV no corre, tampoco del mismo sitio (`_jsdom_guion_vale`).
+- En el valor de una cabecera vale todo menos un fin de línea.
+- `for await` en QuickJS: docs/quickjs_amiga.md.
+
+WPT: FileAPI y fetch/api, de 1.252 a 1.916 de 2.064. `streams` (carpeta nueva en la copia de WPT): 521 de 1.378; la versión de antes no
+terminaba. Faltan ahí `CountQueuingStrategy`, `ByteLengthQueuingStrategy`, el freno de `WritableStream` y `TransformStream`, `byobRequest`
+y las clases de los controladores. Pruebas: `test_fetch_cuerpos`, `test_fetch_red` (servidor en el 40994), `test_jsdom_fetch_flujo`.
