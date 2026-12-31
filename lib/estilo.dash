@@ -7583,6 +7583,22 @@ func estilo_modo_de(doc: Nodo)
     modo = dom_atributo(doc, "modo")
     estilo_raro = modo == "quirks"
     estilo_casi_raro = estilo_raro or modo == "casi"
+    estilo_raiz_de(doc)
+end
+
+# 1rem es el font-size del <html> de ese documento: el último al que se le dio estilo pudo ser otro, el de un <iframe> o el de otra
+# pestaña, y lo que cambiaba después en la página salía con su medida (www.rtve.es: la raíz a 10 px, y todo a 16)
+func estilo_raiz_de(doc: Nodo)
+    for h in doc.hijos
+        if h.tipo == DOM_ELEMENTO and h.nombre == "html" and h.estilo != nil and h.estilo.has("font-size")
+            if estilo_raiz != h.estilo
+                estilo_rem = estilo_px(h.estilo["font-size"], 0, 0)
+                _rem_centesimas = _tamano_centesimas(h.estilo)
+                estilo_raiz = h.estilo
+            end
+            return
+        end
+    end
 end
 
 func _sombras_con_none(v: String) -> Bool
@@ -9723,6 +9739,7 @@ func estilo_calcular_uno(n: Nodo, desde: Nodo, hojas: Hojas) -> {String: String}
     _registradas_a_mezcla(hojas)
     _ganadoras_hechas = hojas.gan_hechas
     _estilo_cadena(cadena[0].padre, 1)
+    estilo_raiz_de(dom_raiz(n))
     k = 0
     for c in cadena
         if k < ya
@@ -14209,6 +14226,12 @@ func _calcular_con(prep: PrepGan, clave: String, ganadoras: {String: Candidata},
             v = _cq_px(v)
         end
         _declarar(partes, Declaracion(p, v, false), true, 0, 0)
+        if p == "font" and not (partes.has("font-size") and partes.has("font-family"))
+            # (sin tamaño o sin familia no es un font, y tampoco vale al calcular: los titulares de reddit.com son h2 { font:
+            # var(--font-title-h2) }, que se queda sin tamaño, y salían con el del h2 de fábrica)
+            partes.clear()
+            _declarar(partes, Declaracion(p, "unset", false), true, 0, 0)
+        end
         for k0 in partes.keys()
             pv = partes[k0].valor
             k = k0
@@ -15602,6 +15625,23 @@ func _estilo_pseudo_suelto(n: Nodo, hojas: Hojas, e: {String: String}, vars: Var
                 suyo[k] = todo[k]
             end
         end
+        # (y su letra, entera, si dice algo de ella)
+        letra = false
+        for k in ["font-size", "font-family", "font-weight", "font-style", "font-stretch"]
+            if ganadoras.has(k)
+                letra = true
+            end
+        end
+        if letra
+            for k in ["font-size", "font-family", "font-weight", "font-style", "font-stretch"]
+                if todo.has(k)
+                    suyo[k] = todo[k]
+                end
+            end
+        end
+        if ganadoras.has("text-transform") and todo.has("text-transform")
+            suyo["text-transform"] = todo["text-transform"]
+        end
         return suyo
     end
     _attr_nodo = n
@@ -15758,11 +15798,38 @@ func _pseudo_seguir(viejo: Nodo, nuevo: Nodo, base: String) -> Nodo
     end
     for h in viejo.hijos
         h.padre = viejo
-        if h.tipo == DOM_ELEMENTO and h.nombre != "img"
-            h.estilo = viejo.estilo
+    end
+    _pseudo_vestir(viejo)
+    return viejo
+end
+
+# El estilo de un icono de content: el de su pseudoelemento o, si ese es una caja (display: block, flotante, absoluto), en línea y
+# con lo que hereda. Con el mismo, el icono era un bloque vacío dentro de otro y no se veía
+func _estilo_de_icono(pe: {String: String}) -> {String: String}
+    if pe.get("display", "inline") == "inline" and pe.get("position", "static") != "absolute" and pe.get("position", "static") != "fixed" and pe.get("float", "none") == "none"
+        return pe
+    end
+    var r: {String: String} = {"display": "inline"}
+    for k in pe.keys()
+        if _se_hereda(k) or k == "-webkit-text-fill-color"
+            r[k] = pe[k]
         end
     end
-    return viejo
+    return r
+end
+
+# El estilo de los iconos de p (y de la caja en que van, en un flex)
+func _pseudo_vestir(p: Nodo)
+    for h in p.hijos
+        if h.tipo == DOM_ELEMENTO and h.nombre != "img"
+            h.estilo = _estilo_de_icono(p.estilo)
+            for g in h.hijos
+                if g.tipo == DOM_ELEMENTO
+                    g.estilo = h.estilo
+                end
+            end
+        end
+    end
 end
 
 # Los nodos de lo que dice el content de p
@@ -15776,13 +15843,36 @@ func _pseudo_contenido(p: Nodo, sueltos: [String])
             trozos.push(s)
         end
     end
+    # (en un flex o un grid, los iconos y los textos seguidos van juntos en una caja anónima: el icono suelto era una caja vacía)
+    en_caja = false
+    d = p.estilo.get("display", "inline")
+    if str_ends(d, "flex") or str_ends(d, "grid")
+        for trozo in trozos
+            if str_code(trozo, 0) == 1
+                en_caja = true
+            end
+        end
+    end
+    donde = p
     for trozo in trozos
+        if en_caja and str_code(trozo, 0) == 2
+            donde = p
+        elif en_caja
+            if donde == p
+                donde = dom_nodo(DOM_ELEMENTO, "span", "")
+                donde.estilo = _estilo_de_icono(p.estilo)
+                donde.atributos.push(Atributo("codigo", ""))
+                dom_agregar(p, donde)
+            end
+            # (lo que lleva, para ver si el de antes es igual: pseudo_mismo_contenido)
+            donde.atributos[0].valor = donde.atributos[0].valor + trozo
+        end
         if trozo.length > 0 and str_code(trozo, 0) == 1
             # un icono: "\x01" y el código en hexadecimal
             i = dom_nodo(DOM_ELEMENTO, "::icono", "")
-            i.estilo = p.estilo
+            i.estilo = _estilo_de_icono(p.estilo)
             i.atributos.push(Atributo("codigo", trozo[1:]))
-            dom_agregar(p, i)
+            dom_agregar(donde, i)
         elif trozo.length > 0 and str_code(trozo, 0) == 2
             # una imagen, en línea con lo demás y con su tamaño
             im = dom_nodo(DOM_ELEMENTO, "img", "")
@@ -15802,7 +15892,7 @@ func _pseudo_contenido(p: Nodo, sueltos: [String])
             if texto_fuera_de_latin1(trozo)
                 t.unicode = trozo
             end
-            dom_agregar(p, t)
+            dom_agregar(donde, t)
         end
     end
 end
@@ -16598,10 +16688,8 @@ func _pseudo_misma_cuenta(viejo: Nodo, nuevo: Nodo)
     for h in viejo.hijos
         nuevo.hijos.push(h)
         h.padre = nuevo
-        if h.tipo == DOM_ELEMENTO and h.nombre != "img"
-            h.estilo = nuevo.estilo
-        end
     end
+    _pseudo_vestir(nuevo)
 end
 
 func _pseudo_con_imagen(p: Nodo) -> Bool

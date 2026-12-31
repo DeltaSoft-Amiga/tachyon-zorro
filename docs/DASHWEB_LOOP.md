@@ -14572,3 +14572,28 @@ Sobre los fallos de CSS 2 de WPT, que es lo que usan esas páginas, y siempre co
   `max-height-separates-margin` (se sigue a Chrome), y `font-family-invalid-characters-001`, porque un "?" en un nombre de letra se admite.
 - Pruebas nuevas: `test_maqueta_topes_chrome` y `test_maqueta_tabla_pseudos`, con las cajas de Chrome, `test_tabla_orilla_y_marcas`,
   `test_css_detras_de_pseudo`, `test_maqueta_espaciado_chrome`, `test_maqueta_posicion_chrome`, `test_maqueta_cortes_chrome`, `test_atributos_viejos` y `test_juego_de_recursos` (con `tests/servers/juegos.py`).
+
+### 2026-12-31 — Letras e iconos de la página, y lo que salía distinto entre versiones
+
+- **El grosor exacto de la letra** (`tests/test_fuente_pesos`): fuera del Amiga, `font-weight` 100 a 900 elige la cara y el eje `wght` que dice CSS
+  Fonts 4, 5.2. Antes, solo normal o negrita. En el Amiga sigue así: a un bit por punto no se distinguen.
+- **Iconos de letra por su código** (`tests/test_iconos_privados`, con `tests/pages/IconosPriv.ttf`): `content: "\f140"` y `&#xe001;` escritos en la
+  página, sueltos o en medio de un texto. No salían o salía una "?". Con una letra que solo trae iconos primero en la lista, el texto va en la siguiente
+  (`_fuente_de_texto`). Un icono lleva la misma corrección de alto que el texto (`_pieza_icono`): su línea medía 1 px de más.
+- **Un `.svg` con los colores en una hoja `<style>`** y además recortes o `<use>` salía negro: el logotipo de openstreetmap.org
+  (`tests/test_svg_hoja_colores`).
+- **El color de un SVG escrito como en CSS Color 4** (`tests/test_svg_color_css`): `rgb(19 19 19/1)`, como lo pone Tailwind, salía gris en los iconos. `_svg_color`
+  lo pasa siempre a hexadecimal: el decodificador solo entiende `rgb()` con comas.
+- **`::placeholder` con su letra** (`tests/test_ayuda_letra`): tamaño, familia, grosor y `text-transform`. El alto de línea de un `<textarea>` es el mismo al
+  maquetar que al pintar: en uno de dos filas solo cabía una.
+- **`1rem` es de cada documento** (`tests/test_rem_marco`): con un `<iframe>` dentro, lo que cambiaba después en la página usaba la letra del `<html>` del marco
+  (www.rtve.es salía más grande).
+- **Una caja fija con sombra dentro de otra fija** (`tests/test_fijo_en_sombra`): al colocar la de fuera se llevaba lo pintado dentro de la sombra, porque `_mover_en`
+  no pasaba de la raíz de la sombra al anfitrión (el panel de entrada de old.reddit.com salía vacío).
+- **`font` con una variable que no da un `font` válido** (`tests/test_estilo_font_no_vale`), sin tamaño o sin familia: la letra se hereda. Los titulares de
+  reddit.com salían con el tamaño del `<h2>` de fábrica.
+- Las fotos que llegan antes que el JavaScript le avisan en cuanto lo hay (`tests/test_img_antes_js`).
+- En el escritorio, la primera página espera a que la ventana tenga su tamaño: se maquetaba dos veces.
+- `tools/espejo.py` no reescribe `www.w3.org`: es el nombre del espacio de nombres de un SVG y no una dirección.
+- Sin arreglar: `font: var(--x)` con `caption` o con `oblique 10deg`; los `onload` y `onerror` escritos en el HTML de `<link>` y `<style>` no saltan; `<object>` da su `load` dos veces;
+  `<video preload=metadata>` no da `loadedmetadata`.

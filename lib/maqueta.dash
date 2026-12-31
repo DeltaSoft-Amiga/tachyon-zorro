@@ -1366,6 +1366,66 @@ func maqueta_estilo_letra(n: Nodo, f: Int) -> Int
     return _estilo_de(f, n.estilo)
 end
 
+# Pone la letra del texto de ayuda de un campo (::placeholder con su font-size, su font-weight...), que si no dice nada es la
+# del campo, f
+func maqueta_letra_ayuda(n: Nodo, f: Int) -> Int
+    e = n.raro.ayuda_pe
+    if e != nil and _maquetador != nil and e.has("font-size") and e.has("font-family") and e.has("font-weight")
+        tam = estilo_px(e["font-size"], 0, 0)
+        if tam > 0
+            suya = _fuente_de_texto(_maquetador, e["font-family"], tam, _cara_de(e))
+            font_use(suya)
+            font_style(_estilo_de(suya, e))
+            return suya
+        end
+    end
+    font_use(f)
+    font_style(maqueta_estilo_letra(n, f))
+    return f
+end
+
+# El alto de una línea de lo escrito en un campo n con la letra f, del estilo e (el suyo o el de su ::placeholder)
+func maqueta_alto_linea(n: Nodo, e: {String: String}, f: Int) -> Int
+    if _maquetador == nil
+        return font_height()
+    end
+    tam = 16
+    if e.has("font-size")
+        tam = estilo_px(e["font-size"], 0, 0)
+    end
+    r = -1
+    if e == n.estilo or not n.estilo.has("line-height")
+        r = _lh_de(_maquetador, e, tam, f)
+    else
+        var suyo: {String: String} = {"line-height": n.estilo["line-height"]}
+        for k in ["font-size", "font-family", "font-weight", "font-style", "font-stretch"]
+            if e.has(k)
+                suyo[k] = e[k]
+            end
+        end
+        r = _lh_de(_maquetador, suyo, tam, f)
+    end
+    font_use(f)
+    if r < 0
+        return font_height()
+    end
+    return r
+end
+
+# Y lo que dice, con su text-transform (el suyo o el del campo)
+func maqueta_texto_ayuda(n: Nodo, texto: String) -> String
+    t = ""
+    if n.raro.ayuda_pe != nil and n.raro.ayuda_pe.has("text-transform")
+        t = n.raro.ayuda_pe["text-transform"]
+    elif n.estilo != nil and n.estilo.has("text-transform")
+        t = n.estilo["text-transform"]
+    end
+    if t == "" or t == "none"
+        return texto
+    end
+    return letras_transformar(texto, t, false)
+end
+
 # Con font-stretch (ancho en %, _estiramiento): solo en las fuentes de la página (las del Amiga no se estiran)
 # (la última que se pidió: bloque tras bloque se repite la misma, y armar la clave con un font-family largo y buscarla
 # costaba el 2 % de la maqueta de html5test; tarea 76. Las fuentes abiertas no se cierran nunca: el número vale)
@@ -1394,6 +1454,23 @@ func _fuente_ancha(m: Maquetador, familia: String, tam: Int, ancho: Int) -> Int
     _fa_version = fuentes_web_version
     _fa_h = h
     return h
+end
+
+# La de un texto: si la que toca es de solo iconos, la siguiente de la lista que traiga letras
+func _fuente_de_texto(m: Maquetador, familia: String, tam: Int, ancho: Int) -> Int
+    f = _fuente_ancha(m, familia, tam, ancho)
+    if not fuente_web_muda(f)
+        return f
+    end
+    partes = css_partir(familia, 44)
+    while partes.length > 1 and fuente_web_muda(f)
+        partes.remove(0)
+        f = _fuente_ancha(m, str_join(partes, ","), tam, ancho)
+    end
+    if fuente_web_muda(f)
+        f = _fuente_ancha(m, "sans-serif", tam, ancho)
+    end
+    return f
 end
 
 func _fuente_ancha_buscar(m: Maquetador, familia: String, tam: Int, ancho: Int) -> Int
@@ -17475,6 +17552,9 @@ func _mover_en(d: Dibujo, dx: Int, dy: Int, de: Nodo)
     x = dx
     y = dy
     while n != nil and n != de and n.tipo == DOM_ELEMENTO or n != nil and n.tipo == DOM_TEXTO
+        if n.tipo == DOM_ELEMENTO and n.estilo != nil
+            _k(n)
+        end
         if n.tipo == DOM_ELEMENTO and n.estilo != nil and n.k.k_pos == KP_FIXED and _caja_de_fijos(n) == nil
             ejes = _ejes_quietos(n.estilo)
             if ejes & 1 != 0
@@ -17484,7 +17564,8 @@ func _mover_en(d: Dibujo, dx: Int, dy: Int, de: Nodo)
                 y = 0
             end
         end
-        n = n.padre
+        # (también desde dentro de una sombra: su anfitrión puede ser el fijo. El panel de entrada de old.reddit.com salía vacío)
+        n = _ps(n)
     end
     if x != 0 or y != 0
         _mover(d, x, y)
@@ -22868,7 +22949,8 @@ end
 
 # El carácter codigo de una letra de iconos de la página, a la línea: false si no lo tiene
 func _pieza_icono(m: Maquetador, n: Nodo, e: {String: String}, codigo: Int, piezas: [Pieza], enlace: String) -> Bool
-    fi = fuente_web_icono(e["font-family"], estilo_px(_val(e, "font-size", "16px"), 0, 0), codigo)
+    tam = estilo_px(_val(e, "font-size", "16px"), 0, 0)
+    fi = fuente_web_icono(e["font-family"], _peso_de(e), tam, codigo)
     if fi == 0
         return false
     end
@@ -22877,15 +22959,98 @@ func _pieza_icono(m: Maquetador, n: Nodo, e: {String: String}, codigo: Int, piez
     if color < 0
         color = 0
     end
-    pz = Pieza("A", font_text_width("A"), font_height(), font_baseline(), fi, 0, color, false, enlace, m.blanco, false, false)
+    # (con lo que baja y sube de verdad, como el texto: sin eso su línea medía 1 px más que su line-height)
+    ancho = font_text_width("A")
+    alto = font_height() - _resto_en(m, e, tam, fi)
+    font_use(fi)
+    pz = Pieza("A", ancho, alto, font_baseline() + _restos_s, fi, 0, color, false, enlace, m.blanco, false, false)
     pz.blanco_de = m.blanco_de
     pz.nodo = n
-    if codigo >= 1048576
-        # (el nombre de un icono es texto: con el line-height de su elemento)
-        pz.lh = _lh_de(m, e, estilo_px(_val(e, "font-size", "16px"), 0, 0), fi)
+    # (es una letra más: con el line-height de su elemento)
+    if e.has("line-height")
+        pz.lh = _lh_de(m, e, tam, fi)
     end
     piezas.push(pz)
     m.blanco = 0
+    return true
+end
+
+# Un icono (codigo, en hexadecimal) con el estilo e, a la línea: con la fuente de iconos de la página ya llegada, su dibujo de
+# verdad (la "A" de una fuente hecha con ese carácter: fuente_web_icono); si no, el pintor dibuja los de Font Awesome que
+# conoce o un cuadradito
+func _icono_en(m: Maquetador, n: Nodo, e: {String: String}, codigo: String, piezas: [Pieza], enlace: String)
+    tam = estilo_px(e["font-size"], 0, 0)
+    if e.has("font-family")
+        fuente_web_nota(e["font-family"], _peso_de(e), "normal", 100)
+        if _pieza_icono(m, n, e, _hex_entero(codigo), piezas, enlace)
+            return
+        end
+        fuente_web_icono_falta(e["font-family"], codigo)
+    end
+    f = _fuente(m, "sans-serif", tam)
+    font_use(f)
+    color = maqueta_color_letras(e)
+    if color < 0
+        color = 0
+    end
+    ic = Pieza(codigo, tam, font_height(), font_baseline(), f, 0, color, false, enlace, m.blanco, false, false)
+    ic.blanco_de = m.blanco_de
+    ic.icono = true
+    ic.nodo = n
+    if e.has("line-height")
+        ic.lh = _lh_de(m, e, tam, f)
+    end
+    piezas.push(ic)
+    m.blanco = 0
+end
+
+# El sitio en s, en UTF-8, del primer carácter de la zona privada (U+E000 a U+F8FF), los de las letras de iconos, desde i; -1
+# si no hay
+func _privado_en(s: String, i: Int) -> Int
+    n = s.length
+    while i < n
+        b = str_code(s, i)
+        if b == 238 or (b == 239 and i + 1 < n and str_code(s, i + 1) < 164)
+            return i
+        end
+        i = i + 1
+    end
+    return 0 - 1
+end
+
+# Un texto con iconos escritos tal cual (<i class="icono">&#xe001;</i>): cada uno, su dibujo; false si no lleva ninguno
+func _texto_con_iconos(m: Maquetador, n: Nodo, pad: Nodo, e: {String: String}, piezas: [Pieza], enlace: String) -> Bool
+    u = n.unicode
+    k = _privado_en(u, 0)
+    if k < 0 or not e.has("font-family") or estilo_px(e["font-size"], 0, 0) <= 0
+        return false
+    end
+    texto = n.texto
+    desde = 0
+    while desde < u.length
+        if k != desde
+            hasta = k
+            if k < 0
+                hasta = u.length
+            end
+            n.unicode = u[desde:hasta]
+            n.texto = utf8_a_latin1(n.unicode)
+            _palabras_nodo(m, e, piezas, enlace, pad, n)
+            desde = hasta
+        else
+            c = utf8_code(u, k)
+            desde = k + 3
+            var cifras: [String] = []
+            while c > 0
+                cifras.insert(0, "0123456789abcdef"[c % 16:c % 16 + 1])
+                c = c / 16
+            end
+            _icono_en(m, pad, e, str_join(cifras, ""), piezas, enlace)
+            k = _privado_en(u, desde)
+        end
+    end
+    n.unicode = u
+    n.texto = texto
     return true
 end
 
@@ -22899,7 +23064,12 @@ func _piezas(m: Maquetador, n: Nodo, e_padre: {String: String}, piezas: [Pieza],
         pad = _ps(n)
         # (suelto en un display: contents, sin caja, con su letra y su color: los hereda igual; CSS Display 3, 2.5)
         if pad != nil and pad.estilo != nil and pad.estilo != e_padre and pad.tipo == DOM_ELEMENTO and pad.estilo.get("display", "") == "contents"
-            _palabras_nodo(m, pad.estilo, piezas, enlace, pad, n)
+            if n.unicode == nil or not _texto_con_iconos(m, n, pad, pad.estilo, piezas, enlace)
+                _palabras_nodo(m, pad.estilo, piezas, enlace, pad, n)
+            end
+            return
+        end
+        if n.unicode != nil and _texto_con_iconos(m, n, pad, e_padre, piezas, enlace)
             return
         end
         # (el nombre de un icono en una letra de iconos: su dibujo)
@@ -23014,27 +23184,7 @@ func _piezas(m: Maquetador, n: Nodo, e_padre: {String: String}, piezas: [Pieza],
         return
     end
     if n.nombre == "::icono"
-        tam = estilo_px(e["font-size"], 0, 0)
-        # con la fuente de iconos de la página ya llegada, su dibujo de verdad (la "A" de una fuente hecha con ese
-        # carácter: fuente_web_icono); si no, el pintor dibuja los de Font Awesome que conoce o un cuadradito
-        if e.has("font-family")
-            fuente_web_nota(e["font-family"], 400, "normal", 100)
-            if _pieza_icono(m, _ps(n), e, _hex_entero(dom_atributo(n, "codigo")), piezas, enlace)
-                return
-            end
-            fuente_web_icono_falta(e["font-family"], dom_atributo(n, "codigo"))
-        end
-        font_use(_fuente(m, "sans-serif", tam))
-        color = maqueta_color_letras(e)
-        if color < 0
-            color = 0
-        end
-        ic = Pieza(dom_atributo(n, "codigo"), tam, font_height(), font_baseline(), _fuente(m, "sans-serif", tam), 0, color, false, enlace, m.blanco, false, false)
-        ic.blanco_de = m.blanco_de
-        ic.icono = true
-        ic.nodo = _ps(n)
-        piezas.push(ic)
-        m.blanco = 0
+        _icono_en(m, _ps(n), e, dom_atributo(n, "codigo"), piezas, enlace)
         return
     end
     # (un <button> que dibuja la página es inline-block, como en los navegadores: lo de dentro en su caja; un
@@ -26454,7 +26604,7 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
             ls = estilo_px(e["letter-spacing"], tam, tam)
             estilo_em_medio = 50
         end
-        f = _fuente_ancha(m, e["font-family"], tam, _cara_de(e))
+        f = _fuente_de_texto(m, e["font-family"], tam, _cara_de(e))
         estilo = _estilo_de(f, e)
         deco = ""
         if e.has("text-decoration") and (elemento == nil or elemento.k.k_deco != 0 or elemento.kc_est != e)
@@ -41447,6 +41597,7 @@ func _maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     maqueta_por_alto = false
     maqueta_total = maqueta_total + 1
     _ma_epoca = _ma_epoca + 1
+    estilo_raiz_de(doc)
     _fuentes_de(doc)
     maqueta_bloques = 0
     maqueta_corrido_dy = 0
