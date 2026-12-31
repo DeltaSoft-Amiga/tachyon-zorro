@@ -14282,3 +14282,20 @@ El corredor de WPT de Linux pide medidas exactas y casi no pasa por aquí: para 
 - Visto en CoffinOS (Amiberry): la miniatura de 60x45 que se ve después a 560x420 se decodifica otra vez en 0,7 s.
 - Batería de Linux 668/668 (15 saltados), Acid3 100, WPT de imágenes, fondos y máscaras 521/601 y the-img-element 528/626,
   iguales que antes.
+
+### 2026-12-31 — Selectores `[class*=x]` al cambiar la clase, y estilos leídos sin maquetar que ya no se calculan de más
+- Si un guion cambiaba la clase de un elemento, las reglas con `[class*=x]`, `^=`, `$=`, `~=` o `[class]` no se
+  aplicaban al volver a maquetar (ni dejaban de aplicarse): `_estilo_toque` solo miraba las clases que nombran los
+  selectores. `Hojas.clase_pruebas` guarda cada una de esas pruebas y `_clase_prueba_cambia` dice si alguna cambia de
+  resultado; lo mismo con `[id^=x]` y dentro de `:has()`. Prueba: `test_estilo_clase_contiene`.
+- Sin medidas exactas (el Amiga), `getComputedStyle` e `innerText` de un elemento con cambios sin maquetar encima
+  calculaban su cadena de padres aunque el cambio no tuviera nada que ver: `wf-active` en `<html>`, un `<script>` que entra
+  y sale de `<body>`. `estilo_vivos_alto` (lib/estilo.dash) mira cada aviso una vez y apunta en el elemento qué puede haber
+  cambiado: él con todo lo suyo, sus hijos si dependen de sus hermanos, o solo lo de dentro que nombran las reglas. Los que
+  no, se quedan como están. También salen bien ahora, antes de maquetar, un `:has()` de más arriba y un `.a + .b`.
+- Las reglas con `:empty` apuntan a qué elementos se refieren (`Hojas.empty_de`): meter algo en una caja vacía ya no
+  rehace la caja entera si ninguna la nombra.
+- Amigatronics: estilos calculados en la carga, de 11.492 a 4.655; sus scripts, de 144 a 108 ms en Linux y de 2,98 a 2,47 s
+  en CoffinOS (dos medidas de cada). Las demás webs guardadas, igual.
+- Pruebas: `test_jsdom_calculado_vivos` (150 vueltas de cambios al azar y 1.800 estilos leídos a medias contra los que
+  salen al maquetar).

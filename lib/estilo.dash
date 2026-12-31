@@ -515,9 +515,10 @@ struct Hojas
     con_has: Bool = false              # algún selector usa :has() (un cambio puede tocar el estilo de los de arriba)
     has_anclas: [HasAncla] = nil       # cada :has() de los selectores (_estilo_has)
     vistas: Vistas = nil               # (con algún :has(): los nombres que hay en su documento; nil, sin mirar)
-    clases_usadas: {String: Int} = nil
+    clases_usadas: {String: Int} = nil     # (el valor, y en las otras dos: 2 si está en la última parte de un selector)
     ids_usados: {String: Int} = nil
     atributos_usados: {String: Int} = nil
+    clase_pruebas: {String: SelAtributo} = nil    # los [class*=x] y parecidos, cada uno una vez (_clase_prueba_cambia)
     hermanos: Int = 0                  # 1: + o :first-child/:last-child; 2: ~, :nth-*, *-of-type, :only-child, :empty
     hermanos_arriba: Bool = false      # algo de hermanos en una parte que no es la última ("li:first-child a", "h1 + p")
     # las claves (etiqueta, #id o .clase; "": cualquiera) de las partes que dependen de los hermanos (:first-child,
@@ -530,6 +531,7 @@ struct Hojas
     hk_arriba: {String: Int} = nil
     hk_claves: {String: {String: Int}} = nil
     con_empty: Bool = false            # algún selector usa :empty
+    empty_de: {String: Int} = nil      # y las claves de los elementos que lo llevan ("": cualquiera)
     empty_hermanos: Bool = false       # (y con + o ~ detrás: ":empty ~ p")
     # por cada ".clase", "#id" o "[atributo" que sale antes de la última parte de algún selector: las claves (_clave)
     # de esa última parte: si cambia en un elemento, solo pueden cambiar los de debajo que tengan una de ellas
@@ -1706,6 +1708,38 @@ func _atributo_sin_caja(nombre: String) -> Bool
         return nombre == "nohref" or nombre == "noresize" or nombre == "noshade" or nombre == "nowrap"
     elif c == 116
         return nombre == "type" or nombre == "target" or nombre == "text"
+    end
+    return false
+end
+
+# ¿Algún [class*=x] de las hojas (o ^=, $=, =...) deja de cumplirse o empieza, al pasar class de antes a despues? Antes no se
+# miraba: un elemento al que el JavaScript le ponía "icon-x" no cogía lo de [class*="icon-"]
+func _clase_prueba_cambia(hojas: Hojas, antes: String, despues: String) -> Bool
+    if hojas.clase_pruebas.length == 0
+        return false
+    end
+    for ck in hojas.clase_pruebas.keys()
+        a = hojas.clase_pruebas[ck]
+        op = a.op
+        if op == "" or op == "?"
+            # ([class] solo: poner "" no se distingue de quitarlo)
+            if op == "?" or antes == "" or despues == ""
+                return true
+            end
+            continue
+        end
+        va = antes
+        vd = despues
+        if str_ends(op, "i")
+            va = str_lower(va)
+            vd = str_lower(vd)
+        end
+        if str_ends(op, "i") or str_ends(op, "s")
+            op = op[:op.length - 1]
+        end
+        if _cumple_atributo_op(op, va, a.valor) != _cumple_atributo_op(op, vd, a.valor)
+            return true
+        end
     end
     return false
 end
@@ -3416,10 +3450,10 @@ func _estilo_usos(h: Hojas, sel: Selector)
         solo = sel.partes[0].simple
         if solo.pseudo.length == 0 and solo.atributos.length == 0 and sel.partes[0].combinador != CSS_ADYACENTE and sel.partes[0].combinador != CSS_HERMANO
             for c in solo.clases
-                h.clases_usadas[c] = 1
+                h.clases_usadas[c] = 2
             end
             if solo.id != ""
-                h.ids_usados[solo.id] = 1
+                h.ids_usados[solo.id] = 2
             end
             return
         end
@@ -3490,6 +3524,7 @@ func _estilo_usos(h: Hojas, sel: Selector)
             elif ps == "empty"
                 h.con_empty = true
                 h.empty_hermanos = h.empty_hermanos or a_hermanos
+                _empty_apuntar(h, parte.simple, "")
             elif str_find(ps, "(") >= 0
                 if str_find(ps, "+") >= 0 or str_find(ps, "~") >= 0 or str_find(ps, "nth-") >= 0 or str_find(ps, "child") >= 0 or str_find(ps, "type") >= 0
                     de_hermanos = true
@@ -3497,6 +3532,7 @@ func _estilo_usos(h: Hojas, sel: Selector)
                 if str_find(ps, "empty") >= 0
                     h.con_empty = true
                     h.empty_hermanos = h.empty_hermanos or a_hermanos
+                    _empty_apuntar(h, parte.simple, ps)
                 end
             end
         end
@@ -3615,16 +3651,25 @@ func _estilo_usos(h: Hojas, sel: Selector)
         end
         k = k + 1
     end
+    quedan = sel.partes.length
     for parte in sel.partes
         si = parte.simple
+        quedan = quedan - 1
+        como = 1
+        if quedan == 0
+            como = 2
+        end
         for c in si.clases
-            h.clases_usadas[c] = 1
+            h.clases_usadas[c] = h.clases_usadas.get(c, 0) | como
         end
         if si.id != ""
-            h.ids_usados[si.id] = 1
+            h.ids_usados[si.id] = h.ids_usados.get(si.id, 0) | como
         end
         for a in si.atributos
-            h.atributos_usados[a.nombre] = 1
+            h.atributos_usados[a.nombre] = h.atributos_usados.get(a.nombre, 0) | como
+            if a.nombre == "class"
+                h.clase_pruebas[a.op + a.valor] = a
+            end
         end
         if parte.combinador == CSS_ADYACENTE and h.hermanos < 1
             h.hermanos = 1
@@ -3637,7 +3682,7 @@ func _estilo_usos(h: Hojas, sel: Selector)
             end
             rp = _rasgo_de_pseudo(ps)
             if str_starts(rp, "[")
-                h.atributos_usados[rp[1:]] = 1
+                h.atributos_usados[rp[1:]] = 2
             end
             if ps == "first-child" or ps == "last-child"
                 if h.hermanos < 1
@@ -4428,11 +4473,22 @@ func _estilo_usos_texto(h: Hojas, t: String)
             if j > i + 1
                 nombre = t[i + 1:j]
                 if c == 46
-                    h.clases_usadas[nombre] = 1
+                    h.clases_usadas[nombre] = 2
                 elif c == 35
-                    h.ids_usados[nombre] = 1
+                    h.ids_usados[nombre] = 2
                 else
-                    h.atributos_usados[str_lower(nombre)] = 1
+                    h.atributos_usados[str_lower(nombre)] = 2
+                    if str_lower(nombre) == "class"
+                        k = str_find(t[i:], "]")
+                        otra = SelAtributo("class", "?", "")
+                        if k > 0
+                            ls = _selectores_de(t[i:i + k + 1])
+                            if ls.length == 1 and ls[0].partes[0].simple.atributos.length == 1
+                                otra = ls[0].partes[0].simple.atributos[0]
+                            end
+                        end
+                        h.clase_pruebas[otra.op + otra.valor] = otra
+                    end
                 end
             end
             i = j
@@ -4445,7 +4501,7 @@ func _estilo_usos_texto(h: Hojas, t: String)
             if rp == ":hover"
                 h.con_hover = true
             elif str_starts(rp, "[")
-                h.atributos_usados[rp[1:]] = 1
+                h.atributos_usados[rp[1:]] = 2
             end
             i = j
         else
@@ -5159,6 +5215,8 @@ func _indice_vacio(h: Hojas)
     h.ids_usados = iu
     var au: {String: Int} = {}
     h.atributos_usados = au
+    var cp: {String: SelAtributo} = {}
+    h.clase_pruebas = cp
     h.hermanos = 0
     h.hermanos_arriba = false
     var hkp: {String: Int} = {}
@@ -5168,6 +5226,8 @@ func _indice_vacio(h: Hojas)
     var hkc: {String: {String: Int}} = {}
     h.hk_claves = hkc
     h.con_empty = false
+    var ed: {String: Int} = {}
+    h.empty_de = ed
     h.con_has = false
     var anclas: [HasAncla] = []
     h.has_anclas = anclas
@@ -5539,12 +5599,14 @@ func _indice_crecer(h: Hojas) -> Bool
     h.clases_usadas = v.clases_usadas
     h.ids_usados = v.ids_usados
     h.atributos_usados = v.atributos_usados
+    h.clase_pruebas = v.clase_pruebas
     h.hermanos = v.hermanos
     h.hermanos_arriba = v.hermanos_arriba
     h.hk_propio = v.hk_propio
     h.hk_arriba = v.hk_arriba
     h.hk_claves = v.hk_claves
     h.con_empty = v.con_empty
+    h.empty_de = v.empty_de
     h.empty_hermanos = v.empty_hermanos
     h.con_has = v.con_has
     h.con_hover = v.con_hover
@@ -9664,6 +9726,413 @@ func _toques_del_grupo(a: Nodo, menos: Nodo, orden: [Toque])
     end
 end
 
+# ¿Cambia ese atributo el estilo de n aunque ningún selector lo nombre?
+func _toque_propio(nombre: String, n: Nodo) -> Bool
+    return nombre == "style" or (css_attr_nombres != nil and (css_attr_nombres.has(nombre) or css_attr_nombres.has("*"))) or nombre == ":anima" or str_find(" align background bgcolor border cellspacing cellpadding height text valign width hidden ", " " + nombre + " ") >= 0 or _pseudo_dice(n.raro.pseudo_antes, nombre) or _pseudo_dice(n.raro.pseudo_despues, nombre) or (n.raro.en_svg and (_svg_es_pista(nombre) or nombre == "preserveaspectratio"))
+end
+
+# Lo que los avisos de un documento pueden haber cambiado, para quien pregunta por el estilo de uno antes de la maqueta
+# (_jsdom_estilo_fresco): los que no cambian el de nadie no obligan a calcular nada (una clase que ninguna regla nombra en
+# <html>, que la ponen muchos guiones, o un <script> que entra y sale de <body>, y con cada uno se calculaba la página
+# entera). Se miran una vez, según llegan, como en _estilo_toque
+const VIVO_EL = 1          # él con todo lo suyo
+const VIVO_HIJOS = 2       # sus hijos, los que dependen de sus hermanos
+const VIVO_CLAVES = 3      # de lo de dentro, lo que tiene una de las claves (y lo suyo)
+
+struct Vivo
+    n: Nodo
+    como: Int
+    claves: {String: Int}
+    antes: Int                # el número de otro del mismo elemento (como en Nodo.raro.vivo)
+    bien: Nodo = nil          # VIVO_HIJOS: el último hijo mirado que sale igual con los hermanos de ahora
+end
+
+# Nodo.raro.vivo: _vivos_base + el sitio en _vivos + 1; uno que no pasa de _vivos_base es de otra lista
+var _vivos: [Vivo] = []
+var _vivos_base: Int = 0
+# el último sin cambios y los de arriba: los que comparte con el siguiente no se miran otra vez (quien lee la página entera
+# pregunta por mil seguidos, casi todos con los mismos padres)
+var _vivos_limpia: [Nodo] = []
+var _vivos_hechos: Int = 0
+var _vivos_ultimo: Toque = nil
+var _vivos_ind: Int = -1
+
+func estilo_vivos_olvidar()
+    _vivos_base = _vivos_base + _vivos.length
+    _vivos.clear()
+    _vivos_limpia.clear()
+    _vivos_hechos = 0
+    var nada: Toque = nil
+    _vivos_ultimo = nada
+end
+
+# De cadena (un elemento y los de arriba, hasta <html>), el número del de más arriba que puede haber cambiado; -1 si ninguno
+func estilo_vivos_alto(doc: Nodo, hojas: Hojas, cadena: [Nodo]) -> Int
+    l = doc.raro.toques
+    alto = -1
+    if dom_hay_sombras or hojas.indice == nil or hojas.indice_ancho != css_vista_ancho() or hojas.invalida == nil or hojas.has_anclas == nil or hojas.vars_nuevas != nil or l.length > DOM_TOQUES_MAX
+        for t in l
+            if t.tipo == TOQUE_TODO
+                return cadena.length - 1
+            end
+            k = cadena.length - 1
+            while k > alto
+                if cadena[k] == t.nodo
+                    alto = k
+                end
+                k = k - 1
+            end
+        end
+        return alto
+    end
+    if _vivos_hechos == 0 or _vivos_hechos > l.length or l[_vivos_hechos - 1] != _vivos_ultimo or _vivos_ind != hojas.ind_num
+        estilo_vivos_olvidar()
+        _vivos_ind = hojas.ind_num
+    end
+    if _vivos_hechos < l.length
+        _vivos_limpia.clear()
+        estilo_usos_listos(hojas)
+        # los :has() de elementos que ha habido alguna vez (los de "body:has(.x)", no: habría que mirar toda la página)
+        var anclas: [HasAncla] = []
+        for a in hojas.has_anclas
+            if a.unico == "" and not (str_starts(a.clave, ".") and _pend_hay(hojas, a.clave[1:]))
+                anclas.push(a)
+            end
+        end
+        while _vivos_hechos < l.length
+            t = l[_vivos_hechos]
+            _vivo_mirar(t, hojas, anclas)
+            _vivos_ultimo = t
+            _vivos_hechos = _vivos_hechos + 1
+        end
+    end
+    k = cadena.length - 1
+    tope = k
+    j = _vivos_limpia.length - 1
+    while tope >= 0 and j >= 0 and cadena[tope] == _vivos_limpia[j]
+        tope = tope - 1
+        j = j - 1
+    end
+    while k > alto
+        i = cadena[k].raro.vivo - _vivos_base
+        while i > 0
+            v = _vivos[i - 1]
+            if v.n != cadena[k]
+                break
+            end
+            alto = _vivo_en(cadena, k, tope, v, alto, hojas)
+            i = v.antes - _vivos_base
+        end
+        k = k - 1
+    end
+    if alto < 0
+        _vivos_limpia = cadena
+    end
+    return alto
+end
+
+# (de cadena, los de más arriba de tope ya se sabe que no cambian)
+func _vivo_en(cadena: [Nodo], k: Int, tope: Int, v: Vivo, alto: Int, hojas: Hojas) -> Int
+    if v.como == VIVO_EL
+        return k
+    end
+    j = k - 1
+    var claves: {String: Int} = v.claves
+    if v.como == VIVO_HIJOS
+        if j <= alto
+            return alto
+        end
+        # (".x > :first-child" es de cualquiera: él se calcula y se compara, una vez, y de lo de dentro, lo que nombren las
+        # reglas que van detrás)
+        h = cadena[j]
+        var de_h: {String: Int} = {}
+        if hojas.hk_arriba.length > 0
+            _hk_de(h, hojas, HK_TODOS, de_h)
+        end
+        if de_h.has("") or de_h.has(">")
+            return j
+        end
+        if j <= tope and v.bien != h and _hk_vale(h, hojas.hk_propio) != 0
+            if not _vivo_igual(h, hojas)
+                return j
+            end
+            v.bien = h
+        end
+        if de_h.length == 0
+            return alto
+        end
+        claves = de_h
+        j = j - 1
+    end
+    if j > tope
+        j = tope
+    end
+    while j > alto
+        if _estilo_tiene_clave(cadena[j], claves)
+            return j
+        end
+        j = j - 1
+    end
+    return alto
+end
+
+# ¿Sale el estilo de n como estaba, con lo de arriba como está?
+func _vivo_igual(n: Nodo, hojas: Hojas) -> Bool
+    if n.estilo == nil or n.nombre == "html"
+        return false
+    end
+    nuevo = estilo_calcular_uno(n, n, hojas)
+    igual = false
+    if _frescas.length == 1 and _frescas[0].n == n
+        f = _frescas[0]
+        igual = _estilo_iguales(n.estilo, nuevo) and _vars_mismas(n.vars, f.vars) and f.letra == nil and f.linea == nil and n.raro.letra_pe == nil and n.raro.linea_pe == nil
+        igual = igual and _vivo_mismo(n.raro.pseudo_antes, f.antes) and _vivo_mismo(n.raro.pseudo_despues, f.despues)
+    end
+    _frescas.clear()
+    return igual
+end
+
+func _vivo_mismo(a: Nodo, b: Nodo) -> Bool
+    if a == nil or b == nil
+        return a == nil and b == nil
+    end
+    return _estilo_iguales(a.estilo, b.estilo)
+end
+
+func _vivo_poner(n: Nodo, como: Int, claves: {String: Int})
+    if n == nil or n.tipo != DOM_ELEMENTO
+        return
+    end
+    # (cien que entran en el mismo sitio, una vez)
+    i = n.raro.vivo - _vivos_base
+    while i > 0
+        v = _vivos[i - 1]
+        if v.n != n
+            break
+        end
+        if v.como == como or v.como == VIVO_EL
+            var nadie: Nodo = nil
+            v.bien = nadie
+            if v.como == VIVO_CLAVES
+                for ck in claves.keys()
+                    v.claves[ck] = 1
+                end
+            end
+            return
+        end
+        i = v.antes - _vivos_base
+    end
+    var suyas: {String: Int} = nil
+    if como == VIVO_CLAVES
+        var cuales: {String: Int} = {}
+        for ck in claves.keys()
+            cuales[ck] = 1
+        end
+        suyas = cuales
+    end
+    _vivos.push(Vivo(n, como, suyas, n.raro.vivo))
+    raro_vivo(n, _vivos_base + _vivos.length)
+end
+
+# Lo mismo que mira _estilo_toque, y ante la duda, que sí
+func _vivo_mirar(t: Toque, hojas: Hojas, anclas: [HasAncla])
+    n = t.nodo
+    var sin_claves: {String: Int} = nil
+    if n == nil or n.tipo != DOM_ELEMENTO
+        return
+    end
+    if t.tipo == TOQUE_ATRIBUTO
+        _vivo_atributo(t, hojas)
+    elif t.tipo == TOQUE_VECINO
+        if hojas.hermanos > 0 and n.padre != nil and n.padre.nombre != "html"
+            _vivo_poner(n.padre, VIVO_HIJOS, sin_claves)
+        end
+    elif t.tipo == TOQUE_SALE
+        if n.nombre == "button" or (n.hijos.length <= 16 and n.nombre != "body" and n.nombre != "html" and _empty_mira(n, hojas))
+            _vivo_poner(n, VIVO_EL, sin_claves)
+        elif hojas.hermanos > 0 and n.nombre != "html"
+            _vivo_poner(n, VIVO_HIJOS, sin_claves)
+        end
+    else
+        _vivo_poner(n, VIVO_EL, sin_claves)
+        if t.tipo == TOQUE_ENTRA and n.padre != nil and n.padre.hijos.length <= 16 and n.padre.nombre != "body" and n.padre.nombre != "html" and _empty_mira(n.padre, hojas)
+            # (ha podido dejar de ser :empty)
+            _vivo_poner(n.padre, VIVO_EL, sin_claves)
+        end
+    end
+    if anclas.length > 0
+        _vivo_has(t, hojas, anclas)
+    end
+end
+
+func _vivo_atributo(t: Toque, hojas: Hojas)
+    n = t.nodo
+    var sin_claves: {String: Int} = nil
+    if t.nombre == ":hover" and n.nombre == "html"
+        return
+    end
+    if str_starts(t.nombre, ":") or _toque_propio(t.nombre, n)
+        _vivo_poner(n, VIVO_EL, sin_claves)
+        return
+    end
+    var rasgos: [String] = []
+    suyo = 0
+    if t.nombre == "class"
+        for c in _estilo_clases_distintas(t.antes, t.despues)
+            if _pend_hay(hojas, c)
+                suyo = 2
+            elif hojas.clases_usadas.has(c)
+                suyo = suyo | hojas.clases_usadas[c]
+                rasgos.push("." + c)
+            end
+        end
+        if _clase_prueba_cambia(hojas, t.antes, t.despues)
+            suyo = suyo | hojas.atributos_usados.get("class", 0)
+            rasgos.push("[class")
+        end
+    else
+        if t.nombre == "id"
+            for c in [t.antes, t.despues]
+                if hojas.ids_usados.has(c)
+                    suyo = suyo | hojas.ids_usados[c]
+                    rasgos.push("#" + c)
+                end
+            end
+        end
+        if hojas.atributos_usados.has(t.nombre)
+            suyo = suyo | hojas.atributos_usados[t.nombre]
+            rasgos.push("[" + t.nombre)
+        end
+    end
+    var claves: {String: Int} = {}
+    for r in rasgos
+        if hojas.invalida_hermanos.has(r) and n.padre != nil and n.padre.nombre != "html"
+            var vecinos: {String: Int} = hojas.invalida_vecinos[r]
+            if vecinos.has("")
+                _vivo_poner(n.padre, VIVO_EL, sin_claves)
+            else
+                _vivo_poner(n.padre, VIVO_CLAVES, vecinos)
+            end
+        end
+        if hojas.invalida_hijos.has(r)
+            suyo = 2
+        end
+        if hojas.invalida.has(r)
+            var de_r: {String: Int} = hojas.invalida[r]
+            for ck in de_r.keys()
+                claves[ck] = 1
+            end
+        end
+        if hojas.via_de.has(r)
+            for v in hojas.via_de[r]
+                var de_v: {String: Int} = hojas.via_claves[r + " " + v]
+                for ck in de_v.keys()
+                    claves[ck] = 1
+                end
+            end
+        end
+    end
+    if (suyo & 2) != 0 or claves.has("")
+        _vivo_poner(n, VIVO_EL, sin_claves)
+    elif claves.length > 0
+        _vivo_poner(n, VIVO_CLAVES, claves)
+    end
+end
+
+# Los elementos cuyo :has() puede cambiar con t: el de más arriba de cada uno (o, con + o ~ dentro o detrás, su padre), con
+# todo lo suyo
+func _vivo_has(t: Toque, hojas: Hojas, anclas: [HasAncla])
+    n = t.nodo
+    base = n.padre
+    if t.tipo == TOQUE_SALE or t.tipo == TOQUE_CONTENIDO
+        base = n
+    end
+    if base == nil or base.tipo != DOM_ELEMENTO
+        return
+    end
+    var rasgos: {String: Int} = {}
+    cualquiera = false
+    if t.tipo == TOQUE_ATRIBUTO
+        if t.nombre == "class"
+            for c in _estilo_clases_distintas(t.antes, t.despues)
+                rasgos["." + c] = 1
+            end
+            if _clase_prueba_cambia(hojas, t.antes, t.despues)
+                rasgos["[class"] = 1
+            end
+        else
+            rasgos["[" + t.nombre] = 1
+            if t.nombre == "id"
+                rasgos["#" + t.antes] = 1
+                rasgos["#" + t.despues] = 1
+            end
+        end
+    elif t.tipo == TOQUE_ENTRA
+        _has_rasgos_de(n, rasgos)
+    elif t.tipo == TOQUE_SALE and t.quitado != nil
+        _has_rasgos_de(t.quitado, rasgos)
+    elif t.tipo == TOQUE_CONTENIDO and t.vaciado != nil
+        for q in t.vaciado
+            _has_rasgos_de(q, rasgos)
+        end
+    elif t.tipo != TOQUE_VECINO and t.nombre != "#texto"
+        cualquiera = true
+    end
+    estructura = t.tipo != TOQUE_ATRIBUTO
+    var sin_claves: {String: Int} = nil
+    for a in anclas
+        toca = a.hermanos and estructura
+        if not toca and t.tipo != TOQUE_VECINO
+            toca = a.todo or cualquiera or _has_cruza(a.sujeto, rasgos) or (not estructura and _has_cruza(a.rasgos, rasgos))
+        end
+        # (":has(.a:first-child)" y ":has(.a:empty)": se mira lo último, que es buscar por todo lo de dentro)
+        lejos = not toca and estructura and t.tipo != TOQUE_VECINO and ((a.posicion and t.nombre != "#texto") or a.vacio)
+        if not toca and not lejos
+            continue
+        end
+        if a.clave == "" and a.todo
+            # (":has(:checked)" de cualquiera: con cada cambio, la página entera)
+            _vivo_poner(base, VIVO_EL, sin_claves)
+            continue
+        end
+        var clave: {String: Int} = {}
+        clave[a.clave] = 1
+        var cual: Nodo = nil
+        var nada: Nodo = nil
+        q = base
+        while q != nil and q.tipo == DOM_ELEMENTO and q.nombre != "html"
+            if (a.clave == "" or str_starts(a.clave, "[") or _estilo_tiene_clave(q, clave)) and (a.de == nil or estilo_cumple(q, _has_resto(a)))
+                cual = q
+                if a.a_hermanos
+                    cual = q.padre
+                end
+            end
+            if a.hermanos
+                if a.clave == "" or str_starts(a.clave, "[") or a.a_hermanos
+                    cual = q
+                else
+                    _vivo_poner(q, VIVO_CLAVES, clave)
+                end
+            end
+            if a.hijo and not (a.vacio and q == base)
+                break
+            end
+            q = q.padre
+        end
+        if cual != nil and lejos and not ((a.posicion and t.nombre != "#texto" and _has_sujeto_dentro(base, a.sujeto)) or (a.vacio and _has_es_sujeto(base, a.sujeto)))
+            cual = nada
+        end
+        if cual != nil
+            _vivo_poner(cual, VIVO_EL, sin_claves)
+        end
+    end
+end
+
+# ¿Ninguna regla hace que n, o algo de dentro, dependa de sus hermanos?
+func _sin_hermanos(n: Nodo, hojas: Hojas) -> Bool
+    return _hk_vale(n, hojas.hk_propio) == 0 and _hk_vale(n, hojas.hk_arriba) == 0
+end
+
 func _estilo_toque(t: Toque, hojas: Hojas) -> Bool
     n = t.nodo
     var sin_vias: {String: {String: Int}} = nil
@@ -9681,12 +10150,15 @@ func _estilo_toque(t: Toque, hojas: Hojas) -> Bool
     end
     if t.tipo == TOQUE_ATRIBUTO
         var rasgos: [String] = []
-        propio = t.nombre == "style" or (css_attr_nombres != nil and (css_attr_nombres.has(t.nombre) or css_attr_nombres.has("*"))) or t.nombre == ":anima" or str_find(" align background bgcolor border cellspacing cellpadding height text valign width hidden ", " " + t.nombre + " ") >= 0 or _pseudo_dice(n.raro.pseudo_antes, t.nombre) or _pseudo_dice(n.raro.pseudo_despues, t.nombre) or (n.raro.en_svg and (_svg_es_pista(t.nombre) or t.nombre == "preserveaspectratio"))
+        propio = _toque_propio(t.nombre, n)
         if t.nombre == "class"
             for c in _estilo_clases_distintas(t.antes, t.despues)
                 if hojas.clases_usadas.has(c) or _pend_hay(hojas, c)
                     rasgos.push("." + c)
                 end
+            end
+            if _clase_prueba_cambia(hojas, t.antes, t.despues)
+                rasgos.push("[class")
             end
         elif t.nombre == "id"
             if t.antes != "" and hojas.ids_usados.has(t.antes)
@@ -9694,6 +10166,9 @@ func _estilo_toque(t: Toque, hojas: Hojas) -> Bool
             end
             if t.despues != "" and hojas.ids_usados.has(t.despues)
                 rasgos.push("#" + t.despues)
+            end
+            if hojas.atributos_usados.has("id")
+                rasgos.push("[id")
             end
         elif t.nombre == ":hover"
             # (<html> está bajo el ratón mientras está en la ventana: un html:hover no lo usa nadie y rehacerlo es
@@ -9842,7 +10317,7 @@ func _estilo_toque(t: Toque, hojas: Hojas) -> Bool
             if t.tipo == TOQUE_SALE
                 return _estilo_hermanos(n, hojas)
             end
-            if t.nombre == "#texto" and (not hojas.con_empty or not _quiza_vacio(n))
+            if t.nombre == "#texto" and (not _empty_mira(n, hojas) or not _quiza_vacio(n))
                 # (un texto no cambia los hermanos de nadie)
                 return true
             end
@@ -9891,7 +10366,7 @@ func _estilo_hermanos(p: Nodo, hojas: Hojas) -> Bool
         end
         q = q.padre
     end
-    if hojas.con_empty and _quiza_vacio(p) and not _estilo_empty(p, hojas)
+    if _empty_mira(p, hojas) and _quiza_vacio(p) and not _estilo_empty(p, hojas)
         return false
     end
     # los que tienen un cambio al lado (_hermanos_marcar): los de después del primero han cambiado de hermanos de antes, y
@@ -9948,6 +10423,35 @@ end
 
 func _hermano_marcado(n: Nodo) -> Bool
     return n.raro.hh_pase == -_partes_pase or n.raro.hh_pase == _partes_pase or n.raro.hh_pase == -_partes_pase - HH_ENTRA
+end
+
+# El elemento de una parte con :empty (ps: "", o la pseudoclase que lo lleva dentro)
+func _empty_apuntar(h: Hojas, si: SelSimple, ps: String)
+    if str_starts(ps, "has(")
+        # (el vacío es otro, de dentro: lo miran los :has(), HasAncla.vacio)
+        return
+    end
+    ck = _clave(si)
+    if ck == "*" or str_find(ps, " ") >= 0 or str_find(ps, ">") >= 0 or str_find(ps, "has(") >= 0
+        ck = ""
+    end
+    h.empty_de[ck] = 1
+end
+
+# ¿Hay alguna regla que mire si n está vacío?
+func _empty_mira(n: Nodo, hojas: Hojas) -> Bool
+    if not hojas.con_empty or hojas.empty_de.length == 0
+        return false
+    end
+    if hojas.empty_de.has("") or hojas.empty_de.has(n.nombre) or (dom_id(n) != "" and hojas.empty_de.has("#" + dom_id(n)))
+        return true
+    end
+    for c in dom_clases(n)
+        if hojas.empty_de.has("." + c)
+            return true
+        end
+    end
+    return false
 end
 
 # ¿Puede estar vacío n, o haberlo estado antes de estos cambios? (no, si tiene algún elemento de antes)
@@ -10075,9 +10579,13 @@ func _estilo_has(t: Toque, hojas: Hojas) -> Bool
             for c in _estilo_clases_distintas(t.antes, t.despues)
                 rasgos["." + c] = 1
             end
+            if _clase_prueba_cambia(hojas, t.antes, t.despues)
+                rasgos["[class"] = 1
+            end
         elif t.nombre == "id"
             rasgos["#" + t.antes] = 1
             rasgos["#" + t.despues] = 1
+            rasgos["[id"] = 1
         elif t.nombre == ":hover" or t.nombre == ":focus-within"
             _has_estado(n, t.nombre, rasgos)
         elif t.nombre == ":focus"
