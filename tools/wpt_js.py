@@ -699,9 +699,12 @@ def main():
                                     "-o", str(exe)], cwd=ROOT, capture_output=True, text=True)
                 if r.returncode != 0:
                     sys.exit(r.stdout + r.stderr)
-            procs = [subprocess.Popen([str(exe), f"http://{HOST}:{PUERTO}/", l], cwd=ROOT, stdout=subprocess.PIPE,
-                                      stderr=subprocess.STDOUT, env=dict(os.environ, SDL_VIDEO_DRIVER="offscreen"))
-                     for l in listas]
+            procs = []
+            for l in listas:
+                with turnos.turno() as t:
+                    procs.append(subprocess.Popen([str(exe), f"http://{HOST}:{PUERTO}/", l], cwd=ROOT, stdout=subprocess.PIPE,
+                                                  stderr=subprocess.STDOUT, env=dict(os.environ, SDL_VIDEO_DRIVER="offscreen"),
+                                                  pass_fds=t))
             salidas = []
             for pr in procs:
                 try:
@@ -776,4 +779,6 @@ def main():
 if __name__ == "__main__":
     import limpia_tmp
     limpia_tmp.preparar()
+    import turnos
+    turnos.sin_dbus()
     main()

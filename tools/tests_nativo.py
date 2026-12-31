@@ -31,6 +31,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import limpia_tmp
+import turnos
 import servidores_prueba
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -188,7 +189,8 @@ def _correr(args, t0, tests, salida):
             return t.stem, ("FAIL", "no compila\n" + msg)
         env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", PATH=str(falsos) + os.pathsep + os.environ.get("PATH", ""))
         try:
-            r = subprocess.run([str(salida / t.stem)], capture_output=True, timeout=args.timeout, cwd=aqui, env=env)
+            with turnos.turno() as sitio:
+                r = subprocess.run([str(salida / t.stem)], capture_output=True, timeout=args.timeout, cwd=aqui, env=env, pass_fds=sitio)
         except subprocess.TimeoutExpired:
             return t.stem, ("FAIL", "TIMEOUT")
         got = [g for g in lineas(r.stdout) if not g.startswith("memcheck:")]
@@ -231,4 +233,5 @@ def _correr(args, t0, tests, salida):
 
 if __name__ == "__main__":
     limpia_tmp.preparar()
+    turnos.sin_dbus()
     sys.exit(main())

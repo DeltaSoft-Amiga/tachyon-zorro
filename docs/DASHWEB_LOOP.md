@@ -14299,3 +14299,13 @@ El corredor de WPT de Linux pide medidas exactas y casi no pasa por aquí: para 
   en CoffinOS (dos medidas de cada). Las demás webs guardadas, igual.
 - Pruebas: `test_jsdom_calculado_vivos` (150 vueltas de cambios al azar y 1.800 estilos leídos a medias contra los que
   salen al maquetar).
+
+### 2026-12-31 — Las pruebas ya no pasan por el D-Bus del escritorio
+
+- **Tope para las pruebas (`tools/turnos.py`, nuevo).** Cada programa con ventana abre una conexión al D-Bus de la sesión, que le cuesta dos
+  ficheros a `dbus-broker` (admite 1024), y cada `wpt_js.py` lanza 8 corredores: varias tandas a la vez lo tiraban, y con él el escritorio.
+  `wpt_js.py`, `wpt.py` y `tests_nativo.py` ponen `DBUS_SESSION_BUS_ADDRESS=disabled:` (quitar la variable no basta: se busca en
+  `/run/user/N/bus`) y piden turno: 32 procesos como mucho entre todas las tandas (`TACHYON_TURNOS`). El turno es un `flock` que hereda el
+  proceso, así que se suelta aunque muera. Con tres tandas a la vez: 32 vivos y ninguna conexión.
+- **`tests/run.py`:** los programas de más de 4 MB y los de memcheck corren con 64 MB más (su código es un solo trozo de casi 9, y con 16 aún
+  acababan algunos con RC=10 sin escribir nada), y `# solo-linux` vale también con una explicación detrás.

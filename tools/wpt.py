@@ -134,8 +134,9 @@ def main():
                 volcado = [str(Path(a.volcar).resolve())] + (["todas"] if a.todas else []) + (["traza"] if a.traza else []) if a.volcar else []
                 if a.volcar:
                     Path(a.volcar).mkdir(parents=True, exist_ok=True)
-                r = subprocess.run([str(exe), f"http://127.0.0.1:{puerto}/", lista] + volcado, cwd=ROOT, capture_output=True,
-                                   timeout=60 + 25 * len(lote), env=dict(os.environ, SDL_VIDEO_DRIVER="offscreen"))
+                with turnos.turno() as t:
+                    r = subprocess.run([str(exe), f"http://127.0.0.1:{puerto}/", lista] + volcado, cwd=ROOT, capture_output=True,
+                                       timeout=60 + 25 * len(lote), env=dict(os.environ, SDL_VIDEO_DRIVER="offscreen"), pass_fds=t)
                 salida = (r.stdout + r.stderr).decode("latin-1")
                 if r.returncode != 0:
                     salida += f"\n(el corredor acabó con {r.returncode})"
@@ -200,4 +201,6 @@ def main():
 if __name__ == "__main__":
     import limpia_tmp
     limpia_tmp.preparar()
+    import turnos
+    turnos.sin_dbus()
     main()
