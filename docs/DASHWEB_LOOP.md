@@ -14044,3 +14044,17 @@ shields.io de los README de GitHub (texto y logo) y los logotipos sacados de Fig
   `test_manejadores_orden`.
 - Sin hacer: los `on...` están también en `Element.prototype` (87); los oyentes de un marco quitado siguen corriendo (15);
   `pagereveal` y `pageswap` tienen su manejador, pero no se dan.
+
+### 2026-12-31 — `<select>` sin opción elegida, `<textarea wrap=hard>` y showPicker()
+
+- **Un `<select>` sin ninguna opción elegida** (`selectedIndex = -1`, o un `value` que no es de ninguna) vuelve a la primera cuando se
+  quita una `<option>` o un `<optgroup>`, y no solo cuando entra (`jsdom_quitar`). Al dejar de ser `multiple` se queda con la primera
+  de las elegidas, y no con la última (`formulario_una_sola`).
+- **`<textarea wrap=hard>`** se envía con sus líneas partidas a `cols` letras, por el último blanco que quepa (`_form_ajustar` en
+  lib/formularios.dash al enviar, `ajustado` en el preludio para FormData: hacen lo mismo).
+- El valor de un `<textarea>` es el de sus textos, no el de un elemento que le metan dentro.
+- `select.showPicker()` comprueba lo mismo que un navegador y gasta la activación; no abre la lista.
+- El teclado simulado de `tools/wpt_js.py` escribe y borra donde está el cursor y en lugar de lo marcado.
+- WPT: the-select-element, the-textarea-element y the-form-element, de 276 a 292 de 320. Prueba: `test_formularios_ajustes`.
+- Desde hoy se compila con el Dash de `ba133786` (`task_set_priority`; la red no se da por apagada por un EINTR). La batería de Linux
+  pasa entera con él.
