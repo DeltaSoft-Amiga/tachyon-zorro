@@ -101,8 +101,10 @@ class Handler(socketserver.StreamRequestHandler):
         self.idiomas = "-"
         self.referente = "-"
         self.condicion = "-"
+        self.todas = []
         while True:
             header = self.rfile.readline()
+            self.todas.append(header)
             if header in (b"\r\n", b"\n", b""):
                 break
             if header.lower().startswith(b"content-length:"):
@@ -439,6 +441,18 @@ class Handler(socketserver.StreamRequestHandler):
                                "cuerpo": body.decode("utf-8", "replace"), "letra": "ñ"}, ensure_ascii=False).encode("utf-8")
             self.wfile.write(reply("200 OK", [("Content-Type", "application/json; charset=utf-8"),
                                               ("X-Respuesta", "si"), ("Content-Length", str(len(data)))], data))
+            return
+        if path.startswith("/eco_crudo"):   # the headers that came, as they came, and the body, byte by byte (test_fetch_red)
+            data = b"".join(self.todas) + body
+            self.wfile.write(reply("200 OK", [("Content-Type", "application/octet-stream"),
+                                              ("Content-Length", str(len(data)))], data))
+            return
+        if path == "/imagen.js":            # a script that says it is an image: it does not run (test_fetch_red)
+            data = b"corrio = true;"
+            self.wfile.write(reply("200 OK", [("Content-Type", "image/gif"), ("Content-Length", str(len(data)))], data))
+            return
+        if path == "/salto_eco":            # a redirect to /eco_crudo
+            self.wfile.write(reply("302 Found", [("Location", "/eco_crudo"), ("Content-Length", "0")], b""))
             return
         if path in ("/cors_eco", "/sin_cors_eco"):   # the cookies that came, with or without Access-Control-Allow-Origin: *
             data = ("galletas=" + self.galletas).encode("latin-1")    # (tests/test_seguridad.dash)
