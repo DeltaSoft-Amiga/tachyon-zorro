@@ -14687,5 +14687,10 @@ Sobre los fallos de CSS 2 de WPT, que es lo que usan esas páginas, y siempre co
   - Las letras con `background-clip: text` toman el degradado punto a punto (`pintor_letras_degradado`, `tests/test_letras_degradado`): las estrellas
     de una valoración se parten por la mitad. En una pantalla de 256 colores siguen letra a letra.
   - Una raya de hasta 4 px girada 45 grados (un aspa) se compone suavizada fuera del Amiga; donde no, el trazo lleva su grueso de verdad.
+  - El borde y el contorno `double` de una caja redonda son dos aros (`_aro_dentro`), y no uno macizo; un contorno a rayas o a puntos sigue las esquinas
+    de su caja (`_borde_trazos`). `tests/test_aros_y_encaje`.
+  - `object-fit: none` enseña un trozo de la foto a su tamaño: la foto se reducía a su caja al llegar y se veía entera (`_documento_foto_entera`).
+    `none` y `scale-down` cuentan la densidad de la elegida en un `srcset`.
+  - Un control dentro de un `<fieldset disabled>` se pinta apagado (`formulario_apagado`).
 - Sin arreglar: `font: var(--x)` con `caption` o con `oblique 10deg`; `<object>` da su `load` dos veces;
   `<video preload=metadata>` no da `loadedmetadata`.
