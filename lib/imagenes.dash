@@ -2989,12 +2989,13 @@ func _imagen_svg(im: Imagenes, src: String, fichero: String, capas: Bool) -> Str
     # (y los <use>, un <svg> dentro de otro, visibility y la opacity de un grupo)
     otros = str_find(t, "<use") >= 0 or str_split(t, "<svg").length > 2 or str_find(t, "visibility") >= 0 or (svg_grupos and str_find(t, "<g opacity") >= 0)
     otros = otros or str_find(t, "<pattern") >= 0 or str_find(t, "<marker") >= 0 or str_find(t, "<filter") >= 0 or str_find(t, "vector-effect") >= 0
-    if not otros and not fotos and str_find(t, "clip-path") < 0 and str_find(t, "mask") < 0 and degradados <= str_split(t, "userSpaceOnUse").length - 1
+    colores = t.length <= 200000 and _svg_color_raro(t)
+    if not otros and not fotos and not colores and str_find(t, "clip-path") < 0 and str_find(t, "mask") < 0 and degradados <= str_split(t, "userSpaceOnUse").length - 1
         return f
     end
     var doc: Nodo = nil
     var n: Nodo = nil
-    if letras or (t.length <= 200000 and str_find(t, "<style") >= 0)
+    if letras or colores or (t.length <= 200000 and str_find(t, "<style") >= 0)
         # (con sus estilos, que las letras los piden, y sus colores si van en una hoja: el logotipo de openstreetmap.org salía
         # negro; sin traer nada de fuera)
         doc = dom_desde_html(svg_a_html(str_replace(t, "@import", "@nada")))
@@ -3016,6 +3017,15 @@ func _imagen_svg(im: Imagenes, src: String, fichero: String, capas: Bool) -> Str
         _svg_fotos = im
     end
     texto = _svg_elemento(n, doc, true, w, h)
+    if colores
+        # (en un fichero suelto, el del propio <svg>, o negro)
+        tinta = "#000000"
+        c = css_color_opaco(_svg_valor(n, "color", "black"))
+        if c >= 0
+            tinta = _hex6(c)
+        end
+        texto = str_replace(str_replace(str_replace(texto, "currentColor", tinta), "currentcolor", tinta), "CurrentColor", tinta)
+    end
     var ya: Imagenes = nil
     _svg_fotos = ya
     if str_find(texto, SVG_MARCA) >= 0 and not str_starts(texto, SVG_CAPA)
@@ -3028,6 +3038,60 @@ func _imagen_svg(im: Imagenes, src: String, fichero: String, capas: Bool) -> Str
     end
     im.svg_ficheros[src] = otro
     return otro
+end
+
+# ¿Lleva algún color que nanosvg no lee (lo pinta de gris)? currentColor, transparent, inherit, rgba(), hsl(), rgb() sin comas o con
+# cuatro valores, #rgba, #rrggbbaa y los nombres con alguna mayúscula
+func _svg_color_raro(t: String) -> Bool
+    n = t.length
+    for clave in ["fill", "stroke", "stop-color"]
+        i = str_find(t, clave)
+        while i >= 0
+            j = i + clave.length
+            while j < n and str_code(t, j) == 32
+                j = j + 1
+            end
+            if j < n and (str_code(t, j) == 61 or str_code(t, j) == 58)
+                j = j + 1
+                while j < n and (str_code(t, j) == 32 or str_code(t, j) == 34 or str_code(t, j) == 39)
+                    j = j + 1
+                end
+                if _svg_color_raro_en(t, j, n)
+                    return true
+                end
+            end
+            i = str_find_from(t, clave, j)
+        end
+    end
+    return false
+end
+
+func _svg_color_raro_en(t: String, desde: Int, n: Int) -> Bool
+    j = desde
+    if j < n and str_code(t, j) == 35
+        j = j + 1
+        while j < n and ((str_code(t, j) >= 48 and str_code(t, j) <= 57) or (str_code(t, j) >= 65 and str_code(t, j) <= 70) or (str_code(t, j) >= 97 and str_code(t, j) <= 102))
+            j = j + 1
+        end
+        return j - desde == 5 or j - desde == 9
+    end
+    mayusculas = false
+    while j < n and ((str_code(t, j) >= 65 and str_code(t, j) <= 90) or (str_code(t, j) >= 97 and str_code(t, j) <= 122))
+        mayusculas = mayusculas or str_code(t, j) <= 90
+        j = j + 1
+    end
+    if j == desde
+        return false
+    end
+    v = t[desde:j]
+    if j < n and str_code(t, j) == 40
+        if v == "url"
+            return false
+        end
+        fin = str_find_from(t, ")", j)
+        return v != "rgb" or fin < 0 or str_split(t[j:fin], ",").length != 3
+    end
+    return mayusculas or v == "transparent" or v == "inherit" or v == "initial" or v == "unset" or v == "currentcolor"
 end
 
 # (el SVG que se escribe es un fichero suelto: sus <image> se pintan aquí; en los de la página, la maqueta)
@@ -5194,11 +5258,12 @@ func _svg_escribir(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
         end
         if a.nombre == "style"
             estilo = a.valor
-            if str_find(str_lower(estilo), "transform") >= 0
-                # (el del <svg> lo hace la maqueta, con toda la caja; el de lo demás ya va en su atributo)
+            if str_find(str_lower(estilo), "transform") >= 0 or str_find(str_lower(estilo), "inherit") >= 0
+                # (el del <svg> lo hace la maqueta, con toda la caja; el de lo demás ya va en su atributo. inherit, nada: nanosvg ya
+                # toma lo del grupo)
                 estilo = ""
                 for dec in css_partir(a.valor, 59)
-                    if not str_starts(str_lower(str_trim(dec)), "transform")
+                    if not str_starts(str_lower(str_trim(dec)), "transform") and not str_ends(str_lower(str_trim(dec)), "inherit")
                         estilo = estilo + dec + ";"
                     end
                 end
@@ -5225,6 +5290,9 @@ func _svg_escribir(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
                 opacidad_attr = opacidad_attr + ";stop-opacity:" + opacidad
             end
             v = _svg_color(v)
+        end
+        if (a.nombre == "fill" or a.nombre == "stroke") and str_lower(str_trim(v)) == "inherit"
+            continue
         end
         if a.nombre == "fill" or a.nombre == "stroke"
             # (nanosvg no sabe rgba() ni hsl(): el color en #rrggbb y su opacidad aparte)

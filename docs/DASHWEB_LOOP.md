@@ -14692,5 +14692,18 @@ Sobre los fallos de CSS 2 de WPT, que es lo que usan esas páginas, y siempre co
   - `object-fit: none` enseña un trozo de la foto a su tamaño: la foto se reducía a su caja al llegar y se veía entera (`_documento_foto_entera`).
     `none` y `scale-down` cuentan la densidad de la elegida en un `srcset`.
   - Un control dentro de un `<fieldset disabled>` se pinta apagado (`formulario_apagado`).
+  - Una casilla o un radio con algo en su `::before` o su `::after` se maqueta como una caja con eso dentro (`_casilla_caja`,
+    `tests/test_casillas_propias`): los interruptores y las casillas propias, que son una casilla con `appearance: none` y la marca puesta con
+    CSS, salían vacíos o con una marca inventada. Sin `appearance: none`, solo si lleva `width` y `height`: la del sistema se queda debajo.
+  - Una caja con el borde a rayas, a puntos o con relieve no giraba nunca, ni con `transform` ni con `rotate` (`_componible`): esos bordes se
+    pintan ya también en la memoria del grupo (`_borde_llano`, `_borde_punto`).
+  - El borde sin color propio toma también la opacidad de la letra: la flecha de un menú de Bootstrap.
+  - Un `<select>` con `appearance: none` mide lo que diga su `line-height`.
+  - `font: 600 13px/1 inherit` no es válido (`_css_familias_valen`), y se quedaba con la mitad.
+  - Los tantos por ciento con muchos decimales (`33.33333333%` de 1140) dan 380 y no 379: la tercera columna dejaba un hueco (`estilo_px`).
+  - `<hr size=8>` y `<hr color=…>` se llenan de su color con el borde de siempre alrededor, y no con un borde gordo que crecía a lo ancho.
+- **Colores de una imagen `.svg`** (`tests/test_svg_colores_fichero`): nanosvg pinta de gris los que no conoce (`rgba()`, `hsl()`, `rgb()` sin comas,
+  `#rrggbbaa`, `currentColor`, `transparent`, `inherit` y los nombres con mayúsculas). El fichero que lleve alguno (`_svg_color_raro`) pasa por
+  el camino de los SVG de la página, que ya los entiende; los demás se leen tal cual. Sin medir lo que cuesta en el Amiga.
 - Sin arreglar: `font: var(--x)` con `caption` o con `oblique 10deg`; `<object>` da su `load` dos veces;
   `<video preload=metadata>` no da `loadedmetadata`.
