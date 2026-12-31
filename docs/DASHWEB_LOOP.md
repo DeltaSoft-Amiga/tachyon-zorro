@@ -14657,5 +14657,27 @@ Sobre los fallos de CSS 2 de WPT, que es lo que usan esas páginas, y siempre co
   pasa a `stylesheet`; se quedaban sin ellas. Si la hoja no llega, sale `load` y no `error`.
 - En el escritorio, la primera página espera a que la ventana tenga su tamaño: se maquetaba dos veces.
 - `tools/espejo.py` no reescribe `www.w3.org`: es el nombre del espacio de nombres de un SVG y no una dirección.
+- **`text-shadow`** (`tests/test_texto_con_sombra`): la sombra es una copia del texto que se pinta debajo, y ahora va marcada
+  (`MARCA_SOMBRA`, `dib_sombra_de_texto`). Al cortar una línea con puntos suspensivos o con `line-clamp` se cortaba la sombra y se borraba
+  el texto: quedaba en negro (www.rtve.es). Contaba además en la caja de su elemento, en su línea base y en lo que se puede desplazar;
+  se copiaba y se buscaba dos veces, y al pasar el ratón tomaba el color de la letra. Salen todas las de la lista, hasta ocho, y no solo
+  la primera: con cuatro se hace el borde de unas letras. Las semitransparentes siguen como estaban: por debajo de la mitad no salen.
+- **Una caja que se desplaza dentro de otra con `transform`** (`tests/test_desborde_transform`): su contenido medía de más lo que la movía el
+  `transform`. Un panel centrado con `translate(-50%, -50%)` enseñaba una barra horizontal y bajaba media caja de más.
+- **Piezas corrientes que se pintaban mal** (`tests/test_piezas_pintadas`), halladas con una página de ventanas, tablas, campos, avatares e iconos
+  hechos solo con CSS puesta al lado de Chrome:
+  - El fondo a medias de una fila, un grupo o una columna de tabla (`rgba(0, 0, 0, .05)`, las filas alternas de Bootstrap) salía negro: solo se
+    miraba el color (`_fondo_de_tabla`).
+  - Una caja con `box-shadow` movida con `transform` perdía un trozo de su sombra: el hueco que tapa la caja se quedaba donde estaba (`_sombra_mover`).
+  - En una caja redonda con borde liso y opaco de 2 px o más el fondo entra 1 px bajo el borde (`_fondo_bajo_borde`): asomaba por fuera.
+  - Lo escrito en un campo va en medio de lo que dejan su borde y su relleno, y no de la caja entera (`maqueta_campo_baja`): se montaba con la
+    etiqueta de dentro.
+  - Un degradado de fondo en un elemento en línea no se pintaba (`_pinta_en_linea`): el marcador `linear-gradient(transparent 60%, #fd0 60%)` y la
+    raya que crece bajo un enlace.
+  - El borde de un `<fieldset>` parte de `#efefef`, el `ThreeDFace` de hoy.
+  - Una sombra de dentro más ancha que la caja (`inset 0 0 0 9999px`, las filas alternas de Bootstrap 5) se pintaba dos veces.
+  - Las letras con `background-clip: text` toman el degradado punto a punto (`pintor_letras_degradado`, `tests/test_letras_degradado`): las estrellas
+    de una valoración se parten por la mitad. En una pantalla de 256 colores siguen letra a letra.
+  - Una raya de hasta 4 px girada 45 grados (un aspa) se compone suavizada fuera del Amiga; donde no, el trazo lleva su grueso de verdad.
 - Sin arreglar: `font: var(--x)` con `caption` o con `oblique 10deg`; `<object>` da su `load` dos veces;
   `<video preload=metadata>` no da `loadedmetadata`.
