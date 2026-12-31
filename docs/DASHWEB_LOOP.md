@@ -14411,6 +14411,13 @@ El corredor de WPT de Linux pide medidas exactas y casi no pasa por aquí: para 
 - Prueba: `test_resplandor`. Quedan distintos de Chrome, como antes: `max-height` con `aspect-ratio` no estrecha la caja, y una con
   proporción no crece si su contenido es más alto.
 
+### 2026-12-31 — Un font: var(...) que se queda sin tamaño hereda la letra
+
+- `h2 { font: var(--titular) }` con una variable sin tamaño no es un `font` válido, y al calcular tampoco vale: la letra se hereda.
+  Se ignoraba la regla y quedaba la del `<h2>` de fábrica, así que los titulares de reddit.com salían a 27 px en vez de a 18.
+  Prueba: `test_estilo_font_no_vale`.
+- Linux entero y Acid3 100. WPT de letras, variables, cascada y valores, sin cambios: 455 de 719 dibujos y 8956 de 10735 guiones.
+
 ### 2026-12-31 — Rejillas que se miden menos y fotos que no obligan a maquetar
 
 - **Rejillas (`_grid_medir`):** lo más ancho de cada celda solo se mide si alguna de sus columnas lo usa (`_grid_maximo`). Con `1fr`
@@ -14645,8 +14652,6 @@ Sobre los fallos de CSS 2 de WPT, que es lo que usan esas páginas, y siempre co
   (`tests/test_svg_hoja_colores`).
 - **`::placeholder` con su letra** (`tests/test_ayuda_letra`): tamaño, familia, grosor y `text-transform`. El alto de línea de un `<textarea>` es el mismo al
   maquetar que al pintar: en uno de dos filas solo cabía una.
-- **`font` con una variable que no da un `font` válido** (`tests/test_estilo_font_no_vale`), sin tamaño o sin familia: la letra se hereda. Los titulares de
-  reddit.com salían con el tamaño del `<h2>` de fábrica.
 - **El `load` de los `<link>` y `<style>` escritos en la página** (`tests/test_hojas_onload`, `hojasDeLaPagina`): sale tras `DOMContentLoaded`, solo si alguien lo
   espera. Muchas webs piden así sus hojas: `<link rel="stylesheet" media="print" onload="this.media='all'">`, o `rel="preload"` que luego
   pasa a `stylesheet`; se quedaban sin ellas. Si la hoja no llega, sale `load` y no `error`.
