@@ -149,7 +149,12 @@ VENDOR = r"""
             if (c == 68 && a.localName == 'input' && escribe) __dashweb_despachar(a, 'campo:entrar');
             else if ((c == 68 || c == 64) && /^(button|summary|a)$/.test(a.localName) || (c == 64 && a.localName == 'input' && !escribe)) a.click();
             else if (escribe && !a.readOnly && c != 69) {
-                a.value = c == 65 ? a.value.slice(0, -1) : a.value + (c == 68 ? '\n' : l);
+                // (donde está el cursor, y en lugar de lo marcado; un campo sin cursor, como number, al final)
+                var v = a.value, i = a.selectionStart, f = a.selectionEnd, x = c == 65 ? '' : c == 68 ? '\n' : l, con = i !== null;
+                if (!con) i = f = v.length;
+                if (c == 65 && i == f && i > 0) i--;
+                a.value = v.slice(0, i) + x + v.slice(f);
+                if (con) a.setSelectionRange(i + x.length, i + x.length);
                 __dashweb_despachar(a, 'campo:escrito:' + (c == 65 ? 'deleteContentBackward:' : 'insertText:' + l));
             }
         }
