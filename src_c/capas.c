@@ -725,6 +725,38 @@ LONG capa_texto(LONG b, LONG w, LONG h, LONG fuente, LONG estilo, const char *te
     return 1;
 }
 
+/* El contorno de unas letras (-webkit-text-stroke), encima de dst: src es su capa, ya con sus letras, y medio la mitad del grosor en 1/256 de px. La
+   distancia de cada punto al borde sale de la cobertura de los de alrededor: un punto a medias tiene el borde dentro */
+LONG capa_trazo(LONG dst, LONG src, LONG w, LONG h, LONG medio, LONG rgb, LONG alfa)
+{
+    const UBYTE *s = (const UBYTE *)src;
+    LONG lejos[13][13], r = medio / 256 + 1, x, y, i, j;
+    if (r > 12) r = 12;
+    for (j = 0; j <= r; j++) for (i = 0; i <= r; i++) {
+        LONG q = (i * i + j * j) * 65536, d = 0, p;
+        for (p = 4096; p; p >>= 1) if ((d + p) * (d + p) <= q) d += p;
+        lejos[j][i] = d;
+    }
+    for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+        LONG a = s[(y * w + x) * 4 + 3], dentro = a >= 128, cerca = dentro ? (a < 255 ? a - 128 : 32767) : (a ? 128 - a : 32767), c;
+        for (j = -r; j <= r; j++) for (i = -r; i <= r; i++) {
+            LONG px = x + i, py = y + j, d = lejos[j < 0 ? -j : j][i < 0 ? -i : i], v = 0;
+            if (d - 128 >= cerca) continue;
+            if (px >= 0 && py >= 0 && px < w && py < h) v = s[(py * w + px) * 4 + 3];
+            if (dentro ? v < 255 : v > 0) {
+                d += dentro ? v - 128 : 128 - v;
+                if (d < cerca) cerca = d;
+            }
+        }
+        if (cerca < 0) cerca = 0;
+        c = medio + 128 - cerca;
+        if (c > 2 * medio) c = 2 * medio;
+        if (c > 256) c = 256;
+        if (c > 0) _cap_sobre((UBYTE *)dst + (y * w + x) * 4, (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255, (ULONG)(c * alfa / 256));
+    }
+    return 0;
+}
+
 /* En dst (dw x dh), la capa src (w x h) girada mg milésimas de grado, a la derecha, alrededor de un punto: ox2, oy2 en la capa y
    px2, py2 en dst (en medios píxeles) */
 LONG capa_girar(LONG dst, LONG dw, LONG dh, LONG src, LONG w, LONG h, LONG mg, LONG ox2, LONG oy2, LONG px2, LONG py2)

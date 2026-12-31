@@ -14674,6 +14674,10 @@ Sobre los fallos de CSS 2 de WPT, que es lo que usan esas páginas, y siempre co
     etiqueta de dentro.
   - Un degradado de fondo en un elemento en línea no se pintaba (`_pinta_en_linea`): el marcador `linear-gradient(transparent 60%, #fd0 60%)` y la
     raya que crece bajo un enlace.
+  - El contorno de las letras, `-webkit-text-stroke` (`tests/test_letras_contorno`): el atajo no se abría y con `color: transparent` el texto no se
+    veía. Lo pinta `capa_trazo` (src_c/capas.c) encima del relleno, mitad por dentro y mitad por fuera.
+  - `scrollHeight` de un `<textarea>` cuenta el relleno de fábrica (`tests/test_textarea_crece`): la caja que crece con lo escrito escondía la
+    última línea.
   - El borde de un `<fieldset>` parte de `#efefef`, el `ThreeDFace` de hoy.
   - Una sombra de dentro más ancha que la caja (`inset 0 0 0 9999px`, las filas alternas de Bootstrap 5) se pintaba dos veces.
   - Las letras con `background-clip: text` toman el degradado punto a punto (`pintor_letras_degradado`, `tests/test_letras_degradado`): las estrellas
