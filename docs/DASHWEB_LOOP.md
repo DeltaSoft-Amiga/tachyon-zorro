@@ -14102,5 +14102,17 @@ y las clases de los controladores. Pruebas: `test_fetch_cuerpos`, `test_fetch_re
 - **`imagenes_bajar` no tenía límite de tiempo** (la que baja fotos mientras se calcula el estilo o la maqueta): con el procesador
   ocupado cada una acababa antes de pedir la siguiente, y recorría las 73 en una llamada: 24 s sin atender la ventana, con la traza
   puesta. Ahora no pide más pasados `IMAGENES_VUELTA_MS`, como `imagenes_avanzar`.
-@@MEDIDAS@@
+- CoffinOS emulado, búsqueda con unas 73 fotos y otro programa calculando sin parar a prioridad 0: antes, "faltan 71" de principio a
+  fin; ahora, de 62 a 46 en 6 s, con las que se ven ya puestas, y siguen llegando sin parones hasta que el otro acaba. La ventana
+  contesta algo más despacio mientras tanto: de media 0,37 s, y 0,24 antes (la peor, 1,0 s en las dos). Con la máquina libre,
+  igual que antes (73 fotos en 3,3 s y 74 en 3,6) y la sonda no salta. En MorphOS emulado, solo la prueba.
 - Prueba: `test_imagen_ahogada` (en el Amiga falla sin el arreglo; en Linux el sistema reparte los núcleos y no distingue).
+
+### 2026-12-31 — YouTube manda a veces sus datos de otra forma, y no salía la página ligera
+
+- Unas pocas cargas (1 de 80 pedidas desde el PC; 4 vistas en el Amiga emulado) traen los datos en un
+  `<script id="yt-initial-data" type="application/json">` en vez de en `var ytInitialData = {...}`. Tachyon no los encontraba y abría la
+  página entera de YouTube, que en CoffinOS emulado tarda unos 30 s en lugar de 3. `youtube_ligera_html` lee ya las dos formas. Las
+  versiones publicadas hasta la 0.17 no: si YouTube la pone para todos, se quedan sin la página ligera.
+- La traza dice por qué no se pudo hacer (`youtube_ligera_fallo`), y `js_json` deja en `js_error` el motivo.
+- Prueba: `test_youtube_ligera`, y a mano con la página de verdad.
