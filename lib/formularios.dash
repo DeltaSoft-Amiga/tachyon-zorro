@@ -31,6 +31,10 @@ func formulario_de(n: Nodo) -> Nodo
             return p
         end
         ultimo = p
+        if not con_id and dom_es_sombra(p)
+            # (el <form> de fuera de una sombra no es el de lo que hay dentro)
+            break
+        end
         p = p.padre
     end
     if con_id
@@ -184,6 +188,11 @@ func _form_es_boton_envio(n: Nodo) -> Bool
         return t == "" or t == "submit"
     end
     return n.nombre == "input" and (t == "submit" or t == "image")
+end
+
+# Un atributo, desde el programa: sin apuntar el cambio
+func formulario_atributo(n: Nodo, nombre: String, valor: String)
+    _form_poner(n, nombre, valor)
 end
 
 func _form_poner(n: Nodo, nombre: String, valor: String)
@@ -355,12 +364,7 @@ func formulario_clic(n: Nodo) -> Int
         if n.padre == nil or n.padre.nombre != "details"
             return FORM_NADA
         end
-        if dom_tiene_atributo(n.padre, "open")
-            _form_quitar(n.padre, "open")
-        else
-            _form_poner(n.padre, "open", "")
-        end
-        dom_apuntar(n.padre, TOQUE_CONTENIDO, "", "", "")
+        dom_detalles(n.padre, not dom_tiene_atributo(n.padre, "open"))
         return FORM_CAMBIO
     end
     if _form_es_boton_envio(n)
@@ -390,15 +394,7 @@ func formulario_marcar(n: Nodo, si: Bool)
         return
     end
     if n.nombre == "input" and str_lower(dom_atributo(n, "type")) == "radio" and dom_atributo(n, "name") != ""
-        form = formulario_de(n)
-        raiz = form
-        if raiz == nil
-            raiz = n
-            while raiz.padre != nil
-                raiz = raiz.padre
-            end
-        end
-        _form_desmarcar(raiz, n, dom_atributo(n, "name"), form)
+        _form_solo(n)
     elif n.nombre == "option"
         s = formulario_select_de(n)
         if s != nil
@@ -416,6 +412,24 @@ func formulario_marcar(n: Nodo, si: Bool)
     end
 end
 
+# El <select> s deja de ser multiple: se queda con la primera de las elegidas
+func formulario_una_sola(s: Nodo)
+    hay = false
+    for o in formulario_opciones(s)
+        if dom_marcado(o)
+            if hay
+                raro_marcado(o, 2)
+                dom_tocar(o)
+                dom_apuntar(o, TOQUE_ATRIBUTO, "checked", "", "")
+            else
+                raro_marcado(o, 1)
+            end
+            hay = true
+        end
+    end
+    raro_marcado(s, 0)
+end
+
 # Un <select> sin ninguna opción elegida (selectedIndex = -1, o un value que no es de ninguna)
 func formulario_sin_opcion(s: Nodo)
     for o in formulario_opciones(s)
@@ -425,8 +439,54 @@ func formulario_sin_opcion(s: Nodo)
     dom_tocar(s)
 end
 
+# El radio n es el marcado de su grupo: los demás, sin marcar. (Se busca en todo su árbol: uno con form="..." está fuera de su
+# <form>)
+func _form_solo(n: Nodo)
+    raiz = n
+    while raiz.padre != nil and not dom_es_sombra(raiz)
+        raiz = raiz.padre
+    end
+    _form_desmarcar(raiz, n, _form_nombre(n), formulario_de(n))
+end
+
+# (con lo que no es Latin-1, para no juntar dos nombres distintos: ahí sería un "?")
+func _form_nombre(n: Nodo) -> String
+    if n.unicode != nil
+        u = dom_atr_unicode(n, "name")
+        if u != ""
+            return u
+        end
+    end
+    return dom_atributo(n, "name")
+end
+
+# n acaba de entrar en un árbol o ha cambiado de name, type o form: sus radios marcados quitan la marca a los de su grupo
+# (HTML, "radio button group"). Sin <form> y fuera de la página no hay grupo que valga
+func formulario_radio_entra(n: Nodo)
+    if n.tipo != DOM_ELEMENTO
+        return
+    end
+    if n.nombre == "input"
+        if dom_marcado(n) and str_lower(dom_atributo(n, "type")) == "radio" and dom_atributo(n, "name") != ""
+            raiz = n
+            while raiz.padre != nil and not dom_es_sombra(raiz)
+                raiz = raiz.padre
+            end
+            if raiz.tipo == DOM_DOCUMENTO or dom_es_sombra(raiz) or formulario_de(n) != nil
+                _form_solo(n)
+            end
+        end
+        return
+    end
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO and (h.nombre == "input" or h.hijos.length > 0)
+            formulario_radio_entra(h)
+        end
+    end
+end
+
 func _form_desmarcar(n: Nodo, menos: Nodo, nombre: String, form: Nodo)
-    if n != menos and n.tipo == DOM_ELEMENTO and n.nombre == "input" and str_lower(dom_atributo(n, "type")) == "radio" and dom_atributo(n, "name") == nombre and formulario_de(n) == form and dom_marcado(n)
+    if n != menos and n.tipo == DOM_ELEMENTO and n.nombre == "input" and dom_marcado(n) and str_lower(dom_atributo(n, "type")) == "radio" and _form_nombre(n) == nombre and formulario_de(n) == form
         raro_marcado(n, 2)
         dom_tocar(n)
         # (para :checked: el estilo de lo que depende de él; el que se marca lo avisa quien llama)
@@ -443,7 +503,7 @@ func formulario_valor(n: Nodo) -> String
         if n.raro.valor != nil
             return n.raro.valor
         end
-        return dom_texto(n)
+        return _form_texto_suyo(n)
     end
     if n.nombre == "select"
         o = formulario_opcion(n)
@@ -456,6 +516,79 @@ func formulario_valor(n: Nodo) -> String
         return formulario_opcion_valor(n)
     end
     return dom_valor_campo(n)
+end
+
+# El texto de un <textarea>: el de sus hijos, no el de un elemento que un script le haya metido
+func _form_texto_suyo(n: Nodo) -> String
+    solo = true
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO
+            solo = false
+        end
+    end
+    if solo
+        return dom_texto(n)
+    end
+    t = ""
+    for h in n.hijos
+        if h.tipo != DOM_ELEMENTO
+            t = t + dom_texto(h)
+        end
+    end
+    return t
+end
+
+# Un <textarea wrap=hard> se envía con sus líneas partidas a cols letras, por el último blanco que quepa (los de foros y libros
+# de visitas viejos). Los blancos del final de una línea no cuentan, y partirlo otra vez da lo mismo. utf8: v va en UTF-8
+func _form_ajustar(n: Nodo, v: String, utf8: Bool) -> String
+    if n.nombre != "textarea" or str_lower(dom_atributo(n, "wrap")) != "hard"
+        return v
+    end
+    cols = Int(dom_atributo(n, "cols"))
+    if cols <= 0
+        cols = 20
+    end
+    r = ""
+    ini = 0
+    cuenta = 0
+    corte = 0
+    resto = 0
+    algo = false
+    i = 0
+    while i < v.length
+        c = str_code(v, i) & 255
+        if c == 10
+            r = r + v[ini:i + 1]
+            ini = i + 1
+            cuenta = 0
+            corte = 0
+            algo = false
+        elif c == 32
+            cuenta = cuenta + 1
+            if algo
+                corte = i + 1
+                resto = 0
+            end
+        elif c != 13 and (not utf8 or (c & 192) != 128)
+            if cuenta >= cols
+                if corte > ini
+                    r = r + v[ini:corte] + "\n"
+                    ini = corte
+                    cuenta = resto
+                else
+                    r = r + v[ini:i] + "\n"
+                    ini = i
+                    cuenta = 0
+                end
+                corte = 0
+            end
+            cuenta = cuenta + 1
+            resto = resto + 1
+            algo = true
+        end
+        i = i + 1
+    end
+    return r + v[ini:v.length]
 end
 
 # El valor en UTF-8 si algo de él no cabe en Latin-1 ("" si no: vale formulario_valor)
@@ -541,9 +674,9 @@ func _form_codificado(n: Nodo, latin1: String) -> String
     # (los saltos de línea van como CR y LF)
     u = formulario_valor_unicode(n)
     if u != ""
-        return url_codificar_utf8(texto_desde_utf8(str_replace(str_replace(u, "\r\n", "\n"), "\n", "\r\n"), _form_juego))
+        return url_codificar_utf8(texto_desde_utf8(str_replace(_form_ajustar(n, str_replace(u, "\r\n", "\n"), true), "\n", "\r\n"), _form_juego))
     end
-    return _form_url(str_replace(str_replace(latin1, "\r\n", "\n"), "\n", "\r\n"))
+    return _form_url(str_replace(_form_ajustar(n, str_replace(latin1, "\r\n", "\n"), false), "\n", "\r\n"))
 end
 
 # El juego de caracteres del formulario que se está enviando: el de accept-charset o el de la página

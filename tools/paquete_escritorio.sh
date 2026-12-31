@@ -48,6 +48,8 @@ for SIS in $SISTEMAS; do
     mkdir -p "$B/Tachyon/fuentes"
     cp "$R"/third_party/liberation/*.ttf "$B/Tachyon/fuentes/"
     cp "$R/third_party/liberation/LICENSE" "$B/Tachyon/Licencias/Liberation"
+    cp "$R/third_party/signos/TachyonSignos.ttf" "$B/Tachyon/fuentes/"
+    cp "$R/third_party/signos/LICENSE" "$B/Tachyon/Licencias/DejaVu"
     head -4 "$R/lib/sufijos_lista.dash" | sed 's/^# *//' > "$B/Tachyon/Licencias/PublicSuffixList"   # los dominios compartidos (MPL 2.0)
     (cd "$B/Tachyon" && for ct in "$R"/catalogos/*.ct; do python3 "$DASH/tools/catalogo.py" catalog "$ct" >/dev/null; done)
     cp "$R/LICENSE" "$B/Tachyon/Licencias/Tachyon"
@@ -55,13 +57,13 @@ for SIS in $SISTEMAS; do
     cp "$R/third_party/fdlibm/README.md" "$B/Tachyon/Licencias/fdlibm"
     cp "$R/third_party/hubbub/libhubbub/COPYING" "$B/Tachyon/Licencias/Hubbub"
     cp "$R/third_party/hubbub/libparserutils/COPYING" "$B/Tachyon/Licencias/LibParserUtils"
-    cp "$R/third_party/libwebp/COPYING" "$B/Tachyon/Licencias/libwebp"
-    cp "$R/third_party/nanosvg/LICENSE.txt" "$B/Tachyon/Licencias/nanosvg"
+    cp "$DASH/runtime/imgdec/libwebp/COPYING" "$B/Tachyon/Licencias/libwebp"
+    cp "$DASH/runtime/imgdec/nanosvg_LICENSE.txt" "$B/Tachyon/Licencias/nanosvg"
     cp "$R/third_party/mintvid/LICENSE" "$B/Tachyon/Licencias/MintVID"
     cp "$R/third_party/brotli/LICENSE" "$B/Tachyon/Licencias/Brotli"
     cp "$R/third_party/lucide/LICENSE" "$B/Tachyon/Licencias/Lucide"
     cp "$R/third_party/ryu/LICENSE-Boost" "$B/Tachyon/Licencias/Ryu"
-    head -25 "$R/third_party/tjpgd/tjpgd.c" > "$B/Tachyon/Licencias/TJpgDec"
+    head -25 "$DASH/runtime/imgdec/tjpgd.c" > "$B/Tachyon/Licencias/TJpgDec"
     printf '%s\n' "stb_image y stb_truetype (https://github.com/nothings/stb), de Sean Barrett: dominio público" \
         "(o MIT, a elegir; ver la cabecera de third_party/stb/*.h en el código de Tachyon)." > "$B/Tachyon/Licencias/stb"
     case $SIS in

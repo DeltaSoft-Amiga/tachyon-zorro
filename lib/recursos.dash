@@ -60,6 +60,7 @@ struct Recursos
     # quién los pide, para las cookies (http_sitio_de de la página; http_de)
     de: String = "x"
     ref: String = ""       # y el referente de esa página, para su Referer (http_desde)
+    frenada: Int = 0       # time_ms de cuando el servidor frenó la primera hoja (429)
 end
 
 func recursos_nuevos() -> Recursos
@@ -81,6 +82,42 @@ func recursos_faltan_hojas(r: Recursos) -> Bool
         end
     end
     return false
+end
+
+# ¿Las hojas que faltan son todas de las que el servidor frenó (429), y ya hace un rato? Con las demás se puede pintar:
+# blog.amigaguru.com frena 40 de sus 70 hojas, a cuatro por segundo, y se quedaba en blanco 18 s
+const RECURSOS_HOJAS_FRENO = 2000
+
+func recursos_hojas_frenadas(r: Recursos) -> Bool
+    if r.frenada == 0 or time_ms() - r.frenada < RECURSOS_HOJAS_FRENO
+        return false
+    end
+    for p in r.cola
+        if p.es_css and p.frenos == 0
+            return false
+        end
+    end
+    return true
+end
+
+# Cuántas hojas faltan
+func recursos_hojas_num(r: Recursos) -> Int
+    n = 0
+    for p in r.cola
+        if p.es_css
+            n = n + 1
+        end
+    end
+    return n
+end
+
+# Las hojas que faltan, vacías mientras llegan (al llegar ponen su texto)
+func recursos_hojas_vacias(r: Recursos)
+    for p in r.cola
+        if p.es_css
+            r.traidos[p.direccion] = ""
+        end
+    end
 end
 
 # Pide una dirección (si no está ya traída o pedida); las de disco se leen ya
@@ -279,10 +316,9 @@ func _recursos_en(r: Recursos, n: Nodo, base: Url)
     if n.tipo == DOM_ELEMENTO
         if n.nombre == "link" and str_find(str_lower(dom_atributo(n, "rel")), "stylesheet") >= 0 and dom_atributo(n, "href") != "" and not url_es_data(dom_atributo(n, "href"))
             recursos_pedir(r, url_text(url_resolve(base, dom_atributo(n, "href"))), true, 0)
-        elif n.nombre == "script" and dom_atributo(n, "src") != "" and not url_es_data(str_trim(dom_atributo(n, "src"))) and not dom_tiene_atributo(n, "nomodule")
-            # (un data: no se pide: lo lee lib/jsdom.dash _jsdom_data; Acid3 97. Uno con nomodule no se ejecuta: es
-            # para los navegadores sin módulos)
-            if str_lower(str_trim(dom_atributo(n, "type"))) == "module"
+        elif n.nombre == "script" and dom_atributo(n, "src") != "" and not url_es_data(str_trim(dom_atributo(n, "src"))) and dom_script_clase(n) > 0
+            # (un data: no se pide: lo lee lib/jsdom.dash _jsdom_data; Acid3 97. Ni uno que no se va a ejecutar)
+            if dom_script_clase(n) == 2
                 recursos_pedir_modulo(r, url_text(url_resolve(base, dom_atributo(n, "src"))))
             else
                 recursos_pedir(r, url_text(url_resolve(base, dom_atributo(n, "src"))), false, 0)
@@ -382,6 +418,9 @@ func recursos_avanzar(r: Recursos) -> Int
                 end
                 if p.desde != 0
                     p.frenos = p.frenos + 1
+                    if p.es_css and r.frenada == 0
+                        r.frenada = time_ms()
+                    end
                     p.intentos = 0
                     var luego: Carga = nil
                     p.carga = luego

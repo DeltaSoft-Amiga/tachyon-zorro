@@ -74,9 +74,9 @@ def compile_test(src: Path, memcheck: bool):
 
 
 def build_img_lib() -> bool:
-    """build/img-lib/libimg.a (lib/imagen_dec.dash links it) when it is missing or older than its sources"""
+    """build/img-lib/libimg.a (lib/html5.dash links it) when it is missing or older than its sources"""
     lib = ROOT / "build" / "img-lib" / "libimg.a"
-    sources = [f for d in ("tjpgd", "stb", "libwebp", "nanosvg", "hubbub") for f in (ROOT / "third_party" / d).rglob("*.[ch]")]
+    sources = [f for d in ("brotli", "hubbub") for f in (ROOT / "third_party" / d).rglob("*.[ch]")]
     sources.append(ROOT / "tools" / "build_img.sh")
     if lib.exists() and lib.stat().st_mtime >= max(f.stat().st_mtime for f in sources):
         return True
@@ -182,7 +182,7 @@ def main():
         system = os.environ.get("DASH_EMU_SYS_SSL", "") if "amisslmaster.library" in directives(src, "emu-needs") else sysdir
         missing = [lib for lib in directives(src, "emu-needs")
                    if not any((Path(system) / d / lib).exists() for d in ("Libs", "AmiSSL/Libs"))]
-        if not expected or args.no_emu or any(l.strip() == "# solo-linux" for l in src.read_text().splitlines()):
+        if not expected or args.no_emu or any(l.startswith("# solo-linux") for l in src.read_text().splitlines()):
             results[src.stem] = (True, "compiled")
         elif missing:
             results[src.stem] = (True, f"compiled (emulator skipped: no {', '.join(missing)})")
@@ -190,16 +190,13 @@ def main():
             cfg = EMU_BASE + "".join(c.replace("{tests}", str(ROOT / "tests")) + "\n" for c in directives(src, "emu-config"))
             # (TACHYON_EMU_CONFIG: opciones de FS-UAE para toda la tanda, p. ej. la CPU con JIT)
             cfg += os.environ.get("TACHYON_EMU_CONFIG", "").replace("\\n", "\n")
-            # (--memcheck se lleva 2,7 MB del A1200 de 8 MB para su cuenta de cada bloque: se le dan 4 MB más, para que
-            # el programa tenga lo de un A1200 de verdad y no la mitad; con el preludio compilándose, los de JavaScript
-            # se quedaban sin memoria según la suerte; tarea 61)
-            # (y a los que llevan el navegador casi entero, más de 4 MB de programa: en los 8 del A1200 cabían o no según lo
-            # que dejara partido el test de antes, y acababan con RC=10 sin escribir nada. Su código es un solo trozo de más
-            # de 5 MB: en 4 no entra, y en 8 dos seguidos, o uno con memcheck, tampoco siempre)
-            if "zorro_iii_memory" not in cfg and exe.stat().st_size > 4000000:
-                cfg += "zorro_iii_memory = 16384\n"
-            elif (args.memcheck or any(l.strip() == "# memcheck" for l in src.read_text().splitlines())) and "zorro_iii_memory" not in cfg:
-                cfg += "zorro_iii_memory = 4096\n"
+            # (--memcheck se lleva 2,7 MB del A1200 de 8 MB para su cuenta de cada bloque, y los que llevan el navegador casi
+            # entero, más de 4 MB de programa, tienen un solo trozo de código de casi 9: según lo que dejara partido el test de
+            # antes no cabían, y acababan con RC=10 sin escribir nada. Se les dan 64 MB más; con 16 aún le pasaba a algunos)
+            grande = exe.stat().st_size > 4000000
+            con_memcheck = args.memcheck or any(l.strip() == "# memcheck" for l in src.read_text().splitlines())
+            if (grande or con_memcheck) and "zorro_iii_memory" not in cfg:
+                cfg += "zorro_iii_memory = 65536\n"
             # (la Zorro III solo la ve un 68020 entero: el del A1200 de FS-UAE es un 68EC020, de 24 bits, y sin esto no
             # había memoria de más, tampoco en los que pedían 64 MB)
             if "zorro_iii_memory" in cfg and not re.search(r"^cpu\s*=", cfg, re.M):
@@ -211,11 +208,8 @@ def main():
     if to_run and not os.environ.get("DASH_KICKSTART"):
         print("warning: $DASH_KICKSTART not set, FS-UAE uses AROS: results do not count", file=sys.stderr)
     for (cfg, system), group in to_run.items():
-        servers = [subprocess.Popen([sys.executable, str(ROOT / "tests" / "servers" / d.split()[0])] + d.split()[1:],
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                   for src, _, _ in group for d in directives(src, "emu-server")]
-        if servers:
-            time.sleep(1)       # let them listen
+        servers = servidores_prueba.arrancar(ROOT / "tests" / "servers",
+                                             [d for src, _, _ in group for d in directives(src, "emu-server")])
         try:
             # (los de una misma configuración van en una sola sesión del emulador: 75 s por test; con 20, al crecer los de
             # JavaScript, los últimos del grupo se quedaban sin tiempo y daban TIMEOUT en cada batería entera, y con 45,
@@ -269,5 +263,6 @@ def main():
 if __name__ == "__main__":
     sys.path.insert(0, str(ROOT / "tools"))
     import limpia_tmp
+    import servidores_prueba
     limpia_tmp.preparar()
     sys.exit(main())

@@ -147,6 +147,7 @@ En `third_party/quickjs/quickjs.c` (segundo commit del repo, para ver el diff):
     - `JS_NewContextShared(ctx)`: un contexto con su propio objeto global, que hereda del de `ctx`, y su `eval`; `Object`, `Array` y
       los prototipos son los mismos. Un `<iframe>` ejecuta ahí sus scripts, y sus `var` y funciones se quedan en su ventana. Antes
       iban dentro de `new Function` con un `with` y un Proxy: sin caché y sin funciones perezosas.
+      Un Worker, igual (2026-12-31), con otro prototipo en su global para que no vea la ventana.
     - `JS_CloneCompiled(ctx, from, obj, func)`: lo compilado en un contexto, para otro del mismo motor. Un script que cargan la
       página, dos marcos y un Worker se compila una vez.
     - Lo guarda `test_jsdom_marco_contexto`.
@@ -237,6 +238,39 @@ NULL y la limpieza de stdio de libnix la usaba después (arreglado en Dash, D25)
 `get_class_atom` (libregexp.c) también lee los caracteres sueltos de fuera de los corchetes, y allí aplicaba lo que `v`
 solo prohíbe dentro: `/` y `|` o dos signos seguidos. `new RegExp("http://a.es", "v")` daba SyntaxError. Ahora mira
 `inclass`.
+30. `for await` (`quickjs.c`; 2026-12-31), como AsyncIteratorClose:
+    - al acabar solo no dejaba el iterador en `undefined` (`js_iterator_get_value_done`), como hace `js_for_of_next`, y
+      `OP_iterator_close` llamaba a su `return()` aunque el bucle hubiera llegado al final;
+    - al salir con `break`, `return` o un `continue` de fuera se espera a lo que da `return()` (`emit_iterator_close` y `emit_return`,
+      con `is_async_iterator` en `BlockEnv`). Antes solo se esperaba en los generadores async, y ahí también con un `for...of`
+      corriente, que no lo hace.
+    - Queda sin esperar la salida por una excepción.
+31. `JS_TextLength` (`quickjs.c`; 2026-12-31): cuántos caracteres tiene una cadena, sin copiarla. `setAttribute` lo compara con lo que
+    copió para saber si había un carácter nulo.
+32. `RegExp.$1` a `$9`, `lastMatch`, `lastParen`, `leftContext`, `rightContext`, `input` y sus nombres cortos (`quickjs.c`; 2026-12-31).
+    Están fuera de la norma, pero los tienen todos los navegadores y los guiones de hace veinte años los usan sin mirar
+    (`if (/MSIE (\d+)/.test(ua)) v = RegExp.$1`). `js_re_apunta` guarda en el contexto el texto y dónde empieza y acaba cada captura; el texto
+    de cada una se hace al pedirlo. Las coincidencias del preludio no cuentan (`js_re_de_pagina`, por el nombre del fichero, "dashweb"):
+    entre el `test()` de la página y su `$1`, el navegador usa expresiones por dentro. Se mira una vez por llamada, no en cada
+    coincidencia: `match` y `replace` con la `g` tardan lo mismo que antes.
+33. Funciones que se leen en su primera llamada (`quickjs.c`, `quickjs.h`, `js_perezosa.h`; 2026-12-31). Con `JS_WRITE_OBJ_DEFERRED`, cada función
+    de dentro, si pasa de 48 bytes, va con su largo delante; con `JS_READ_OBJ_DEFERRED` se salta y queda un hueco (`diferida`, con su sitio
+    en el búfer) que `js_diferida_leer` llena al llamarla, también sus nombres. El búfer tiene que durar lo que el motor, y solo puede haber
+    uno por motor. Lo usa el preludio (`tools/preludio_bc.c`, `js_preludio`). `BC_VERSION` pasa a 8.
+34. `JS_HoldGC` (`quickjs.c`; 2026-12-31): para el recolector de ciclos y, al soltarlo, pone su umbral según lo que haya. Mientras corre el
+    preludio casi nada de lo que se crea sobra, y se recorría entero varias veces.
+35. `js_desc_llana` (`quickjs.c`; 2026-12-31): la descripción de `Object.defineProperty`, si es un objeto corriente sin accesores y nadie ha
+    puesto `value`, `get`... en `Object.prototype`, se lee de una pasada por sus propiedades en vez de con doce búsquedas.
+36. Funciones que nacen hechas (`quickjs.c`, `js_funcion_nueva` y `funcion_shape` en `JSContext`; 2026-12-31): el objeto de una función
+    corriente se crea ya con `length`, `name` y `prototype` en su sitio, con una forma guardada por contexto, en vez de añadirlas una a una.
+    Crear 300.000 funciones, de 32 a 23 ms.
+37. `JS_DefineLazyProperty(ctx, objeto, nombre, f, flags)` (`quickjs.c`, `quickjs.h`; 2026-12-31): una propiedad que vale lo que devuelva
+    `f(nombre)`, llamada la primera vez que se lee, se pide su descripción o se nombra en un guion; `in` y `hasOwnProperty` no la llaman, y se
+    puede pisar o borrar antes. Mientras corre `f`, vale `undefined`. Va por el mismo camino que las `AUTOINIT` de QuickJS (`JS_AUTOINIT_ID_LLAMAR`).
+    El preludio la usa como `perezosa(objeto, nombre, f)`; con un cuarto argumento cierto, la propiedad sale al recorrer el objeto.
+38. `JS_CopyOwnProperties(ctx, destino, origen, salta, opaco)` (`quickjs.c`, `quickjs.h`; 2026-12-31): copia las propiedades propias con sus
+    descripciones, menos las que diga `salta(ctx, opaco, prop, texto, largo)`. Con ella reparte el preludio lo de `Node.prototype` entre los demás
+    prototipos (`__dashweb_repartir`), que era un bucle de `getOwnPropertyDescriptor` y `defineProperty`.
 
 ## Textos sin pasar por UTF-8
 

@@ -40,6 +40,9 @@ python3 "$R/tools/mira_cero.py" "$B/tachyon.o"
 python3 "$R/tools/preludio.py" be
 cp "$R/build/preludio/preludio_bc_be.h" "$B/preludio_bc.h"
 $GCC $CF -I"$B" -c "$R/src_c/preludio.c" -o "$B/preludio.o"
+# (CompressionStream: en su objeto, con la zlib de Dash y el Brotli de third_party)
+$GCC $CF -I"$DASH/runtime/zlib" -c "$R/src_c/compresion.c" -o "$B/compresion.o"
+python3 "$R/tools/mira_cero.py" "$B/compresion.o"
 rm -f "$B/libpegamento.a"
-${AR:-/opt/amiga/bin/m68k-amigaos-ar} rcs "$B/libpegamento.a" "$B/tachyon.o" "$B/preludio.o"
+${AR:-/opt/amiga/bin/m68k-amigaos-ar} rcs "$B/libpegamento.a" "$B/tachyon.o" "$B/preludio.o" "$B/compresion.o"
 echo "$LINEA" > "$B/linea"

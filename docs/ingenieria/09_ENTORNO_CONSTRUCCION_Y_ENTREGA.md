@@ -83,7 +83,7 @@ flowchart LR
 | Script | Salida | Contiene | Opciones de compilación |
 |---|---|---|---|
 | `tools/build_qjs.sh lib` | `build/qjs-lib/libqjs.a` + `quickjs.h` | QuickJS, libregexp, libunicode, cutils, dtoa, fdlibm | `-m68020 -m68881 -O2 -fomit-frame-pointer -fbbb=abcfhilmnpsz0 -fno-isolate-erroneous-paths-dereference -fno-delete-null-pointer-checks -fwrapv` (sin FPU: `QJS_CPU=""`) |
-| `tools/build_img.sh` | `build/img-lib/libimg.a` | TJpgDec, stb_image, libwebp (decodificador), nanosvg, stb_truetype, Hubbub + libparserutils | `-noixemul -O2 -fomit-frame-pointer -fbbb=abcfhilmnpz0 -fno-delete-null-pointer-checks -m68020 -m68881`; Hubbub sin el optimizador de bebbo (`-fbbb=-`) |
+| `tools/build_img.sh` | `build/img-lib/libimg.a` | Brotli (descompresor), Hubbub + libparserutils. TJpgDec, stb_image, libwebp, nanosvg y stb_truetype los pone Dash (`image_decode`, `font_from_ttf`) | `-noixemul -O2 -fomit-frame-pointer -fbbb=abcfhilmnpz0 -fno-delete-null-pointer-checks -m68020 -m68881`; Hubbub sin el optimizador de bebbo (`-fbbb=-`) |
 | `tools/build_video.sh` | `build/video-lib/libvideo.a` | MintVID (MP4, AVI, MKV, TS; H.264 con libavc y su ensamblador, MPEG-1, MPEG-4...), MintAMP (AAC-LC, MP3, Paula) | `-noixemul -O2 -std=c99 -m68020-60 -m68881 -fomit-frame-pointer -fno-strict-aliasing -fwrapv ...`; `SIN_SONIDO=1` sin audio |
 
 Opciones del optimizador de bebbo: se quitan las pasadas que generaban código erróneo (`e`, `r` en QuickJS; `s` en

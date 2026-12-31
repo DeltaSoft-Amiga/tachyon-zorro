@@ -170,6 +170,13 @@ mr_source *mr_http_source_open_ex(const char *url, const mr_http_options *o)
 
 /* --- la interfaz --- */
 
+/* Un paquete de imagen leído y sin decodificar (copiado: el del contenedor solo vale hasta el siguiente) */
+typedef struct { uint8_t *datos; uint32_t len, cabe; int annexb; } dwv_guardado;
+#define DWV_GUARDADOS 48        /* (imágenes: casi 2 s a 25 por segundo) */
+#define DWV_ADELANTO_MS 800     /* el sonido que se procura tener en cola */
+#define DWV_JUSTO_MS 300        /* con menos, se lee lo que haga falta de una vez... */
+#define DWV_SONIDOS_VEZ 4       /* ...y con más, hasta estos paquetes de sonido de más por imagen (un AAC dura unos 23 ms) */
+
 typedef struct {
     mr_demux *dx;
     mr_decoder dec;
@@ -193,6 +200,9 @@ typedef struct {
     long reloj_base;     /* tras dwv_ir: el ms del vídeo donde se saltó... */
     long reloj_desde;    /* ...y lo que había sonado entonces (audio_elapsed_ms no vuelve a 0) */
     long duracion_ms;    /* dwv_duracion, la primera vez (0: aún no) */
+    dwv_guardado cola[DWV_GUARDADOS];   /* las imágenes leídas de más por adelantar el sonido (dwv_adelantar) */
+    int cola_ini, cola_n;
+    int leido_todo;      /* el fichero se acabó; pueden quedar en la cola */
 #ifndef AMIGA_M68K
     unsigned char *rgb;  /* (en un escritorio) la imagen copiada por debajo de 2 GB, para dwv_rgb */
     size_t rgb_tam;
@@ -716,34 +726,80 @@ static long dwv_imagen(dwv *v, int del_paquete)
     return 1;
 }
 
+static int dwv_guardar(dwv *v, const mr_packet *pkt)
+{
+    dwv_guardado *g = &v->cola[(v->cola_ini + v->cola_n) % DWV_GUARDADOS];
+    if (g->cabe < pkt->len + 64) {   /* (64: hay lectores de bits que miran un poco más allá del final) */
+        uint32_t cabe = pkt->len + pkt->len / 2 + 64;
+        uint8_t *n = (uint8_t *)DWV_CALLOC(cabe);
+        if (!n) return 0;
+        if (g->datos) DWV_FREE(g->datos);
+        g->datos = n;
+        g->cabe = cabe;
+    }
+    memcpy(g->datos, pkt->data, pkt->len);
+    g->len = pkt->len;
+    g->annexb = pkt->is_annexb;
+    v->cola_n++;
+    return 1;
+}
+
+/* Lee hasta tener una imagen y, si hay sonido, un poco más: lo que va sonando sale de la cola aunque una imagen o la página
+   tarden. Leyéndolo solo cuando le tocaba a la imagen, el sonido llevaba unos 116 ms por delante, menos que uno de los
+   búferes de Paula (200), y se oía a trozos. 2: falta por llegar; 1: hay imagen; 0: se acabó; -1: sin memoria */
+static int dwv_adelantar(dwv *v)
+{
+    mr_packet pkt;
+    int de_mas = 0;
+    while (!v->leido_todo) {
+        if (v->cola_n) {
+#ifndef DWV_SIN_SONIDO
+            long hay = v->au ? (long)audio_buffered_ms(v->au) : DWV_ADELANTO_MS;
+            if (v->cola_n >= DWV_GUARDADOS || hay >= DWV_ADELANTO_MS || (de_mas >= DWV_SONIDOS_VEZ && hay >= DWV_JUSTO_MS))
+#endif
+                break;
+        }
+        /* (lo que faltaba en una lectura de antes puede haber llegado: al final del vídeo parecía una descarga cortada) */
+        if (v->bajando) v->bajando->falta = 0;
+        if (v->bajando2) v->bajando2->falta = 0;
+        if (mr_demux_next_packet(v->dx, &pkt) != MR_OK) {
+            if ((v->bajando && v->bajando->falta) || (v->bajando2 && v->bajando2->falta)) {
+                /* el paquete siguiente aún no ha llegado: esperar sin dar el fichero por acabado */
+                if (v->bajando) v->bajando->falta = 0;
+                if (v->bajando2) v->bajando2->falta = 0;
+                return v->cola_n ? 1 : 2;
+            }
+            v->leido_todo = 1;
+            break;
+        }
+        if (pkt.len == 0) continue;
+        if (!pkt.is_video) { dwv_sonido(v, &pkt); if (v->cola_n) de_mas++; continue; }
+        if (!dwv_guardar(v, &pkt)) return -1;
+    }
+    return v->cola_n ? 1 : 0;
+}
+
 long dwv_siguiente(long h)
 {
     dwv *v = (dwv *)h;
-    mr_packet pkt;
     /* otra imagen que dejó lista el último paquete */
     if (v->tras_paquete) {
         if (mr_decoder_drain(&v->dec) == MR_OK) return dwv_imagen(v, 0);
         v->tras_paquete = 0;
     }
     while (!v->vaciando) {
+        dwv_guardado *g;
         mr_status s;
-        /* (lo que faltaba en una lectura de antes puede haber llegado: al final del vídeo parecía una descarga cortada) */
-        if (v->bajando) v->bajando->falta = 0;
-        if (v->bajando2) v->bajando2->falta = 0;
-        if (mr_demux_next_packet(v->dx, &pkt) != MR_OK) {
-            /* el paquete siguiente aún no ha llegado: esperar sin dar el fichero por acabado */
-            if ((v->bajando && v->bajando->falta) || (v->bajando2 && v->bajando2->falta)) {
-                v->bajando->falta = 0;
-                if (v->bajando2) v->bajando2->falta = 0;
-                return 2;
-            }
-            break;
-        }
-        if (!pkt.is_video) { if (pkt.len) dwv_sonido(v, &pkt); continue; }
-        if (pkt.len == 0) continue;
+        int hay = dwv_adelantar(v);
+        if (hay == 2) return 2;
+        if (hay < 0) return -1;
+        if (!hay) break;
+        g = &v->cola[v->cola_ini];
+        v->cola_ini = (v->cola_ini + 1) % DWV_GUARDADOS;
+        v->cola_n--;
         v->paquetes++;
-        mr_h264_set_input_annexb(&v->dec, pkt.is_annexb);
-        s = mr_decoder_decode(&v->dec, pkt.data, pkt.len);
+        mr_h264_set_input_annexb(&v->dec, g->annexb);
+        s = mr_decoder_decode(&v->dec, g->datos, g->len);
         if (s == MR_EAGAIN || s == MR_SKIPPED) continue;
         if (s != MR_OK) return -1;
         v->tras_paquete = 1;
@@ -815,6 +871,29 @@ void dwv_pausa(long h, long pausa)
 #endif
 long dwv_con_sonido(long h) { return ((dwv *)h)->au != NULL; }
 
+/* Para la traza: los ms de sonido en cola, y las veces que la salida se quedó sin nada que tocar */
+long dwv_sonido_cola(long h)
+{
+#ifndef DWV_SIN_SONIDO
+    dwv *v = (dwv *)h;
+    if (v->au) return (long)audio_buffered_ms(v->au);
+#endif
+    return 0;
+}
+
+long dwv_sonido_cortes(long h)
+{
+#ifndef DWV_SIN_SONIDO
+    dwv *v = (dwv *)h;
+    mr_audio_diagnostics d;
+    if (!v->au) return 0;
+    audio_diagnostics(v->au, &d);
+    return (long)d.hardware_starvations;
+#else
+    return 0;
+#endif
+}
+
 /* Lo que dura el vídeo en ms (de su índice: MP4/MOV), o -1 si no se sabe (tarea 64f: la línea de tiempo) */
 long dwv_duracion(long h)
 {
@@ -863,6 +942,8 @@ long dwv_ir(long h, long ms)
     v->recien = 1;
     v->tras_paquete = 0;
     v->vaciando = 0;
+    v->cola_ini = v->cola_n = 0;
+    v->leido_todo = 0;
     if (v->bajando) v->bajando->falta = 0;
     if (v->bajando2) v->bajando2->falta = 0;
     v->ms = v->reloj_base;
@@ -879,6 +960,7 @@ void dwv_cerrar(long h)
 #endif
     if (v->abierto) mr_decoder_close(&v->dec);
     if (v->dx) mr_demux_close(v->dx);
+    { int i; for (i = 0; i < DWV_GUARDADOS; i++) if (v->cola[i].datos) DWV_FREE(v->cola[i].datos); }
 #ifndef AMIGA_M68K
     if (v->rgb) DWV_FREE(v->rgb);
 #endif

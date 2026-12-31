@@ -165,6 +165,13 @@ static void _lz_recorrer(_Lienzo *l, _LzTipo *t, const char *familia, LONG peso,
         if (!g && c > 32) {
             _LzTipo *o = _lz_tipo("sans-serif", peso, cursiva, (LONG)(tam + 0.5));
             if (o->hay && o != t) { int h = stbtt_FindGlyphIndex(&o->f, (int)c); if (h) { g = h; q = o; } }
+            if (!g && c >= 0x2100 && c < 0x3000) {
+                /* (y los signos: third_party/signos) */
+                int h;
+                o = _lz_tipo("TachyonSignos.ttf", 400, 0, (LONG)(tam + 0.5));
+                h = !o->hay ? 0 : stbtt_FindGlyphIndex(&o->f, c == 0x2705 ? 0x2714 : c == 0x274C ? 0x2716 : c == 0x2B50 ? 0x2605 : (int)c);
+                if (h) { g = h; q = o; }
+            }
         }
         k = tam * chico / q->em;
         if (ultimo == q && antes && !_lz_sin_kern) en += stbtt_GetGlyphKernAdvance(&q->f, antes, g) * k;

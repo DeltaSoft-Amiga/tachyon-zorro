@@ -24,6 +24,9 @@ if [ -n "$SIS" ]; then
     DASH=$DASH "$R/tools/build_ppc.sh" "$SIS" > /dev/null
     cd "$DASH"
     PYTHONPATH=$DASH ./dash --"$SIS" "$R/src/dashweb.dash" -o "$B/Tachyon/Tachyon"
+    [ "$SIS" != aos4 ] || python3 "$R/tools/adelgaza_os4.py" "$B/Tachyon/Tachyon"
+    # (Tachyon 0.17.0 y los de antes no se actualizan a un ejecutable de más de 16 MB: lib/actualizar.dash, actualizar_lleva)
+    [ "$(wc -c < "$B/Tachyon/Tachyon")" -lt 16700000 ] || { echo "el ejecutable pasa de 16 MB: desde la 0.17.0 no se podrían actualizar" >&2; exit 1; }
 else
     # (falta o es más vieja que su código: con las de antes de un cambio, el paquete salía sin él y sin decirlo)
     vieja() {
@@ -33,7 +36,7 @@ else
     }
     T=third_party
     ! vieja qjs-lib/libqjs.a $T/quickjs $T/ryu $T/fdlibm tools/build_qjs.sh || DASH=$DASH "$R/tools/build_qjs.sh" lib
-    ! vieja img-lib/libimg.a $T/tjpgd $T/stb $T/nanosvg $T/libwebp $T/brotli $T/hubbub tools/build_img.sh || "$R/tools/build_img.sh"
+    ! vieja img-lib/libimg.a $T/brotli $T/hubbub tools/build_img.sh || "$R/tools/build_img.sh"
     ! vieja video-lib/libvideo.a $T/mintvid tools/build_video.sh || DASH=$DASH "$R/tools/build_video.sh"
     # (el C de Tachyon, siempre: con el de otra rama o el de antes de un cambio, enlazaba con lo viejo sin decirlo)
     DASH=$DASH "$R/tools/build_pegamento.sh" > /dev/null
@@ -63,14 +66,14 @@ cp "$R/third_party/quickjs/LICENSE" "$B/Tachyon/Licencias/QuickJS"
 cp "$R/third_party/fdlibm/README.md" "$B/Tachyon/Licencias/fdlibm"
 cp "$R/third_party/hubbub/libhubbub/COPYING" "$B/Tachyon/Licencias/Hubbub"
 cp "$R/third_party/hubbub/libparserutils/COPYING" "$B/Tachyon/Licencias/LibParserUtils"
-cp "$R/third_party/libwebp/COPYING" "$B/Tachyon/Licencias/libwebp"
-cp "$R/third_party/nanosvg/LICENSE.txt" "$B/Tachyon/Licencias/nanosvg"
+cp "$DASH/runtime/imgdec/libwebp/COPYING" "$B/Tachyon/Licencias/libwebp"
+cp "$DASH/runtime/imgdec/nanosvg_LICENSE.txt" "$B/Tachyon/Licencias/nanosvg"
 cp "$R/third_party/mintvid/LICENSE" "$B/Tachyon/Licencias/MintVID"
 cp "$R/third_party/brotli/LICENSE" "$B/Tachyon/Licencias/Brotli"
 cp "$R/third_party/lucide/LICENSE" "$B/Tachyon/Licencias/Lucide"   # los iconos de la barra
 head -4 "$R/lib/sufijos_lista.dash" | sed 's/^# *//' > "$B/Tachyon/Licencias/PublicSuffixList"   # los dominios compartidos (MPL 2.0)
 cp "$R/third_party/ryu/LICENSE-Boost" "$B/Tachyon/Licencias/Ryu"   # el texto de los números (Apache 2.0 o Boost: Boost)
-head -25 "$R/third_party/tjpgd/tjpgd.c" > "$B/Tachyon/Licencias/TJpgDec"
+head -25 "$DASH/runtime/imgdec/tjpgd.c" > "$B/Tachyon/Licencias/TJpgDec"
 printf '%s\n' "stb_image y stb_truetype (https://github.com/nothings/stb), de Sean Barrett: dominio público" \
     "(o MIT, a elegir; ver la cabecera de third_party/stb/*.h en el código de Tachyon)." > "$B/Tachyon/Licencias/stb"
 if [ "$SIS" = aos4 ]; then

@@ -11,6 +11,7 @@ import "maqueta.dash"
 import "imagenes.dash"
 import "guardados.dash"
 import "formularios.dash"
+import "tirador.dash"
 import "videos.dash"
 import "lienzo.dash"
 import "sombra.dash"
@@ -284,6 +285,8 @@ func _marco_pintar(d: Dibujo, im: Imagenes, x: Int, y: Int, x0: Int, y0: Int, x1
             ancho = ancho - MARCO_BARRA
         end
     end
+    # (sin color de fondo propio se ve el de la página de fuera)
+    _pintor_sin_fondo = not p.con_fondo
     _pintar_en(p, im, desde, x, y, ancho, d.alto, _mayor(x0, x), _mayor(y0, y), _menor(x1, x + ancho - 1), _menor(y1, y + d.alto - 1))
     if marco != nil and marco.barra
         t = marco_tirador(marco, p)
@@ -299,7 +302,10 @@ func _marco_pintar(d: Dibujo, im: Imagenes, x: Int, y: Int, x0: Int, y0: Int, x1
 end
 
 # (lx0..lx1, ly0..ly1: lo que se puede pintar; en una página, su rectángulo entero)
+var _pintor_sin_fondo: Bool = false
 func _pintar_en(p: Pagina, im: Imagenes, desde: Int, x0: Int, y0: Int, ancho: Int, alto: Int, lx0: Int, ly0: Int, lx1: Int, ly1: Int)
+    sin_fondo = _pintor_sin_fondo
+    _pintor_sin_fondo = false
     if ancho <= 0 or alto <= 0 or lx0 > lx1 or ly0 > ly1
         return
     end
@@ -327,7 +333,7 @@ func _pintar_en(p: Pagina, im: Imagenes, desde: Int, x0: Int, y0: Int, ancho: In
     if _pintor_tras >= 0
         i_dib = _pintor_tras
         _pintor_tras = -1
-    else
+    elif not sin_fondo
         _llenar(zx0, zy0, zx1, zy1, _lleno(p.fondo))
     end
     total = p.dibujos.length
@@ -996,17 +1002,19 @@ end
 
 # El color con que la página quiere sus controles (accent-color, que se hereda), o el azul de siempre
 func _color_acento(n: Nodo) -> Int
-    p = n
-    while p != nil and p.tipo == DOM_ELEMENTO and p.estilo != nil
-        if p.estilo.has("accent-color") and p.estilo["accent-color"] != "auto" and p.estilo["accent-color"] != "inherit"
-            v = css_color_opaco(p.estilo["accent-color"])
-            if v >= 0
-                return v
-            end
+    a = color_de_acento(n)
+    if a != ""
+        v = css_color_opaco(a)
+        if v >= 0
+            return v
         end
-        p = p.padre
     end
     return 30207
+end
+
+# ¿Un color claro? (la marca de una casilla, blanca encima de un acento claro, no se veía)
+func _es_claro(rgb: Int) -> Bool
+    return (rgb / 65536) * 299 + (rgb / 256 % 256) * 587 + (rgb % 256) * 114 > 150000
 end
 
 # Un <meter>: verde donde está bien; si no, ámbar o rojo, según lo lejos que quede de optimum
@@ -1163,7 +1171,11 @@ func _casilla_pintar(d: Dibujo, n: Nodo, redonda: Bool, x: Int, y: Int, x0: Int,
     _barra_caja(x, y, s, s, r, marco, x0, y0, x1, y1)
     if si and not redonda
         if entera
-            _marca_pintar(x, y, s, 16777215)
+            if _es_claro(acento) and not dom_tiene_atributo(n, "disabled")
+                _marca_pintar(x, y, s, 3881787)
+            else
+                _marca_pintar(x, y, s, 16777215)
+            end
         end
         return
     end
@@ -1218,7 +1230,7 @@ func _control_pintar(d: Dibujo, x: Int, y: Int, x0: Int, y0: Int, x1: Int, y1: I
             _lista_pintar(d, x, y, x0, y0, x1, y1)
             return
         end
-        if n.nombre == "select" and texto_visible and (not n.estilo.has("appearance") or n.estilo["appearance"] != "none") and (not n.estilo.has("-webkit-appearance") or n.estilo["-webkit-appearance"] != "none")
+        if n.nombre == "select" and texto_visible and not maqueta_sin_aspecto(n.estilo)
             font_use(d.fuente)
             font_style(maqueta_estilo_letra(d.nodo, d.fuente))
             gfx_pen(_lapiz(_color_campo(n)))
@@ -1236,6 +1248,7 @@ func _control_pintar(d: Dibujo, x: Int, y: Int, x0: Int, y0: Int, x1: Int, y1: I
                 hueco_t = _campo_hueco(d, x, y)
                 _textarea_pintar(n, hueco_t[0], hueco_t[1], hueco_t[2], hueco_t[3])
             end
+            _tirador_pintar(n, x + w, y + h, x0, y0, x1, y1)
             return
         end
         _campo_propio_pintar(d, n, tipo, x + d.raro.espaciado, y, w - d.raro.espaciado - der, h, y0, y1)
@@ -1305,10 +1318,11 @@ func _control_pintar(d: Dibujo, x: Int, y: Int, x0: Int, y0: Int, x1: Int, y1: I
     if n.nombre == "textarea"
         hueco_a = _campo_hueco(d, x, y)
         _textarea_pintar(n, hueco_a[0], hueco_a[1], hueco_a[2], hueco_a[3])
+        _tirador_pintar(n, x + w, y + h, x0, y0, x1, y1)
         return
     end
     if n.nombre == "select"
-        hueco = w - 20
+        hueco = w - 15 - izq
         o = formulario_opcion(n)
         if o != nil
             texto = formulario_fila_texto(o)
@@ -1347,6 +1361,10 @@ end
 func _campo_izq(n: Nodo, w: Int) -> Int
     izq = 3
     if n.nombre == "select"
+        # (el marco, lo que deja delante y su relleno)
+        if n.estilo != nil and n.estilo.has("padding-left")
+            return 5 + estilo_px(n.estilo["padding-left"], 16, w)
+        end
         return 5
     end
     if n.estilo != nil and n.estilo.has("padding-left")
@@ -1692,6 +1710,30 @@ func _fichero_pintar(d: Dibujo, n: Nodo, x: Int, y: Int, w: Int, h: Int, x0: Int
     end
 end
 
+# El tirador de un <textarea> que se deja agrandar: dos rayas en la esquina que acaba en x, y, por dentro de su borde
+func _tirador_pintar(n: Nodo, x: Int, y: Int, x0: Int, y0: Int, x1: Int, y1: Int)
+    if tirador_sentido(n) == 0
+        return
+    end
+    l = _lapiz(8421504)
+    derecha = 1
+    abajo = 1
+    if n.estilo.has("border-right-style")
+        derecha = maqueta_borde(n.estilo, "right")
+    end
+    if n.estilo.has("border-bottom-style")
+        abajo = maqueta_borde(n.estilo, "bottom")
+    end
+    x = x - derecha - 3
+    y = y - abajo - 3
+    for i in (0..7)
+        _rect_recortado(x - i, y - 7 + i, 1, 1, x0, y0, x1, y1, l)
+        if i < 4
+            _rect_recortado(x - i, y - 3 + i, 1, 1, x0, y0, x1, y1, l)
+        end
+    end
+end
+
 # La flecha de un desplegable: una punta hacia abajo de 8 x 5
 func _flecha_pintar(x: Int, y: Int)
     for i in (0..3)
@@ -1797,7 +1839,7 @@ func _campo_propio_pintar(d: Dibujo, n: Nodo, tipo: String, x: Int, y: Int, w: I
         if o != nil
             texto = formulario_fila_texto(o)
         end
-        texto = texto[:_campo_caben(texto, w - 2)]
+        texto = texto[:_campo_caben(texto, w + 2)]
         if texto != ""
             gfx_pen(_lapiz(_color_campo(n)))
             gfx_text_at(x, ty + font_baseline(), texto)
@@ -2048,8 +2090,6 @@ end
 @extern("fuente") func capa_mezclar(dst: Int, src: Int, n: Int, modo: Int) -> Int
 @extern("fuente") func capa_tinte(a: Int, b: Int, n: Int, modo: Int) -> Int
 @extern("fuente") func capa_espejo(dst: Int, src: Int, w: Int, h: Int, mg: Int) -> Int
-@extern("fuente") func capa_opaca(b: Int, n: Int, v: Int) -> Int
-@extern("fuente") func capa_trozo(dst: Int, tw: Int, th: Int, src: Int, w: Int, h: Int, k: Int, x: Int, y: Int) -> Int
 
 func _borde_imagen_vale(im: Imagenes, d: Dibujo) -> Bool
     return d.raro.relleno != nil or imagenes_cargada(im, d.texto) != 0
@@ -2182,7 +2222,7 @@ func _borde_imagen_pintar(im: Imagenes, d: Dibujo, x: Int, y: Int, x0: Int, y0: 
         _bi_trozo(bi, s[3], s[0], sw, sh, w[3], w[0], mw, mh, modos[0], modos[1], tw, th)
     end
     if bi.dec != 0
-        image_decoded_free(bi.dec)
+        imagen_puntos_soltar(bi.dec)
     end
     if bi.propio != 0
         buffer_free(bi.propio)
@@ -2300,8 +2340,8 @@ func _bi_imagen(bi: BordeImagen, sx: Int, sy: Int, sw: Int, sh: Int, w: Int, h: 
     pw = bi.iw
     ph = bi.ih
     if bi.dec != 0
-        pw = image_decoded_width(bi.dec)
-        ph = image_decoded_height(bi.dec)
+        pw = imagen_puntos_ancho(bi.dec)
+        ph = imagen_puntos_alto(bi.dec)
         if not image_decoded_alpha(bi.dec)
             k = 3
         end
@@ -3524,8 +3564,17 @@ func _video_dibujo(d: Dibujo, im: Imagenes, x: Int, y: Int, x0: Int, y0: Int, x1
         if im != nil and videos_sin_empezar(pintor_videos, d.nodo) and _video_cartel(im, d, x, y, x0, y0, x1, y1)
             return
         end
+        if _video_adorno(d.nodo) and not videos_con_imagen(pintor_videos, d.nodo)
+            return
+        end
         videos_pintar(pintor_videos, d.nodo, x, y, d.ancho, d.alto)
     end
+end
+
+# ¿Un <video> mudo, sin controles y que no empieza solo? Lo mueve la página (apple.com, al bajar): hasta su primera imagen es
+# transparente, como en los navegadores, y se ve la foto que lleva detrás
+func _video_adorno(n: Nodo) -> Bool
+    return n != nil and n.nombre == "video" and dom_tiene_atributo(n, "muted") and not dom_tiene_atributo(n, "controls") and not dom_tiene_atributo(n, "autoplay")
 end
 
 # El cartel antes de reproducir, sobre negro: la miniatura de YouTube cubre el recuadro (hqdefault es 4:3
@@ -4216,15 +4265,7 @@ end
 func _giro_plano(g: Giro, derecho: Int) -> Int
     b = buffer_alloc(g.dw * g.dh * 4)
     if b != 0
-        for k in (0..8)
-            var v: Double = g.vuelta[k]
-            e = 0
-            while e < 60 and v < 500000000.0 and v > -500000000.0
-                v = v * 2.0
-                e = e + 1
-            end
-            capa_vuelta(k, Int(v), e)
-        end
+        capa_vuelta_poner(g.vuelta)
         capa_plano(b, g.dw, g.dh, derecho, g.w, g.h)
     end
     buffer_free(derecho)
@@ -4258,7 +4299,7 @@ func _giro_componer(im: Imagenes, g: Giro) -> Int
             end
             lugar = _capa_ajuste(im, c)
             if lugar.length == 0
-                capa_imagen(derecho, g.w, g.h, c.x, c.y, c.ancho, c.alto, image_decoded_pixels(q), image_decoded_width(q), image_decoded_height(q), k, _radios_capa(c.radio, 0))
+                capa_imagen(derecho, g.w, g.h, c.x, c.y, c.ancho, c.alto, image_decoded_pixels(q), imagen_puntos_ancho(q), imagen_puntos_alto(q), k, _radios_capa(c.radio, 0))
             else
                 if not c.recorte
                     capa_dentro(c.x, c.y, c.ancho, c.alto, _radios_capa(c.radio, 1))
@@ -4267,9 +4308,9 @@ func _giro_componer(im: Imagenes, g: Giro) -> Int
                     b = _mayor(c.y, c.ry0)
                     capa_dentro(a, b, _menor(c.x + c.ancho - 1, c.rx1) - a + 1, _menor(c.y + c.alto - 1, c.ry1) - b + 1, _radios_capa(c.redondeo, 1))
                 end
-                capa_imagen(derecho, g.w, g.h, lugar[0], lugar[1], lugar[2], lugar[3], image_decoded_pixels(q), image_decoded_width(q), image_decoded_height(q), k, 0)
+                capa_imagen(derecho, g.w, g.h, lugar[0], lugar[1], lugar[2], lugar[3], image_decoded_pixels(q), imagen_puntos_ancho(q), imagen_puntos_alto(q), k, 0)
             end
-            image_decoded_free(q)
+            imagen_puntos_soltar(q)
         elif c.tipo == D_FONDO
             if not _capa_fondo(im, derecho, g.w, g.h, c)
                 bien = false
@@ -4549,10 +4590,10 @@ func _capa_de_pagina(im: Imagenes, b: Int, g: Giro, c: Dibujo) -> Bool
     if q != 0
         if zona[2] > 0 and zona[3] > 0
             capa_dentro(zona[0], zona[1], zona[2], zona[3], 0)
-            capa_imagen(b, g.w, g.h, 0, 0, g.w, g.h, image_decoded_pixels(q), image_decoded_width(q), image_decoded_height(q), 4, 0)
+            capa_imagen(b, g.w, g.h, 0, 0, g.w, g.h, image_decoded_pixels(q), imagen_puntos_ancho(q), imagen_puntos_alto(q), 4, 0)
             capa_dentro(0, 0, 0, 0, 0)
         end
-        image_decoded_free(q)
+        imagen_puntos_soltar(q)
     end
     tipo = dom_atributo(r, "mask-type")
     if r.estilo != nil and r.estilo.has("mask-type")
@@ -4773,9 +4814,9 @@ func _capa_fondo(im: Imagenes, b: Int, w: Int, h: Int, c: Dibujo) -> Bool
     end
     sitio = fondo_sitio(_fondo_valor(e, c, "position", "0% 0%"), c.ancho - sw, c.alto - sh, e)
     z = _capa_zona(w, h, c)
-    _capa_baldosas(b, w, h, c, modos, sitio, z, image_decoded_pixels(q), sw, sh, image_decoded_width(q), image_decoded_height(q), k)
+    _capa_baldosas(b, w, h, c, modos, sitio, z, image_decoded_pixels(q), sw, sh, imagen_puntos_ancho(q), imagen_puntos_alto(q), k)
     capa_dentro(0, 0, 0, 0, 0)
-    image_decoded_free(q)
+    imagen_puntos_soltar(q)
     return true
 end
 

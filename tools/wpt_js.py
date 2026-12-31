@@ -149,7 +149,12 @@ VENDOR = r"""
             if (c == 68 && a.localName == 'input' && escribe) __dashweb_despachar(a, 'campo:entrar');
             else if ((c == 68 || c == 64) && /^(button|summary|a)$/.test(a.localName) || (c == 64 && a.localName == 'input' && !escribe)) a.click();
             else if (escribe && !a.readOnly && c != 69) {
-                a.value = c == 65 ? a.value.slice(0, -1) : a.value + (c == 68 ? '\n' : l);
+                // (donde está el cursor, y en lugar de lo marcado; un campo sin cursor, como number, al final)
+                var v = a.value, i = a.selectionStart, f = a.selectionEnd, x = c == 65 ? '' : c == 68 ? '\n' : l, con = i !== null;
+                if (!con) i = f = v.length;
+                if (c == 65 && i == f && i > 0) i--;
+                a.value = v.slice(0, i) + x + v.slice(f);
+                if (con) a.setSelectionRange(i + x.length, i + x.length);
                 __dashweb_despachar(a, 'campo:escrito:' + (c == 65 ? 'deleteContentBackward:' : 'insertText:' + l));
             }
         }
@@ -215,6 +220,30 @@ class _Almacen:
 
 
 _ALMACEN = _Almacen()
+
+
+class _Crudas:
+    """request.raw_headers: las cabeceras como llegaron."""
+    def __init__(self, c):
+        self.c = list((c or {}).items())
+
+    def raw_items(self):
+        return list(self.c)
+
+    def __str__(self):
+        return "".join("%s: %s\n" % x for x in self.c)
+
+
+def _cabeceras_de(ruta):
+    """Las cabeceras de los .headers de un fichero: [(nombre, valor)]."""
+    r = []
+    for f in (os.path.join(os.path.dirname(ruta), "__dir__.headers"), ruta + ".headers"):
+        if os.path.isfile(f):
+            for linea in open(f, encoding="latin-1"):
+                k, dos, v = linea.rstrip("\r\n").partition(":")
+                if dos and k.strip():
+                    r = [x for x in r if x[0].lower() != k.strip().lower() or f == ruta + ".headers" and x[2] == f] + [(k.strip(), v.strip(), f)]
+    return [(k, v) for k, v, _ in r]
 
 
 def _manejador(camino, metodo="GET", cabeceras=None, cuerpo=b""):
@@ -385,7 +414,7 @@ def _manejador(camino, metodo="GET", cabeceras=None, cuerpo=b""):
     peticion = types.SimpleNamespace(method=metodo, GET=Tabla(urllib.parse.parse_qsl(consulta, keep_blank_values=True, encoding="latin-1")),
                                      POST=TablaPost(post), headers=cab, body=cuerpo, url=u.geturl(), url_parts=u,
                                      request_path=camino,
-                                     raw_headers=types.SimpleNamespace(raw_items=lambda: list((cabeceras or {}).items())),
+                                     raw_headers=_Crudas(cabeceras),
                                      cookies={}, server=types.SimpleNamespace(stash=_ALMACEN), auth=_autorizacion(cab))
     # (content empieza como en wptserve: una lista; "content += ..." la alarga)
     respuesta = types.SimpleNamespace(headers=Respuesta(), status=200, content=[], add_required_headers=True)
@@ -637,6 +666,21 @@ def main():
                 self.end_headers()
                 self.wfile.write(env)
                 return
+            # (un fichero con su .headers al lado, o con un __dir__.headers en su carpeta: esas cabeceras, como en wptserve)
+            mas = _cabeceras_de(ruta) if os.path.isfile(ruta) else []
+            if mas:
+                with open(ruta, "rb") as f:
+                    cuerpo = f.read()
+                self.send_response(200)
+                if not any(k.lower() == "content-type" for k, _ in mas):
+                    self.send_header("Content-Type", self.guess_type(ruta))
+                for k, v in mas:
+                    if k.lower() != "content-length":
+                        self.send_header(k, v)
+                self.send_header("Content-Length", str(len(cuerpo)))
+                self.end_headers()
+                self.wfile.write(cuerpo)
+                return
             super().do_GET()
     global PUERTO2, HOST
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0 if a.nativo else PUERTO), Servidor)
@@ -655,9 +699,12 @@ def main():
                                     "-o", str(exe)], cwd=ROOT, capture_output=True, text=True)
                 if r.returncode != 0:
                     sys.exit(r.stdout + r.stderr)
-            procs = [subprocess.Popen([str(exe), f"http://{HOST}:{PUERTO}/", l], cwd=ROOT, stdout=subprocess.PIPE,
-                                      stderr=subprocess.STDOUT, env=dict(os.environ, SDL_VIDEO_DRIVER="offscreen"))
-                     for l in listas]
+            procs = []
+            for l in listas:
+                with turnos.turno() as t:
+                    procs.append(subprocess.Popen([str(exe), f"http://{HOST}:{PUERTO}/", l], cwd=ROOT, stdout=subprocess.PIPE,
+                                                  stderr=subprocess.STDOUT, env=dict(os.environ, SDL_VIDEO_DRIVER="offscreen"),
+                                                  pass_fds=t))
             salidas = []
             for pr in procs:
                 try:
@@ -732,4 +779,6 @@ def main():
 if __name__ == "__main__":
     import limpia_tmp
     limpia_tmp.preparar()
+    import turnos
+    turnos.sin_dbus()
     main()

@@ -482,18 +482,37 @@ func _jsdom_vaciar(n: Nodo)
     dom_cambio()
 end
 
+# El nombre de una etiqueta o de un atributo como lo guarda el DOM: en minúsculas las letras inglesas, y lo demás tal cual (va en UTF-8, y str_lower
+# lo tomaría por Latin-1)
+func _jsdom_clave(nombre: String) -> String
+    for i in (0..nombre.length - 1)
+        if str_code(nombre, i) >= 128
+            r = ""
+            for k in (0..nombre.length - 1)
+                c = str_code(nombre, k)
+                if c >= 65 and c <= 90
+                    c = c + 32
+                end
+                r = r + str_char(c)
+            end
+            return r
+        end
+    end
+    return str_lower(nombre)
+end
+
 @export func jsdom_atributo(n: Nodo, nombre: String) -> String
-    return dom_atributo(n, str_lower(nombre))
+    return dom_atributo(n, _jsdom_clave(nombre))
 end
 
 # Lo mismo como llegó, en UTF-8, si algo no cabe en Latin-1; "" si no
 @export func jsdom_atributo_unicode(n: Nodo, nombre: String) -> String
-    return dom_atr_unicode(n, str_lower(nombre))
+    return dom_atr_unicode(n, _jsdom_clave(nombre))
 end
 
 # setAttribute con algo que no cabe en Latin-1 (u, en UTF-8)
 @export func jsdom_poner_atributo_unicode(n: Nodo, nombre: String, u: String)
-    clave = str_lower(nombre)
+    clave = _jsdom_clave(nombre)
     jsdom_poner_atributo(n, clave, dom_valor_latin1(clave, u))
     if clave != ESTILO_ADOPTADAS
         # (las hojas adoptadas las lee el estilo, en Latin-1: el UTF-8 sería otra copia que nadie mira)
@@ -519,7 +538,7 @@ func _jsdom_adoptada(t: String) -> String
 end
 
 @export func jsdom_tiene_atributo(n: Nodo, nombre: String) -> Bool
-    return dom_tiene_atributo(n, str_lower(nombre))
+    return dom_tiene_atributo(n, _jsdom_clave(nombre))
 end
 
 # (un input que cambia de type: lo escrito se olvida si solo uno de los dos tipos lo guarda aparte del atributo value)
@@ -535,7 +554,7 @@ func _jsdom_tipo_nuevo(n: Nodo, antes: Bool)
 end
 
 @export func jsdom_poner_atributo(n: Nodo, nombre: String, valor: String)
-    clave = str_lower(nombre)
+    clave = _jsdom_clave(nombre)
     # (con el valor que ya tiene no cambia nada: amigatronics.com pone lo mismo cien veces por segundo, y cada una hacía
     # volver a buscar sus elementos en toda la página)
     if n.unicode == nil and _jsdom_ya_vale(n, clave, valor)
@@ -549,9 +568,13 @@ end
         _jsdom_poner_atributo(n, clave, valor)
         dom_olvidar_atributos(n)
         _jsdom_tipo_nuevo(n, guardaba)
+        formulario_radio_entra(n)
         return
     end
     _jsdom_poner_atributo(n, clave, valor)
+    if n.nombre == "input" and (clave == "name" or clave == "form" or clave == "checked")
+        formulario_radio_entra(n)
+    end
     if clave == "style"
         dom_sin_sel = dom_sin_sel + (dom_version - antes)
     end
@@ -614,7 +637,7 @@ end
     antes = dom_version
     antes_clase = dom_sin_clase
     dom_olvidar_atributos(n)
-    clave = str_lower(nombre)
+    clave = _jsdom_clave(nombre)
     if clave == "type" and n.nombre == "input"
         guardaba = dom_campo_modo_valor(n)
         _jsdom_quitar_atributo(n, clave)
@@ -623,6 +646,12 @@ end
         return
     end
     _jsdom_quitar_atributo(n, clave)
+    if clave == "multiple" and n.nombre == "select"
+        formulario_una_sola(n)
+    end
+    if clave == "form" and n.nombre == "input"
+        formulario_radio_entra(n)
+    end
     if clave != "class"
         dom_sin_clase = antes_clase + (dom_version - antes)
     end
@@ -697,6 +726,24 @@ var jsdom_lista_pedida: Nodo = nil
         end
         dom_apretar(nadie)
         jsdom_apretado = que == 7
+        return que
+    end
+    if que == 12 or que == 13
+        # (12: una casilla con indeterminate; 13: sin él)
+        if n.raro.dudoso != (que == 12)
+            raro_dudoso(n, que == 12)
+            dom_apuntar(n, TOQUE_ATRIBUTO, "checked", "", "x")
+            dom_tocar(n)
+        end
+        return que
+    end
+    if que == 10 or que == 11
+        # (10: setCustomValidity con un aviso; 11: sin él)
+        if n.raro.mal_aviso != (que == 10)
+            raro_mal_aviso(n, que == 10)
+            dom_apuntar(n, TOQUE_ATRIBUTO, "value", "", "x")
+            dom_tocar(n)
+        end
         return que
     end
     if que == 4 or que == 5
@@ -957,7 +1004,7 @@ end
 end
 
 @export func jsdom_crear(nombre: String) -> Nodo
-    return dom_nodo(DOM_ELEMENTO, str_lower(nombre), "")
+    return dom_nodo(DOM_ELEMENTO, _jsdom_clave(nombre), "")
 end
 
 @export func jsdom_crear_texto(t: String) -> Nodo
@@ -986,6 +1033,13 @@ end
             end
             if hijo.tipo == DOM_ELEMENTO
                 dom_ids_sale(padre, hijo)
+                if hijo.nombre == "option" or hijo.nombre == "optgroup"
+                    # (si no había ninguna elegida, al irse una se elige la primera, como al entrar)
+                    s = formulario_select_de(hijo)
+                    if s != nil
+                        raro_marcado(s, 0)
+                    end
+                end
             end
             var nadie: Nodo = nil
             hijo.padre = nadie
@@ -1212,6 +1266,10 @@ end
     if cuerpo == nil
         return
     end
+    # (los <script> que entran así no corren, ni al llevarlos luego a otro sitio)
+    if str_find(html, "cript") >= 0 or str_find(html, "CRIPT") >= 0
+        _jsdom_scripts_marcar(cuerpo, true)
+    end
     for h in jsdom_hijos(cuerpo, false)
         jsdom_agregar(n, h)
     end
@@ -1307,6 +1365,7 @@ func _jsdom_entra(n: Nodo)
         end
         return
     end
+    formulario_radio_entra(n)
     dom_apuntar(n, TOQUE_ENTRA, "", "", "")
     dom_apuntar(dom_hermano_elemento(n, false), TOQUE_VECINO, "", "", "")
     dom_apuntar(dom_hermano_elemento(n, true), TOQUE_VECINO, "", "", "")
@@ -1322,6 +1381,7 @@ end
     raro_valor(c, n.raro.valor)
     raro_valor_u(c, n.raro.valor_u)
     raro_marcado(c, n.raro.marcado)
+    raro_script_hecho(c, n.raro.script_hecho)
     c.unicode = n.unicode
     if profundo
         for h in n.hijos
@@ -1629,6 +1689,11 @@ end
     return dom_nodo(DOM_FRAGMENTO, "", "")
 end
 
+# La dirección que le toca ahora a una <img>, de su srcset, los <source> de su <picture> o su src (currentSrc)
+@export func jsdom_img_src(n: Nodo) -> String
+    return str_trim(dom_img_src(n))
+end
+
 # Una <img> con src que el JavaScript no ha metido en el documento (new Image()): se apunta en el documento para
 # que lib/documento.dash la cargue y le dé load o error (tarea 76b)
 @export func jsdom_img_suelta(doc: Nodo, n: Nodo)
@@ -1829,22 +1894,68 @@ end
         return ""
     end
     jsdom_estilo_calculado(n, "display")
+    # (con cambios sin maquetar, los del estilo de ahora)
+    antes = n.raro.pseudo_antes
+    despues = n.raro.pseudo_despues
+    letra = n.raro.letra_pe
+    linea = n.raro.linea_pe
+    if _jsdom_estilo_fresco(n) != nil
+        i = estilo_fresco_sitio(n)
+        if i >= 0
+            f = estilo_fresco_en(i)
+            antes = f.antes
+            despues = f.despues
+            letra = f.letra
+            linea = f.linea
+        end
+    end
     if cual == 3
         # (::first-letter: 3)
-        if n.raro.letra_pe != nil and n.raro.letra_pe.estilo.has(propiedad)
-            return n.raro.letra_pe.estilo[propiedad]
+        if letra != nil and letra.estilo.has(propiedad)
+            return letra.estilo[propiedad]
         end
         if estilo_se_hereda(propiedad)
             return jsdom_estilo_calculado(n, propiedad)
         end
         return ""
     end
+    if cual == 4
+        # (::first-line)
+        if linea != nil and linea.has(propiedad)
+            return linea[propiedad]
+        elif estilo_se_hereda(propiedad) or estilo_hereda_aparte(propiedad) != ""
+            return jsdom_estilo_calculado(n, propiedad)
+        end
+        return ""
+    end
+    if cual == 5
+        # (::marker)
+        e = _jsdom_estilo_fresco(n)
+        if e == nil
+            e = n.estilo
+        end
+        if e == nil
+            return ""
+        end
+        v = estilo_marca_calculado(n, _jsdom_hojas_de(n), e, propiedad)
+        if v == "" and (estilo_se_hereda(propiedad) or estilo_hereda_aparte(propiedad) != "")
+            return jsdom_estilo_calculado(n, propiedad)
+        end
+        return v
+    end
     p = n.raro.pseudo_antes
     if cual == 2
         p = n.raro.pseudo_despues
+        antes = despues
     end
-    if p != nil and p.raro.web_de != nil and p.raro.web_de.has(propiedad)
+    animado = p != nil and p.raro.web_de != nil and p.raro.web_de.has(propiedad)
+    p = antes
+    if animado
         # (sin lo que le pone encima un element.animate())
+        p = n.raro.pseudo_antes
+        if cual == 2
+            p = n.raro.pseudo_despues
+        end
         if p.raro.web_de[propiedad] != ""
             return p.raro.web_de[propiedad]
         end
@@ -1987,6 +2098,404 @@ end
     return false
 end
 
+# === innerText ===
+# El texto de un elemento como se lee en la página (HTML, "rendered text collection steps"): lo mismo que textoPintado, del
+# preludio, que se queda con lo que aquí no se hace (sombras, la selección y las mayúsculas de lo que no es ASCII). Los scripts
+# de medida de Google leen así la página entera, y uno a uno desde el JavaScript eran seis mil estilos pedidos
+struct TextoLeido
+    l: [String]
+    utf8: Bool
+    tocado: Bool
+    saltos: Int = 0        # pedidos entre bloques
+    hueco: Bool = false    # un blanco pendiente
+    lleno: Bool = false    # hay algo en la línea
+    raro: Bool = false     # algo que no se hace aquí: vale lo del preludio
+    de: Nodo = nil         # de quién son ws y tt
+    ws: String = ""
+    tt: String = ""
+end
+
+var _leido_no: {String: Int} = nil
+
+# 1: ocupa su sitio, sin texto; 2: no sale
+func _leido_clase(nombre: String) -> Int
+    if _leido_no == nil
+        var d: {String: Int} = {}
+        for k in css_partir("audio video canvas iframe object img input textarea progress meter embed", 32)
+            d[k] = 1
+        end
+        for k in css_partir("script style head template noscript title defs desc", 32)
+            d[k] = 2
+        end
+        _leido_no = d
+    end
+    return _leido_no.get(nombre, 0)
+end
+
+func _leido_dice(p: TextoLeido, n: Nodo, prop: String) -> String
+    e = n.estilo
+    if p.tocado or e == nil or n.raro.trans != nil or n.raro.web_de != nil
+        return jsdom_estilo_calculado(n, prop)
+    elif e.has(prop) and not (prop == "display" and e.has("-dw-l-display"))
+        return e[prop]
+    elif prop == "float"
+        return "none"
+    elif prop == "position"
+        return "static"
+    end
+    return jsdom_estilo_calculado(n, prop)
+end
+
+func _leido_pide(p: TextoLeido, k: Int)
+    if (p.lleno or p.l.length > 0) and k > p.saltos
+        p.saltos = k
+    end
+    p.hueco = false
+end
+
+func _leido_suelta(p: TextoLeido)
+    if p.saltos > 0
+        if p.saltos == 2
+            p.l.push("\n\n")
+        else
+            p.l.push("\n")
+        end
+        p.saltos = 0
+        p.lleno = false
+    end
+end
+
+func _leido_salto(p: TextoLeido, con: String)
+    _leido_suelta(p)
+    p.l.push(con)
+    p.hueco = false
+    p.lleno = false
+end
+
+func _leido_mayus(p: TextoLeido, t: String) -> String
+    if p.tt != "uppercase" and p.tt != "lowercase" and p.tt != "capitalize"
+        return t
+    end
+    i = 0
+    while i < t.length
+        if str_code(t, i) > 127
+            p.raro = true
+            return t
+        end
+        i = i + 1
+    end
+    if p.tt == "uppercase"
+        return str_upper(t)
+    elif p.tt == "lowercase"
+        return str_lower(t)
+    end
+    var l: [String] = []
+    desde = 0
+    antes = 32
+    i = 0
+    while i < t.length
+        c = str_code(t, i)
+        if c >= 97 and c <= 122 and (antes == 32 or antes >= 9 and antes <= 13 or antes == 40 or antes == 91 or antes == 45)
+            l.push(t[desde:i])
+            l.push(str_char(c - 32))
+            desde = i + 1
+        end
+        antes = c
+        i = i + 1
+    end
+    l.push(t[desde:])
+    return str_join(l, "")
+end
+
+func _leido_linea(p: TextoLeido, t: String)
+    # (los blancos seguidos, uno; los de los lados, aparte)
+    var l: [String] = []
+    desde = -1
+    i = 0
+    while i < t.length
+        c = str_code(t, i)
+        if c == 32 or c == 9 or c == 10 or c == 13 or c == 12
+            if desde >= 0
+                l.push(t[desde:i])
+                desde = -1
+            end
+        elif desde < 0
+            desde = i
+        end
+        i = i + 1
+    end
+    if t.length == 0
+        return
+    end
+    c = str_code(t, 0)
+    if (c == 32 or c == 9 or c == 10 or c == 13 or c == 12) and p.lleno and p.saltos == 0
+        p.hueco = true
+    end
+    if desde >= 0
+        l.push(t[desde:])
+    end
+    if l.length == 0
+        return
+    end
+    _leido_suelta(p)
+    if p.hueco
+        p.l.push(" ")
+    end
+    if l.length == 1
+        p.l.push(_leido_mayus(p, l[0]))
+    else
+        p.l.push(_leido_mayus(p, str_join(l, " ")))
+    end
+    p.hueco = desde < 0
+    p.lleno = true
+end
+
+func _leido_texto(p: TextoLeido, n: Nodo, e: Nodo)
+    t = n.texto
+    if p.utf8
+        t = _jsdom_unicode_de(n)
+    end
+    if t == ""
+        return
+    end
+    if e != p.de
+        p.de = e
+        p.ws = _leido_dice(p, e, "white-space")
+        p.tt = _leido_dice(p, e, "text-transform")
+    end
+    ws = p.ws
+    if ws == "" or ws == "normal" or ws == "nowrap"
+        _leido_linea(p, t)
+    elif ws == "pre" or ws == "pre-wrap" or ws == "break-spaces" or ws == "preserve"
+        _leido_suelta(p)
+        if p.hueco
+            p.l.push(" ")
+            p.hueco = false
+        end
+        p.l.push(_leido_mayus(p, str_replace(str_replace(t, "\r\n", "\n"), "\r", "\n")))
+        p.lleno = true
+    elif str_starts(ws, "pre-line") or str_find(ws, "preserve-breaks") >= 0
+        primera = true
+        for x in str_split(t, "\n")
+            if not primera
+                _leido_salto(p, "\n")
+            end
+            primera = false
+            _leido_linea(p, x)
+        end
+    else
+        _leido_linea(p, t)
+    end
+end
+
+# ¿Tiene detrás algún hermano con ese display?
+func _leido_hermano(p: TextoLeido, l: [Nodo], i: Int, d: String) -> Bool
+    j = i + 1
+    while j < l.length
+        if l[j].tipo == DOM_ELEMENTO and _leido_dice(p, l[j], "display") == d
+            return true
+        end
+        j = j + 1
+    end
+    return false
+end
+
+func _leido_con_tr(n: Nodo) -> Bool
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO and (h.nombre == "tr" or _leido_con_tr(h))
+            return true
+        end
+    end
+    return false
+end
+
+func _leido_ultima_fila(p: TextoLeido, n: Nodo, l: [Nodo], i: Int) -> Bool
+    if _leido_hermano(p, l, i, "table-row")
+        return false
+    end
+    a = n.padre
+    while a != nil and a.tipo == DOM_ELEMENTO and a.padre != nil
+        d = _leido_dice(p, a, "display")
+        if d != "table-row-group" and d != "table-header-group" and d != "table-footer-group"
+            break
+        end
+        pasado = false
+        for q in a.padre.hijos
+            if q == a
+                pasado = true
+            elif pasado and q.tipo == DOM_ELEMENTO
+                d = _leido_dice(p, q, "display")
+                if (str_starts(d, "table-row") or str_starts(d, "table-header") or str_starts(d, "table-footer")) and (q.nombre == "tr" or _leido_con_tr(q))
+                    return false
+                end
+            end
+        end
+        a = a.padre
+    end
+    return true
+end
+
+# n, el i de sus hermanos l; e, el elemento en que está; ver, si su visibility lo deja ver
+func _leido_nodo(p: TextoLeido, n: Nodo, e: Nodo, ver: Bool, l: [Nodo], i: Int)
+    if n.tipo == DOM_TEXTO
+        if ver
+            _leido_texto(p, n, e)
+        end
+        return
+    end
+    if n.tipo != DOM_ELEMENTO or p.raro
+        return
+    end
+    k = n.nombre
+    d = _leido_dice(p, n, "display")
+    if d == "none" and k != "option" and k != "optgroup"
+        return
+    end
+    v = _leido_dice(p, n, "visibility")
+    se_ve = ver
+    if v != ""
+        se_ve = v == "visible"
+    end
+    clase = _leido_clase(k)
+    if clase == 1
+        if d == "block"
+            _leido_pide(p, 1)
+        else
+            _leido_suelta(p)
+            if p.hueco
+                p.l.push(" ")
+            end
+            p.hueco = false
+            p.lleno = true
+        end
+        return
+    elif clase == 2 and not (d == "block" and (k == "script" or k == "style" or k == "title"))
+        return
+    end
+    if k == "br"
+        if se_ve
+            _leido_salto(p, "\n")
+        end
+        return
+    elif k == "select"
+        _leido_hijos(p, n, n, se_ve, false, true, "")
+        return
+    elif k == "option"
+        _leido_pide(p, 1)
+        _leido_hijos(p, n, n, se_ve, false, false, "")
+        _leido_pide(p, 1)
+        return
+    elif k == "optgroup"
+        _leido_pide(p, 1)
+        _leido_hijos(p, n, n, se_ve, false, false, "option")
+        _leido_pide(p, 1)
+        return
+    end
+    celda = d == "table-cell"
+    fila = d == "table-row"
+    caja = d == "inline-block" or d == "inline-flex" or d == "inline-grid" or d == "inline-table"
+    bloque = false
+    if not celda and not fila
+        bloque = not caja and d != "" and not str_starts(d, "inline") and not str_starts(d, "contents") and not str_starts(d, "ruby") and not str_starts(d, "table-") or d == "table-caption" or k == "caption"
+        if not bloque
+            f = _leido_dice(p, n, "float")
+            s = _leido_dice(p, n, "position")
+            bloque = f != "" and f != "none" or s == "absolute" or s == "fixed"
+        end
+        if not bloque
+            f = _leido_dice(p, e, "display")
+            bloque = f == "flex" or f == "grid" or f == "inline-flex" or f == "inline-grid"
+        end
+    end
+    saltan = 0
+    if k == "p" and se_ve
+        saltan = 2
+    elif bloque
+        saltan = 1
+    end
+    if saltan > 0
+        _leido_pide(p, saltan)
+    end
+    if caja and not bloque
+        # (los blancos de sus lados son suyos, no de la línea)
+        _leido_suelta(p)
+        if p.hueco
+            p.l.push(" ")
+        end
+        p.hueco = false
+        p.lleno = false
+    end
+    if k == "details" and not dom_tiene_atributo(n, "open")
+        j = 0
+        while j < n.hijos.length
+            if n.hijos[j].tipo == DOM_ELEMENTO and n.hijos[j].nombre == "summary"
+                _leido_nodo(p, n.hijos[j], n, se_ve, n.hijos, j)
+                break
+            end
+            j = j + 1
+        end
+    else
+        tabla = d == "table" or d == "inline-table" or fila or d == "table-row-group" or d == "table-header-group" or d == "table-footer-group"
+        _leido_hijos(p, n, n, se_ve, tabla, false, "")
+    end
+    if caja and not bloque
+        p.hueco = false
+        p.lleno = true
+    end
+    if saltan > 0
+        _leido_pide(p, saltan)
+    end
+    if celda and _leido_hermano(p, l, i, "table-cell")
+        _leido_salto(p, "\t")
+    end
+    if fila and not _leido_ultima_fila(p, n, l, i)
+        _leido_salto(p, "\n")
+    end
+end
+
+# (tabla: los textos en blanco no cuentan; elementos: los textos, tampoco; solo: nada más que los de ese nombre)
+func _leido_hijos(p: TextoLeido, n: Nodo, e: Nodo, ver: Bool, tabla: Bool, elementos: Bool, solo: String)
+    l = n.hijos
+    i = 0
+    while i < l.length
+        h = l[i]
+        if h.tipo == DOM_TEXTO and (elementos or tabla and dom_solo_blancos(h.texto)) or solo != "" and (h.tipo != DOM_ELEMENTO or h.nombre != solo)
+            i = i + 1
+            continue
+        end
+        _leido_nodo(p, h, e, ver, l, i)
+        i = i + 1
+    end
+end
+
+# innerText de n: "L" y el texto en Latin-1, o "U" y en UTF-8; "": que lo lea el preludio
+@export func jsdom_leido(n: Nodo) -> String
+    if n.tipo != DOM_ELEMENTO or dom_hay_sombras
+        return ""
+    end
+    _jsdom_estilo_aparte(n)
+    doc = dom_raiz(n)
+    if doc.tipo != DOM_DOCUMENTO
+        return ""
+    end
+    var l: [String] = []
+    p = TextoLeido(l, dom_hay_unicode and _jsdom_con_unicode(n), doc.raro.toques != nil and doc.raro.toques.length > 0)
+    ver = _leido_dice(p, n, "visibility") == "visible"
+    if n.nombre == "select" or n.nombre == "optgroup" or n.nombre == "details"
+        var solo: [Nodo] = []
+        solo.push(n)
+        _leido_nodo(p, n, n, ver, solo, 0)
+    else
+        _leido_hijos(p, n, n, ver, false, false, "")
+    end
+    if p.raro
+        return ""
+    elif p.utf8
+        return "U" + str_join(l, "")
+    end
+    return "L" + str_join(l, "")
+end
+
 # Element.checkVisibility() sin sombras: 0, no se ve; 1, sí; 2, no se sabe aquí (algo de fuera es un <details> o lleva
 # content-visibility) y lo mira el preludio. opaco: que su opacity y las de fuera no sean 0; visible: que su visibility lo sea.
 # Una página de Amazon lo pregunta 3.000 veces, y uno a uno desde el JavaScript eran 38.000 estilos pedidos
@@ -2034,7 +2543,50 @@ end
     return 1
 end
 
+# Lo que miden las pistas de una rejilla, con los nombres de sus líneas: "[a] 50px [b] 50px"; "none" sin ninguna
+func _jsdom_pistas(ps: [Int], nombres: {String: [Int]}) -> String
+    if ps.length == 0
+        return "none"
+    end
+    var de: [String] = []
+    if nombres != nil
+        for k in nombres.keys()
+            for l in nombres[k]
+                while de.length <= l
+                    de.push("")
+                end
+                if de[l] != ""
+                    de[l] = de[l] + " "
+                end
+                de[l] = de[l] + k
+            end
+        end
+    end
+    r = ""
+    i = 0
+    while i <= ps.length
+        if i < de.length and de[i] != ""
+            r = r + " [" + de[i] + "]"
+        end
+        if i < ps.length
+            r = r + " " + ps[i] + "px"
+        end
+        i = i + 1
+    end
+    return r[1:]
+end
+
 @export func jsdom_estilo_calculado(n: Nodo, propiedad: String) -> String
+    if str_starts(propiedad, "@antes ")
+        # (lo que valía la última vez que se calculó, aunque el DOM haya cambiado después: de ahí parte una transición)
+        e = _jsdom_estilo_de_antes(n)
+        if e == nil or e.length == 0
+            return ""
+        elif propiedad == "@antes *"
+            return "1"
+        end
+        return e.get(propiedad[7:], "")
+    end
     _jsdom_estilo_aparte(n)
     e = n.estilo
     fresco = _jsdom_estilo_fresco(n)
@@ -2080,6 +2632,16 @@ end
         end
         return ""
     end
+    if propiedad == "@corre"
+        # (las transiciones que se están pintando: "opacity 81234 0 300;", con cuándo empezó, su retardo y lo que dura)
+        r = ""
+        if n.raro.trans != nil
+            for t in n.raro.trans
+                r = r + t.prop + " " + t.t0 + " " + t.retardo + " " + t.dura + ";"
+            end
+        end
+        return r
+    end
     if str_starts(propiedad, "@pinta")
         # (element.animate(): lo que toca ahora; sola, si se ve en lo pintado)
         if not estilo_transiciones
@@ -2093,10 +2655,18 @@ end
     if str_starts(propiedad, "@sintaxis ")
         return estilo_sintaxis_de(propiedad[10:])
     end
+    if propiedad == "@pistas c" or propiedad == "@pistas f"
+        if n.raro.rejilla == nil
+            return ""
+        elif propiedad == "@pistas c"
+            return _jsdom_pistas(n.raro.rejilla.cols, n.raro.rejilla.nom_c)
+        end
+        return _jsdom_pistas(n.raro.rejilla.filas, n.raro.rejilla.nom_f)
+    end
     if propiedad[:1] == "@"
         return _jsdom_animado(n, e, propiedad)
     end
-    if e != nil and (propiedad == "float" or propiedad == "clear") and e.has("-dw-l-" + propiedad)
+    if e != nil and (propiedad == "float" or propiedad == "clear" or propiedad == "display") and e.has("-dw-l-" + propiedad)
         # (inline-start o inline-end, tal cual)
         return e["-dw-l-" + propiedad]
     end
@@ -2116,7 +2686,7 @@ end
         return estilo_sin_zoom(e, propiedad)
     end
     # (las que se heredan y solo leen las tablas no están en cada estilo: la de su padre, al día)
-    if estilo_hereda_tabla(propiedad) and n.padre != nil and n.padre.tipo == DOM_ELEMENTO
+    if n.padre != nil and n.padre.tipo == DOM_ELEMENTO and (estilo_hereda_tabla(propiedad) or estilo_hereda_aparte(propiedad) != "")
         return jsdom_estilo_calculado(n.padre, propiedad)
     end
     if propiedad == "display" and n.tipo == DOM_ELEMENTO
@@ -2169,6 +2739,7 @@ var _jsdom_hojas: [Hojas] = []
 var _jsdom_fresco_nodo: Nodo = nil
 var _jsdom_fresco_ultimo: Toque = nil
 var _jsdom_fresco_cuantos: Int = 0
+var _jsdom_fresco_version: Int = 0
 var _jsdom_fresco: {String: String} = nil
 
 func jsdom_poner_hojas(doc: Nodo, h: Hojas)
@@ -2205,9 +2776,58 @@ func jsdom_quitar_hojas(doc: Nodo)
     _jsdom_fresco_ultimo = ninguno
     var nada: {String: String} = nil
     _jsdom_fresco = nada
+    estilo_fresco_olvidar()
+    estilo_vivos_olvidar()
 end
 
 # El estilo de n al momento si él o uno de arriba tiene cambios del JavaScript sin estilo aún; nil si no
+# Las hojas del documento de n
+func _jsdom_hojas_de(n: Nodo) -> Hojas
+    var hojas: Hojas = nil
+    doc = n
+    while doc.padre != nil
+        doc = doc.padre
+    end
+    i = 0
+    while i < _jsdom_docs.length
+        if _jsdom_docs[i] == doc
+            hojas = _jsdom_hojas[i]
+        end
+        i = i + 1
+    end
+    return hojas
+end
+
+# El texto de una hoja de fuera (la de un <link> o un @import de la página de n), por su dirección completa, con "+" delante; "" si
+# no ha llegado o no se pudo traer
+@export func jsdom_hoja_texto(n: Nodo, direccion: String) -> String
+    d = direccion
+    if not url_es_data(d)
+        d = url_text(url_parse(d))
+    end
+    t = estilo_texto_de(_jsdom_hojas_de(n), d)
+    if t != nil
+        return "+" + t
+    end
+    doc = n
+    while doc.padre != nil
+        doc = doc.padre
+    end
+    m = dom_marco_de_doc(doc)
+    if m != nil and m.traidas.has(d) and m.traidas[d] != ""
+        return "+" + m.traidas[d]
+    elif _jsdom_mod_traidos.has(d) and _jsdom_mod_traidos[d] != "" and _jsdom_mod_traidos[d] != ESTILO_YA
+        # (los scripts de la carga, antes de leer las hojas)
+        return "+" + _jsdom_mod_traidos[d]
+    end
+    return ""
+end
+
+# Lo que ha cambiado el JavaScript en las reglas de la hoja de un <link> (HojaJS)
+@export func jsdom_hoja_poner(n: Nodo, cabeza: String, sigue: Bool, cola: String)
+    dom_hoja_poner(n, cabeza, sigue, cola)
+end
+
 func _jsdom_estilo_fresco(n: Nodo) -> {String: String}
     var nada: {String: String} = nil
     if n.tipo != DOM_ELEMENTO
@@ -2224,6 +2844,11 @@ func _jsdom_estilo_fresco(n: Nodo) -> {String: String}
     if n == _jsdom_fresco_nodo and ultimo == _jsdom_fresco_ultimo and doc.raro.toques.length == _jsdom_fresco_cuantos
         return _jsdom_fresco
     end
+    if ultimo != _jsdom_fresco_ultimo or doc.raro.toques.length != _jsdom_fresco_cuantos or dom_version != _jsdom_fresco_version
+        # (pasado el tope de avisos no entran más: lo dice dom_version)
+        estilo_fresco_olvidar()
+        _jsdom_fresco_version = dom_version
+    end
     var hojas: Hojas = nil
     i = 0
     while i < _jsdom_docs.length
@@ -2235,6 +2860,19 @@ func _jsdom_estilo_fresco(n: Nodo) -> {String: String}
     if hojas == nil
         return nada
     end
+    # (uno de los de la última vez, o un hijo suyo: el de más arriba con cambios es el mismo)
+    i = -1
+    if n.padre != nil
+        i = estilo_fresco_sitio(n.padre)
+    end
+    if i < 0
+        i = estilo_fresco_sitio(n)
+    end
+    if i >= 0
+        _jsdom_fresco = estilo_calcular_uno(n, estilo_fresco_desde(), hojas)
+        _jsdom_fresco_nodo = n
+        return _jsdom_fresco
+    end
     # el de más arriba con cambios (con demasiados para apuntarlos, todos)
     var cadena: [Nodo] = []
     p = n
@@ -2242,20 +2880,7 @@ func _jsdom_estilo_fresco(n: Nodo) -> {String: String}
         cadena.push(p)
         p = p.padre
     end
-    alto = -1
-    for t in doc.raro.toques
-        if t.tipo == TOQUE_TODO
-            alto = cadena.length - 1
-            break
-        end
-        k = cadena.length - 1
-        while k > alto
-            if t.nodo == cadena[k]
-                alto = k
-            end
-            k = k - 1
-        end
-    end
+    alto = estilo_vivos_alto(doc, hojas, cadena)
     # (<html> no se calcula así: el de debajo)
     if alto > cadena.length - 2
         alto = cadena.length - 2
@@ -2269,6 +2894,21 @@ func _jsdom_estilo_fresco(n: Nodo) -> {String: String}
     _jsdom_fresco_cuantos = doc.raro.toques.length
     return _jsdom_fresco
 end
+
+# El último estilo calculado de n: el que se leyó aparte con los cambios de ahora a medias, o el de la página
+func _jsdom_estilo_de_antes(n: Nodo) -> {String: String}
+    if n == _jsdom_fresco_nodo and _jsdom_fresco != nil and _jsdom_fresco_cuantos > 0
+        doc = n
+        while doc.padre != nil
+            doc = doc.padre
+        end
+        if doc.tipo == DOM_DOCUMENTO and doc.raro.toques != nil and doc.raro.toques.length >= _jsdom_fresco_cuantos and doc.raro.toques[_jsdom_fresco_cuantos - 1] == _jsdom_fresco_ultimo
+            return _jsdom_fresco
+        end
+    end
+    return n.estilo
+end
+
 const JSDOM_INICIALES = "top=auto right=auto bottom=auto left=auto z-index=auto position=static float=none clear=none max-width=none max-height=none min-width=auto min-height=auto margin-top=0px margin-right=0px margin-bottom=0px margin-left=0px padding-top=0px padding-right=0px padding-bottom=0px padding-left=0px border-top-width=0px border-right-width=0px border-bottom-width=0px border-left-width=0px opacity=1 visibility=visible transform=none overflow=visible overflow-x=visible overflow-y=visible box-sizing=content-box flex-grow=0 flex-shrink=1 flex-basis=auto pointer-events=auto direction=ltr animation-name=none transition-duration=0s cursor=auto white-space=normal text-transform=none visibility=visible"
 
 # === XMLHttpRequest y fetch (tarea 37e2) ===
@@ -2327,6 +2967,10 @@ func _jsdom_entregar(js: Int, p: PeticionJS)
     if r.error == "" and p.pagina != "" and not http_permitida(r, p.pagina)
         traza("bloqueada, de otro origen y sin su permiso: " + r.url)
         _jsdom_responder(js, p.id, 0, "", "", "", "", "bloqueado (CORS)")
+        return
+    end
+    if p.guion and r.error == "" and not _jsdom_guion_vale(r)
+        _jsdom_responder(js, p.id, 0, "", "", "", "", "no es un script")
         return
     end
     if otro and p.metodo == "OPTIONS" and r.error == "" and r.estado >= 200 and r.estado < 300
@@ -2555,7 +3199,8 @@ end
     var raras: [String] = []
     for linea in str_split(cabeceras, "\n")
         p = str_find(linea, ":")
-        if p <= 0 or not _jsdom_sin_control(str_replace(linea, "\t", " "))
+        # (en el valor vale todo menos un fin de línea, que metería otra cabecera; Fetch)
+        if p <= 0 or not _jsdom_sin_control(linea[:p]) or str_find(linea, "\r") >= 0
             continue
         end
         nombre = str_lower(str_trim(linea[:p]))
@@ -3092,6 +3737,18 @@ end
     return maqueta_buscar_cerca(n, doc, x, y, desde)
 end
 
+@export func jsdom_svg_transform(n: Nodo, caja: Bool) -> String
+    if caja
+        return svg_caja_ref(n)
+    end
+    return svg_transform_de(n)
+end
+
+# Las letras de un <text> de SVG (o de algo suyo), cada una con su sitio: maqueta_svg_texto
+@export func jsdom_svg_texto(n: Nodo) -> String
+    return maqueta_svg_texto(n, dom_version + estilo_num)
+end
+
 @export func jsdom_punto_n(i: Int) -> Nodo
     if i < 0
         maqueta_cerca = nil
@@ -3146,7 +3803,18 @@ end
     return p != nil and p.tipo == DOM_DOCUMENTO
 end
 
+# document.body: el primer hijo de <html> que es <body> o <frameset> (en una página de marcos, este)
 @export func jsdom_cuerpo(doc: Nodo) -> Nodo
+    for r in doc.hijos
+        if r.tipo == DOM_ELEMENTO and r.nombre == "html"
+            for h in r.hijos
+                if h.tipo == DOM_ELEMENTO and (h.nombre == "body" or h.nombre == "frameset")
+                    return h
+                end
+            end
+            return nil
+        end
+    end
     return dom_buscar(doc, "body")
 end
 
@@ -3210,6 +3878,29 @@ var jsdom_script_actual: Nodo = nil
     return jsdom_script_actual
 end
 
+# Si un <script> ya empezó (HTML, "already started"): no corre otra vez aunque lo cambien de sitio, ni corren sus clones. Con
+# poner a 1 se marca; con 0, los de dentro de n se quedan sin empezar (los que escribe document.write)
+@export func jsdom_script_hecho(n: Nodo, poner: Int) -> Int
+    if poner == 1
+        raro_script_hecho(n, true)
+    elif poner == 0
+        _jsdom_scripts_marcar(n, false)
+    end
+    if n.raro.script_hecho
+        return 1
+    end
+    return 0
+end
+
+func _jsdom_scripts_marcar(n: Nodo, v: Bool)
+    if n.tipo == DOM_ELEMENTO and n.nombre == "script"
+        raro_script_hecho(n, v)
+    end
+    for h in n.hijos
+        _jsdom_scripts_marcar(h, v)
+    end
+end
+
 # Ejecuta los <script> del documento en orden: los de dentro y los de src (http(s) o fichero,
 # relativo a base). Solo JavaScript (sin type, o type text/javascript, module no). Un error se
 # escribe en la salida y se sigue con el siguiente. Cuántos se ejecutaron.
@@ -3239,10 +3930,10 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
     for s in todos
         # (uno con nomodule es para los navegadores sin módulos: no se ejecuta. Un módulo va al final, como uno con
         # defer, también en línea: github.com los tiene todos así)
-        modulo = str_lower(str_trim(dom_atributo(s, "type"))) == "module"
-        if modulo or (dom_tiene_atributo(s, "src") and dom_tiene_atributo(s, "defer") and not dom_tiene_atributo(s, "async"))
+        clase = dom_script_clase(s)
+        if clase == 2 or (clase == 1 and dom_tiene_atributo(s, "src") and dom_tiene_atributo(s, "defer") and not dom_tiene_atributo(s, "async"))
             luego.push(s)
-        elif not dom_tiene_atributo(s, "nomodule")
+        elif clase == 1
             scripts.push(s)
         end
     end
@@ -3256,14 +3947,24 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
     remota = up.esquema == "http" or up.esquema == "https"
     en_linea = 0
     for s in scripts
-        tipo = str_lower(str_trim(dom_atributo(s, "type")))
-        if tipo == "module"
+        clase = dom_script_clase(s)
+        if s.raro.script_hecho
+            # (uno que un script de antes ha sacado de su sitio y vuelto a meter: ya corrió)
+            continue
+        end
+        if clase > 0 and (dom_tiene_atributo(s, "src") or s.hijos.length > 0)
+            raro_script_hecho(s, true)
+        end
+        if dom_tiene_atributo(s, "src") and str_trim(dom_atributo(s, "src")) == ""
+            # (un src vacío es un fallo: lo de dentro no se ejecuta)
+            _jsdom_script_aviso(js, s, false)
+        elif clase == 2
             # (uno en línea se llama como la página, con un número: sus import se resuelven contra ella)
             nombre = base
             codigo = ""
             if dom_tiene_atributo(s, "src")
                 nombre = url_text(url_resolve(u, dom_atributo(s, "src")))
-                codigo = jsdom_modulo_traer(js, nombre)
+                codigo = jsdom_modulo_traer(js, nombre, 0)
             else
                 en_linea = en_linea + 1
                 nombre = _jsdom_sin_fragmento(base) + "#modulo-" + en_linea
@@ -3272,8 +3973,14 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
             jsdom_script_actual = s
             t0 = time_ms()
             cache0 = js_cache_leidos()
-            js_evaluar_modulo(js, codigo, nombre)
-            if traza_activa and time_ms() - t0 >= 1000
+            llego = codigo != JSDOM_MODULO_NO
+            if llego
+                js_evaluar_modulo(js, codigo, nombre)
+                llego = js_modulo_falta() == 0
+            else
+                traza("no llega el módulo " + nombre)
+            end
+            if traza_activa and time_ms() - t0 >= 100
                 # (con los que importa: cuántos salieron ya compilados de la caché)
                 de_cache = ""
                 if js_cache_leidos() != cache0
@@ -3283,11 +3990,17 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
             end
             var ningun_modulo: Nodo = nil
             jsdom_script_actual = ningun_modulo
-            if js_error(js) != ""
+            if codigo != JSDOM_MODULO_NO and js_error(js) != ""
                 registro_decir("JS: " + str_replace(js_error(js), "\n    ", " | "))
+                if llego
+                    _jsdom_script_error(js, false)
+                end
+            end
+            if dom_tiene_atributo(s, "src") or not llego
+                _jsdom_script_aviso(js, s, llego)
             end
             hechos = hechos + 1
-        elif tipo == "" or tipo == "text/javascript" or tipo == "application/javascript"
+        elif clase == 1
             nombre = base
             traido = false
             if dom_tiene_atributo(s, "src")
@@ -3301,6 +4014,7 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
             t0 = time_ms()
             cache0 = js_cache_leidos()
             largo = 0
+            llego = false
             if traido
                 # el traído, sin copiarlo a una variable (Dash copia el texto: el de YouTube son 10,8 MB, y tras otra
                 # página no había dos huecos así; tarea 38c8) y fuera en cuanto se ha ejecutado
@@ -3309,10 +4023,12 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
                     rc = cuerpos[nombre]
                     cuerpos.remove(nombre)
                     largo = rc.cuerpo.length
+                    llego = true
                     js_evaluar_utf8(js, rc.cuerpo, nombre)
                     rc.cuerpo = ""
                 else
                     largo = traidos[nombre].length
+                    llego = largo > 0
                     js_evaluar(js, traidos[nombre], nombre)
                 end
                 traidos.remove(nombre)
@@ -3322,9 +4038,10 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
                     codigo = _jsdom_traer(nombre, remota, pagina)
                 end
                 largo = codigo.length
+                llego = largo > 0
                 js_evaluar(js, codigo, nombre)
             end
-            if traza_activa and time_ms() - t0 >= 1000
+            if traza_activa and time_ms() - t0 >= 100
                 de_cache = ""
                 if js_cache_leidos() != cache0
                     de_cache = ", ya compilado en la caché"
@@ -3338,6 +4055,11 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
             jsdom_script_actual = ninguno
             if js_error(js) != ""
                 registro_decir("JS: " + str_replace(js_error(js), "\n    ", " | "))
+                # (de uno de otro origen, la ventana solo sabe que falló; HTML, "muted errors")
+                _jsdom_script_error(js, nombre != base and not url_es_data(nombre) and not dom_tiene_atributo(s, "crossorigin") and url_origen(url_parse(nombre)) != url_origen(up))
+            end
+            if dom_tiene_atributo(s, "src")
+                _jsdom_script_aviso(js, s, llego)
             end
             hechos = hechos + 1
         end
@@ -3345,7 +4067,11 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
     # (lo traído que nadie importó, fuera, menos lo que la página dijo que iba a importar)
     _jsdom_mod_guardar(doc, u)
     # DOMContentLoaded y load, como un navegador al acabar la página
+    t0 = time_ms()
     js_evaluar(js, "__dashweb_cargado()", "dashweb")
+    if traza_activa and time_ms() - t0 >= 100
+        traza("DOMContentLoaded y load en " + (time_ms() - t0) + " ms")
+    end
     # con QuickJS y dashweb compilados con -DJS_PERFIL, el perfil del JavaScript de la página (si no, nada)
     js_perfil_volcar(js, 40)
     if js_error(js) != ""
@@ -3353,6 +4079,34 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
     end
     return hechos
 end
+
+# El load de un <script src> de la página, o su error si no llegó: <script src="..." onload="empezar()"> es como arrancan
+# muchos programas de fuera (mapas, reCAPTCHA), y con onerror ponen el de repuesto
+func _jsdom_script_aviso(js: Int, s: Nodo, bien: Bool)
+    jsdom_script_actual = s
+    si = "0"
+    if bien
+        si = "1"
+    end
+    js_evaluar(js, "__dashweb_script_aviso(" + si + ")", "dashweb")
+    var ninguno: Nodo = nil
+    jsdom_script_actual = ninguno
+    if js_error(js) != ""
+        registro_decir("JS: " + str_replace(js_error(js), "\n    ", " | "))
+    end
+end
+
+# La excepción que dejó un script, al evento error de la ventana (window.onerror)
+func _jsdom_script_error(js: Int, mudo: Bool)
+    m = "0"
+    if mudo
+        m = "1"
+    end
+    js_evaluar(js, "__dashweb_script_error(" + m + ")", "dashweb")
+end
+
+# Lo que da jsdom_modulo_traer si no llega (un módulo vacío sí vale)
+const JSDOM_MODULO_NO = "\x01"
 
 # === Módulos de JavaScript (import) ===
 # Lo traído de la página (recursos.dash: los <script src> y los <link rel=modulepreload>) mientras se ejecutan sus
@@ -3426,8 +4180,8 @@ func _jsdom_mod_hay(js: Int, direccion: String) -> Bool
 end
 
 # El que se pidió por adelantado, esperándolo si aún no ha llegado; nil si no se pidió
-func _jsdom_modulo_pedido(js: Int, direccion: String) -> String
-    var nada: String = nil
+func _jsdom_modulo_pedido(js: Int, direccion: String) -> Respuesta
+    var nada: Respuesta = nil
     r = _jsdom_mod_rec
     if r == nil or js != _jsdom_mod_rec_js
         return nada
@@ -3444,14 +4198,13 @@ func _jsdom_modulo_pedido(js: Int, direccion: String) -> String
         end
         recursos_esperar(r)
     end
-    t = r.traidos[direccion]
     r.traidos.remove(direccion)
-    if r.scripts.has(direccion)
-        rc = r.scripts[direccion]
-        r.scripts.remove(direccion)
-        t = utf8_a_js_ascii(rc.cuerpo)
+    if not r.scripts.has(direccion)
+        return nada
     end
-    return t
+    rc = r.scripts[direccion]
+    r.scripts.remove(direccion)
+    return rc
 end
 
 # Lo pedido y lo guardado que al final nadie importó, fuera (un import que falla deja sin cargar los que van detrás)
@@ -3510,27 +4263,75 @@ end
 
 # El código de un módulo: de lo ya traído, o se pide. Lo de la red, siempre por jsdom_modulo_pedir (recursos_pedir_modulo:
 # con los filtros de fetch); aquí solo se leen los data: y, si la página es del disco, sus ficheros
-@export func jsdom_modulo_traer(js: Int, direccion: String) -> String
+# clase: 0, JavaScript (en ASCII, con sus escapes); 1, json; 2, css; 3, texto (los tres, en UTF-8). Con otro Content-Type no
+# vale, y eso cuenta como que no llega: el index.html que muchos servidores dan por un trozo que ya no está
+@export func jsdom_modulo_traer(js: Int, direccion: String, clase: Int) -> String
     if _jsdom_mod_hay(js, direccion)
         if not _jsdom_mod_cuerpos.has(direccion)
             _jsdom_mod_traidos.remove(direccion)
-            return ""
+            return JSDOM_MODULO_NO
         end
         rc = _jsdom_mod_cuerpos[direccion]
         _jsdom_mod_cuerpos.remove(direccion)
         _jsdom_mod_traidos.remove(direccion)
-        return utf8_a_js_ascii(rc.cuerpo)
+        return _jsdom_modulo_texto(rc, clase)
     end
     if str_starts(direccion, "http:") or str_starts(direccion, "https:")
         jsdom_modulo_pedir(js, direccion)
-        t = _jsdom_modulo_pedido(js, direccion)
-        if t == nil
-            return ""
+        rp = _jsdom_modulo_pedido(js, direccion)
+        if rp == nil
+            return JSDOM_MODULO_NO
         end
-        return t
+        return _jsdom_modulo_texto(rp, clase)
     end
     origen = _jsdom_origen(js)
-    return _jsdom_traer(direccion, origen == "x" or str_starts(origen, "http:") or str_starts(origen, "https:"), origen)
+    d = _jsdom_traer(direccion, origen == "x" or str_starts(origen, "http:") or str_starts(origen, "https:"), origen)
+    if d == ""
+        return JSDOM_MODULO_NO
+    end
+    return d
+end
+
+func _jsdom_modulo_texto(r: Respuesta, clase: Int) -> String
+    t = str_lower(str_trim(r.tipo))
+    vale = t == "" or str_find(DOM_TIPOS_JS, " " + t + " ") >= 0
+    if clase == 1
+        vale = t == "application/json" or t == "text/json" or (str_ends(t, "+json") and _jsdom_tipo_bueno(t))
+    elif clase == 2
+        vale = t == "text/css"
+    elif clase == 3
+        vale = true
+    end
+    if not vale
+        traza("módulo que no vale, por su Content-Type (" + t + "): " + r.url)
+        return JSDOM_MODULO_NO
+    end
+    # (la marca de UTF-8 del principio, fuera)
+    c = r.cuerpo
+    if str_starts(c, "\xEF\xBB\xBF")
+        c = c[3:]
+    end
+    if clase > 0
+        return c
+    end
+    return utf8_a_js_ascii(c)
+end
+
+# ¿Es tipo/subtipo, los dos con letras de las que valen en HTTP?
+func _jsdom_tipo_bueno(t: String) -> Bool
+    barra = str_find(t, "/")
+    if barra < 1 or barra == t.length - 1
+        return false
+    end
+    i = 0
+    while i < t.length
+        c = str_code(t, i)
+        if i != barra and not ((c >= 48 and c <= 57) or (c >= 97 and c <= 122) or str_find("!#$%&'*+-.^_`|~", t[i:i + 1]) >= 0)
+            return false
+        end
+        i = i + 1
+    end
+    return true
 end
 
 func _jsdom_sin_fragmento(d: String) -> String
@@ -3614,6 +4415,14 @@ end
 # document = doc en el motor js (una sola vez por motor); jsdom_preparar pone además el preludio
 @extern("jsdom") func jsdom_motor_dom(js: Int, doc: Nodo)
 
+# __dashweb_zip, para CompressionStream y DecompressionStream (src_c/compresion.c). Llama a la zlib de Dash, que solo entra en el
+# programa si la usa algo de Dash: _jsdom_zlib la pide entera (con un búfer 0 no hacen nada)
+@extern("jsdom") func jsdom_compresion(js: Int)
+
+func _jsdom_zlib() -> Int
+    return inflate(0, 0, 0, 0) + deflate(0, 0, 0, 0, 0) + crc32(0, 0, 0)
+end
+
 # Lo que se ve de la página en la ventana, para el JavaScript (innerWidth/innerHeight, scrollY, el alto de la
 # página): dashweb lo pone al pintar y al desplazar
 @extern("jsdom") func jsdom_vista(js: Int, ancho: Int, alto: Int, desde: Int, total: Int)
@@ -3666,6 +4475,9 @@ func jsdom_preparar(js: Int, doc: Nodo)
     estilo_definidos = ninguno_definido
     t0 = time_ms()
     jsdom_motor_dom(js, doc)
+    if _jsdom_zlib() < 0
+        jsdom_compresion(js)
+    end
     # (y el nombre del navegador, el mismo de la cabecera User-Agent: HTML pide que coincidan)
     modo = "CSS1Compat"
     if dom_atributo(doc, "modo") == "quirks"

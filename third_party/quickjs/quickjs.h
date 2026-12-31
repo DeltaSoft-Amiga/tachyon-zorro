@@ -373,6 +373,12 @@ void JS_SetMemoryLimit(JSRuntime *rt, size_t limit);
 /* (Tachyon) el tope de ahora y lo que lleva gastado */
 void JS_GetMemoryLimit(JSRuntime *rt, size_t *limit, size_t *used);
 void JS_SetGCThreshold(JSRuntime *rt, size_t gc_threshold);
+void JS_HoldGC(JSRuntime *rt, JS_BOOL hold); /* Tachyon: no GC until hold = FALSE */
+/* Tachyon: a property whose value is what fn(name) returns, called the first time somebody looks at it ('flags': JS_PROP_C_W_E) */
+int JS_DefineLazyProperty(JSContext *ctx, JSValueConst this_obj, JSAtom prop, JSValueConst fn, int flags);
+/* Tachyon: the own properties of src, with their descriptors, into dst, but those skip() says ('text': Latin-1, NULL for symbols, numbers and others) */
+int JS_CopyOwnProperties(JSContext *ctx, JSValueConst dst, JSValueConst src,
+                         JS_BOOL (*skip)(JSContext *ctx, void *opaque, JSAtom prop, const uint8_t *text, uint32_t len), void *opaque);
 /* (Tachyon) lo más que crece la memoria del motor entre dos recogidas, si la mitad de lo que lleva es más (0: sin tope) */
 void JS_SetGCMargin(JSRuntime *rt, size_t margin);
 /* use 0 to disable maximum stack size check */
@@ -773,6 +779,7 @@ JSValue JS_ToString(JSContext *ctx, JSValueConst val);
 JSValue JS_ToPropertyKey(JSContext *ctx, JSValueConst val);
 const char *JS_ToLatin1(JSContext *ctx, JSValueConst v);
 JSValue JS_NewStringLatin1(JSContext *ctx, const char *s, size_t n);
+int JS_TextLength(JSValueConst v);
 const char *JS_ToCStringLen2(JSContext *ctx, size_t *plen, JSValueConst val1, JS_BOOL cesu8);
 static inline const char *JS_ToCStringLen(JSContext *ctx, size_t *plen, JSValueConst val1)
 {
@@ -1024,6 +1031,7 @@ int JS_ExecutePendingJob(JSRuntime *rt, JSContext **pctx);
                                            encode arbitrary object
                                            graph */
 #define JS_WRITE_OBJ_NO_TEXT   (1 << 4) /* Tachyon: without the text of the script, for JS_ReadObjectText() */
+#define JS_WRITE_OBJ_DEFERRED  (1 << 5) /* Tachyon: each inner function with its length, for JS_READ_OBJ_DEFERRED */
 /* Tachyon: what JS_Eval(COMPILE_ONLY) gives, written after running it, with the lazy functions already compiled: obj and
    the JS_CompiledFunction() taken before JS_EvalFunction() */
 JSValue JS_CompiledFunction(JSContext *ctx, JSValueConst obj);
@@ -1040,6 +1048,8 @@ uint8_t *JS_WriteObject2(JSContext *ctx, size_t *psize, JSValueConst obj,
 #define JS_READ_OBJ_ROM_DATA  (1 << 1) /* avoid duplicating 'buf' data */
 #define JS_READ_OBJ_SAB       (1 << 2) /* allow SharedArrayBuffer */
 #define JS_READ_OBJ_REFERENCE (1 << 3) /* allow object references */
+#define JS_READ_OBJ_DEFERRED  (1 << 4) /* Tachyon: the inner functions (and the atoms) are read on their first call. 'buf' must
+                                          outlive the runtime; only one per runtime */
 JSValue JS_ReadObjectText(JSContext *ctx, const uint8_t *buf, size_t buf_len,
                           int flags, const char *text, size_t text_len);
 JSValue JS_ReadObject(JSContext *ctx, const uint8_t *buf, size_t buf_len,

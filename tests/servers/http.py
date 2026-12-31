@@ -47,6 +47,7 @@ DATOS = []
 MODULOS = []          # /mod/: the ones asked
 TARDA = [0, 0, 0]    # /tarda/: being served now, asked, and the most at the same time
 CERROJO = threading.Lock()
+FRENADAS = {}        # /frenada/: the ones already refused once
 CACHE = {}           # /cache/: [times served whole, times "304", the last request headers seen] of each name
 
 
@@ -100,8 +101,10 @@ class Handler(socketserver.StreamRequestHandler):
         self.idiomas = "-"
         self.referente = "-"
         self.condicion = "-"
+        self.todas = []
         while True:
             header = self.rfile.readline()
+            self.todas.append(header)
             if header in (b"\r\n", b"\n", b""):
                 break
             if header.lower().startswith(b"content-length:"):
@@ -143,6 +146,22 @@ class Handler(socketserver.StreamRequestHandler):
         if path in ("/r307", "/r308", "/r303"):   # una redirección que guarda el método (307, 308) o pasa a GET (303)
             codigo = path[2:]
             self.wfile.write(reply(codigo + " Redirect", [("Location", "/eco"), ("Content-Length", "0")]))
+            return
+        if path == "/signos.ttf":
+            import os
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "third_party", "signos", "TachyonSignos.ttf"), "rb") as f:
+                b = f.read()
+            self.wfile.write(reply("200 OK", [("Content-Type", "font/ttf"), ("Content-Length", str(len(b)))], b))
+            return
+        if path.startswith("/frenada/"):   # /frenada/S/CSS: 429 with Retry-After: S the first time, then that sheet
+            from urllib.parse import unquote
+            _, _, s, css = path.split("/", 3)
+            if path not in FRENADAS:
+                FRENADAS[path] = 1
+                self.wfile.write(reply("429 Too Many Requests", [("Retry-After", s), ("Content-Length", "0")]))
+                return
+            css = unquote(css).encode()
+            self.wfile.write(reply("200 OK", [("Content-Type", "text/css"), ("Content-Length", str(len(css)))], css))
             return
         if path.startswith("/hinchado/"):  # /hinchado/N/NAME?...&range=A-B (as YouTube): that fragmented MP4 of tests/pages
             # with N bytes of nothing (a free atom) before each fragment; without a range, only its size
@@ -309,6 +328,21 @@ class Handler(socketserver.StreamRequestHandler):
                 kind = tipos.get(nombre, "text/html; charset=utf-8")
                 self.wfile.write(reply("200 OK", [("Content-Type", kind), ("Content-Length", str(len(data)))], data))
                 return
+        if path.startswith("/scr/"):       # small scripts and modules (test_scripts_avisos)
+            js, nombre = "text/javascript", path[5:]
+            cosas = {"a.js": (js, "f('corre a')"), "x.js": ("application/x-javascript", "f('corre x')"),
+                     "roto.js": (js, "f('corre roto'); throw new Error('fallo')"), "sintaxis.js": (js, "esto no es js"),
+                     "vacio.js": (js, ""), "m1.js": (js, "f('modulo 1 ' + (this === undefined)); export const n = 1;"),
+                     "m2.js": (js, "import { n } from './m1.js'; f('modulo 2 ' + n);"),
+                     "m3.js": (js, "import './nohay.js'; f('modulo 3');"), "m4.js": (js, "throw new Error('fallo de modulo')"),
+                     "pagina.js": ("text/html", "<p>no es un modulo"), "d.json": ("application/json", "\ufeff{\"a\": \"\u00f1\"}"),
+                     "e.css": ("text/css", "p { color: red }"), "t.txt": ("text/plain", "hola")}
+            if nombre in cosas:
+                data = cosas[nombre][1].encode("utf-8")
+                self.wfile.write(reply("200 OK", [("Content-Type", cosas[nombre][0]), ("Content-Length", str(len(data)))], data))
+            else:
+                self.wfile.write(reply("404 Not Found", [("Content-Type", "text/html"), ("Content-Length", "2")], b"no"))
+            return
         if path.startswith("/pages/"):     # files of tests/pages
             import os
             f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pages", os.path.basename(path))
@@ -407,6 +441,18 @@ class Handler(socketserver.StreamRequestHandler):
                                "cuerpo": body.decode("utf-8", "replace"), "letra": "ñ"}, ensure_ascii=False).encode("utf-8")
             self.wfile.write(reply("200 OK", [("Content-Type", "application/json; charset=utf-8"),
                                               ("X-Respuesta", "si"), ("Content-Length", str(len(data)))], data))
+            return
+        if path.startswith("/eco_crudo"):   # the headers that came, as they came, and the body, byte by byte (test_fetch_red)
+            data = b"".join(self.todas) + body
+            self.wfile.write(reply("200 OK", [("Content-Type", "application/octet-stream"),
+                                              ("Content-Length", str(len(data)))], data))
+            return
+        if path == "/imagen.js":            # a script that says it is an image: it does not run (test_fetch_red)
+            data = b"corrio = true;"
+            self.wfile.write(reply("200 OK", [("Content-Type", "image/gif"), ("Content-Length", str(len(data)))], data))
+            return
+        if path == "/salto_eco":            # a redirect to /eco_crudo
+            self.wfile.write(reply("302 Found", [("Location", "/eco_crudo"), ("Content-Length", "0")], b""))
             return
         if path in ("/cors_eco", "/sin_cors_eco"):   # the cookies that came, with or without Access-Control-Allow-Origin: *
             data = ("galletas=" + self.galletas).encode("latin-1")    # (tests/test_seguridad.dash)

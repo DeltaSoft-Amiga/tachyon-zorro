@@ -37,6 +37,7 @@ __declspec(dllimport) void __stdcall GetCurrentThreadStackLimits(ULONG_PTR *bajo
 #pragma weak jsdom_modulo_traer
 #pragma weak jsdom_modulo_pedir
 #pragma weak jsdom_red_tic
+#pragma weak jsdom_leido
 #endif
 /* Lo que pasa a Dash como un Int (el motor de JavaScript, un lienzo y sus p√≠xeles, un an√°lisis de HTML): en el
    escritorio de 64 bits (Dash 3.0), en la memoria de los b√∫feres de Dash, por debajo de 2 GB, para que quepa. En el
@@ -327,12 +328,11 @@ typedef struct _JsMotorS {
     void *extra;                                  /* other modules' data (lib/jsdom.dash) */
     void (*liberar_extra)(struct _JsMotorS *m);   /* called before the context is freed */
     APTR pool;                                    /* where its memory comes from (_jm_malloc) */
-    JSContext *reinos[8];                         /* los contextos de sus Worker (__dashweb_reino; tarea 76) */
-    int n_reinos;
     struct _JsMotorS *otro;                       /* los dem·s motores vivos (_js_vivos) */
 } _JsMotor;
 static _JsMotor *_js_vivos = NULL;
 static STRPTR (*_js_blob_de)(STRPTR) = NULL;
+static LONG (*_js_patron_de)(STRPTR, STRPTR) = NULL;
 static STRPTR _js_blob_datos(STRPTR direccion);
 
 /* js_gc_siempre: the cycle collector after every script, call and job (to find reference-count bugs) */
@@ -742,17 +742,23 @@ static void *_jm_realloc(JSMallocState *s, void *q, size_t n) {
 }
 static const JSMallocFunctions _jm_funciones = { _jm_malloc, _jm_free, _jm_realloc, _jm_tamano };
 
-static void _js_rechazos_decir(void);
+static int _js_rechazos_decir(void);
+static int _js_rech_n;
 /* The jobs waiting (Promise.then, async functions): run them all, up to a limit */
 static void _js_trabajos(JSRuntime *rt) {
     JSContext *c;
-    int i;
+    int i, v;
     ULONG marca = _jm_marca;
     _js_empieza();
-    for (i = 0; i < 10000 && JS_ExecutePendingJob(rt, &c) > 0; i++) ;
+    for (v = 0; v < 20; v++) {
+        for (i = 0; i < 10000 && JS_ExecutePendingJob(rt, &c) > 0; i++) ;
+        if (!_js_rech_n) break;
+        /* (what a page does in unhandledrejection leaves jobs) */
+        _jm_marca = marca;
+        if (!_js_rechazos_decir()) break;
+    }
     /* (la marca de lo que se evaluÛ antes, que a˙n dir· su error: si se quedÛ sin memoria, que lo diga asÌ) */
     _jm_marca = marca;
-    _js_rechazos_decir();
 #ifdef _JS_GUARDAS
     _jg_todo();
 #endif
@@ -940,6 +946,47 @@ static char *_js_texto_u(JSContext *ctx, JSValueConst v, char **u) {
     return r;
 }
 
+/* El texto de v en UTF-8 si lleva algun caracter nulo (malloc), con cada uno como C0 80 (y 1 y 2, que separan los atributos en
+   Nodo.unicode, como C0 81 y C0 82); si no, NULL. t: el mismo en Latin-1, que se corta ahi. Los atributos lo guardan en
+   Nodo.unicode, que es de donde los lee el JavaScript */
+static char *_js_con_nulos(JSContext *ctx, JSValueConst v, const char *t) {
+    const char *s;
+    char *r = NULL;
+    size_t n, i, k = 0, q = 0;
+    int largo = JS_TextLength(v);
+    if (largo < 0 || !t || (size_t)largo <= strlen(t)) return NULL;
+    s = JS_ToCStringLen(ctx, &n, v);
+    if (!s) return NULL;
+    for (i = 0; i < n; i++) if (s[i] >= 0 && s[i] < 3) k++;
+    if (k && memchr(s, 0, n) && (r = (char *)malloc(n + k + 1)) != NULL) {
+        for (i = 0; i < n; i++) {
+            if (s[i] < 0 || s[i] > 2) r[q++] = s[i];
+            else { r[q++] = (char)0xC0; r[q++] = (char)(0x80 + s[i]); }
+        }
+        r[q] = 0;
+    }
+    JS_FreeCString(ctx, s);
+    return r;
+}
+
+/* Y al reves: la cadena de JavaScript de un UTF-8 que puede llevar C0 80 */
+static JSValue _js_de_unicode(JSContext *ctx, const char *u) {
+    const char *p = strchr(u, 0xC0);
+    size_t n = strlen(u), i, q = 0;
+    char *b;
+    JSValue r;
+    if (!p) return JS_NewStringLen(ctx, u, n);
+    b = (char *)malloc(n);
+    if (!b) return JS_NewStringLen(ctx, u, n);
+    for (i = 0; i < n; i++) {
+        if ((unsigned char)u[i] == 0xC0 && u[i + 1]) b[q++] = (char)(u[++i] & 0x3F);
+        else b[q++] = u[i];
+    }
+    r = JS_NewStringLen(ctx, b, q);
+    free(b);
+    return r;
+}
+
 static JSValue _js_console_log(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     int i;
     for (i = 0; i < argc; i++) {
@@ -974,6 +1021,12 @@ static char *_js_excepcion(JSContext *ctx) {
         if (!JS_IsUndefined(pila)) lugar = _js_texto(ctx, pila);
         JS_FreeValue(ctx, pila);
     }
+    {   /* (la excepci√≥n, para window.onerror: __dashweb_script_error la recoge) */
+        JSValue g = JS_GetGlobalObject(ctx), f = JS_GetPropertyStr(ctx, g, "__dashweb_script_error");
+        if (JS_IsFunction(ctx, f)) JS_DefinePropertyValueStr(ctx, g, "__dashweb_excepcion", JS_DupValue(ctx, ex), JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE);
+        JS_FreeValue(ctx, f);
+        JS_FreeValue(ctx, g);
+    }
     JS_FreeValue(ctx, ex);
     if (_jm_sin_memoria != _jm_marca && texto && !strstr(texto, "out of memory")) {
         char *s = (char *)malloc(strlen(texto) + 40);
@@ -996,35 +1049,75 @@ static char *_js_excepcion(JSContext *ctx) {
 /* (256: con 16, al llenarse se dec√≠an todas, tambi√©n las que iban a capturarse en el siguiente trabajo; YouTube
    rechaza a la vez unas 80 b√∫squedas de iconos en la cach√© que luego captura, y sal√≠an 80 "undefined") */
 #define _JS_RECHAZOS 256
-static void *_js_rech_p[_JS_RECHAZOS];
-static char *_js_rech_t[_JS_RECHAZOS];
-static int _js_rech_n = 0;
-static void _js_rechazos_decir(void) {
-    int i;
-    for (i = 0; i < _js_rech_n; i++) {
-        PutStr((CONST_STRPTR)"JS (promesa sin capturar): ");
-        PutStr((CONST_STRPTR)_js_rech_t[i]);
-        PutStr((CONST_STRPTR)"\n");
-        free(_js_rech_t[i]);
-    }
-    _js_rech_n = 0;
+/* (para src_c/compresion.c, que va en su propio objeto) */
+JSContext *js_contexto(LONG js) { return js ? ((_JsMotor *)js)->ctx : NULL; }
+typedef struct { _JsMotor *m; JSContext *ctx; JSValue promesa, motivo; ULONG serie; } _JSRechazo;
+static _JSRechazo _js_rech[_JS_RECHAZOS];
+static int _js_rech_n;
+static ULONG _js_rech_serie = 0;
+static int _js_rech_dichas = 0;      /* (some told already: when somebody catches one, rejectionhandled) */
+static void _js_rech_fuera(int i) {
+    JS_FreeValue(_js_rech[i].ctx, _js_rech[i].promesa);
+    JS_FreeValue(_js_rech[i].ctx, _js_rech[i].motivo);
+    JS_FreeContext(_js_rech[i].ctx);
+    _js_rech_n--;
+    memmove(_js_rech + i, _js_rech + i + 1, sizeof(_JSRechazo) * (_js_rech_n - i));
 }
-static void _js_rechazo(JSContext *ctx, JSValueConst promesa, JSValueConst motivo, JS_BOOL atendida, void *op) {
+static char *_js_rech_texto(JSContext *ctx, JSValueConst motivo);
+/* call a function of the prelude with these: 1 if it returned true */
+static int _js_rech_llamar(JSContext *ctx, const char *nombre, int argc, JSValueConst *argv) {
+    JSValue g = JS_GetGlobalObject(ctx), f = JS_GetPropertyStr(ctx, g, nombre), r;
+    int si = 0;
+    if (JS_IsFunction(ctx, f)) {
+        r = JS_Call(ctx, f, g, argc, argv);
+        if (JS_IsException(r)) JS_FreeValue(ctx, JS_GetException(ctx));
+        else si = JS_ToBool(ctx, r) == 1;
+        JS_FreeValue(ctx, r);
+    }
+    JS_FreeValue(ctx, f);
+    JS_FreeValue(ctx, g);
+    return si;
+}
+/* the ones noted until now: unhandledrejection in the window, and to the output if the page does not cancel it. How many */
+static int _js_rechazos_decir(void) {
+    ULONG hasta = _js_rech_serie;
+    int n = 0;
+    while (_js_rech_n && (LONG)(_js_rech[0].serie - hasta) < 0) {
+        _JSRechazo r = _js_rech[0];
+        JSContext *c = r.m->ctx;
+        JSValueConst a[2];
+        char *s;
+        r.ctx = JS_DupContext(r.ctx);
+        r.promesa = JS_DupValue(r.ctx, r.promesa);
+        r.motivo = JS_DupValue(r.ctx, r.motivo);
+        _js_rech_fuera(0);
+        n++;
+        s = _js_rech_texto(r.ctx, r.motivo);
+        a[0] = r.promesa;
+        a[1] = r.motivo;
+        /* (the ones of a Worker are only said) */
+        if (c == r.ctx) _js_rech_dichas = 1;
+        if (c != r.ctx || !_js_rech_llamar(c, "__dashweb_rechazo", 2, a)) {
+            PutStr((CONST_STRPTR)"JS (promesa sin capturar): ");
+            PutStr((CONST_STRPTR)(s ? s : "?"));
+            PutStr((CONST_STRPTR)"\n");
+        }
+        free(s);
+        JS_FreeValue(r.ctx, r.promesa);
+        JS_FreeValue(r.ctx, r.motivo);
+        JS_FreeContext(r.ctx);
+    }
+    return n;
+}
+/* the ones of a runtime that goes */
+static void _js_rech_soltar(_JsMotor *m) {
+    int i;
+    for (i = 0; i < _js_rech_n; ) if (_js_rech[i].m == m) _js_rech_fuera(i); else i++;
+}
+/* what is said of a rejection: its reason and where it comes from */
+static char *_js_rech_texto(JSContext *ctx, JSValueConst motivo) {
     char *t, *lugar = NULL, *p, *r;
     JSValue pila;
-    void *clave = JS_VALUE_GET_PTR(promesa);
-    int i;
-    if (atendida) {
-        for (i = 0; i < _js_rech_n; i++)
-            if (_js_rech_p[i] == clave) {
-                free(_js_rech_t[i]);
-                _js_rech_n--;
-                _js_rech_p[i] = _js_rech_p[_js_rech_n];
-                _js_rech_t[i] = _js_rech_t[_js_rech_n];
-                break;
-            }
-        return;
-    }
     t = _js_texto(ctx, motivo);
     if (JS_IsError(ctx, motivo)) {
         pila = JS_GetPropertyStr(ctx, motivo, "stack");
@@ -1036,11 +1129,29 @@ static void _js_rechazo(JSContext *ctx, JSValueConst promesa, JSValueConst motiv
     if (r) sprintf(r, "%s%s%s", t ? t : "?", lugar && *lugar ? " | " : "", lugar && *lugar ? lugar : "");
     free(t);
     free(lugar);
-    if (!r) return;
+    return r;
+}
+/* the ones noted since the n0th with this reason, out: the promises inside a module that failed, whose error is told by
+   the module itself */
+static void _js_rech_quitar(JSContext *ctx, int n0, JSValueConst motivo) {
+    int i;
+    for (i = n0; i < _js_rech_n; ) if (JS_StrictEq(ctx, _js_rech[i].motivo, motivo)) _js_rech_fuera(i); else i++;
+}
+static void _js_rechazo(JSContext *ctx, JSValueConst promesa, JSValueConst motivo, JS_BOOL atendida, void *op) {
+    int i;
+    if (atendida) {
+        for (i = 0; i < _js_rech_n; i++)
+            if (JS_VALUE_GET_PTR(_js_rech[i].promesa) == JS_VALUE_GET_PTR(promesa)) { _js_rech_fuera(i); return; }
+        if (_js_rech_dichas && ctx == ((_JsMotor *)op)->ctx) _js_rech_llamar(ctx, "__dashweb_recogida", 1, &promesa);
+        return;
+    }
     if (_js_rech_n == _JS_RECHAZOS) _js_rechazos_decir();
-    _js_rech_p[_js_rech_n] = clave;
-    _js_rech_t[_js_rech_n] = r;
-    _js_rech_n++;
+    if (_js_rech_n == _JS_RECHAZOS) return;
+    _js_rech[_js_rech_n].m = op;
+    _js_rech[_js_rech_n].ctx = JS_DupContext(ctx);
+    _js_rech[_js_rech_n].promesa = JS_DupValue(ctx, promesa);
+    _js_rech[_js_rech_n].motivo = JS_DupValue(ctx, motivo);
+    _js_rech[_js_rech_n++].serie = _js_rech_serie++;
 }
 #ifdef JS_PERFIL
 /* the profile's samples: a VBlank interrupt server (50 a second) while a runtime lives */
@@ -1124,7 +1235,7 @@ void js_perfil_volcar(LONG js, LONG cuantas)
 #endif
 }
 static char *_js_mod_normalizar(JSContext *ctx, const char *base, const char *nombre, void *opaque);
-static JSModuleDef *_js_mod_cargar(JSContext *ctx, const char *nombre, void *opaque);
+static JSModuleDef *_js_mod_cargar(JSContext *ctx, const char *nombre, void *opaque, JSValueConst atributos);
 static JSValue _jsc_compilar(JSContext *ctx, const char *fuente, size_t n, const char *nombre, int tipo);
 LONG js_nuevo(void)
 {
@@ -1147,7 +1258,7 @@ LONG js_nuevo(void)
         /* a page whose JavaScript wants more gets "out of memory" in its script, instead of leaving the whole
            Amiga without memory (Next.js on commodoremalacca.club took the 128 MB of the RTG machine) */
         JS_SetMemoryLimit(m->rt, _js_memoria_tope());
-        JS_SetHostPromiseRejectionTracker(m->rt, _js_rechazo, NULL);
+        JS_SetHostPromiseRejectionTracker(m->rt, _js_rechazo, m);
         JS_SetInterruptHandler(m->rt, _js_interrumpir, NULL);
         /* las funciones largas de los scripts de m√°s de 4 KB, al llamarlas por primera vez (quickjs/js_perezosa.h): una
            p√°gina llama a una parte de lo que trae. TACHYON_JS_ENTERO (variable de entorno), todo de una vez */
@@ -1238,6 +1349,79 @@ STRPTR js_blob_datos(STRPTR direccion)
 {
     return _js_blob_de ? _js_blob_de(direccion) : _dash_str_dup((STRPTR)"", TRUE);
 }
+/* campo_patron(pattern, value) (lib/estilo.dash, :invalid): 1, the whole value matches the pattern of an <input>; 0, it
+   does not; -1, not a valid expression, or a program without lib/documento.dash (which sets the pointer: the others do
+   not ask for QuickJS when linking). With the regular expressions of QuickJS (the v flag, as HTML says), on a small
+   engine of its own: the style of a page is worked out before its scripts, or without them. The last few answers are
+   kept: a style is worked out many times */
+LONG campo_patron(STRPTR patron, STRPTR valor)
+{
+    return _js_patron_de ? _js_patron_de(patron, valor) : -1;
+}
+#include "libregexp.h"
+static LONG _js_patron_probar(JSContext *ctx, const char *patron, const char *valor, int solo)
+{
+    size_t n = strlen(patron);
+    char *u = (char *)malloc(2 * n + 7), *q = u, err[64];
+    uint8_t *bc, **cap;
+    LONG r = -1;
+    int len = 0;
+    if (!u) return -1;
+    if (!solo) { memcpy(q, "^(?:", 4); q += 4; }
+    for (; *patron; patron++) {
+        unsigned char c = (unsigned char)*patron;
+        if (c < 128) *q++ = (char)c;
+        else { *q++ = (char)(0xC0 | c >> 6); *q++ = (char)(0x80 | (c & 63)); }
+    }
+    if (!solo) { memcpy(q, ")$", 2); q += 2; }
+    *q = 0;
+    bc = lre_compile(&len, err, sizeof(err), u, (size_t)(q - u), LRE_FLAG_UNICODE_SETS, ctx);
+    free(u);
+    if (!bc) return -1;
+    if (solo) r = 1;
+    else if ((cap = (uint8_t **)calloc((size_t)lre_get_alloc_count(bc) + 1, sizeof(*cap)))) {
+        r = lre_exec(cap, bc, (const uint8_t *)valor, 0, (int)strlen(valor), 0, ctx);
+        if (r < 0) r = -1;
+        free(cap);
+    }
+    lre_realloc(ctx, bc, 0);
+    return r;
+}
+/* (an expression that goes round and round: as if it matched) */
+static ULONG _js_patron_t0 = 0;
+static int _js_patron_corta(JSRuntime *rt, void *o) { return _js_ms() - _js_patron_t0 > 250UL; }
+static LONG _js_patron(STRPTR patron, STRPTR valor)
+{
+    static JSRuntime *rt = NULL;
+    static JSContext *ctx = NULL;
+    static struct { char *p, *v; LONG r; } sabidos[8];
+    static int cual = 0;
+    const char *p = (const char *)patron, *v = (const char *)valor;
+    LONG r;
+    int i;
+    if (!p || !v) return -1;
+    for (i = 0; i < 8; i++) if (sabidos[i].p && !strcmp(sabidos[i].p, p) && !strcmp(sabidos[i].v, v)) return sabidos[i].r;
+    if (!ctx) {
+        if (!rt && !(rt = JS_NewRuntime())) return -1;
+        JS_SetMaxStackSize(rt, _js_pila_tope());
+        JS_SetInterruptHandler(rt, _js_patron_corta, NULL);
+        if (!(ctx = JS_NewContextRaw(rt))) return -1;
+    }
+    JS_UpdateStackTop(rt);
+    _js_patron_t0 = _js_ms();
+    /* (the pattern on its own first: "a)|(b" is not one, though it is between the brackets) */
+    r = _js_patron_probar(ctx, p, v, 1);
+    if (r > 0) r = _js_patron_probar(ctx, p, v, 0);
+    i = cual;
+    cual = (cual + 1) & 7;
+    free(sabidos[i].p);
+    free(sabidos[i].v);
+    sabidos[i].p = strdup(p);
+    sabidos[i].v = strdup(v);
+    if (!sabidos[i].p || !sabidos[i].v) { free(sabidos[i].p); free(sabidos[i].v); sabidos[i].p = sabidos[i].v = NULL; }
+    sabidos[i].r = r;
+    return r;
+}
 /* ==== M√≥dulos de JavaScript (<script type="module">, import, import()) ====
    Cada m√≥dulo se llama por su direcci√≥n entera: un import se resuelve contra la del que lo pide (jsdom_modulo_url,
    lib/jsdom.dash) y se trae con jsdom_modulo_traer, como un <script src>. Sin lib/jsdom.dash (un programa con solo
@@ -1296,15 +1480,81 @@ static void _js_mod_pedir(JSContext *ctx, const char *nombre)
 {
     if (jsdom_modulo_pedir) jsdom_modulo_pedir(_js_mod_motor(ctx), (STRPTR)nombre);
 }
-static JSModuleDef *_js_mod_cargar(JSContext *ctx, const char *nombre, void *opaque)
+/* La clase de un import por su atributo type (HTML, "module type from module request"): 0 JavaScript, 1 json, 2 css,
+   3 text; -1 si no vale */
+static int _js_mod_clase(JSContext *ctx, JSValueConst atributos)
+{
+    static const char *const clases[] = { "", "json", "css", "text" };
+    JSValue v;
+    const char *t;
+    int i, r = -1;
+    if (!JS_IsObject(atributos)) return 0;
+    v = JS_GetPropertyStr(ctx, atributos, "type");
+    if (JS_IsUndefined(v)) return 0;
+    t = JS_ToCString(ctx, v);
+    JS_FreeValue(ctx, v);
+    if (!t) return -1;
+    for (i = 1; i < 4; i++) if (!strcmp(t, clases[i])) r = i;
+    JS_FreeCString(ctx, t);
+    return r;
+}
+static int _js_mod_atributos(JSContext *ctx, void *opaque, JSValueConst atributos)
+{
+    JSPropertyEnum *tab;
+    uint32_t i, n;
+    int r = 0;
+    if (JS_GetOwnPropertyNames(ctx, &tab, &n, atributos, JS_GPN_ENUM_ONLY | JS_GPN_STRING_MASK)) return -1;
+    for (i = 0; i < n; i++) {
+        const char *k = JS_AtomToCString(ctx, tab[i].atom);
+        if (!r && (!k || strcmp(k, "type"))) { r = -1; if (k) JS_ThrowTypeError(ctx, "Invalid attribute key \"%s\".", k); }
+        if (k) JS_FreeCString(ctx, k);
+    }
+    JS_FreePropertyEnum(ctx, tab, n);
+    if (!r && _js_mod_clase(ctx, atributos) < 0) { r = -1; JS_ThrowTypeError(ctx, "Import attribute \"type\" is not a valid module type"); }
+    return r;
+}
+static int _js_mod_dato(JSContext *ctx, JSModuleDef *md)
+{
+    return JS_SetModuleExport(ctx, md, "default", JS_GetModulePrivateValue(ctx, md));
+}
+static JSModuleDef *_js_mod_cargar_dato(JSContext *ctx, const char *nombre, const char *t, int clase)
+{
+    JSModuleDef *md;
+    JSValue v;
+    if (clase == 1) v = JS_ParseJSON(ctx, t, strlen(t), nombre);
+    else v = JS_NewString(ctx, t);
+    if (clase == 2 && !JS_IsException(v)) {
+        JSValue g = JS_GetGlobalObject(ctx), f = JS_GetPropertyStr(ctx, g, "__dashweb_modulo_css"), s = v;
+        v = JS_Call(ctx, f, g, 1, &s);
+        JS_FreeValue(ctx, s);
+        JS_FreeValue(ctx, f);
+        JS_FreeValue(ctx, g);
+    }
+    if (JS_IsException(v)) return NULL;
+    md = JS_NewCModule(ctx, nombre, _js_mod_dato);
+    if (!md) { JS_FreeValue(ctx, v); return NULL; }
+    JS_AddModuleExport(ctx, md, "default");
+    JS_SetModulePrivateValue(ctx, md, v);
+    return md;
+}
+/* (un import de los √∫ltimos no lleg√≥: su <script> avisa con error, no con load) */
+static LONG _js_mod_falta = 0;
+LONG js_modulo_falta(void) { return _js_mod_falta; }
+static JSModuleDef *_js_mod_cargar(JSContext *ctx, const char *nombre, void *opaque, JSValueConst atributos)
 {
     STRPTR t;
     char *fuente;
     JSValue v;
     JSModuleDef *md;
+    int clase = _js_mod_clase(ctx, atributos);
     if (!jsdom_modulo_traer) { JS_ThrowReferenceError(ctx, "import sin documento: %s", nombre); return NULL; }
-    t = jsdom_modulo_traer(_js_mod_motor(ctx), (STRPTR)nombre);
-    if (!t || !*t) { JS_ThrowReferenceError(ctx, "could not load module '%s'", nombre); return NULL; }
+    t = jsdom_modulo_traer(_js_mod_motor(ctx), (STRPTR)nombre, clase < 0 ? 0 : clase);
+    if (!t || (t[0] == 1 && !t[1])) {
+        _js_mod_falta = 1;
+        JS_ThrowTypeError(ctx, "Failed to fetch dynamically imported module: %s", nombre);
+        return NULL;
+    }
+    if (clase > 0) return _js_mod_cargar_dato(ctx, nombre, (const char *)t, clase);
     fuente = _js_utf8((const char *)t);
     if (!fuente) { JS_ThrowOutOfMemory(ctx); return NULL; }
     v = _jsc_compilar(ctx, fuente, strlen(fuente), nombre, JS_EVAL_TYPE_MODULE);
@@ -1319,11 +1569,24 @@ static JSModuleDef *_js_mod_cargar(JSContext *ctx, const char *nombre, void *opa
    si su promesa acaba rechazada; trabajos: ejecutar ya los trabajos pendientes, desde fuera del JavaScript) */
 static JSValue _js_modulo(JSContext *ctx, const char *fuente, size_t largo, const char *nombre, int trabajos)
 {
-    JSValue v = _jsc_compilar(ctx, fuente, largo, nombre, JS_EVAL_TYPE_MODULE);
+    JSValue v;
+    int n0 = _js_rech_n;
+    _js_mod_falta = 0;
+    /* (uno que ya est√°, porque otro lo import√≥ o por estar dos veces en la p√°gina, se ejecuta una sola vez: el trozo
+       principal de Vite, que sus otros trozos importan, sal√≠a por duplicado) */
+    if (JS_IsModuleLoaded(ctx, nombre)) v = JS_LoadModule(ctx, nombre, nombre);
+    else {
+        v = _jsc_compilar(ctx, fuente, largo, nombre, JS_EVAL_TYPE_MODULE);
+        if (JS_IsException(v)) return v;
+        _js_mod_meta(ctx, JS_VALUE_GET_PTR(v), nombre);
+        v = JS_EvalFunction(ctx, v);
+    }
     if (JS_IsException(v)) return v;
-    _js_mod_meta(ctx, JS_VALUE_GET_PTR(v), nombre);
-    v = JS_EvalFunction(ctx, v);
-    if (JS_IsException(v)) return v;
+    if ((int)JS_PromiseState(ctx, v) == JS_PROMISE_REJECTED) {
+        JSValue e = JS_PromiseResult(ctx, v);
+        _js_rech_quitar(ctx, n0, e);
+        JS_FreeValue(ctx, e);
+    }
     if (trabajos) _js_trabajos(JS_GetRuntime(ctx));
     if ((int)JS_PromiseState(ctx, v) == JS_PROMISE_REJECTED) {
         JSValue e = JS_PromiseResult(ctx, v);
@@ -1800,8 +2063,11 @@ void js_preludio(LONG js)
         if (l) { UnLock(l); DeleteFile((STRPTR)"PROGDIR:Tachyon.bc"); }
     }
     _js_empieza();
-    f = JS_ReadObject(m->ctx, PRELUDIO_BC, PRELUDIO_LARGO, JS_READ_OBJ_BYTECODE);
+    /* (sus funciones se leen en su primera llamada; y sin recolector: casi todo lo que crea se queda) */
+    JS_HoldGC(m->rt, TRUE);
+    f = JS_ReadObject(m->ctx, PRELUDIO_BC, PRELUDIO_LARGO, JS_READ_OBJ_BYTECODE | JS_READ_OBJ_DEFERRED);
     v = JS_IsException(f) ? f : JS_EvalFunction(m->ctx, f);
+    JS_HoldGC(m->rt, FALSE);
     if (JS_IsException(v)) {
         m->error = _js_excepcion(m->ctx);
         if (!m->error) m->error = strdup("error");
@@ -1927,7 +2193,7 @@ void js_modulos(LONG js)
 {
     _JsMotor *m = (_JsMotor *)js;
     if (m && m->rt) {
-        JS_SetModuleLoaderFunc(m->rt, _js_mod_normalizar, _js_mod_cargar, NULL);
+        JS_SetModuleLoaderFunc2(m->rt, _js_mod_normalizar, _js_mod_cargar, _js_mod_atributos, NULL);
         JS_SetModuleAskFunc(m->rt, _js_mod_pedir);
     }
     _js_red_tic = (void (*)(void))jsdom_red_tic;
@@ -1960,7 +2226,12 @@ LONG js_json(LONG js, STRPTR nombre, STRPTR t, LONG desde, LONG fin)
     _js_empieza();
     v = JS_ParseJSON(m->ctx, c, (size_t)(fin - desde), "<json>");
     free(c);
-    if (JS_IsException(v)) { JS_FreeValue(m->ctx, JS_GetException(m->ctx)); return 0; }
+    if (JS_IsException(v)) {
+        /* (el motivo, para js_error) */
+        if (m->error) free(m->error);
+        m->error = _js_excepcion(m->ctx);
+        return 0;
+    }
     g = JS_GetGlobalObject(m->ctx);
     JS_SetPropertyStr(m->ctx, g, (const char *)nombre, v);
     JS_FreeValue(m->ctx, g);
@@ -1983,6 +2254,7 @@ void js_liberar(LONG js)
        GitHub pesaban un 4 % de la visita; solo los finalizadores de aquÌ, que sueltan los nodos y los lienzos) */
     if (m->pool) JS_AbandonRuntime(m->rt);
 #endif
+    _js_rech_soltar(m);
     if (m->liberar_extra) m->liberar_extra(m);
 #ifndef JS_PERFIL
     if (m->pool) {
@@ -1996,7 +2268,7 @@ void js_liberar(LONG js)
 #ifdef JS_PERFIL
     _jp_parar(m->rt);
 #endif
-    while (m->n_reinos > 0) JS_FreeContext(m->reinos[--m->n_reinos]);
+
     JS_FreeContext(m->ctx);
     JS_FreeRuntime(m->rt);
     if (m->pool) _jm_pool_borrar(m->pool);
@@ -2864,6 +3136,7 @@ static JSValue _jsdom_objeto(JSContext *ctx, _Dash_Nodo *n) {
         pt = clave ? JS_GetPropertyStr(ctx, g, "__dashweb_protos") : JS_UNDEFINED;
         if (JS_IsObject(pt)) {
             JSValue p = JS_GetPropertyStr(ctx, pt, clave);
+            if (!JS_IsObject(p) && n->tipo == DOM_ELEMENTO) { JS_FreeValue(ctx, p); p = JS_GetPropertyStr(ctx, pt, "#elemento"); }
             if (JS_IsObject(p)) JS_SetPrototype(ctx, o, p);
             JS_FreeValue(ctx, p);
         }
@@ -2920,6 +3193,29 @@ static JSValue _jsdom_cadena(JSContext *ctx, STRPTR s) {
 /* argument i as a Latin-1 text (malloc; free it) */
 static char *_jsdom_arg(JSContext *ctx, int argc, JSValueConst *argv, int i) {
     return i < argc ? _js_texto(ctx, argv[i]) : strdup("undefined");
+}
+
+/* Un nombre de etiqueta o de atributo. El DOM los tiene como en la p√°gina, en UTF-8 (y de sus may√∫sculas solo cambian las inglesas): el
+   que no es todo ASCII se da y se pide as√≠, no en Latin-1 como los textos */
+static JSValue _jsdom_nombre_js(JSContext *ctx, STRPTR s) {
+    const char *p = (const char *)s;
+    for (; p && *p; p++) if (*p & 0x80) return JS_NewString(ctx, (const char *)s);
+    return _jsdom_cadena(ctx, s);
+}
+
+static char *_jsdom_arg_nombre(JSContext *ctx, int argc, JSValueConst *argv, int i) {
+    char *a = _jsdom_arg(ctx, argc, argv, i), *p;
+    const char *u;
+    /* (lo que no cabe en Latin-1 llega como "?") */
+    for (p = a; p && *p && !(*p & 0x80) && *p != '?'; p++);
+    if (!p || !*p || i >= argc) return a;
+    u = JS_ToCString(ctx, argv[i]);
+    if (!u) return a;
+    p = strdup(u);
+    JS_FreeCString(ctx, u);
+    if (!p) return a;
+    _jsdom_soltar(a);
+    return p;
 }
 
 static JSValue _jsdom_lista(JSContext *ctx, DashArrayLong *l) {
@@ -3026,7 +3322,7 @@ static STRPTR _jsdom_atr_de(_Dash_Nodo *n, const char *a) {
     LONG i, k = n->atributos ? DashArray_length(n->atributos) : 0;
     if (!k) return NULL;
     for (i = 0; a[i]; i++) {
-        if (i == 63 || (unsigned char)a[i] >= 0x80) return jsdom_tiene_atributo(n, (STRPTR)a) ? jsdom_atributo(n, (STRPTR)a) : NULL;
+        if (i == 63) return jsdom_tiene_atributo(n, (STRPTR)a) ? jsdom_atributo(n, (STRPTR)a) : NULL;
         b[i] = a[i] >= 'A' && a[i] <= 'Z' ? a[i] + 32 : a[i];
     }
     b[i] = 0;
@@ -3048,7 +3344,7 @@ static int _jsdom_atr_es(_Dash_Nodo *n, const char *a, const char *k) {
 static JSValue _jsdom_atributo_js(JSContext *ctx, _Dash_Nodo *n, const char *a) {
     if (n->unicode) {
         STRPTR u = jsdom_atributo_unicode(n, (STRPTR)a);
-        if (u && *u) return JS_NewString(ctx, (const char *)u);
+        if (u && *u) return _js_de_unicode(ctx, (const char *)u);
     }
     return _jsdom_cadena(ctx, _jsdom_atr_de(n, a));
 }
@@ -3062,12 +3358,15 @@ static JSValue _jsdom_atr(JSContext *ctx, JSValueConst this_val, int magic) {
 }
 
 static JSValue _jsdom_set_atr(JSContext *ctx, JSValueConst this_val, JSValueConst v, int magic) {
-    char *t;
+    char *t, *u;
     _JSDOM_ESTE_PONER((magic == 0 ? "id" : "className"));
     _js_sin_parecidos = 1;   /* (id y className: ver _jsdom_setAttribute) */
     t = _js_texto(ctx, v);
     _js_sin_parecidos = 0;
-    jsdom_poner_atributo(n, (STRPTR)_jsdom_atr_nombres[magic], (STRPTR)(t ? t : ""));
+    u = _js_con_nulos(ctx, v, t);
+    if (u) jsdom_poner_atributo_unicode(n, (STRPTR)_jsdom_atr_nombres[magic], (STRPTR)u);
+    else jsdom_poner_atributo(n, (STRPTR)_jsdom_atr_nombres[magic], (STRPTR)(t ? t : ""));
+    free(u);
     _jsdom_soltar(t);
     _jsdom_tocado(ctx, n);
     return JS_UNDEFINED;
@@ -3161,7 +3460,7 @@ static JSValue _jsdom_getAttribute(JSContext *ctx, JSValueConst this_val, int ar
     char *a;
     JSValue v;
     _JSDOM_ESTE;
-    a = _jsdom_arg(ctx, argc, argv, 0);
+    a = _jsdom_arg_nombre(ctx, argc, argv, 0);
     v = JS_NULL;
     if (a) {
         STRPTR t = _jsdom_atr_de(n, a);
@@ -3175,7 +3474,7 @@ static JSValue _jsdom_hasAttribute(JSContext *ctx, JSValueConst this_val, int ar
     char *a;
     BOOL r;
     _JSDOM_ESTE;
-    a = _jsdom_arg(ctx, argc, argv, 0);
+    a = _jsdom_arg_nombre(ctx, argc, argv, 0);
     r = a && _jsdom_atr_de(n, a) != NULL;
     _jsdom_soltar(a);
     return JS_NewBool(ctx, r);
@@ -3185,12 +3484,16 @@ static JSValue _jsdom_setAttribute(JSContext *ctx, JSValueConst this_val, int ar
     char *a, *v, *u = NULL;
     int propio;
     _JSDOM_ESTE;
-    a = _jsdom_arg(ctx, argc, argv, 0);
+    a = _jsdom_arg_nombre(ctx, argc, argv, 0);
     /* (en class e id, lo que no cabe en Latin-1 es "?", como al leer el CSS (\2003): un espacio de U+2003 part√≠a la
        clase en dos y ".f\2003g" no casaba; Acid3 33) */
     propio = _js_sin_parecidos = a && (!strcmp(a, "class") || !strcmp(a, "id"));
     v = !propio && argc > 1 ? _js_texto_u(ctx, argv[1], &u) : _jsdom_arg(ctx, argc, argv, 1);
     _js_sin_parecidos = 0;
+    if (argc > 1) {
+        char *w = _js_con_nulos(ctx, argv[1], v);
+        if (w) { if (u) _jsdom_soltar(u); u = w; }
+    }
     if (a && u) jsdom_poner_atributo_unicode(n, (STRPTR)a, (STRPTR)u);
     else if (a && v) jsdom_poner_atributo(n, (STRPTR)a, (STRPTR)v);
     if (u) _jsdom_soltar(u);
@@ -3203,7 +3506,7 @@ static JSValue _jsdom_setAttribute(JSContext *ctx, JSValueConst this_val, int ar
 static JSValue _jsdom_removeAttribute(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     char *a;
     _JSDOM_ESTE;
-    a = _jsdom_arg(ctx, argc, argv, 0);
+    a = _jsdom_arg_nombre(ctx, argc, argv, 0);
     if (a) jsdom_quitar_atributo(n, (STRPTR)a);
     _jsdom_soltar(a);
     _jsdom_tocado(ctx, n);
@@ -3530,12 +3833,25 @@ static int _col_de_html(JSContext *ctx, _Dash_Nodo *nd) {
 }
 
 /* el primero de la lista con id k, o con name k si es de HTML; NULL si ninguno */
+/* si nd se da con ese nombre: por su id o su name. En document (tipo 8), por el id solo un <object>, o una <img> que tenga
+   tambien name (HTML, "named elements" de Document) */
+static int _col_se_llama(_JsCol *c, _Dash_Nodo *nd, const char *k) {
+    if (_jsdom_atr_es(nd, "name", k)) return 2;
+    if (!_jsdom_atr_es(nd, "id", k)) return 0;
+    if (c->tipo == 8 && nd->nombre && strcmp((const char *)nd->nombre, "object")) {
+        STRPTR s = strcmp((const char *)nd->nombre, "img") ? NULL : _jsdom_atr_de(nd, "name");
+        return s && *s;
+    }
+    return 1;
+}
+
 static _Dash_Nodo *_col_por_nombre(JSContext *ctx, _JsCol *c, const char *k) {
     uint32_t i;
     if (!k[0] || c->tipo == 3 || c->tipo == 9) return NULL;
     for (i = 0; i < c->n; i++) {
         _Dash_Nodo *nd = c->nodos[i];
-        if (_jsdom_atr_es(nd, "id", k) || (_jsdom_atr_es(nd, "name", k) && _col_de_html(ctx, nd)))
+        int s = _col_se_llama(c, nd, k);
+        if (s == 1 || (s == 2 && (_col_de_html(ctx, nd) || _jsdom_atr_es(nd, "id", k))))
             return nd;
     }
     return NULL;
@@ -3552,7 +3868,7 @@ static JSValue _col_valor(JSContext *ctx, _JsCol *c, _Dash_Nodo *nd, JSAtom prop
     k = _js_texto(ctx, v);
     for (i = 0; k && i < c->n; i++) {
         _Dash_Nodo *x = c->nodos[i];
-        if (_jsdom_atr_es(x, "name", k) || _jsdom_atr_es(x, "id", k)) n++;
+        if (_col_se_llama(c, x, k)) n++;
     }
     if (k) _jsdom_soltar(k);
     if (n > 1) {
@@ -4025,11 +4341,12 @@ static JSValue _forma_lista(JSContext *ctx, JSValueConst this_val, int argc, JSV
     return _col_nueva(ctx, n, tipo, s, JS_UNDEFINED);
 }
 
-/* magic 0: el <form> de un campo; 1: form.reset() sin avisar; 2: un <select> sin ninguna opcion elegida */
+/* magic 0: el <form> de un campo; 1: form.reset() sin avisar; 2: un <select> sin ninguna opcion elegida; 3: la direccion que le toca a una <img> */
 static JSValue _forma_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic) {
     _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL;
     if (!n) return JS_NULL;
     if (magic == 0) return _jsdom_objeto(ctx, jsdom_form_de(n));
+    if (magic == 3) return _jsdom_cadena(ctx, jsdom_img_src(n));
     if (magic == 1) jsdom_restablecer(n);
     else jsdom_sin_opcion(n);
     _jsdom_tocado(ctx, n);
@@ -4122,13 +4439,18 @@ static JSValue _jsdom_tamano(JSContext *ctx, JSValueConst this_val, int magic) {
     _JSDOM_ESTE;
     doc = _jsdom_caja_al_dia(ctx, n);
     if (n->tipo != DOM_ELEMENTO || (n->nombre && !strcmp((const char *)n->nombre, "br"))) return JS_NewInt32(ctx, 0);
-    if (jsdom_caja_valida(n, doc)) return JS_NewInt32(ctx, jsdom_caja_libre(n, magic ? 3 : 2));
+    if (jsdom_caja_valida(n, doc)) {
+        /* (sin su zoom de CSS; CSSOM View) */
+        LONG v = jsdom_caja_libre(n, magic ? 3 : 2), z = v && _doc_desborde ? _doc_desborde(doc, n, 6) : 1000;
+        return JS_NewInt32(ctx, z == 1000 || z <= 0 ? v : (v * 1000 + z / 2) / z);
+    }
     if (doc->caja_pase || !jsdom_visible(n)) return JS_NewInt32(ctx, 0);
     return JS_NewInt32(ctx, magic ? 16 : 100);
 }
 
 /* __dashweb_modulo(c√≥digo, nombre): un <script type="module"> que mete el JavaScript, ejecutado como m√≥dulo (con sus
    import); lanza su error */
+static JSValue _jsdom_modulo_falta(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) { return JS_NewBool(ctx, _js_mod_falta != 0); }
 static JSValue _jsdom_modulo(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     size_t largo;
     const char *codigo, *nombre;
@@ -4242,6 +4564,42 @@ static JSValue _jsdom_esperar(JSContext *ctx, JSValueConst this_val, int argc, J
 
 /* __dashweb_dda(obj): el objeto se porta como document.all en los navegadores ([[IsHTMLDDA]], anexo B de ECMAScript):
    typeof da "undefined", es falso y == null, pero no === undefined (polymer-resin de YouTube lo distingue as√≠) */
+/* __dashweb_perezosa(objeto, nombre, f, se lista): una propiedad que vale lo que devuelva f(nombre), llamada la primera vez que alguien la
+   mira: lo que casi ninguna p√°gina usa no se monta al empezar */
+static JSValue _jsdom_perezosa(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    JSAtom k;
+    int r;
+    if (argc < 3) return JS_UNDEFINED;
+    k = JS_ValueToAtom(ctx, argv[1]);
+    if (k == JS_ATOM_NULL) return JS_EXCEPTION;
+    r = JS_DefineLazyProperty(ctx, argv[0], k, argv[2], JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE | (argc > 3 && JS_ToBool(ctx, argv[3]) ? JS_PROP_ENUMERABLE : 0));
+    JS_FreeAtom(ctx, k);
+    return r < 0 ? JS_EXCEPTION : JS_UNDEFINED;
+}
+
+/* __dashweb_repartir(a, de, no): en a, las propiedades de "de" menos las que tenga "no" y las de dentro (__x) y las constantes (X_Y) */
+static JS_BOOL _jsdom_no_reparte(JSContext *ctx, void *o, JSAtom k, const uint8_t *t, uint32_t n) {
+    uint32_t i;
+    if (!t) return 0;
+    if (n > 1 && t[0] == '_' && t[1] == '_') return 1;
+    for (i = 0; i < n && ((t[i] >= 'A' && t[i] <= 'Z') || t[i] == '_'); i++) {}
+    if (n && i == n) return 1;
+    return JS_GetOwnProperty(ctx, NULL, *(JSValueConst *)o, k) > 0;
+}
+
+static JSValue _jsdom_repartir(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    if (argc < 3 || !JS_IsObject(argv[2])) return JS_UNDEFINED;
+    return JS_CopyOwnProperties(ctx, argv[0], argv[1], _jsdom_no_reparte, &argv[2]) < 0 ? JS_EXCEPTION : JS_UNDEFINED;
+}
+
+/* __dashweb_nombra(f, nombre, largo): f, con su name y, si se da, su length */
+static JSValue _jsdom_nombra(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    if (argc < 2 || !JS_IsObject(argv[0])) return JS_UNDEFINED;
+    if (JS_DefinePropertyValueStr(ctx, argv[0], "name", JS_DupValue(ctx, argv[1]), JS_PROP_CONFIGURABLE) < 0) return JS_EXCEPTION;
+    if (argc > 2 && JS_DefinePropertyValueStr(ctx, argv[0], "length", JS_DupValue(ctx, argv[2]), JS_PROP_CONFIGURABLE) < 0) return JS_EXCEPTION;
+    return JS_DupValue(ctx, argv[0]);
+}
+
 static JSValue _jsdom_dda(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     if (argc >= 1 && JS_IsObject(argv[0])) JS_SetIsHTMLDDA(ctx, argv[0]);
     return JS_UNDEFINED;
@@ -4396,8 +4754,8 @@ static JSValue _jsdom_attributes(JSContext *ctx, JSValueConst this_val) {
     for (i = 0; i < k; i++) {
         _Dash_Atributo *at = (_Dash_Atributo *)DashArray_get(n->atributos, i);
         JSValue o = JS_NewObject(ctx);
-        JS_SetPropertyStr(ctx, o, "name", _jsdom_cadena(ctx, svg ? dom_atributo_svg(at->nombre) : at->nombre));
-        JS_SetPropertyStr(ctx, o, "nodeName", _jsdom_cadena(ctx, svg ? dom_atributo_svg(at->nombre) : at->nombre));
+        JS_SetPropertyStr(ctx, o, "name", _jsdom_nombre_js(ctx, svg ? dom_atributo_svg(at->nombre) : at->nombre));
+        JS_SetPropertyStr(ctx, o, "nodeName", _jsdom_nombre_js(ctx, svg ? dom_atributo_svg(at->nombre) : at->nombre));
         JS_SetPropertyStr(ctx, o, "value", _jsdom_atributo_js(ctx, n, (const char *)at->nombre));
         JS_SetPropertyStr(ctx, o, "nodeValue", _jsdom_atributo_js(ctx, n, (const char *)at->nombre));
         JS_SetPropertyStr(ctx, o, "specified", JS_TRUE);
@@ -4424,7 +4782,7 @@ static JSValue _jsdom_localName(JSContext *ctx, JSValueConst this_val) {
     STRPTR s;
     if (n->tipo != DOM_ELEMENTO) return JS_NULL;
     s = dom_nombre_svg(n);
-    return _jsdom_cadena(ctx, s && *s ? s : n->nombre);
+    return _jsdom_nombre_js(ctx, s && *s ? s : n->nombre);
 }
 
 /* __dashweb_es_svg(el, 1 | -1): made by createElementNS for SVG, or an HTML element that happens to be called svg */
@@ -4500,7 +4858,7 @@ static JSValue _jsdom_getElementById(JSContext *ctx, JSValueConst this_val, int 
 
 /* magic 0: createElement, 1: createTextNode, 2: createComment */
 static JSValue _jsdom_crear(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic) {
-    char *u = NULL, *t = magic && argc > 0 ? _js_texto_u(ctx, argv[0], &u) : _jsdom_arg(ctx, argc, argv, 0);
+    char *u = NULL, *t = magic && argc > 0 ? _js_texto_u(ctx, argv[0], &u) : _jsdom_arg_nombre(ctx, argc, argv, 0);
     _Dash_Nodo *n;
     JSValue v;
     if (!t) return JS_EXCEPTION;
@@ -4579,7 +4937,8 @@ static JSValue _jsdom_calculado(JSContext *ctx, JSValueConst this_val, int argc,
     if (!n) return JS_NewString(ctx, "");
     p = _jsdom_arg(ctx, argc, argv, 1);
     if (!p) return JS_EXCEPTION;
-    if (jsdom_al_pedir_estilo) {
+    /* ("@antes color": lo que valia la ultima vez que se calculo, sin ponerlo al dia) */
+    if (jsdom_al_pedir_estilo && strncmp(p, "@antes", 6)) {
         _JsDom *d = _jsdom_de(ctx);
         if (d && d->doc) jsdom_al_pedir_estilo(jsdom_doc_de_caja(n, d->doc), n);
     }
@@ -4673,6 +5032,16 @@ static JSValue _jsdom_png(JSContext *ctx, JSValueConst this_val, int argc, JSVal
     return v;
 }
 
+/* __dashweb_leido(elemento): su innerText, o undefined si lo tiene que leer el preludio (lib/jsdom.dash jsdom_leido) */
+static JSValue _jsdom_leido_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL;
+    STRPTR t;
+    if (!n || !jsdom_leido) return JS_UNDEFINED;
+    t = jsdom_leido(n);
+    if (!t || !*t) return JS_UNDEFINED;
+    return *t == 'U' ? JS_NewString(ctx, (const char *)t + 1) : _jsdom_cadena(ctx, t + 1);
+}
+
 /* __dashweb_oculto(elemento, hondo): Èl o uno de fuera tiene display: none (hondo: tambiÈn por fuera de su sombra) */
 static JSValue _jsdom_oculto_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL;
@@ -4734,13 +5103,34 @@ static JSValue _jsdom_en_punto(JSContext *ctx, JSValueConst this_val, int argc, 
     return _jsdom_objeto(ctx, _doc_en_punto(d->doc, x, y, d->vista[2]));
 }
 
-/* __dashweb_formas(svg, x, y): the shapes of a <svg> at that point of the window, the top one first */
+/* __dashweb_svg_transform(el): the transform of an element inside a <svg>, the CSS one or its attribute, as an attribute;
+   with a second argument, "x y w h" of its transform-box */
+static JSValue _jsdom_svg_transform(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    _JsDom *d = _jsdom_de(ctx);
+    _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL;
+    if (!n) return JS_NewString(ctx, "");
+    if (d && d->doc) _jsdom_caja_al_dia(ctx, d->doc);
+    return _jsdom_cadena(ctx, jsdom_svg_transform(n, argc > 1));
+}
+
+/* __dashweb_svg_texto(el): the characters of a SVG text, "x y advance rotation ascent descent shift shown", separated by commas */
+static JSValue _jsdom_svg_texto(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    _JsDom *d = _jsdom_de(ctx);
+    _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL;
+    if (!n) return JS_NewString(ctx, "");
+    if (d && d->doc) _jsdom_caja_al_dia(ctx, d->doc);
+    return _jsdom_cadena(ctx, jsdom_svg_texto(n));
+}
+
+/* __dashweb_formas(svg, x, y): the shapes of a <svg> at that point of the window, the top one first (any other element: itself, if no clip-path hides it there) */
 static JSValue _jsdom_formas(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     _JsDom *d = _jsdom_de(ctx);
     _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL, *f;
     int32_t x = 0, y = 0;
     LONG i;
     JSValue a = JS_NewArray(ctx);
+    /* (without documento.dash, nothing hides anything) */
+    if (n && !_doc_forma_en) JS_SetPropertyUint32(ctx, a, 0, _jsdom_objeto(ctx, n));
     if (!d || !d->doc || !n || !_doc_forma_en || argc < 3 || JS_ToInt32(ctx, &x, argv[1]) || JS_ToInt32(ctx, &y, argv[2])) return a;
     _jsdom_caja_al_dia(ctx, d->doc);
     for (i = 0; i < 200 && (f = _doc_forma_en(d->doc, n, x, y, d->vista[2], i)) != NULL; i++) JS_SetPropertyUint32(ctx, a, i, _jsdom_objeto(ctx, f));
@@ -4889,6 +5279,10 @@ static JSValue _jsdom_almacen_poner(JSContext *ctx, JSValueConst this_val, int a
 
 /* __dashweb_navegar(url, sustituir): location.assign/replace/href = (jsdom_navegar) */
 /* __dashweb_es_nodo(o): ¬øun nodo de verdad (o solo algo que hereda de su prototipo, como el de una clase)? */
+static JSValue _jsdom_script_hecho(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL;
+    return JS_NewBool(ctx, n && jsdom_script_hecho(n, argc > 1 ? JS_ToBool(ctx, argv[1]) : -1));
+}
 static JSValue _jsdom_es_nodo(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     return JS_NewBool(ctx, argc > 0 && _jsdom_opaco(argv[0]) != NULL);
 }
@@ -4925,6 +5319,31 @@ static JSValue _jsdom_version(JSContext *ctx, JSValueConst this_val, int argc, J
 
 /* __dashweb_hojas_num(): sube con cada cambio del texto de alg√∫n <style> */
 static JSValue _jsdom_hojas_num(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) { return JS_NewInt32(ctx, dom_version_de_hojas() & 0x3fffffff); }
+
+/* __dashweb_hoja_texto(n, address): the text of a style sheet that came from outside (a <link>, an @import) of n's document;
+   undefined if it is not here yet */
+static JSValue _jsdom_hoja_texto(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    _Dash_Nodo *n = argc > 1 ? _jsdom_nodo(ctx, argv[0]) : NULL;
+    char *u = n ? _jsdom_arg(ctx, argc, argv, 1) : NULL;
+    STRPTR t;
+    if (!u) return JS_UNDEFINED;
+    t = jsdom_hoja_texto(n, (STRPTR)u);
+    _jsdom_soltar(u);
+    return t && *t ? _jsdom_cadena(ctx, t) : JS_UNDEFINED;
+}
+
+/* __dashweb_hoja_poner(link, head, keep, tail): what the page changed in the rules of a <link>'s sheet (HojaJS, lib/dom.dash) */
+static JSValue _jsdom_hoja_poner(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    _Dash_Nodo *n = argc > 3 ? _jsdom_nodo(ctx, argv[0]) : NULL;
+    char *a, *b;
+    if (!n) return JS_UNDEFINED;
+    a = _jsdom_arg(ctx, argc, argv, 1);
+    b = _jsdom_arg(ctx, argc, argv, 3);
+    if (a && b) { jsdom_hoja_poner(n, (STRPTR)a, JS_ToBool(ctx, argv[2]), (STRPTR)b); _jsdom_tocado(ctx, n); }
+    _jsdom_soltar(a);
+    _jsdom_soltar(b);
+    return JS_UNDEFINED;
+}
 
 /* __dashweb_calc_num(): sube con todo lo que puede cambiar un estilo o una caja mientras corre un script (un cambio del DOM, una maqueta, o algo
    que se apunta como cambio sin tocarlo: el foco, lo marcado). getComputedStyle recuerda con el lo que ya calculo */
@@ -5302,91 +5721,18 @@ static JSValue _jsdom_lienzo(JSContext *ctx, JSValueConst this_val, int argc, JS
     return o;
 }
 
-/* Worker (tarea 76): un contexto aparte en el mismo runtime (los objetos de uno se pueden usar desde el otro), para el
-   script del Worker; el preludio hace el resto (lib/jsdom_preludio.js). Corre por turnos con la p√°gina, no a la vez.
-   __dashweb_reino() da un objeto con global, evaluar(c√≥digo, nombre) ("" o el error), copiarDentro(v) y
-   copiarFuera(v) (como structuredClone, de un contexto al otro) y cerrar(); null si ya hay 8 */
-static JSClassID _reino_clase;
-typedef struct { JSContext *ctx; _JsMotor *m; } _Reino;
-
-static _JsMotor *_reino_motor(JSContext *ctx) {
-    _JsDom *d = _jsdom_de(ctx);
-    return d ? (_JsMotor *)d->motor : NULL;
-}
-static void _reino_quitar(_Reino *r) {
-    int i;
-    if (!r->ctx) return;
-    if (r->m)
-        for (i = 0; i < r->m->n_reinos; i++)
-            if (r->m->reinos[i] == r->ctx) { r->m->reinos[i] = r->m->reinos[--r->m->n_reinos]; break; }
-    JS_FreeContext(r->ctx);
-    r->ctx = NULL;
-}
-static void _reino_finalizar(JSRuntime *rt, JSValue v) {
-    /* (el contexto lo suelta cerrar() o js_liberar: soltarlo aqu√≠, en medio de la recogida de basura, no es seguro) */
-    _Reino *r = (_Reino *)JS_GetOpaque(v, _reino_clase);
-    free(r);
-}
-static JSValue _reino_nuevo(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _JsMotor *m = _reino_motor(ctx);
-    _Reino *r;
-    JSValue o;
-    if (!m || m->n_reinos >= 8) return JS_NULL;
-    r = (_Reino *)calloc(1, sizeof(_Reino));
-    if (!r) return JS_NULL;
-    r->ctx = JS_NewContext(JS_GetRuntime(ctx));
-    if (!r->ctx) { free(r); return JS_NULL; }
-    r->m = m;
-    m->reinos[m->n_reinos++] = r->ctx;
-    o = JS_NewObjectClass(ctx, _reino_clase);
-    if (JS_IsException(o)) { _reino_quitar(r); free(r); return o; }
-    JS_SetOpaque(o, r);
-    JS_SetPropertyStr(ctx, o, "global", JS_GetGlobalObject(r->ctx));
-    return o;
-}
-static _Reino *_reino_de(JSContext *ctx, JSValueConst v) {
-    _Reino *r = (_Reino *)JS_GetOpaque(v, _reino_clase);
-    if (!r || !r->ctx) { JS_ThrowTypeError(ctx, "worker closed"); return NULL; }
-    return r;
-}
-static void _reino_traza(const char *que, const char *nombre, size_t largo, ULONG t0, LONG leidos);
-static JSValue _reino_evaluar(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _Reino *r = _reino_de(ctx, this_val);
-    const char *codigo, *nombre;
-    size_t largo;
-    ULONG t0;
-    LONG leidos = _js_cache_js_leidos;
-    JSValue v;
-    if (!r) return JS_EXCEPTION;
-    t0 = _js_ms();
-    codigo = argc > 0 ? JS_ToCStringLen(ctx, &largo, argv[0]) : NULL;
-    if (!codigo) return JS_EXCEPTION;
-    nombre = argc > 1 ? JS_ToCString(ctx, argv[1]) : NULL;
-    _js_empieza();
-    v = _js_compilar_correr(r->ctx, codigo, largo, nombre ? nombre : "<worker>");
-    _reino_traza("un Worker", nombre, largo, t0, leidos);
-    JS_FreeCString(ctx, codigo);
-    if (nombre) JS_FreeCString(ctx, nombre);
-    if (JS_IsException(v)) {
-        char *e = _js_excepcion(r->ctx);
-        JSValue t = JS_NewString(ctx, e ? e : "error");
-        free(e);
-        return t;
-    }
-    JS_FreeValue(r->ctx, v);
-    return JS_NewString(ctx, "");
-}
 /* A la traza, lo que ha costado un script grande de un marco o de un Worker (los de la p·gina los apunta lib/jsdom.dash) */
-static void _reino_traza(const char *que, const char *nombre, size_t largo, ULONG t0, LONG leidos) {
+static void _marco_traza(const char *nombre, size_t largo, ULONG t0, LONG leidos) {
     char b[320];
     if (largo < _JSC_MINIMO) return;
-    sprintf(b, "script de %s de %lu bytes en %lu ms (compilar %ld%s): %.160s", que, (unsigned long)largo, (unsigned long)(_js_ms() - t0),
+    sprintf(b, "script de un marco o Worker de %lu bytes en %lu ms (compilar %ld%s): %.150s", (unsigned long)largo, (unsigned long)(_js_ms() - t0),
         (long)_js_compilado_ms, _js_cache_js_leidos != leidos ? ", ya compilado" : "", nombre ? nombre : "");
     jsdom_traza((STRPTR)b);
 }
 /* La ventana de un marco (lib/jsdom_preludio.js marcoNuevo): un contexto con su propio global, que hereda del de la
    p·gina, y el resto de los objetos de ella (JS_NewContextShared). __dashweb_ventana() da una funciÛn: sin argumentos,
-   ese global; con (cÛdigo, nombre), ejecuta un script en Èl, por la cachÈ de compilados. El contexto vive mientras viva
+   ese global; con (cÛdigo, nombre), ejecuta un script en Èl, por la cachÈ de compilados (o un mÛdulo,
+   si hay un tercero que vale true). El contexto vive mientras viva
    ella o alguna funciÛn del marco */
 static JSValue _marco_evaluar(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     const char *codigo, *nombre;
@@ -5400,8 +5746,9 @@ static JSValue _marco_evaluar(JSContext *ctx, JSValueConst this_val, int argc, J
     nombre = argc > 1 ? JS_ToCString(ctx, argv[1]) : NULL;
     _js_empieza();
     t0 = _js_ms();
-    v = _js_compilar_correr(ctx, codigo, largo, nombre ? nombre : "<marco>");
-    _reino_traza("un marco", nombre, largo, t0, leidos);
+    if (argc > 2 && JS_ToBool(ctx, argv[2]) > 0) v = _js_modulo(ctx, codigo, largo, nombre ? nombre : "<marco>", 0);
+    else v = _js_compilar_correr(ctx, codigo, largo, nombre ? nombre : "<marco>");
+    _marco_traza(nombre, largo, t0, leidos);
     JS_FreeCString(ctx, codigo);
     if (nombre) JS_FreeCString(ctx, nombre);
     return v;
@@ -5414,38 +5761,6 @@ static JSValue _marco_ventana(JSContext *ctx, JSValueConst this_val, int argc, J
     JS_FreeContext(c);
     return f;
 }
-/* de un contexto al otro: escrito con JS_WriteObject y le√≠do en el de destino (objetos, arrays, ArrayBuffer, arrays
-   con tipo, Date, RegExp; con referencias, como structuredClone; una funci√≥n da error) */
-static JSValue _reino_clonar(JSContext *de, JSContext *a, JSValueConst v) {
-    size_t largo;
-    uint8_t *b = JS_WriteObject(de, &largo, v, JS_WRITE_OBJ_REFERENCE);
-    JSValue r;
-    if (!b) return JS_EXCEPTION;
-    r = JS_ReadObject(a, b, largo, JS_READ_OBJ_REFERENCE);
-    js_free(de, b);
-    return r;
-}
-static JSValue _reino_dentro(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _Reino *r = _reino_de(ctx, this_val);
-    if (!r) return JS_EXCEPTION;
-    return _reino_clonar(ctx, r->ctx, argc > 0 ? argv[0] : JS_UNDEFINED);
-}
-static JSValue _reino_fuera(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _Reino *r = _reino_de(ctx, this_val);
-    if (!r) return JS_EXCEPTION;
-    return _reino_clonar(r->ctx, ctx, argc > 0 ? argv[0] : JS_UNDEFINED);
-}
-static JSValue _reino_cerrar(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
-    _Reino *r = (_Reino *)JS_GetOpaque(this_val, _reino_clase);
-    if (r) _reino_quitar(r);
-    return JS_UNDEFINED;
-}
-static const JSCFunctionListEntry _reino_metodos[] = {
-    JS_CFUNC_DEF("evaluar", 2, _reino_evaluar),
-    JS_CFUNC_DEF("copiarDentro", 1, _reino_dentro),
-    JS_CFUNC_DEF("copiarFuera", 1, _reino_fuera),
-    JS_CFUNC_DEF("cerrar", 0, _reino_cerrar),
-};
 /* Los elementos con id, como variables globales (HTML, "named access on the Window object"): un objeto en la cadena de
    prototipos de window, entre Window.prototype y EventTarget.prototype, que solo contesta a "øtienes esta propiedad?".
    Se le pregunta cuando nadie de antes la tiene, y busca en el Ìndice de ids del documento (dom_por_id); si no hay
@@ -5505,18 +5820,9 @@ static void _jsdom_nombres_clase(JSContext *ctx) {
     JS_SetPropertyStr(ctx, global, "__dashweb_nombres", JS_NewObjectClass(ctx, _nom_clase));
     JS_FreeValue(ctx, global);
 }
-static void _jsdom_reino_clase(JSContext *ctx) {
-    static const JSClassDef clase = { "DashwebReino", _reino_finalizar };
-    JSValue proto, global;
-    JSRuntime *rt = JS_GetRuntime(ctx);
-    JS_NewClassID(&_reino_clase);
-    if (!JS_IsRegisteredClass(rt, _reino_clase)) JS_NewClass(rt, _reino_clase, &clase);
-    proto = JS_NewObject(ctx);
-    JS_SetPropertyFunctionList(ctx, proto, _reino_metodos, sizeof(_reino_metodos) / sizeof(_reino_metodos[0]));
-    JS_SetClassProto(ctx, _reino_clase, proto);
-    global = JS_GetGlobalObject(ctx);
+static void _jsdom_marco_clase(JSContext *ctx) {
+    JSValue global = JS_GetGlobalObject(ctx);
     JS_SetPropertyStr(ctx, global, "__dashweb_ventana", JS_NewCFunction(ctx, _marco_ventana, "__dashweb_ventana", 0));
-    JS_SetPropertyStr(ctx, global, "__dashweb_reino", JS_NewCFunction(ctx, _reino_nuevo, "__dashweb_reino", 0));
     JS_FreeValue(ctx, global);
 }
 
@@ -5583,6 +5889,7 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_lista", JS_NewCFunction(m->ctx, _forma_lista, "__dashweb_lista", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_form_de", JS_NewCFunctionMagic(m->ctx, _forma_js, "__dashweb_form_de", 1, JS_CFUNC_generic_magic, 0));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_restablecer", JS_NewCFunctionMagic(m->ctx, _forma_js, "__dashweb_restablecer", 1, JS_CFUNC_generic_magic, 1));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_img_src", JS_NewCFunctionMagic(m->ctx, _forma_js, "__dashweb_img_src", 1, JS_CFUNC_generic_magic, 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_sin_opcion", JS_NewCFunctionMagic(m->ctx, _forma_js, "__dashweb_sin_opcion", 1, JS_CFUNC_generic_magic, 2));
     JS_SetPropertyStr(m->ctx, global, "window", JS_DupValue(m->ctx, global));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_reloj", JS_NewCFunction(m->ctx, _jsdom_reloj, "__dashweb_reloj", 0));
@@ -5591,6 +5898,8 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_traza", JS_NewCFunction(m->ctx, _jsdom_traza_js, "__dashweb_traza", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_version", JS_NewCFunction(m->ctx, _jsdom_version, "__dashweb_version", 0));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_calc_num", JS_NewCFunction(m->ctx, _jsdom_calc_num, "__dashweb_calc_num", 0));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_hoja_texto", JS_NewCFunction(m->ctx, _jsdom_hoja_texto, "__dashweb_hoja_texto", 2));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_hoja_poner", JS_NewCFunction(m->ctx, _jsdom_hoja_poner, "__dashweb_hoja_poner", 4));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_hojas_num", JS_NewCFunction(m->ctx, _jsdom_hojas_num, "__dashweb_hojas_num", 0));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_url_facil", JS_NewCFunction(m->ctx, _jsdom_url_facil, "__dashweb_url_facil", 4));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_galletas", JS_NewCFunction(m->ctx, _jsdom_galletas, "__dashweb_galletas", 1));
@@ -5600,6 +5909,7 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_rodado", JS_NewCFunction(m->ctx, _jsdom_rodado, "__dashweb_rodado", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_caja", JS_NewCFunction(m->ctx, _jsdom_caja, "__dashweb_caja", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_modulo", JS_NewCFunction(m->ctx, _jsdom_modulo, "__dashweb_modulo", 2));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_modulo_falta", JS_NewCFunction(m->ctx, _jsdom_modulo_falta, "__dashweb_modulo_falta", 0));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_definido", JS_NewCFunction(m->ctx, _jsdom_definido, "__dashweb_definido", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_img_suelta", JS_NewCFunction(m->ctx, _jsdom_img_suelta_js, "__dashweb_img_suelta", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_sombra", JS_NewCFunction(m->ctx, _jsdom_sombra_js, "__dashweb_sombra", 2));
@@ -5613,12 +5923,16 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_esperar", JS_NewCFunction(m->ctx, _jsdom_esperar, "__dashweb_esperar", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_cancelar", JS_NewCFunction(m->ctx, _jsdom_cancelar, "__dashweb_cancelar", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_dda", JS_NewCFunction(m->ctx, _jsdom_dda, "__dashweb_dda", 1));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_repartir", JS_NewCFunction(m->ctx, _jsdom_repartir, "__dashweb_repartir", 3));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_nombra", JS_NewCFunction(m->ctx, _jsdom_nombra, "__dashweb_nombra", 3));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_perezosa", JS_NewCFunction(m->ctx, _jsdom_perezosa, "__dashweb_perezosa", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_galleta", JS_NewCFunction(m->ctx, _jsdom_galleta, "__dashweb_galleta", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_almacen", JS_NewCFunction(m->ctx, _jsdom_almacen, "__dashweb_almacen", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_almacen_poner", JS_NewCFunction(m->ctx, _jsdom_almacen_poner, "__dashweb_almacen_poner", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_navegar", JS_NewCFunction(m->ctx, _jsdom_navegar, "__dashweb_navegar", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_objetivo", JS_NewCFunction(m->ctx, _jsdom_objetivo, "__dashweb_objetivo", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_historia", JS_NewCFunction(m->ctx, _jsdom_historia, "__dashweb_historia", 1));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_script_hecho", JS_NewCFunction(m->ctx, _jsdom_script_hecho, "__dashweb_script_hecho", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_es_nodo", JS_NewCFunction(m->ctx, _jsdom_es_nodo, "__dashweb_es_nodo", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_base64", JS_NewCFunction(m->ctx, _jsdom_base64, "__dashweb_base64", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_imagen_de", JS_NewCFunction(m->ctx, _lzi_de_nodo, "__dashweb_imagen_de", 1));
@@ -5626,11 +5940,14 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_puntos", JS_NewCFunction(m->ctx, _lzi_de_puntos, "__dashweb_puntos", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_png", JS_NewCFunction(m->ctx, _jsdom_png, "__dashweb_png", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_se_ve", JS_NewCFunction(m->ctx, _jsdom_se_ve_js, "__dashweb_se_ve", 2));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_leido", JS_NewCFunction(m->ctx, _jsdom_leido_js, "__dashweb_leido", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_oculto", JS_NewCFunction(m->ctx, _jsdom_oculto_js, "__dashweb_oculto", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_pide_modulo", JS_NewCFunction(m->ctx, _jsdom_pide_modulo, "__dashweb_pide_modulo", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_calculado", JS_NewCFunction(m->ctx, _jsdom_calculado, "__dashweb_calculado", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_color", JS_NewCFunction(m->ctx, _jsdom_color, "__dashweb_color", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_es_svg", JS_NewCFunction(m->ctx, _jsdom_es_svg, "__dashweb_es_svg", 2));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_svg_transform", JS_NewCFunction(m->ctx, _jsdom_svg_transform, "__dashweb_svg_transform", 1));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_svg_texto", JS_NewCFunction(m->ctx, _jsdom_svg_texto, "__dashweb_svg_texto", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_formas", JS_NewCFunction(m->ctx, _jsdom_formas, "__dashweb_formas", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_en_punto", JS_NewCFunction(m->ctx, _jsdom_en_punto, "__dashweb_en_punto", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_cerca", JS_NewCFunction(m->ctx, _jsdom_cerca_js, "__dashweb_cerca", 3));
@@ -5650,7 +5967,7 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_marco", JS_NewCFunction(m->ctx, _jsdom_marco, "__dashweb_marco", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_documento_html", JS_NewCFunction(m->ctx, _jsdom_documento_html, "__dashweb_documento_html", 1));
     _jsdom_lienzo_clase(m->ctx);
-    _jsdom_reino_clase(m->ctx);
+    _jsdom_marco_clase(m->ctx);
     _jsdom_nombres_clase(m->ctx);
     JS_SetPropertyStr(m->ctx, global, "__dashweb_lienzo", JS_NewCFunction(m->ctx, _jsdom_lienzo, "__dashweb_lienzo", 4));
     JS_FreeValue(m->ctx, global);
@@ -6410,6 +6727,7 @@ void _documento_enganchar(void)
     _lz_da_imagen = _documento_lienzo_imagen_c;
     jsdom_al_pedir_caja = _documento_por_js_c;
     jsdom_al_pedir_estilo = _documento_estilo_c;
+    _js_patron_de = _js_patron;
     _doc_desborde = _documento_desborde_c;
     _doc_en_punto = _documento_en_punto_c;
     _doc_forma_en = _documento_forma_en_c;

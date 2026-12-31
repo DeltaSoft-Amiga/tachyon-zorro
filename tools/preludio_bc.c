@@ -6,9 +6,22 @@
 #include <stdlib.h>
 #include <string.h>
 #include "quickjs.h"
+/* preludio_bc -e ENTRADA.js: lo que da ese texto, por la salida (las tablas de __constante, tools/preludio.py) */
+static int da(const char *t, size_t n)
+{
+    JSRuntime *rt = JS_NewRuntime();
+    JSContext *ctx = JS_NewContext(rt);
+    JSValue v = JS_Eval(ctx, t, n, "constante", JS_EVAL_TYPE_GLOBAL);
+    int mal = JS_IsException(v);
+    const char *s = JS_ToCString(ctx, mal ? JS_GetException(ctx) : v);
+    fprintf(mal ? stderr : stdout, "%s\n", s ? s : "?");
+    return mal || !s;
+}
+
 int main(int argc, char **argv)
 {
-    FILE *f = argc > 2 ? fopen(argv[1], "rb") : NULL;
+    int e = argc > 2 && !strcmp(argv[1], "-e");
+    FILE *f = argc > 2 ? fopen(argv[e ? 2 : 1], "rb") : NULL;
     long n;
     size_t largo = 0, i;
     char *t;
@@ -22,6 +35,7 @@ int main(int argc, char **argv)
     if (!t || fread(t, 1, n, f) != (size_t)n) return 2;
     t[n] = 0;
     fclose(f);
+    if (e) return da(t, n);
     rt = JS_NewRuntime();
     ctx = JS_NewContextRaw(rt);
     JS_AddIntrinsicRegExpCompiler(ctx);
@@ -35,7 +49,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "lib/jsdom_preludio.js no compila: %s\n", e ? e : "?");
         return 1;
     }
-    b = JS_WriteObject(ctx, &largo, v, JS_WRITE_OBJ_BYTECODE);
+    b = JS_WriteObject(ctx, &largo, v, JS_WRITE_OBJ_BYTECODE | JS_WRITE_OBJ_DEFERRED);
     f = b ? fopen(argv[2], "w") : NULL;
     if (!f) return 1;
     fprintf(f, "/* Generado por tools/preludio.py: no editar */\n#define PRELUDIO_BC_LARGO %luUL\nconst unsigned char PRELUDIO_BC[PRELUDIO_BC_LARGO + 1] =", (unsigned long)largo);

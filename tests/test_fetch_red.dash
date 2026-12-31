@@ -1,0 +1,47 @@
+# Test: lo que fetch y XMLHttpRequest mandan de verdad por la red: un FormData lleva en su cabecera el mismo separador que en el
+# cuerpo; el Accept de la página va solo, sin el de siempre; un fichero binario llega byte a byte, y su tipo es el del Blob; un
+# Blob por XMLHttpRequest, igual; las redirecciones, según redirect; con HEAD no hay cuerpo; y un script que dice ser una imagen
+# no corre
+# emu-server: http.py 40994
+# expect-out: formulario: POST true 1 0,255,195,40
+# expect-out: accept: accept: application/json
+# expect-out: de siempre: accept: */*
+# expect-out: blob: image/x 0,255,195,40
+# expect-out: xhr: image/x 0,255,195,40
+# expect-out: salto: true 200 opaqueredirect 0 TypeError
+# expect-out: cabeceras: null basic TypeError
+# expect-out: script: error undefined
+# memcheck
+# expect-out: memcheck: vivos 0 objetos y 0 strings (escapados 0 y 0), errores 0
+
+import "../lib/jsdom.dash"
+import "../lib/html5.dash"
+
+func ver(js: Int, nombre: String, codigo: String)
+    js_evaluar(js, "var r = [], hecho = false; (async function () { " + codigo + " })().catch(function (e) { r.push('FALLO ' + e); }).then(function () { hecho = true; });", "t.js")
+    vueltas = 0
+    while js_evaluar(js, "String(hecho)", "t.js") != "true" and vueltas < 3000
+        jsdom_peticiones_avanzar(js)
+        jsdom_temporizadores(js)
+        time_delay(1)
+        vueltas = vueltas + 1
+    end
+    Print nombre + ": " + js_evaluar(js, "r.join(' ')", "t.js")
+end
+
+Main
+    doc = dom_desde_html5("<html><body><p>x</p></body></html>")
+    js = js_nuevo()
+    jsdom_preparar(js, doc)
+    jsdom_lugar(js, "http://127.0.0.1:40994/pages/x.html")
+    js_evaluar(js, "function letras(u) { return String.fromCharCode.apply(null, u) } function cab(t, n) { return t.split('\\r\\n\\r\\n')[0].split('\\r\\n').filter(function (l) { return l.toLowerCase().indexOf(n + ':') == 0 }).map(function (l) { return l.toLowerCase() }) } function cuerpo(u) { var t = letras(u); return u.subarray(t.indexOf('\\r\\n\\r\\n') + 4) } var b4 = new Uint8Array([0, 255, 195, 40]);", "t.js")
+    ver(js, "formulario", "var f = new FormData(); f.append('v', '1'); f.append('f', new File([b4], 'a.bin')); var q = new Request('/eco_crudo', {method: 'POST', body: f}); r.push(q.method); var u = await (await fetch(q)).bytes(), t = letras(u), s = /boundary=(\\S+)/.exec(t)[1], c = cuerpo(u); r.push(letras(c).indexOf('--' + s + '\\r\\n') == 0); var d = await new Response(c, {headers: {'Content-Type': 'multipart/form-data; boundary=' + s}}).formData(); r.push(d.get('v'), (await d.get('f').bytes()).join())")
+    ver(js, "accept", "r.push(cab(await (await fetch('/eco_crudo', {headers: {Accept: 'application/json'}})).text(), 'accept').join('+'))")
+    ver(js, "de siempre", "r.push(cab(await (await fetch('/eco_crudo')).text(), 'accept').join('+'))")
+    ver(js, "blob", "var u = await (await fetch('/eco_crudo', {method: 'POST', body: new Blob([b4], {type: 'image/x'})})).bytes(); r.push(cab(letras(u), 'content-type')[0].slice(14), cuerpo(u).join())")
+    ver(js, "xhr", "var u = await new Promise(function (ok) { var x = new XMLHttpRequest(); x.open('POST', '/eco_crudo'); x.responseType = 'arraybuffer'; x.onload = function () { ok(new Uint8Array(x.response)) }; x.send(new Blob([b4], {type: 'image/x'})) }); r.push(cab(letras(u), 'content-type')[0].slice(14), cuerpo(u).join())")
+    ver(js, "salto", "var q = await fetch('/salto_eco'); r.push(q.redirected, q.status); q = await fetch('/salto_eco', {redirect: 'manual'}); r.push(q.type, q.status); try { await fetch('/salto_eco', {redirect: 'error'}) } catch (e) { r.push(e.name) }")
+    ver(js, "cabeceras", "var q = await fetch('/eco_js', {method: 'HEAD'}); r.push(String(q.body), q.type); try { q.headers.set('a', 'b') } catch (e) { r.push(e.name) }")
+    ver(js, "script", "await new Promise(function (ok) { var s = document.createElement('script'); s.onload = function () { r.push('load'); ok() }; s.onerror = function () { r.push('error'); ok() }; s.src = '/imagen.js'; document.body.appendChild(s) }); r.push(typeof corrio)")
+    js_liberar(js)
+end

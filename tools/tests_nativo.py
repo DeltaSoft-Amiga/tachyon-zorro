@@ -7,7 +7,7 @@ Uso: tools/tests_nativo.py [FILTRO...] [-j N] [-v] [--dash RUTA] [--guardar]
 
 Compara la salida con las líneas "# expect-out:" (sin la de memcheck, que solo da el Amiga). Arranca los servidores de
 "# emu-server:" como run.py. Los que piden algo del Amiga ("# emu-needs:", "# emu-config:" que no sea solo memoria, o
-"# solo-amiga") se saltan. Lo que falla aquí puede ser propio de Linux: se mira en el Amiga antes de darlo por roto.
+"# solo-amiga") se saltan, menos los que dicen "# tambien-linux". Lo que falla aquí puede ser propio de Linux: se mira en el Amiga antes de darlo por roto.
 Una línea de la salida vale en UTF-8 y en Latin-1 (Tachyon guarda los textos en Latin-1 y el Amiga los escribe así). En un
 test, "# linux-out: 3 texto" es lo que se espera aquí en la línea 3 si aquí es otra cosa, y "# linux-latin1" pide que
 los acentos de sus propios textos vayan en Latin-1, como los de una página (en el Amiga van siempre así). Con
@@ -31,6 +31,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import limpia_tmp
+import turnos
+import servidores_prueba
 
 ROOT = Path(__file__).resolve().parent.parent
 # Dash 3 (./dash --linux): ~/Projects/dash; donde aún tiene su nombre de antes, ~/Projects/FreeMEMLang
@@ -67,6 +69,7 @@ def carpeta(salida: Path) -> Path:
     abre el sistema (datatypes) y aquí no hay quien; lo que miran las pruebas (tamaños, carga, fondos) es lo mismo"""
     d = salida / "tests"
     (d / "pages").mkdir(parents=True)
+    (salida / "third_party").symlink_to(ROOT / "third_party")      # (servers/http.py: /signos.ttf)
     for f in (ROOT / "tests").iterdir():
         if f.name == "servers":       # (sirven los ficheros de ../pages: los de aquí)
             shutil.copytree(f, d / f.name, ignore=shutil.ignore_patterns("__pycache__"))
@@ -136,7 +139,8 @@ def _correr(args, t0, tests, salida):
         esperado = [e for e in directives(t, "expect-out") if not e.startswith("memcheck:")]
         if not esperado:
             continue
-        if directives(t, "emu-needs") or not solo_memoria(t) or "# solo-amiga" in texto:
+        pide = directives(t, "emu-needs") and "# tambien-linux" not in texto
+        if pide or not solo_memoria(t) or "# solo-amiga" in texto:
             resultados[t.stem] = ("SALTA", "pide algo del Amiga")
             continue
         for d in directives(t, "linux-out"):
@@ -168,14 +172,8 @@ def _correr(args, t0, tests, salida):
     with ThreadPoolExecutor(args.j) as ex:
         compilados = list(ex.map(compilar, pendientes))
     # servidores: todos a la vez (cada test usa su puerto)
-    servidores = []
-    for (t, _), (ok, _) in zip(pendientes, compilados):
-        if ok:
-            for d in directives(t, "emu-server"):
-                servidores.append(subprocess.Popen([sys.executable, str(aqui / "servers" / d.split()[0])] + d.split()[1:],
-                                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=aqui))
-    if servidores:
-        time.sleep(1)
+    servidores = servidores_prueba.arrancar(
+        aqui / "servers", [d for (t, _), (ok, _) in zip(pendientes, compilados) if ok for d in directives(t, "emu-server")], cwd=aqui)
 
     # (nada de lo que abra una prueba llega al escritorio: un xdg-open que no hace nada, por delante en el PATH.
     # test_nombre_shell abría un navegador con el nombre de fichero de su prueba)
@@ -192,7 +190,8 @@ def _correr(args, t0, tests, salida):
             return t.stem, ("FAIL", "no compila\n" + msg)
         env = dict(os.environ, SDL_VIDEO_DRIVER="offscreen", PATH=str(falsos) + os.pathsep + os.environ.get("PATH", ""))
         try:
-            r = subprocess.run([str(salida / t.stem)], capture_output=True, timeout=args.timeout, cwd=aqui, env=env)
+            with turnos.turno() as sitio:
+                r = subprocess.run([str(salida / t.stem)], capture_output=True, timeout=args.timeout, cwd=aqui, env=env, pass_fds=sitio)
         except subprocess.TimeoutExpired:
             return t.stem, ("FAIL", "TIMEOUT")
         got = [g for g in lineas(r.stdout) if not g.startswith("memcheck:")]
@@ -235,4 +234,5 @@ def _correr(args, t0, tests, salida):
 
 if __name__ == "__main__":
     limpia_tmp.preparar()
+    turnos.sin_dbus()
     sys.exit(main())

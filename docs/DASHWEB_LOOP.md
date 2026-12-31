@@ -13453,3 +13453,967 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   20260819. En el C de Tachyon la pasada solo tocaba cuatro sitios (`js_parse_skip_parens_token`, tres; `src_c/tachyon.c`, uno) y otro
   sin salida a medias (`lossless.c` de libwebp): mirados en el ensamblador, los cuatro estaban bien, así que la 0.16.0 no lo tiene.
 - Los paquetes, con Dash 7a0a98d1 (la rueda del ratón de AmigaOS 4).
+
+### 2026-12-28 — Bordes con relieve, lo que se hereda y las pistas de una rejilla
+
+- `double`, `groove` y `ridge` de un solo lado (o distintos en cada lado) salían lisos: `_borde_pico` (lib/maqueta.dash) los pinta por
+  tiras, con sus puntas en diagonal. Con los bordes juntos (`border-collapse`), la mitad de fuera va en la tabla y la de dentro en la
+  celda, y cada una lleva su tono: `<table border=5>` salía con un marco negro. Comparado con Chrome en fotos.
+- `pointer-events` se hereda al buscar qué hay bajo el ratón (`_sin_raton`): los hijos de una capa con `none` tapaban lo de debajo. Y
+  dentro de ella sí cuenta lo que lleva `auto`.
+- `getComputedStyle` sube a buscar lo que se hereda y no lee la maqueta (`estilo_hereda_aparte`: cursor, caret-color, hyphens, orphans,
+  image-rendering, font-variant-*, fill, stroke...): daba el valor inicial. No viaja de estilo en estilo, para no copiarlo en cada caja.
+- `grid-template-columns` y `-rows` dan lo que miden las pistas, con los nombres de sus líneas (`Rejilla`, en lib/dom.dash).
+- WPT: css-grid de 155 a 178 de 186, css-fonts +12, css-text +6, css-text-decor +5, css-ui +2.
+- No se tocan: `:first-child` no vale para `<html>` (lo pide Acid3 y WPT dice lo contrario), el color de `<table border>` es el del texto,
+  como en Chrome (WPT pide gris), y `frame` con `border` da el grosor de `border` (en Chrome, 1px).
+- Sin hacer: `::first-line` no se pinta.
+- Pruebas: `test_bordes_relieve`, `test_calculado_heredado`.
+
+### 2026-12-28 — `::first-line`
+
+- La primera línea de un bloque lleva el estilo de su `::first-line` (NodoRaro.linea_pe). Cada palabra que puede caer en ella se hace dos
+  veces (`_palabras_nodo`, lib/maqueta.dash) y la segunda va en `Pieza.otras`. `_lineas_ya` corta la primera línea con esas y, al pasar a
+  la siguiente, sigue con las de siempre desde donde se quedó. Solo se hace si alguna hoja usa `::first-line`.
+- Vale para el `::first-line` de un bloque de fuera, si la línea también es la primera de él (`_primera_capas`), y manda sobre el color
+  de los bloques de dentro. `getComputedStyle(el, "::first-line")` también lo da.
+- WPT: css-pseudo de 151 a 232 de 451, y nueve dibujos más. Falla uno que pasaba: `first-line-font-relative-units-001` (el borde en `em`
+  de un `<span>` de la primera línea sale con la letra del bloque).
+- `first-line-line-height-001` y `-002` fallan solo en el corredor, que pinta con una letra de tamaño fijo.
+- Prueba: `test_primera_linea`.
+
+### 2026-12-28 — Publicada la 0.17.0-beta
+
+- PR 64, main 6a1e96d8, release v0.17.0-beta con los 21 ficheros, bajados y comparados. Hecha en b6c89387 con Dash 7a0a98d1.
+- Actualización desde el GitHub de verdad, de la 0.16.0-beta: AmigaOS 3.2 (FS-UAE, MUI 3.8) y MorphOS (QEMU). El programa instalado es
+  idéntico al publicado y reinicia en la 0.17.0.
+- Medida contra la 0.16.0 en CoffinOS emulado, las dos a la vez, tres parejas de cada; ms de pedir la página a verla, de media, con las letras
+  vectoriales ya guardadas (`Tachyon.letras`): Wikipedia 1692 y 1348, Aminet 1314 y 1020, GitHub 3748 y 3553. Con el programa recién instalado
+  hay que hacer y guardar cada letra: Wikipedia 1574 y 1409, Aminet (dos parejas) 1248 y 1080, y GitHub (cuatro) 4166 y 4418, o sea, más lento.
+  Para medir como la segunda vez: `--semillas` con ese cajón.
+- amigaworld.net no sirve para comparar en general: su servidor deja sin contestar una de cada tres conexiones, y entonces se va un segundo.
+- YouTube con la 0.17.0 en CoffinOS emulado: de la búsqueda al vídeo con un clic, y otro en el triángulo; un minuto seguido a 29,6
+  imágenes por segundo (256 MB). Con muchos clics seguidos queda en pausa: cada uno alterna.
+- Pendiente: en la portada de google.com, el botón de las aplicaciones (los nueve puntos) se ve, pero al pulsarlo no abre su menú (lo contó
+  Miguel, de C= Amiga Factory).
+- Un A1200 de verdad con PiStorm y Pi 3 reproduce YouTube con la 0.17.0, con el sonido algo entrecortado (lo contó Miguel, de C= Amiga Factory):
+  por mirar.
+- Aminet: `tools/aminet.py` prepara también `Tachyon_OS4` y `Tachyon_MOS` (comm/www, subidos el 29-12). El del Amiga clásico, a partir del 31.
+- OS4Depot (network/browser, enviado el 29-12) acepta el envío por su formulario. MorphOS-Storage pide el paquete como `Nombre_Versión.lha`, con
+  el instalador llamado `Install`, la cabecera de su estilo en `Tachyon.readme` y un código tecleado a mano.
+- `tools/mira_cero.py` no veía el registro a6, que objdump llama `fp`: arreglado. Las bibliotecas de la 0.17.0 dan los tres avisos falsos de siempre.
+
+### 2026-12-29 — Las listas de encima de la página, por la copia en memoria
+
+- En MorphOS (QEMU), al escribir en la barra, las letras de las sugerencias y las de la franja que destapan salían con un recuadro gris
+  detrás; en la cabecera negra de GitHub, blanco sobre casi blanco. Pasaba también en la 0.16.0.
+- La causa es la tarjeta emulada: MorphOS le pide pintar solo las letras (JAM1; `DP_DATATYPE` con `SRC_MONO_FRGD`), y `ati_host_data_flush` de
+  QEMU 11.2 (`hw/display/ati_2d.c`) pinta también el fondo. Se repite con un programa en C de veinte líneas, con `Text()` y con
+  `BltTemplate()`, y se ve en la traza `ati_mm_write`. Solo pasa al escribir en la pantalla: en un bitmap aparte sale bien. Sin probar en una
+  máquina real, donde no debería pasar.
+- Las sugerencias y la lista de un `<select>` eran lo único con letras que iba directo a la ventana (`mui_canvas_update`). Ahora van con
+  `mui_canvas_update_area`, por la copia en memoria, como el resto de la página: sin el recuadro y sin verse a medio pintar.
+- Comprobado con las dos listas en MorphOS, CoffinOS emulado y Linux, y con GitHub en MorphOS. En AmigaOS 4 y Windows, sin mirar.
+
+### 2026-12-29 — `getComputedStyle(el, "::marker")`
+
+- `estilo_marca_calculado` (lib/estilo.dash) calcula el estilo de `::marker` al preguntar por él; la maqueta sigue mirando solo lo que deja
+  `_con_marca`. Solo cuentan las propiedades que admite `::marker` (`_marca_admite`) y lleva lo de la hoja del navegador
+  (`unicode-bidi: isolate`, `tabular-nums`, sin `text-transform` ni `text-indent`).
+- `content` se devuelve con comillas dobles, y el `::before` de un control o una imagen no da un ancho en píxeles: no tiene caja.
+- WPT: css-pseudo de 232 a 302 de 451. Faltan el tamaño de la marca (`marker-computed-size`), pulsar en una marca de fuera
+  (`marker-hit-testing`) y el ancho de un `<li>` vacío con la marca dentro.
+- Prueba: `test_marca_calculada`.
+
+### 2026-12-29 — Los márgenes en % de una caja al lado de un flotante
+
+- En en.wikipedia.org/wiki/MorphOS, con la ventana a 1842 de ancho, el aviso "This section needs to be updated" (una tabla con margen del 10 %
+  a cada lado) pisaba la ficha flotante de la derecha. Visto en MorphOS con la 0.17.0-beta.
+- La caja se maqueta con el ancho del hueco, y sus márgenes y rellenos en % salían de ese ancho y no del de su contenedor. Van ya como
+  `width`: en px del contenedor antes de `_bloque`. Los que había guardado `_caja_leida` al medirla se olvidan antes y después.
+- Igual que Chrome con tabla, `overflow: hidden` y flex. La página de la Wikipedia, sin mirar a ese ancho.
+- Prueba: `test_flotante_margen_pc`.
+
+### 2026-12-29 — Pendiente: franja vacía a la derecha, y el gcc de bebbo de hoy
+
+- En un Amiga con la 0.17.0-beta, la barra de botones, la página y la barra de estado acaban antes del borde derecho de la ventana, con una
+  franja gris (lo contó Israel Ortuño, con una captura). Era la página ligera de YouTube con las miniaturas a medio llegar. Sin reproducir.
+  Para repetirlo: buscar "amigatronics" en YouTube y estirar la ventana mientras bajan las miniaturas (cree que fue así; se quedaron en "faltan
+  73"). Mirar aparte si dejan de bajar también sin tocar la ventana.
+- Los tres fallos vistos en `-fbbb` del gcc 6.5.0b de agosto, con la rama `amiga6` del 24-12: "b" y "e" ya están arreglados; "p" sigue, y el
+  arreglo de DeltaSoft-Amiga funciona ahí. Las opciones de Tachyon, `-fbbb=acfhilmnz0`, evitan los tres.
+
+### 2026-12-29 — Flexbox: botones con el ancho en % y topes de una foto
+
+- Un `<input type=button>` (submit, reset) con el ancho en % va en una caja auxiliar con `min-width: 0` y encogía por debajo de su texto. Ese 0
+  es para los campos de texto (CSS Sizing 5.2.2); la del botón lleva el mínimo de su contenido, que es su texto entero.
+- `_flex_cruz_imagen`: con `box-sizing: border-box`, el tope y el suelo del alto de una foto llevan dentro su relleno y su borde.
+- WPT: css-flexbox (del 60 al 119), de 471 a 494 de 527. Prueba: `test_flex_boton_foto`.
+
+### 2026-12-29 — Pendiente: lo visto al grabar Tachyon en MorphOS
+
+- apple.com: el menú de arriba pierde sus entradas al acabar de cargar (el cuadro negro de la segunda sección, arreglado el 2026-12-29).
+- Ir de una página pesada a otra en la misma ventana (nasa.gov y luego apple.com) tardó más de 40 s; recién abierto, mucho menos. (En Linux no pasa: apple.com
+  tarda 7,0 s sola y 7,1 s detrás de nasa.gov, el 2026-12-29. Mirarlo en MorphOS: soltar la página de antes y la memoria.)
+- Memoria con nasa.gov abierta y recién arrancado, en MorphOS: Tachyon 215 MB, Amelinium 180, Wayfarer 350. Sin nada: unos 40, 35 y 290.
+
+### 2026-12-29 — Fotos con display: flex, letras de más de 200 px y css-overflow
+
+- Una foto (img, video, canvas, iframe, embed) con `display: flex`, `grid` o `table` se maquetaba como una caja sin nada dentro y salía
+  vacía: el icono de reddit.com/r/amiga. Ahora `_display_foto` (lib/estilo.dash) la deja en `block` o `inline-block`, y getComputedStyle da lo
+  que puso la página (`-dw-l-display`).
+- `font_from_ttf` de Dash da 0 con más de 200 px (`dash_fontweb.c`), y salía la letra del sistema a 8 px. `fuente_web_ancha` pide entonces la
+  de 200. Pedido a Dash que suba el tope; cuando lo haga se usará sola.
+- scrollWidth y scrollHeight cuentan el rectángulo que coge lo girado o torcido (`_caja_torcida`).
+- elementFromPoint y el ratón: un punto fuera de la curva de un `border-radius` no es de esa caja, ni de lo que ella recorta (`_tras_esquina`).
+- Clases PerformanceNavigationTiming, PerformanceResourceTiming, PerformanceMark, PerformanceMeasure, PerformanceNavigation y
+  PerformanceTiming: a Reddit le faltaban dos y cortaba su código.
+- `JS=` (diagnóstico) vuelve a preparar su consulta si antes de la hora se va a otra página.
+- WPT css-overflow: de 474 a 494 de 645 (los 131 ficheros). Quedan scroll-axis-lock (nuevo, 42), scrollbar-gutter (28) y los márgenes en
+  modos de escritura verticales. Pruebas: `test_foto_display_flex`, `test_fuente_tope`, `test_giro_desborde_esquina`.
+
+### 2026-12-29 — apple.com: fotos por el ancho de la ventana, logotipos centrados y vídeos sin cuadro negro
+
+- `dom_img_src` se saltaba los `<source>` con `media`: siempre salía la del `<img>`. Ahora valen los que cumplen con la ventana de ahora
+  (`css_media_vale`), también al cambiar el ancho, y los de tipo `image/svg+xml`. La medida natural guarda de qué foto es
+  (`NodoRaro.nat_de`): al cambiar de `<source>` se quedaba la de antes.
+- Una foto o un campo que es él mismo un bloque con `position: relative` y `transform` se movía dos veces, la segunda con sus % de su propio
+  ancho (`_media_bloque`).
+- Un GIF pequeño sin ninguna tabla de colores (el relleno transparente de 1x1 de apple.com) se daba por roto y salía un marco gris
+  (`_gif_sin_tabla`, lib/imagen_dec.dash).
+- Un `<video muted>` sin `controls` ni `autoplay` es transparente hasta su primera imagen (`_video_adorno`): el cuadro negro de la segunda
+  sección tapaba la foto de detrás.
+- Al cambiar solo el alto de la ventana no se repasaban los `@media` que lo miran, ni los de una pestaña que no estaba delante al
+  cambiar el ancho: `estilo_cambia_vista` compara con la ventana con que se hizo el índice (sustituye a `estilo_cambia_con`). Las fotos
+  se buscan otra vez si la página tiene `<source media>` (`imagenes_otra_vista`).
+- De paso, si ningún `@media` cambia de lado el índice de reglas vale tal cual: el primer cambio del JavaScript en una página ya no
+  rehace todo el estilo.
+- Comprobado: batería de Linux, Acid3 100/100; WPT igual que antes (mediaqueries, conditional, images y position: 3024/3714 en JS; 266
+  de 328 dibujos).
+- Sin hacer: `font-feature-settings: "numr"` (los números de nota de apple.com salen a tamaño normal). El menú que pierde sus entradas en
+  MorphOS no sale en Linux.
+- Pruebas: `test_picture_media`, `test_media_alto`, `test_gif_sin_tabla`.
+- css-overflow, scrollbar-gutter: 28 subpruebas que piden barras que ocupen sitio dentro de las cajas. En Tachyon van por encima del
+  contenido (como en los móviles, que la norma permite): no se hacen.
+- nasa.gov da "jQuery is not defined": es de la página (jQuery con `defer` y guiones en línea que lo usan antes).
+
+### 2026-12-29 — GitHub ha cambiado sus polyfills: Tachyon sigue entrando
+
+- Lo contó Ferrán García: GitHub deja fuera a navegadores viejos (Firefox ESR, Chrome anteriores). Comprobado en Linux con el programa del
+  28-12: la portada, un repositorio, un README y la lista de incidencias de python/cpython cargan enteras (de 3 a 5,6 s) y su JavaScript no se
+  corta. En el Amiga y en MorphOS no se ha mirado: que a un G5 le cueste más GitHub no queda explicado por esto.
+- Un solo error, en la lista de incidencias (`ariaNotify`, avisos para lectores de pantalla; no se ve nada raro). La causa es de aquí: lo que
+  una página pone en `Element.prototype` aparece también en `Document.prototype` y en `document`. Con eso GitHub cree que `document` ya
+  tiene `ariaNotify`, usa el de los elementos y ahí `ownerDocument` es null.
+- Arreglado: los elementos tienen su prototipo (`NE` en el preludio, de donde cuelgan los de cada etiqueta), encima del de los nodos (`N`).
+  El preludio define todo en `N` y al final `repartirPrototipos` copia a `NE` lo que no es de `Node`, porque las páginas miran las
+  propiedades propias de `Element.prototype`. Lo que el preludio cambie en `N` después de eso hay que cambiarlo también en `NE`
+  (`offsetWidth` y `offsetHeight`). `Element.prototype` y los de HTML y SVG siguen siendo el mismo objeto.
+- Comprobado: batería de Linux, Acid3 100/100, WPT igual (dom, custom-elements, shadow-dom, domparsing y html/dom: 478 ficheros); la lista
+  de incidencias de python/cpython ya no da el error. Prueba: `test_jsdom_proto_elemento`.
+
+### 2026-12-29 — `color: currentcolor`, `accent-color` y las reglas anidadas
+
+- `color: currentcolor` es el color del padre (CSS Color 4). Aquí se quedaba la palabra: el texto y los bordes salían negros, y los fondos,
+  sombras y dibujos con `currentcolor` de dentro, ni eso. Se cambia por `inherit` al poner el valor (`_poner_valor`).
+- `accent-color`: `auto` corta lo heredado, y `currentcolor` es el color del control, no el del antepasado que lo dice. La marca de una
+  casilla con el acento claro va en oscuro, como en Chrome. Las casillas y las barras usan ya la misma función que el contorno del foco
+  (`color_de_acento`).
+- `CSS.supports` y `@supports` dicen que sí a unas 60 propiedades que ya se pintaban y no estaban en la lista (`appearance`, `color-scheme`,
+  `mix-blend-mode`, `writing-mode`, `fill`...). Fuera a propósito: `font-variation-settings` (las webs cambian entonces a una letra variable, que
+  pesa más), `shape-outside`, `scroll-behavior` y `scrollbar-gutter`.
+- Un número sin unidad en una página sin doctype vale solo en las propiedades que dice Quirks Mode.
+- CSSOM: las reglas anidadas se escriben sin sangrar lo de dentro, con su `&` delante de `>`, `+` y `~`, y sin las declaraciones vacías;
+  `@font-face`, `@keyframes` y compañía no valen dentro de una regla de estilo.
+- WPT: css-ui, css-text-decor, css-logical, css-values y css-nesting, 64 subpruebas más; tres dibujos más. Ninguna menos.
+- Sin hacer: la palabra `AccentColor` con el `accent-color` de la página; `shape-outside`; que `cssText` junte `border-radius` y
+  `background-clip` con su abreviada. Prueba: `test_currentcolor_heredado`.
+
+### 2026-12-29 — La franja a la derecha no se repite en CoffinOS
+
+- CoffinOS en Amiberry (MUI 3.8), 104 fotos seguidas mientras la ventana se estiraba y encogía por su esquina, con una página que bloquea 0,7 s
+  de cada 1,5 y con 70 a 100 fotos a medio llegar ("Images: 73 left", como en la captura de Israel Ortuño): la barra de botones, la página y la
+  barra de estado llegan siempre al borde. Tampoco sale con la página parada.
+- Falta probar con MUI 5 y con YouTube de verdad. Ayudaría saber su versión de MUI y si la franja se va al volver a estirar la ventana.
+- Para repetirlo: `clicar.dash` tiene la acción `z DX DY`, que estira la ventana por su esquina
+  (`medir_visor.py --maquina coffin --acciones 'TÍTULO e 20 z -300 -200 e 20 z 300 200'`).
+
+### 2026-12-29 — `env()`, y la ventana de consentimiento de Google
+
+- eab.abime.net: la ventana de consentimiento de Google (Funding Choices, la llevan muchas webs con anuncios) salía como tres rayas verticales. Su
+  ancho es `calc((100% - env(safe-area-inset-left) - env(safe-area-inset-right)) * 0.9)`, y `env()` no estaba hecho.
+- `css_env_poner` (lib/css.dash), al leer la hoja: los márgenes de pantalla con muesca y del teclado son 0px (así no se quedan como un `var()`
+  que resolver en cada elemento); los demás nombres, `var(--@env nombre, respaldo)`, igual que `attr()` e `if()`: su respaldo, o un valor que no sirve.
+  `element.style` guarda lo escrito.
+- WPT css-env: de 9 a 51 de 53. Quedan `revert-rule` en el respaldo y una llave sin cerrar. Prueba: `test_css_env`.
+
+### 2026-12-29 — Iconos escritos con palabras, <svg> con display: flex y lo fijo dentro de lo fijo
+
+- Material Icons y Material Symbols escriben el icono con su nombre ("perm_identity") y la letra lo cambia por un dibujo con una ligadura (GSUB 4, también
+  dentro de un 7). El fichero que da Google no trae esos dibujos en su cmap. `src_c/fuente_var.c` lee las ligaduras (`_fuente_ligadura`) y rehace el
+  fichero con un cmap de formato 12 donde el dibujo `g` es el carácter 0x100000+g (`_fuente_ligar`); la maqueta cambia la palabra entera por él
+  (`_pieza_icono`). Solo en las familias que llevan "material", "symbols" o "icon" en el nombre.
+- Un `<svg>` con `display: flex` o `grid` es una caja como una imagen: no se pintaba. Va por `_display_foto`, como `<img>`.
+- Un `position: fixed` dentro de otro lo coloca el de fuera y no `<html>`: su z-index cuenta en el contexto de aquel. La capa oscura (`z-index: -1`) de
+  la ventana de consentimiento de Google salía debajo de la página (`_fijo_espera`).
+- Pruebas: `test_iconos_ligadura` (con una letra propia, `tools/letra_iconos_prueba.py`), `test_fijo_en_fijo`. Acid3 100/100; dibujos de css-position,
+  css-flexbox, css-transforms, css-contain y CSS2/positioning, iguales que antes.
+- El fondo de `<body>`, cuando es el del lienzo, va debajo de todo (`_fondo_al_lienzo`): tapaba lo que lleva `z-index: -1`. Con borde, solo baja el
+  color. También si la capa negativa la pone el JavaScript después. Prueba: `test_fondo_lienzo`; ocho casos iguales que Chrome; dibujos de
+  css-backgrounds, css-position, CSS2/zindex, zorder y backgrounds, iguales que antes.
+- Las pruebas con servidor local fallaban alguna vez sueltas (`test_imagen_dec`, `test_modulos_red_local`): se esperaba un segundo fijo y, con el
+  puerto cogido (están en el rango de las conexiones que salen), el servidor moría sin decirlo. `tools/servidores_prueba.py` espera a que escuche el
+  suyo, lo relanza y avisa si no puede; lo usan `tests/run.py` y `tools/tests_nativo.py`.
+
+### 2026-12-29 — La densidad de `srcset`, `naturalWidth` y el contorno de una caja agrandada
+
+- `srcset`: el `src` es la candidata de 1x si ninguna lo es ni llevan `w` (`_srcset_elegir`); antes se cogía la de 2x. El tamaño natural de una
+  imagen es el de su fichero entre su densidad, y con descriptor `w`, el ancho de `sizes` si son píxeles o `em` (`dom_img_natural`). Lo que un SVG
+  no dice de sí mismo no se divide (`imagen_con_densidad`). Un `sizes` con `vw` se queda como estaba: la medida no cambiaría con la ventana.
+- `naturalWidth`, y el tamaño de otra `<img>` con la misma dirección, salían de la imagen guardada, que se reduce a como se ve: una foto de 320 vista
+  a 10 decía 14. Ahora, de la cabecera de su fichero (`Imagenes.reales`, `_imagen_real`), salvo si su proporción es otra (girada por su EXIF).
+- El contorno (`outline`) de un bloque con `transform: scale`, suyo o de fuera, crece con él (`_contorno`): era una raya por medio de las fotos de
+  indieretronews.com.
+- `box-shadow: inset` en una imagen con relleno y en un campo de texto (`_caja_de_pieza`): solo se pintaba en los bloques.
+- Pruebas: `test_srcset_densidad`, `test_contorno_escala`. WPT: naturalWidth-naturalHeight-width-height, de 158 a 208 de 258 (lo que falta, SVG de
+  tamaño 0); dibujos de css-ui, css-backgrounds, css-transforms y css-images, iguales que antes. Acid3 100/100.
+
+### 2026-12-29 — Tablas: lo que abarca una celda y lo que sobra, como en los navegadores
+
+- Lo que pide de más una celda con `colspan` se daba a partes iguales a sus columnas, y lo que sobraba de una tabla con `width`, también a las de
+  ancho fijo y a las de %. Ahora (CSS Tables 3; `_abarca_minimo`, `_abarca_repartir`, `_abarca_clase`): el mínimo llena primero hasta el máximo de
+  cada columna; lo demás va a las que no dicen su ancho, en proporción a su máximo (por igual si están vacías); si no hay, a las de ancho fijo, y si
+  tampoco, a las de %. El % de una columna, dentro de una celda que la abarca, es de esa celda. Las sumas ya no pierden píxeles al redondear.
+- Medido con 120 tablas al azar contra Chrome (diferencia de 5 px como mucho): de 42 iguales a 114; las otras seis son de lo que miden las letras.
+- Prueba: `test_tabla_abarca`. WPT, dibujos de css-tables y CSS2/tables: 318 -> 322 (colspan-004, table-colspan-percent-auto y dos de
+  excess-width-distribution); JavaScript, igual. Acid3 100/100.
+
+### 2026-12-29 — La foto que llega justo cuando un guion cambia otra cosa
+
+- `imagenes_pedir`, `imagenes_pedir_cambios` e `imagenes_pedir_de` avanzan también las descargas, y lo que llegaba ahí no lo contaba nadie: si el
+  cambio del JavaScript solo repintaba su zona, la foto recién decodificada quedaba sin pintar (su marco, vacío) hasta el siguiente pintado entero.
+  Se veía siempre en Big Book of Amiga Hardware, con su barra animada. Ahora queda apuntado (`Imagenes.de_paso`) y en la misma vuelta se repinta el
+  rectángulo de esas fotos (`documento_de_paso`, `repintar_trozo`); un pintado entero lo quita. Prueba: `test_documento_de_paso`.
+
+### 2026-12-29 — El fondo de la página, un desplegable a su medida y el tirador de los `<textarea>`
+
+- La imagen de fondo de `<body>` que pasa a la página (`_telon`) iba la primera de la lista, pero con la clave de un texto: al maquetar sola una caja
+  con `z-index`, `_por_capas` volvía a ordenar y la ponía encima de todo lo que no lo tuviera. En amigaos.net solo se veían el cielo y el menú.
+  Ahora lleva `CAPA_LIENZO`. Prueba: `test_documento_fondo_sola`.
+- `<select>` como en Chrome (10 casos medidos, iguales): con `appearance: none` no guarda sitio para la flecha ni deja 4 px delante del texto; su
+  relleno cuenta también con el aspecto del sistema; el borde y el relleno propios cuentan en el alto; `field-sizing: content` lo deja en lo que mide
+  la opción elegida. El de Amigatronics perdía la última letra. Prueba: `test_desplegable_medidas`.
+- `<textarea>` sin `width` o `height`: su relleno y su borde cuentan (7 casos medidos con Chrome, iguales).
+- `resize` en un `<textarea>` (`lib/tirador.dash`, de fábrica `both`): su esquina se pinta y se arrastra; cambia el `width` y el `height` de su `style`
+  y avisa a los `ResizeObserver`. Falta en las demás cajas (`overflow` distinto de `visible`). Prueba: `test_tirador`.
+- Amiga Future esconde su agenda con pantallas de 800 puntos: es el Chrome sin ventana, ya estaba apuntado.
+
+### 2026-12-29 — Pintar sin las hojas que el servidor frena, los signos sueltos y `<details name>`
+
+- Un servidor que contesta 429 a parte de las hojas de estilo dejaba la página en blanco hasta tenerlas todas (18 s en una web con unas 70 hojas y un
+  tope de cuatro o cinco por segundo). Si lo único que falta son hojas frenadas, a los 2 s se pinta con las que hay (`recursos_hojas_frenadas`,
+  `RECURSOS_HOJAS_FRENO`) y se rehace el estilo cuando llegan (`documento_hojas_tarde`); los scripts siguen esperando a las hojas. Primer pintado: de
+  17,9 s a 2,9. Prueba: `test_documento_hojas_frenadas`.
+- Los signos que no trae la letra de la página (✓ ✗ ★ ❄ ☎ ✉ ☰...) salían como "v" o "*", y en `<canvas>` como un cuadrito. En Linux y Windows van
+  ahora con `third_party/signos/TachyonSignos.ttf` (126 signos de DejaVu Sans, 30 KB; la hace `tools/signos_ttf.py`), también dentro de una palabra
+  ("✓Envío"). Los emojis de color, en negro (✅ como ✔). Sin el fichero, como antes: es el caso del Amiga. Falta en el texto de un `<button>` sin
+  estilo propio. Prueba: `test_letras_dibujos`.
+- `vertical-align` en % en una imagen o una caja en línea: cuenta sobre su `line-height` (se quedaba en la línea base; las filas del foro de Pouët
+  medían 23 px y no 20). Prueba: `test_maqueta_vertical_align`.
+- `<details>`: de los que comparten `name` en su árbol solo queda uno abierto (al abrirlo, al cambiarle el nombre, al meterlo en la página, con
+  `innerHTML` y con `DOMParser`); `toggle` sale al cambiar `open` como sea, no solo con el clic, y si se repite antes de darse es uno, el último;
+  ir a un `#ancla` abre los cerrados que esconden su destino. También sin JavaScript (`dom_detalles`, `_dom_revelar`). WPT, the-details-element:
+  10 -> 40 de 43. Falta: el resumen de fábrica de un `<details>` sin `<summary>`. Prueba: `test_documento_detalles`.
+- WPT, dibujos de css-inline, linebox, css-text, normal-flow y css-ui: 280 de 307, igual que antes. Acid3 100/100.
+
+### 2026-12-30 — CSSOM View y las miniaturas de Wikipedia
+
+- CSSOM View (`lib/jsdom_preludio.js`): `client*`, `offset*` y `scroll*` sin el zoom de CSS, y `currentCSSZoom`; en un campo de texto, el relleno de
+  los lados no cuenta en `client*` (igual que Chrome); `getBoxQuads`, `convertPointFromNode`, `convertQuadFromNode` y `convertRectFromNode`;
+  `scrollingElement` y `compatMode` de un documento sin doctype, también en un `<iframe>`; `offsetParent` da la celda o la tabla de lo que no está
+  posicionado, y lo que hace de contenedor de algo fijo; `checkVisibility` con todas sus opciones; `MediaQueryList` avisa en orden; `getClientRects` de
+  un elemento en línea partido, con su borde y su relleno. WPT, cssom-view: 1761 -> 2063 de 2576. De lo que falta, casi todo pide desplazar la
+  página de lado. Una caja más ancha que la ventana se sigue quedando en lo que cabe (client-props-zoom). Prueba: `test_documento_vista`.
+- `calc()` con un % en una caja de más de 2147 px, o con `vw` en una ventana de más de 2147, se pasaba de 32 bits y daba cualquier cosa (`_en_cien`).
+  La maqueta mide a 4000 px lo más ancho de una caja que se ajusta a lo de dentro: las miniaturas de Wikipedia, con
+  `max-width: calc(100% - 8px)`, salían sin foto y con el pie en una columna de una letra (lo contó Ferrán García). Pruebas: `test_calc_ancho_grande`,
+  `test_figura_miniatura`.
+- El título de una tabla sin ancho la ensanchaba con su relleno contado dos veces; y con los bordes unidos, una tabla sin celdas propias perdía la mitad
+  de su borde.
+- Un fichero SVG con `viewBox` y sin `preserveAspectRatio` se estiraba en una caja de otra proporción; ahora va centrado y sin deformarse
+  (`SVG_ENCAJA`, `_svg_en_caja`). Prueba: `test_svg_encaja`.
+- `url("...")` con comillas escapadas dentro se cortaba en la primera: las flechas del índice de Wikipedia no salían. Prueba: `test_css_url_escapada`.
+- El índice lateral de Wikipedia se esconde con ventanas de menos de 1120 px también en Chrome: queda en el botón de al lado del título.
+- WPT, dibujos de 20 carpetas: 3473 de 4103, ninguno perdido y uno ganado (calc-rounding-002). Acid3 100/100.
+
+### 2026-12-29 — Chipnotik en la página de inicio
+
+- La página de inicio enlaza también Chipnotik (`https://chipnotik.freemem.space/`), con su texto en los nueve catálogos
+  (746). En Linux se abre pulsando la casilla y se ve como en Chrome.
+
+### 2026-12-29 — Un vídeo que falla lo dice
+
+- Al fallar un vídeo, la barra se quedaba en "Video: asking YouTube..." y su recuadro en "...": `videos_a_la_vista` solo pinta los que han
+  empezado, y el que falla vuelve a enseñar su cartel, que solo sale en un pintado entero. Ahora `videos_fallo` da el motivo una vez, y con él se
+  repinta la página y se escribe en la barra. Los motivos pasan por el catálogo (747 a 752): estaban fijos en castellano.
+- Si YouTube no da el vídeo porque pide iniciar sesión (`LOGIN_REQUIRED`: la edad, o su control de robots), se dice así (`youtube_pide_sesion`), y
+  la traza también. No se esquiva: ni cambiar el saludo TLS ni nada parecido para que no lo note.
+- Prueba: `test_video_fallo`. Visto en Linux y en MorphOS emulado (el recuadro y la barra). Las pruebas de vídeo del Amiga, sin pasar.
+
+### 2026-12-30 — La rueda baja el doble
+
+- Una muesca de la rueda baja 60 puntos, unas tres líneas de texto, como en Firefox; eran 30 en todos los sistemas y se quedaba corto (lo contó
+  Javier de las Rivas, en AmigaOS 4). `RUEDA_PASO`, para la página, sus cajas y marcos, y los paneles de Inspeccionar.
+- Medido con cinco muescas, preguntando `scrollY`: 300 en Linux, en 68k (RTG) y en AmigaOS 4; antes, 150 en Linux.
+- Dash da una muesca por aviso, aunque el aviso traiga varias (`WheelY` en AmigaOS 4, `wheel.y` en SDL): al girar deprisa se pueden perder.
+
+### 2026-12-30 — Al girar la rueda deprisa se pinta una vez, y no una por muesca
+
+- Al moverse la página, o una caja o un marco de dentro, se pinta cuando ya no queda nada por atender (`pintar_luego`, `evento_o_pintar`) y, si
+  los avisos no paran, cada 250 ms (`PINTA_LUEGO_MAX`). Antes, la ventana entera en cada muesca.
+- Medido en 68k (RTG, 68040 con JIT), veinte muescas seguidas en una página con 240 tarjetas de sombras y degradados (0,2 s cada pintada): quieta
+  a los 2,4 s, y antes a los 4,7; diez pintadas en vez de veinte. En una página simple (3 ms) sigue pintando cada muesca y tarda lo mismo.
+- En Linux: la rueda en la página, en una caja con `overflow: auto` y en un `<iframe>` acaba donde debe. En una máquina de verdad, sin probar.
+- `tools/amiga/clicar.dash`: `w N` gira la rueda N muescas.
+- Con Dash 78374867 (main, PR 358: un aviso por muesca y los trozos de muesca se suman), repetido: diez muescas en un solo aviso bajan 600 puntos en
+  Linux y en AmigaOS 4 emulado (antes, según su código, contaban como una), y treinta trozos de 0,1, como los de un panel táctil, 180 (antes cada trozo contaba como una muesca entera). Veinte de golpe
+  en la página pesada, en Linux: una pintada. En 68k, igual que con el Dash anterior. Hasta que se compile con ese Dash o uno posterior, un panel
+  táctil corre el doble que en la 0.17.0. En máquinas de verdad y con un panel táctil de verdad, sin probar.
+
+### 2026-12-30 — El guion opcional, la raya, iconos girados y `<object>` con una página
+
+- `&shy;` se pintaba siempre como un guion ("Donau-dampf-schiff") y no dejaba cortar la línea. Ahora parte la palabra en piezas (`Pieza.guion`) y solo
+  se pinta donde se corta, contando en el ancho de la línea y en el ancho mínimo; con `hyphens: none` no hace nada. También entre dos elementos. Un
+  `Range` mide bien sus letras. Falta `hyphenate-character` y `hyphens: auto` (sin diccionarios). Prueba: `test_guion_opcional`.
+- La línea se corta por los dos lados de una raya (—) y detrás de unos puntos suspensivos, también entre dos elementos, menos junto a comillas,
+  paréntesis u otra raya (`_corta_raya`; UAX #14, B2 e IN). 22 casos comparados con Chrome.
+- Un icono con `mask-image` teñida se quedaba sin girar dentro de algo con `transform: rotate`, y sin `filter`: ahora entra en el grupo
+  (`imagenes_puntos` lo tiñe). Las flechas del índice de Wikipedia. Prueba: `test_mascara_girada`.
+- `<object data="lista.html" type="text/html">` se maqueta y se pinta como un `<iframe>` (`dom_es_iframe`); si no la encuentra, lo de dentro. La lista de
+  cambios de aros.sourceforge.io no salía. Prueba: `test_object_pagina`.
+- Un marco sin color de fondo deja ver el de la página de fuera (salía blanco).
+- WPT, dibujos de css-text y otras 23 carpetas: 2380 -> 2391 de 3489, ninguno perdido. En css-text quedan familias enteras por lo mismo: espacios
+  irrompibles junto a un `inline-block` (line-breaking-atomic, 24), `text-align: justify` en rtl, `hyphenate-character` (5), i18n (158, japonés y chino).
+- Sin arreglar: un `<iframe>` sin `src` ni nada escrito no se ve (en Chrome, su borde y su hueco).
+
+### 2026-12-30 — Las miniaturas de una búsqueda de YouTube que se quedaban a medias
+
+- Con otro programa ocupando el procesador del Amiga, la búsqueda se paraba en "faltan 73": tres fotos puestas y la ventana,
+  si se estiraba, sin rehacer (lo contó Israel Ortuño). Repetido en CoffinOS emulado con un programa que gasta todo a prioridad 0. La vuelta de Tachyon
+  duraba hasta 25 s (con la traza puesta): `_imagen_peque` abría el fichero de cada foto en espera, en todas las vueltas, y cada
+  ida al disco espera a que el otro programa suelte el procesador (80 ms). Ahora se mira una vez (`Pedida.peque`) y una vuelta
+  no empieza nada nuevo pasados `IMAGENES_VUELTA_MS`. Sin traza contesta en 0,1-0,8 s, donde tardaba 1-2,6. Con la máquina
+  libre, las 71 fotos tardan 2,3 s y antes 3,7 (una medida de cada).
+- Queda: mientras el otro programa siga, las fotos no avanzan. Se decodifican a prioridad -1 (`image_decode_start` de Dash) y no
+  les toca nunca. Hace falta poder subírsela desde Dash. (Hecho el 31-12: "Las fotos avanzan aunque otro programa...".)
+- Una conexión que se corta mientras se abre (TLS a medias, "la red se ha apagado") se intenta otra vez, una sola, y una imagen
+  que llega a medias también: con el procesador lento (sin JIT) se perdían de 6 a 9 de las 71 fotos, y la página decía "Listo";
+  ahora, 1 de 75. De dónde salen esos cortes no está claro: solo se han visto en Amiberry, y Dash da por apagada la red con
+  cualquier EINTR de la pila. No se reintenta lo rechazado, lo que no existe ni un certificado malo.
+- Pruebas: `test_http_otra_vez` (falla sin el arreglo). Lo de la vuelta larga solo se ve en el Amiga: medido a mano.
+
+### 2026-12-30 — El `max-width` de una celda, y las `@media` con el ancho de la página
+
+- Una celda con `max-width` se quedaba en él aunque su columna fuera más ancha (las pestañas de las listas de modarchive.org, sueltas). Ahora mide lo que
+  su columna, y el tope cuenta al repartirlas, también en las celdas con `overflow` y `text-overflow: ellipsis`. Ocho tablas comparadas con Chrome.
+  Prueba: `test_tabla_max_width`.
+- Las `@media` y `matchMedia` contaban 16 px de la barra de desplazamiento, y `innerWidth`, `vw` y la página no: con 1184 px de página valía
+  `min-width: 1200px`, y una web que decide con CSS y con JavaScript se contradecía. Ahora todo mira el ancho de la página, sin la barra. Se probó al
+  revés (`innerWidth` con la barra), y no: las ventanas emergentes compensan con un margen una barra que aquí no se quita.
+- WPT: dibujos de tablas, `css-ui`, `css-overflow` y otras, 1318 -> 1319 de 1520; el JavaScript, igual.
+- En una tabla con su ancho, una columna en % crecía si una celda suya tenía mucho dentro: la de los autores en los hilos de amigaworld.net, del 20 %,
+  salía de más de la mitad, y tres columnas de 30 %, libre y 20 %, de 325, 39 y 225 px en vez de 177, 295 y 118. Ahora es su % o lo mínimo de lo suyo, y
+  entre todas no pasan del 100 %. Diecisiete tablas comparadas con Chrome. Prueba: `test_tabla_columnas_pc`.
+
+### 2026-12-30 — Las letras y los signos que faltaban, y las hojas de `<link>` desde el JavaScript
+
+- Letras: una palabra que no estaba entera en ninguna página de códigos se quedaba en Latin-1 ("H₂O" como "H?O", "Tiếng Việt" como "Ti?ng Vi?t",
+  "España▼" como "Españav"). Ahora va por trozos, cada uno con la página que lo tiene y pegado al de antes (`letras_tramo`, `_letras_por_trozos`). Cuatro
+  páginas más de las Liberation: subíndices, monedas y bloques; alfabeto fonético; vietnamita; y el resto del latino (esperanto, pinyin, sánscrito).
+- `TachyonSignos.ttf` pasa de 126 signos a 359 (▾ ▸ ↗ ⇒ ❯ ⋮ ∈ ⊂ ₽ ①..., 57 KB), en tres páginas (`tools/signos_ttf.py`). Los códigos que la Liberation no
+  tiene (♡ ♢ ♤ ♧) salían como un cuadrito. Los signos separados por espacios se montaban unos sobre otros: esa fuente no tiene espacio
+  (`letras_sin_espacio`).
+- Un `<button>` sin estilo propio con signos se maqueta como una caja, con su marco de fábrica; y si el JavaScript le cambia lo de dentro, se rehace
+  su estilo (`_estilo_boton`; con `innerHTML` ya perdía el marco). Faltan los signos en `value` y `placeholder`, que son atributos en Latin-1.
+  Pruebas: `test_letras_trozos`, `test_letras_dibujos`.
+- CSSOM: `cssRules` de la hoja de un `<link>` estaba siempre vacía, y lo que se metía con `insertRule` se perdía. Ahora se leen del texto que se trajo
+  (`__dashweb_hoja_texto`), también las de un `@import` (`CSSImportRule.styleSheet`, con su `href`). Lo que se mete delante o detrás va en dos hojas
+  aparte (`HojaJS`), sin leer otra vez la grande; si se toca una de las suyas, se escribe entera. De otro origen, `SecurityError`, como los navegadores.
+  `document.fonts` sigue sin contar los `@font-face` de esas hojas. Prueba: `test_hoja_enlazada`.
+- Un servidor que frena (429) la mitad de las hojas de una página (blog.amigaguru.com: 45 de 91, a cuatro por segundo) la dejaba mal colocada hasta que
+  llegaba la última, 20 s después. Ahora las que van llegando se ponen cada dos segundos, sin gastar en eso más de la décima parte del tiempo
+  (`documento_hojas_tarde`). Prueba: `test_documento_hojas_frenadas`.
+- css-ui (WPT `css/css-ui`, 91 subpruebas más): `interactivity`, que también hace de atributo `inert`, y lo inerte ya no recibe el ratón
+  (`_sin_raton`, lib/maqueta.dash); `outline-width` cuenta aunque no haya estilo, `outline-color: auto`, `outline-offset: inset`, `hidden` e `invert` fuera;
+  `cursor` con sus imágenes comprobadas; `caret-color` con dos colores; `user-select` con sus palabras. Prueba: `test_css_interfaz`.
+- Campos de formulario (WPT `the-input-element`, de 1534 a 1873 de 2011): en un grupo de radio queda un solo marcado también al entrar uno en el árbol o al
+  cambiarle el `type`, el `name` o el `form`, y el grupo se busca en toda la página (`form="..."`); Tab pasa una vez por grupo; `showPicker()` (sin ventana
+  que abrir: comprueba y gasta la activación); `<input type=color>` con `alpha` y `colorspace`; el cursor, al principio, en un campo que pasa a ser de texto.
+  Falta: `pattern` y `setCustomValidity` en `:invalid`; el ancho y el alto de `<input type=image>` sin pintar. Prueba: `test_campos_tipo`.
+- Fotos con el Orientation de su EXIF (las del móvil salían tumbadas): se enderezan al decodificarlas (`imagen_puntos`, `_enderezar`,
+  lib/imagen_dec.dash) y su tamaño sale de `imagen_fichero_medidas` ya cambiado; en `<img>`, fondos, bordes, máscaras, `<canvas>` y cajas giradas.
+  Falta `image-orientation: none` y el EXIF de los PNG. Pruebas: `test_imagen_giro` y, en una página, `test_img_otro_load`.
+- `<img>`: `currentSrc`, `fetchPriority`, `loading` y `decoding` con sus palabras, `new Image()` como el de los navegadores; el mismo `src` puesto otra
+  vez da otro `load` (y `srcset`, `sizes`, `crossorigin`, `referrerpolicy` y los `<source>` de su `<picture>`); el `load` de la página espera al de sus
+  imágenes, que con una página del disco llegaba después; `type` con parámetros en `<source>`; un `src` con espacios alrededor; `drawImage` de una
+  `<img>` con solo `srcset`. WPT `the-img-element`: de 378 a 534 de 626.
+- Un campo avisa con `select` también al cambiar `selectionStart`, `selectionEnd` o `selectionDirection`.
+- Transiciones de CSS, lo que cuenta el JavaScript (WPT `css/css-transitions`, de 1756 a 2090 de 2313): `transitionend` llega aunque se escuche después
+  de cambiar la clase o el `style`, o con la transición a medias (`anterior` y `enMarcha` en el preludio, con el estilo de la última vez que se calculó,
+  `@antes`, y las que se están pintando, `@corre`); una que se esconde antes de empezar no avisa; el alto ya no avisa varias veces, que se vigilaba el
+  medido, distinto en cada fotograma; una medida en `em` transiciona al cambiar la letra; con muchos elementos leídos en una tarea, pasados los 100 ms, se
+  siguen mirando los últimos (antes, ninguno); `transition: none` calcula `transition-property: none`, y `style.transitionDuration` lee la del atajo.
+- Un elemento recién creado con `transition` se pintaba moviéndose desde cero hasta su sitio: aparece ya con su estilo (`transicion_estilo`).
+  Pruebas: `test_transicion_tarde` y `test_transicion_muchas`. Falta: las de los pseudoelementos no avisan, y `TransitionEvent.animation`.
+
+### 2026-12-30 — El sonido de YouTube, sin cortes en una máquina apretada
+
+- En un A1200 con PiStorm y Pi 3 se oía entrecortado (lo contó Miguel, de C= Amiga Factory). El sonido de un vídeo solo se leía
+  cuando le tocaba a la imagen: llevaba unos 116 ms por delante, menos que uno de los dos búferes de Paula (200), y cualquier
+  retraso lo dejaba sin nada que tocar.
+- Ahora `dwv_siguiente` lee por delante (`dwv_adelantar`): hasta 800 ms de sonido, y las imágenes que hay en medio esperan
+  copiadas en una cola (48 como mucho). Con menos de 300 ms se lee lo que haga falta de una vez; con más, de cuatro en cuatro
+  paquetes por imagen. Un salto vacía la cola.
+- `audio_write_s16` (Paula) ya no despierta a su tarea por cada paquete si los dos búferes están en marcha: cada despertar
+  soltaba la CPU, 43 veces por segundo, y con otro programa a la misma prioridad se perdía el turno entero (80 ms).
+- Medido en CoffinOS (Amiberry), un vídeo de 360p de YouTube, las dos versiones a la vez, veces que Paula se quedó sin nada en
+  unos 30 s: con otro programa gastando todo a prioridad 0, 118 -> 0 (787 -> 852 imágenes); sin JIT, 443 -> 0 (460 -> 398).
+  Con la máquina libre no había cortes en ninguna. En un Amiga de verdad no está probado. En MorphOS emulado, el
+  mismo vídeo entero, con 740 ms por delante y sus 1095 imágenes (con AHI no se cuentan los cortes: la traza dice siempre 0).
+  Para AmigaOS 4 compila; no se ha ejecutado.
+- La traza lo cuenta cada 5 s: "vídeo: sonido, N ms por delante lo menos, N cortes".
+- Prueba: `test_video_adelanto`, en Linux y en el Amiga.
+
+### 2026-12-30 — Las pseudoclases de los campos
+
+- `:valid` e `:invalid` miran `pattern` y `setCustomValidity`. El patrón lo prueba `campo_patron` (src_c/tachyon.c) con las expresiones regulares de
+  QuickJS (la v, como dice HTML) en un motor pequeño aparte: el estilo se calcula antes de que haya JavaScript, y en páginas que no lo llevan. Guarda
+  las ocho últimas respuestas y corta a los 250 ms. `_documento_enganchar` se llama al nacer cualquier documento, no solo con JavaScript.
+- Lo que cambia en un campo (el valor, `required`, `pattern`, `min`, `type`...) rehace también el estilo de su `<form>` y su `<fieldset>`, que se quedaban
+  como estaban, y lo que entra o sale de ellos (`_toques_de_campos`, lib/estilo.dash).
+- `:in-range` y `:out-of-range` con fechas, semanas y horas, también las que dan la vuelta (de 22:00 a 6:00); `:indeterminate` en un grupo de radio sin
+  ninguno marcado y en una casilla con `indeterminate`; `:default` en el primer botón de envío; `:placeholder-shown` solo en los campos de texto; `:link`
+  en `<area>`; al cambiar el `type` se vuelven a mirar todas.
+- WPT `html/semantics/selectors/pseudo-classes`: de 84 a 117 de 133. Falta: `:dir`, `designMode`. Prueba: `test_campo_patron`.
+
+### 2026-12-30 — El ratón y las medidas en las cajas giradas
+
+- El ratón (los clics, `:hover` y `elementFromPoint`) miraba una caja girada donde estaba sin girar. Ahora un grupo (`D_GIRADO`) se busca por él, con el punto
+  llevado a su caja (`_giro_punto`, `_giro_bajo` en lib/maqueta.dash): giros, planos con perspectiva y `clip-path`. Las cajas sin nada pintado, con
+  `_caja_punto`. En un contexto 3D manda el plano de delante.
+- Los planos de un `preserve-3d` se ordenaban por el centro de lo dibujado; ahora, por el de la caja de su elemento.
+- `getBoundingClientRect` cuenta la `perspective` del de fuera y `preserve-3d` (`etapas` en lib/jsdom_preludio.js: una matriz por plano).
+- Una barra de 4 a 1 girada iba siempre a 45 grados (`_girar_barra`, de cuando no se sabía girar): ahora solo las rayas finas de un icono, la de 1 px y lo
+  que se anima.
+- `offsetParent` se para en lo que lleva `transform-style: preserve-3d`. `elementsFromPoint` mira `clip-path`.
+- WPT `css/css-transforms` y `css/css-masking/hit-test`: 54 más. Los `<clipPath>` de un SVG, sin mirar. Prueba: `test_raton_girado`.
+
+### 2026-12-30 — El transform de CSS dentro de los SVG
+
+- `transform`, `translate`, `rotate` y `scale` del CSS no se aplicaban a lo de dentro de un `<svg>`: solo el atributo. Ahora `svg_transform_de`
+  (lib/svg_punto.dash) da el que manda, con su `transform-origin` (0 0 por omisión) y su `transform-box`, y lo usan el dibujo, el ratón y el JavaScript
+  (`getCTM`, `getBoundingClientRect`, `getBBox`, `getComputedStyle`). También en las animaciones: antes, solo el `scale` de un `<circle>`, cambiándole el radio.
+- Un `<svg>` con una animación de `transform` dentro se rasteriza entero en cada fotograma (`_documento_svg_por_trozos` no vale ahí). En el Amiga, sin medir.
+- `transform-box: content-box` en las cajas normales, y sus valores en `CSS.supports` y en el estilo calculado.
+- Las `cssbox-*` y `svgbox-*` de WPT dan 571 píxeles en el corredor de dibujos: es el texto de error que escriben cuando leen el estilo antes de la primera
+  maqueta. En el navegador salen bien.
+- `<use>` con `fill-box`: Chrome mide la caja sin su `x` ni su `y`; aquí, con ellas, como `getBBox`.
+- WPT `css/css-transforms`: 18 subpruebas y 11 dibujos más. Prueba: `test_svg_transform`.
+
+### 2026-12-30 — Los objetos de SVG en JavaScript
+
+- Los atributos que son objetos (`SVGLength`, `SVGAngle`, `SVGNumber`, `SVGRect`, `SVGPoint` y sus listas) siguen al atributo y al revés: el mismo objeto
+  cada vez, `animVal` aparte y de solo lectura, y una lista que conserva los suyos cuando cambia el atributo (`listaSvg`, lib/jsdom_preludio.js).
+- Las enumeraciones de filtros, gradientes, máscaras, patrones, `marker` y textos, con sus constantes (`OPCIONES_S`); los números de los filtros
+  (`FILTROS_S`); las clases `SVG…Element` que faltaban.
+- `SVGLength` con vw, vh, vmin, vmax y `var()`. `getBBox` da 0 en lo que no se ve. `<a>` de SVG con las partes de su dirección. `getScreenCTM` cuenta los
+  `transform` de fuera, y `getComputedStyle` el del atributo.
+- `esSvg` no puede preguntar `namespaceURI`, que llama a `esSvg`: mira solo la propiedad propia.
+- WPT, la parte de JavaScript de `svg/` (150 ficheros): de 523 a 1121 de 1318. Falta lo de los textos. Prueba: `test_svg_objetos`.
+
+### 2026-12-30 — Los textos de SVG, letra a letra
+
+- `lib/svg_texto.dash` (nuevo) coloca las letras de un `<text>`: `x`, `y`, `dx`, `dy` y `rotate` de sus `<tspan>`, `text-anchor` por trozos, `textLength`,
+  `<textPath>` (también `side="right"`), `writing-mode`, `letter-spacing`, líneas base y blancos. Lo usan el dibujo (`_svg_texto`, lib/maqueta.dash) y el
+  JavaScript (`maqueta_svg_texto`): una sola cuenta. Antes, un `<text>` era una línea de un color, siempre derecha.
+- Las letras seguidas van en un dibujo; lo girado, en un grupo (`_girar_grupo`), y lo inclinado, estirado o del revés, en un plano (`_svg_plano`), con una
+  letra más grande para que no salga borroso. `fill` con transparencia, `stroke`, degradados lineales (un color por letra), subrayados.
+- El contorno sin relleno se pinta con las letras del color liso de detrás: sobre otro dibujo no queda hueco. En el Amiga la transparencia se mezcla con ese
+  mismo color.
+- El texto va encima de la imagen del `<svg>`: una forma que se pinta después y lo tapa, aquí no lo tapa. Sin hacer: `inline-size`, `shape-inside`,
+  `::first-letter`, letras de derecha a izquierda.
+- Un `.svg` abierto solo es ahora una página con su `<svg>` (`svg_a_html`, lib/html5.dash), con textos, enlaces y JavaScript; por la red era una `<img>`.
+- `tools/wpt.py` cuenta también las pruebas `.svg` (452 en `svg/`; antes solo las `.html`): pasan 216. WPT de JavaScript: de 1121 a 1202 de 1318.
+- Pruebas: `test_svg_letras`, `test_svg_suelto`.
+
+### 2026-12-31 — Las formas y los colores de los SVG, y los iconos de otro fichero
+
+- `<use href="iconos.svg#lupa">`: se pide el fichero (del mismo servidor, hasta 600 KB; uno para todos) y su símbolo se dibuja con el color del sitio
+  (`_uso_pedir`, `_uso_poner` en lib/imagenes.dash; `NodoRaro.uso`). Sigue los cambios del `href` con JavaScript. Antes no salía nada.
+- Las medidas se escriben ya resueltas para nanosvg (`_svg_medidas`): CSS, `var()`, `calc()`, tantos por ciento del `<svg>` de dentro, `rx` y `ry` que faltan,
+  `d: path()`. Una forma sin ancho, alto o radio no se dibuja. Las `--x` que nombra un atributo de un SVG ya no se tiran al leer las hojas (`_vars_svg`).
+- `currentcolor` es el de cada elemento; dentro de un `<use>`, el de quien lo pone. `context-fill` y `context-stroke` en `<use>` y en marcadores.
+- Los degradados se escriben con toda su cadena de `href`, `gradientTransform` del CSS y `fr` (corriendo las paradas: nanosvg no lo sabe), y se copian los
+  que están en otro `<svg>` de la página. Un `url()` que no existe usa el color de reserva.
+- Los marcadores heredan de su `<marker>` y no de la línea; en un trazado cerrado, el primero y el último miran a los dos lados; el atributo `marker` no existe.
+- `foto.svg#svgView(viewBox(…))` y `foto.svg#vista`, con un `<view>`: ese trozo (`_imagen_svg_vista`). `#xywh=` no: Chrome tampoco.
+- `pathLength` a cero, y `path-length` en el CSS. `vector-effect: non-scaling-stroke` con la escala de todos los de fuera.
+- En los `<svg>` de dentro, `<symbol>` y `<use>`, el `width` y el `height` del CSS no cuentan, solo los atributos.
+- Los dibujos de `svg/` en WPT: de 216 a 313 de 452, sin perder ninguno. Falta: heredar del sitio dentro de un `<use>`, imágenes dentro de un SVG que es una
+  imagen, `color-interpolation: linearRGB`, unidades vw y vh dentro de una imagen. Pruebas: `test_svg_formas`, `test_svg_uso_fuera`.
+
+### 2026-12-31 — Las fotos y los textos de un SVG que es una imagen
+
+Un SVG puesto con `<img>` o de fondo salía sin sus `<image>` ni sus `<text>`: nanosvg no los conoce. Así van las chapas de
+shields.io de los README de GitHub (texto y logo) y los logotipos sacados de Figma, Canva o Inkscape (una foto dentro).
+
+- **`lib/svg_fotos.dash` (nuevo).** Donde va una foto o un texto se deja una marca en el SVG que se escribe para nanosvg, y
+  `svg_decodificar` lo dibuja por partes: lo de antes, la foto o las letras, y lo de después. Así lo que va encima las tapa, y
+  valen dentro de un `clip-path`, una máscara o un `<pattern>`, que ya iban por capas. Recto va directo; girado, inclinado o
+  estirado, en una capa aparte que se pone con su matriz.
+- **Fotos:** solo `data:` (una imagen no pide nada de fuera), con `preserveAspectRatio` y `opacity`; como mucho, 200 por SVG. Con
+  una foto dentro se admite hasta 1 MB de fichero.
+- **Textos:** el documento del SVG recibe sus estilos (`<style>`, clases) y se guarda con la imagen; `maqueta_svg_suelto` coloca las
+  letras con lo mismo que las de un `<svg>` de la página (`textLength`, `text-anchor`, `tspan`, `textPath`), a la escala a la que
+  se dibuja: ampliado sale nítido. Se sueltan en `imagenes_liberar`.
+- Un `<rect rx>` como único trozo de un `clip-path` recortaba recto: ahora va por la máscara y sale redondo.
+- Una imagen que llegaba antes de la primera maqueta se quedaba sin letras: la letra de base se abre si aún no lo está.
+- En Linux, una chapa con logo cuesta 0,8 ms al escribirla y 1,3 ms al dibujarla. En el Amiga, sin medir.
+- Dibujos de SVG de WPT: 317/452 (313 antes), sin perder ninguno. Acid3, 100.
+- Pruebas: `test_svg_fotos` y `test_svg_chapa`.
+- Queda: `@font-face` de dentro de la imagen, y los textos rellenos con un degradado (salen lisos).
+
+### 2026-12-31 — Los `<script>`: cuáles corren, de qué avisan y los módulos una sola vez
+
+- **Avisos de los de la página** (`_jsdom_script_aviso`, lib/jsdom.dash). Un `<script src>` escrito en el HTML no avisaba
+  nunca: ni `load` ni `error`. Ahora avisa al acabar, también los módulos. `<script src="…" onload="empezar()">` es como
+  arrancan mapas y reCAPTCHA, y `onerror` es donde ponen el de repuesto.
+- **`window.onerror`** recibe el fallo de cualquier script (de la página, añadido, módulo o temporizador) con mensaje,
+  fichero, línea, columna y error. Antes solo el de un oyente. De uno de otro origen sin `crossorigin`, "Script error." y nada
+  más. El mensaje lleva "Uncaught " delante, como en Chrome. El C deja la excepción en `__dashweb_excepcion` y
+  `__dashweb_script_error` la recoge. El `onerror` de `<body>` recibe los cinco argumentos.
+- **Un módulo, una vez.** El que estaba dos veces en la página, o que además importaba otro, se ejecutaba cada vez que salía
+  como `<script type=module>`. En una web hecha con Vite, el trozo principal lo importan los demás y quedaba por duplicado.
+  `_js_modulo` mira `JS_IsModuleLoaded` y usa `JS_LoadModule`.
+- **Import de JSON, CSS y texto** (`with { type: 'json' }`): `_js_mod_cargar` con atributos. Un módulo con otro Content-Type
+  no vale (el index.html que dan muchos servidores por un trozo que ya no está), y el fallo es un `TypeError` con el texto de
+  Chrome, que es el que buscan los programas para recargar. Un import que ya está como JSON se da también sin su `with`: el
+  mapa de QuickJS va solo por dirección.
+- **Qué se ejecuta** (`dom_script_clase`, lib/dom.dash, y `esScriptJS` en el preludio): los 16 tipos de JavaScript, `language`
+  si no hay `type`, `for` y `event`, `nomodule`. Antes `application/x-javascript` no corría y `language=VBScript` sí. Tampoco se
+  descarga lo que no se va a ejecutar.
+- **"Ya empezó"** va en el nodo (`script_hecho`), no en una propiedad de JavaScript: vale para los clones, y los de
+  `innerHTML` nacen con ella. Los que escribe `document.write` y los de `createContextualFragment`, sin ella. Uno con
+  `type=text/plain` que luego se cambia y se vuelve a meter corre (así van los avisos de cookies). Un `<script>` vacío corre al
+  darle texto.
+- `noModule`, `async` (cierto en los creados con JavaScript), `text`, `crossOrigin` y `HTMLScriptElement.supports`.
+- **Una sombra y su anfitrión** (lib/estilo.dash): `:host` dentro de `:is()`, `:where()` y `:not()`, `:host:has()`,
+  `:host::before`, y la especificidad del argumento de `:host()`. Los radios y los formularios de una sombra no se mezclan con los
+  de fuera, sus `<script>` corren al entrar en la página, y dentro de ella `document.currentScript` es null.
+- **`offsetX` y `offsetY`** del ratón daban siempre `clientX` y `clientY`. Ahora, desde el borde de dentro del elemento
+  (`desdeObjetivo`), con `transform` y dentro de un `<svg>`. Lo usan lienzos de dibujo, deslizadores y visores de fotos.
+- WPT: the-script-element 555 → 1139 de 1439; processing-model-2 y document.write sin pérdidas.
+  Acid3, 100. Pruebas: `test_scripts_avisos`, `test_anfitrion_js`.
+- Falta: `charset` con windows-1250, `integrity`, error de `src` que no es una dirección, `unhandledrejection` como suceso, y los
+  módulos dentro de un `<iframe>`.
+- **`img { height: auto }`** con `width` y `height` en el HTML: la proporción de los atributos vale solo hasta que llega la imagen, y
+  luego manda la suya (`_imagen_otra_proporcion`, lib/imagenes.dash). Un `<img width=20 height=20>` de 80x52 mide 20x13 y no 20x20.
+  Con `width: auto` también, su tamaño natural. Si la proporción es la misma, como casi siempre, no se rehace nada. Lo natural se
+  guarda entero (`nat_w`, `nat_h`) y `estilo_img_dim` saca la medida que falta. Prueba: `test_img_alto_auto`.
+
+### 2026-12-31 — Los manejadores (onclick) en su puesto, `<frameset>` como document.body y las promesas sin recoger
+
+- **El puesto de un manejador** (`puestoManejador`, `conManejador`, `cambiaManejador`, lib/jsdom_preludio.js): `onclick = f` y
+  `onclick="..."` ocupan un sitio en la lista de los oyentes de su tipo (`l.m`), el de cuando se pusieron. Antes iban siempre los
+  primeros. Cambiar la función no lo mueve; `null` o quitar el atributo lo saca. El de un atributo que ya venía en la página entra
+  antes que los oyentes que se pongan después, sin mirar nada hasta entonces.
+- **El atributo manda si se cambia**: `el.onclick = f` y luego `setAttribute("onclick", ...)` seguía con `f`.
+- **Se compila una vez por texto** (`compilar`), y no en cada evento; `el.onclick === el.onclick`; su texto y su nombre son los de
+  los navegadores (`function onclick(event) {...}`). Si no compila, avisa a `window.onerror` una vez. Los de un documento sin ventana
+  (createHTMLDocument, DOMParser, `<template>`) no corren.
+- **Un evento que llega a `<body>`** no llama a los de la ventana (`body.onresize`): solo a los de ella, una vez. El `onload` de
+  `<body>` va detrás de los oyentes que puso el `<head>`.
+- **`document.body` de una página de marcos es su `<frameset>`** (antes null, y su `onload` no corría).
+- **`unhandledrejection` y `rejectionhandled`** (`_js_rechazos_decir`, src_c/tachyon.c): al acabar los trabajos, con su promesa y su
+  motivo; `preventDefault()` quita el aviso de la consola. El texto solo se prepara si se va a decir. Los de un Worker, solo a la consola.
+- **`webkitAnimationEnd` y los suyos**: quien solo escucha el nombre de WebKit lo recibe (DOM, "legacy event types"). Los
+  `onanimationend="..."` de la página, también.
+- `MessageEvent`: `initMessageEvent`, `ports` congelado.
+- Despachar 3000 eventos en un árbol de 20 de hondo (Linux): con un `onmouseover="..."`, de 109-163 ms a 53-60; sin ninguno, de 62-97 a 47-50.
+- WPT: webappapis/scripting/events, processing-model-2 y dom/events, de 1610 a 2116 de 2288, sin perder ninguna. Prueba:
+  `test_manejadores_orden`.
+- Sin hacer: los `on...` están también en `Element.prototype` (87); los oyentes de un marco quitado siguen corriendo (15);
+  `pagereveal` y `pageswap` tienen su manejador, pero no se dan.
+
+### 2026-12-31 — `<select>` sin opción elegida, `<textarea wrap=hard>` y showPicker()
+
+- **Un `<select>` sin ninguna opción elegida** (`selectedIndex = -1`, o un `value` que no es de ninguna) vuelve a la primera cuando se
+  quita una `<option>` o un `<optgroup>`, y no solo cuando entra (`jsdom_quitar`). Al dejar de ser `multiple` se queda con la primera
+  de las elegidas, y no con la última (`formulario_una_sola`).
+- **`<textarea wrap=hard>`** se envía con sus líneas partidas a `cols` letras, por el último blanco que quepa (`_form_ajustar` en
+  lib/formularios.dash al enviar, `ajustado` en el preludio para FormData: hacen lo mismo).
+- El valor de un `<textarea>` es el de sus textos, no el de un elemento que le metan dentro.
+- `select.showPicker()` comprueba lo mismo que un navegador y gasta la activación; no abre la lista.
+- El teclado simulado de `tools/wpt_js.py` escribe y borra donde está el cursor y en lugar de lo marcado.
+- WPT: the-select-element, the-textarea-element y the-form-element, de 276 a 292 de 320. Prueba: `test_formularios_ajustes`.
+- Desde hoy se compila con el Dash de `ba133786` (`task_set_priority`; la red no se da por apagada por un EINTR). La batería de Linux
+  pasa entera con él.
+
+### 2026-12-31 — fetch, Headers, Request, Response, Blob, File, FileReader y ReadableStream, como dicen Fetch, File API y Streams
+
+Reescritos en el preludio. Lo que cambiaba algo en páginas de verdad:
+
+- `fetch` con un `FormData` mandaba un separador (`boundary`) en la cabecera y otro en el cuerpo: el servidor no podía leerlo. Ahora
+  el cuerpo se hace una vez, al crear la `Request`.
+- Con un `Accept` o un `Accept-Language` de la página salían dos cabeceras: el suyo y el de siempre (`_http_peticion_con`).
+- `new Response(blob)`, `response.blob()` y los ficheros de `formData()` pasaban por texto y estropeaban los binarios. El cuerpo es
+  `CU` = `{t, b, f, tipo, usado, varios}` (texto, bytes o flujo) y solo se convierte cuando hace falta.
+- Lo que está mal en los argumentos de `fetch` llega por la promesa, y no como una excepción. `redirect` (`error`, `manual`),
+  `credentials`, `keepalive` y `signal` hacen lo suyo; las cabeceras de una respuesta de la red no se pueden cambiar.
+- `response.json()` y `text()` quitan el BOM. `body` es `null` si no hay cuerpo (204, 304, HEAD). `Response.json`, `Response.error` y
+  `Response.redirect`.
+- `ReadableStream`: por dentro, `s[FL]` lee sin promesas (`toma`); `pull` se llama solo si alguien espera o falta para llenar la cola
+  (uno que no metía nada se llamaba sin fin); `tee`, `pipeTo`, `from`, lector con búfer propio (BYOB) y `for await`.
+- `Blob`: `slice` con la vista del trozo, `stream()` a trozos de 64 KB, `endings`; un `ArrayBuffer` ya pasado a otro sitio cuenta como
+  vacío. `File` se conserva en `structuredClone`, y `postMessage` de un puerto pasa los `ArrayBuffer`.
+- `FileReader`: cada aviso en su vuelta y sin `progress` si no hay nada que leer; `readAsText` usa el juego que dice el tipo del Blob, y
+  el BOM manda.
+- Una `Request` de una dirección `blob:` se queda con su Blob aunque luego se revoque.
+- Un `<script>` cuyo servidor dice que es una imagen, un sonido, un vídeo o CSV no corre, tampoco del mismo sitio (`_jsdom_guion_vale`).
+- En el valor de una cabecera vale todo menos un fin de línea.
+- `for await` en QuickJS: docs/quickjs_amiga.md.
+
+WPT: FileAPI y fetch/api, de 1.252 a 1.916 de 2.064. `streams` (carpeta nueva en la copia de WPT): 521 de 1.378; la versión de antes no
+terminaba. Faltan ahí `CountQueuingStrategy`, `ByteLengthQueuingStrategy`, el freno de `WritableStream` y `TransformStream`, `byobRequest`
+y las clases de los controladores. Pruebas: `test_fetch_cuerpos`, `test_fetch_red` (servidor en el 40994), `test_jsdom_fetch_flujo`.
+
+### 2026-12-31 — Streams entero
+
+- `ReadableStream`, `WritableStream`, `TransformStream`, sus lectores, escritores y controladores, `CountQueuingStrategy`,
+  `ByteLengthQueuingStrategy`, `TextEncoderStream` y `TextDecoderStream`, con los algoritmos del estándar (`FLUJO` en el preludio). Los
+  de antes no frenaban (lo escrito se amontonaba) y les faltaban las estrategias, los flujos de bytes con búfer propio y la mitad de los
+  errores.
+- Cada objeto lleva su registro en `x[FL]` (`Symbol.for`, el mismo en los marcos); `C` dice qué es. Las funciones se pasan esos registros
+  y leen con `{trozo, fin, mal}`, sin promesas de más ni pasar por lo que una página haya cambiado en los prototipos.
+- fetch, Response y Blob usan `FLUJO.junta` (todos los bytes), `deBytes`, `pasa`, `deTexto` y `dos` (clone).
+- `for await` en QuickJS: docs/quickjs_amiga.md, 30.
+- El preludio tarda lo mismo en cargar (22 ms en Linux: va compilado).
+
+WPT: `streams`, de 521 a 1.397 de 1.417; `encoding/streams`, de 62 a 117 de 123. Queda `owning` (12, en pruebas), WebAssembly (4), Shift_JIS e
+ISO-2022-JP (6) y las clases por marco (3). Prueba: `test_js_for_await`.
+
+### 2026-12-31 — Las fotos avanzan aunque otro programa gaste todo el procesador
+
+- Lo que quedaba de las miniaturas de YouTube paradas (lo contó Israel Ortuño). Dash ya tiene `task_set_priority` (ba133786, su PR 359):
+  desde aquí, Tachyon se compila con ese Dash o uno posterior.
+- **Una sonda** (`imagen_ahogada`, lib/imagen_dec.dash): una tarea a -1 que no hace nada, lanzada cuando una foto lleva 150 ms en
+  ello. Si Tachyon duerme 350 ms (`imagen_dormido`, desde el bucle principal) y la sonda no ha acabado, a -1 no le toca a nadie: las
+  fotos suben a la prioridad de Tachyon. La sonda se queda esperando a -1; en cuanto acaba, es que hay sitio y vuelven a bajar. Por el
+  tiempo que lleva una foto no se sabe: puede ser solo grande, y subida le quitaría el procesador a la ventana. Solo cuenta lo que
+  duerme Tachyon, porque si es él quien calcula tampoco les toca, y eso es lo que se quiere. (Con un plazo fijo de 5 s, al caducar
+  tardaba de 1 a 6 s en volver a darse cuenta.)
+- **Al cerrar una página** se espera a sus fotos a medias (`_imagen_terminar`): a -1, con otro programa calculando, esperaba
+  hasta que el otro acabase. Ahora se sube antes la que se espera. Y al salir, la sonda (`imagen_sonda_soltar`).
+- **`imagenes_bajar` no tenía límite de tiempo** (la que baja fotos mientras se calcula el estilo o la maqueta): con el procesador
+  ocupado cada una acababa antes de pedir la siguiente, y recorría las 73 en una llamada: 24 s sin atender la ventana, con la traza
+  puesta. Ahora no pide más pasados `IMAGENES_VUELTA_MS`, como `imagenes_avanzar`.
+- CoffinOS emulado, búsqueda con unas 73 fotos y otro programa calculando sin parar a prioridad 0: antes, "faltan 71" de principio a
+  fin; ahora, de 62 a 46 en 6 s, con las que se ven ya puestas, y siguen llegando sin parones hasta que el otro acaba. La ventana
+  contesta algo más despacio mientras tanto: de media 0,37 s, y 0,24 antes (la peor, 1,0 s en las dos). Con la máquina libre,
+  igual que antes (73 fotos en 3,3 s y 74 en 3,6) y la sonda no salta. En MorphOS emulado, solo la prueba.
+- Prueba: `test_imagen_ahogada` (en el Amiga falla sin el arreglo; en Linux el sistema reparte los núcleos y no distingue).
+
+### 2026-12-31 — YouTube manda a veces sus datos de otra forma, y no salía la página ligera
+
+- Unas pocas cargas (1 de 80 pedidas desde el PC; 4 vistas en el Amiga emulado) traen los datos en un
+  `<script id="yt-initial-data" type="application/json">` en vez de en `var ytInitialData = {...}`. Tachyon no los encontraba y abría la
+  página entera de YouTube, que en CoffinOS emulado tarda unos 30 s en lugar de 3. `youtube_ligera_html` lee ya las dos formas. Las
+  versiones publicadas hasta la 0.17 no: si YouTube la pone para todos, se quedan sin la página ligera.
+- La traza dice por qué no se pudo hacer (`youtube_ligera_fallo`), y `js_json` deja en `js_error` el motivo.
+- Prueba: `test_youtube_ligera`, y a mano con la página de verdad.
+
+### 2026-12-31 — Los atributos como propiedades (html/dom)
+
+- Una tabla en el preludio (`refleja(clase, propiedad, etiquetas...)`) con todos los atributos que HTML da como propiedades, en vez de las
+  definiciones sueltas: texto, dirección, sí o no, los seis tipos de número con sus límites y las listas de palabras. Lo que más cambia:
+  `li.value`, `video.width` o `td.colSpan` son números; `ol.type` conserva las mayúsculas; `tabIndex` de un enlace o un botón es 0;
+  `formAction` da la dirección del documento; y existen `align`, `bgColor`, `cellPadding`, `cite`, `srclang`...
+- Un solo prototipo por interfaz: el de `td` y `th` es `HTMLTableCellElement.prototype`; el de `<video>` y el de `<audio>` cuelgan de
+  `HTMLMediaElement.prototype` (hay páginas que cambian ahí `play`).
+- `value`, `checked`, `submit`, `reset`, `getContext`, `toDataURL`, `toBlob` y los de `<slot>` están solo en sus etiquetas (`suyo`, en
+  `repartirPrototipos`). React busca `value` en `HTMLInputElement.prototype`.
+- `document.dir`, `fgColor` y los otros colores, `document.body = ...`, `document.title` según la norma (también en un SVG), `dataset` con su
+  prototipo y sus nombres no válidos, `hidden = 'until-found'`, `nonce` fuera del atributo, `String(enlace)`, `track.track` y
+  `video.textTracks` (Tachyon no enseña subtítulos: solo para que las páginas puedan apagarlos).
+- Un carácter nulo en un atributo se conserva: va en `Nodo.unicode` como C0 80 (y 1 y 2, que ahí separan, como C0 81 y C0 82), y en el Latin-1
+  que leen el estilo y la maqueta es "?". `JS_TextLength` en QuickJS, para saber si lo hay sin pasar el texto dos veces.
+
+WPT: `html/dom` (con `dom-tree-accessors`, `resource-metadata-management` y `global-attributes`), de 44.996 a 65.315 de 67.832. De la
+reflexión queda 1 de 61.302: que no llame al `getAttribute` que ponga una página. En las carpetas de alrededor (nodos, formularios,
+imágenes y vídeo, `customElements`, sombras), de 12.312 a 12.456 de 13.575 y ninguna pérdida. De `idlharness` se deja el nombre de cada función ("get
+href"): son mil definiciones más al empezar cada página. Prueba: `test_jsdom_reflejo`.
+
+### 2026-12-31 — Compresión, lo de los guiones viejos y XPath
+
+- `CompressionStream` y `DecompressionStream` (deflate, deflate-raw y gzip; Brotli, solo descomprimir). `src_c/compresion.c` usa la zlib de
+  Dash y va dentro de `libpegamento.a` (los tres guiones de compilar). La cabecera y la cola de gzip se leen y se escriben ahí: la zlib
+  de Dash va sin ellas.
+- Lo de antes de la norma que los guiones viejos usan sin mirar si está: `RegExp.$1` y los suyos (`docs/quickjs_amiga.md`, 32), `mousewheel` con
+  `wheelDelta`, `layerX`, `fromElement` y `toElement`, `captureEvents`, `document.clear`, `window.toolbar` y las otras barras, `status`,
+  `external` y `scrollIntoViewIfNeeded`.
+- `document.evaluate` y `XPathEvaluator` (XPath 1.0 entero, en el preludio, `xpath()`): cada expresión se vuelve funciones. Se monta la
+  primera vez que se usa. `//x` va por `getElementsByTagName` si ningún predicado mira posiciones, y `@x` comparado con un texto no hace
+  ningún `Attr`.
+- Los nombres de etiqueta y de atributo con letras que no son inglesas van en UTF-8 entre el DOM y JavaScript, como los guarda el DOM: antes
+  `hasAttribute('año')` daba falso y `localName` salía cambiado. En SVG, `getAttributeNS(null, 'viewBox')` ya da su valor.
+- `document.cookie` está en `Document.prototype`, con los demás.
+
+WPT: `compression`, 294 de 339 (lo demás pide comprimir en Brotli o WebAssembly); `domxpath`, 1.161 de 1.166 (faltan los errores de otro marco).
+Pruebas: `test_js_compresion`, `test_js_viejos` y `test_js_xpath`.
+
+### 2026-12-31 — Mensajes, copias y Workers
+
+- `clonar` (preludio) es la copia de `structuredClone` y de todos los `postMessage`: errores con su `cause`, `DOMException`, `FileList`, `ImageData`,
+  `ArrayBuffer` que crecen y vistas sin largo; lo que no se puede copiar, `DataCloneError`. Lo que se transfiere se mira antes de copiar y se mueve
+  al final: `ArrayBuffer`, `MessagePort`, `ImageBitmap`, `OffscreenCanvas` y los flujos (el de aquí se vuelca en otro por un `MessageChannel`). Tarda un
+  tercio que antes: un objeto llano no pasa por las listas de lo que no se clona.
+- `MessagePort`, `BroadcastChannel`, `Worker` y `XMLHttpRequest` son `EventTarget` de verdad, con sus `on...` como accesores del prototipo (`conMano`; el
+  valor, en `o[MANOS]`). `XMLHttpRequestEventTarget`, que cambian los medidores de las webs. La subida de un `XMLHttpRequest` se da por
+  acabada al llegar la respuesta o a los 50 ms, y no al instante.
+- Un `Worker` corre en un contexto como el de los marcos (`JS_NewContextShared`), con su global y sin la ventana ni el documento: `Object`, `Array` y
+  `TypeError` son los de la página, y `instanceof` vale a los dos lados. Fuera `__dashweb_reino` y su copia en C. Dentro hay ya canales, puertos, flujos,
+  otros `Worker`, `FileReaderSync` y `self instanceof WorkerGlobalScope`; las direcciones se resuelven desde su script; lo que manda antes
+  de `close()` llega; un error va a su `onerror` y luego al de la página. Hasta 32 por página.
+- Módulos: `new Worker(u, {type: 'module'})` y `<script type=module>` en un marco (el evaluador de `__dashweb_ventana` acepta un tercer argumento). En un
+  marco, los de `defer` van al final, los `<script src>` avisan con `load` o `error`, `document.currentScript` es el suyo y sus errores van a su ventana.
+- `x instanceof MiClase`, con `class MiClase extends EventTarget`, daba verdadero para cualquier cosa que oyera eventos.
+- `SharedWorker` no se define: las webs que lo miran tienen otro camino sin él, y más ligero.
+
+WPT: `structured-clone`, 155 de 156; `streams/transferable`, de 0 a 74 de 82; `webmessaging`, de 134 a 165 de 186; `xhr` (con sus Workers), de 1.179 a
+1.228 de 1.388; `workers`, de 111 a 247 de 431. Lo que queda es casi todo `SharedWorker`. En las carpetas de alrededor, ninguna pérdida. Pruebas: `test_js_mensajes`,
+`test_js_xhr_clases`, `test_js_modulos_dentro` y `test_jsdom_worker`.
+
+`tools/wpt_js.py` aplica los `.headers` de WPT (el de un fichero y el `__dir__.headers` de su carpeta) y da las cabeceras crudas a los `.py`.
+
+### 2026-12-31 — El arranque del JavaScript de cada página
+
+Preparar el JavaScript de una página (el preludio) había pasado de 8,6 a 11,5 ms en Linux desde la 0.17, con lo que ha crecido desde entonces.
+
+- Las funciones del preludio se leen en su primera llamada (`docs/quickjs_amiga.md`, 33): leerlo pasa de 3,4 a 0,05 ms.
+- El recolector de ciclos no corre mientras se prepara (34).
+- `Object.defineProperty`, que el preludio llama miles de veces, lee la descripción de una pasada (35).
+
+Linux: de 11,5 a unos 8,5 ms. Amiga emulado (FS-UAE, 040 con JIT): de unos 1.270 a unos 1.015 ms; falta medirlo en CoffinOS. La memoria no
+sube. Lo que queda está repartido: `JS_CallInternal` se lleva un 18 % y ninguna otra función pasa del 6 %. Por zonas del preludio, lo
+que más pesa y menos se usa son las clases de SVG, los atributos de sus filtros, `DOMMatrix`, los flujos y las clases de CSSOM: se podrían montar
+en su primer uso. QuickJS ya reparte lo pequeño en bloques de 4 KB también en el Amiga: un reparto propio por encima no gana nada.
+
+Prueba: `test_js_describir`.
+
+### 2026-12-31 — Lo del preludio que casi nadie usa, en su primer uso
+
+- Las clases de eventos, las de SVG (y los atributos de sus elementos), `DOMMatrix` y los flujos se montan la primera vez que alguien los mira
+  (`perezosa`, `alEv`, `alSvg`, `montaMatrices` y `FLUJO()` en `lib/jsdom_preludio.js`; `docs/quickjs_amiga.md`, 37). Lo que se añade a una clase de
+  evento va dentro de `alEv('Clase', function (C) { ... })`, y lo de un elemento de SVG, dentro de `alSvg(function () { ... })`: puesto fuera, montaría
+  la clase al empezar. Dentro del navegador, la clase de un evento se pide con `claseEv('Clase')` si la página ha podido pisar la de la ventana.
+- Las funciones nacen con sus propiedades puestas (36).
+- En un `MouseEvent` hecho por la página, `pageX` y `pageY` salen de `clientX` y `clientY` más lo desplazado, y no de lo que traiga con ese nombre;
+  `pageX` suma ya lo desplazado a lo ancho.
+
+Linux: de 7,5 a 5,75 ms por página (en la 0.17, 8,2). Amiga emulado (FS-UAE, 040 con JIT): de unos 900 a entre 640 y 780 ms; falta medirlo en CoffinOS.
+Lo que ve una página es lo mismo: un volcado de los globales, los prototipos y sus descripciones, 31.550 líneas, solo cambia en un nombre interno.
+
+Lo siguiente que más pesa: las clases de CSSOM (6,5 %), repartir los prototipos (4,5 %), las tablas de valores de CSS (4 %), los atributos reflejados y las
+clases de HTML (6 % entre las dos).
+
+Pendiente, de antes: los elementos de SVG no tienen su `constructor` (`circle.constructor.name` da `EventTarget`), y `SVGCircleElement.prototype` es el de `Element`.
+
+Prueba: `test_js_primer_uso`.
+
+### 2026-12-31 — Tablas del preludio calculadas al compilar, y las clases de HTML en su primer uso
+
+- `__constante(function () { ... return tabla; })` en `lib/jsdom_preludio.js`: `tools/preludio.py` la calcula al compilar y deja su JSON en el sitio.
+  Se escribe `    var X = __constante(function () {` ... `    });`, a cuatro espacios, y dentro solo valen el JavaScript de siempre y las tablas de más
+  arriba. Así van `TABLAS_CSS`, `PALABRAS_SOLO`, `HTML_DE` (etiquetas y clases) y `HTML_FILAS` (los atributos reflejados de cada etiqueta).
+- Las clases de HTML, sus prototipos y sus atributos reflejados se montan cuando alguien toca una etiqueta de esa clase. Un atributo reflejado se añade
+  en `HTML_FILAS`; lo que cambie uno de ellos después va en `alProto('etiqueta', f)`, y lo que se ponga en la clase, en `alClase('HTMLxElement', f)`.
+- También en su primer uso: las hojas de estilo (`cssom()`), IndexedDB (`idb()`), `document.fonts` (`letrasPagina()`), las barras de la ventana,
+  `window.external` y la escucha de `resize` de `visualViewport`.
+- El reparto de prototipos y el nombre de las funciones, en C (`__dashweb_repartir`, `__dashweb_nombra`; `docs/quickjs_amiga.md`, 38).
+
+Linux, en el mismo rato: de 5,5 a 3,8 ms por página. Amiga emulado (FS-UAE, 040 con JIT): de entre 640 y 780 a entre 413 y 468 ms.
+En CoffinOS (Amiberry, 040 con JIT que compila), dos pasadas: de 48-52 ms en la 0.17 a 28. El volcado de lo que ve una página es el mismo salvo el nombre de `Option`, que antes salía vacío,
+y que las clases de IndexedDB, `Image` y `Option` ya no salen al recorrer `window`, como en Chrome.
+
+Lo siguiente que más pesa: leer la función grande del preludio (0,67 ms: crea unas 3.000 funciones, y casi todas se usan), las tablas de `atributos` y
+`metodos` del final, las animaciones y los `on...` de los elementos.
+
+### 2026-12-31 — Preguntar el estilo de muchos elementos con cambios sin maquetar
+
+Medido con trece webs guardadas en CoffinOS (Amiberry, 040 con JIT; `tests/bench/carga.dash`, que con la opción `z` espera 10 s antes de medir: justo
+al arrancar, el sistema aún está cargando y la misma versión daba 0,8 o 2,8 s).
+
+- Sin medidas exactas (el Amiga), `getComputedStyle` de un elemento con cambios sin maquetar, suyos o de uno de arriba, se calcula al momento
+  (`estilo_calcular_uno`), y con él el de todos sus padres hasta el que cambió. Quien recorre la página (`innerText` de `<body>`, que lo pide el guion de
+  Google Translate) calculaba la cadena entera por cada elemento: en Amigatronics, el 68 % del tiempo de sus scripts.
+- Ahora la última cadena se recuerda (`_frescas`, lib/estilo.dash): se aprovechan los de arriba que coinciden y solo se calcula lo nuevo. Vale mientras
+  no cambien ni los avisos del documento ni `dom_version`; al cambiar, `estilo_fresco_olvidar()`.
+- De paso, `getComputedStyle(e, '::before')`, `::after`, `::first-letter` y `::first-line` de un elemento con cambios sin maquetar dan los de ahora;
+  daban los de la última maqueta.
+
+Amigatronics: scripts, de 451 a 176 ms en Linux y de 4,9-5,3 a 3,1 s en CoffinOS; la carga entera, de 11,7-12,9 a 9,3 s. Prueba:
+`test_jsdom_calculado_cadena` (cambios y lecturas al azar contra lo calculado desde cero, y 300 elementos uno dentro de otro).
+
+El corredor de WPT de Linux pide medidas exactas y casi no pasa por aquí: para probar esto hay que compilar `tools/wpt_testharness.dash` con
+`documento_exacto = false`.
+
+### 2026-12-31 — Fotos que pasan a verse mayores, JPEG progresivos y trazos cerrados de SVG
+- Una foto se decodifica al tamaño al que se ve. Si después se ve mayor (una miniatura que se abre en grande, la misma
+  dirección en dos sitios de la página), se quedaba con los píxeles de la pequeña. `imagenes_vista` lo nota y
+  `_imagen_crecer` la pone otra vez en la cola con su fichero, sin bajarla; la que hay se pinta mientras, y su `<img>` no
+  recibe otro `load`. Con menos de un cuarto de diferencia no se hace. En las webs guardadas, ninguna se decodifica dos
+  veces. Prueba: `test_imagenes_crecer`.
+- `_imagen_tamano_final` usa el tamaño visto también cuando es mayor que el de los atributos de la primera `<img>`.
+- Encontrado en el runtime de Dash y enviado a su sesión, con pruebas (Tachyon no lo lleva hasta compilar con ese Dash):
+  un JPEG progresivo se decodificaba entero para reducirlo luego (1900x1425 a 187 px: 739 ms y unos 24 MB; a N/8, 133 ms y
+  1,5 MB, en CoffinOS); uno cortado a medias cerraba el programa en Linux; y nanosvg partía 2047 veces la curva de
+  longitud cero que cierra casi todos los trazos (246 SVG de webs a tres tamaños, idénticos, en un 30 % menos de tiempo;
+  un pincel de 57 KB, cuatro veces más rápido). WordPress en CoffinOS con los dos: de 8,3 a 6,4 s.
+- Visto en CoffinOS (Amiberry): la miniatura de 60x45 que se ve después a 560x420 se decodifica otra vez en 0,7 s.
+- Batería de Linux 668/668 (15 saltados), Acid3 100, WPT de imágenes, fondos y máscaras 521/601 y the-img-element 528/626,
+  iguales que antes.
+
+### 2026-12-31 — Selectores `[class*=x]` al cambiar la clase, y estilos leídos sin maquetar que ya no se calculan de más
+- Si un guion cambiaba la clase de un elemento, las reglas con `[class*=x]`, `^=`, `$=`, `~=` o `[class]` no se
+  aplicaban al volver a maquetar (ni dejaban de aplicarse): `_estilo_toque` solo miraba las clases que nombran los
+  selectores. `Hojas.clase_pruebas` guarda cada una de esas pruebas y `_clase_prueba_cambia` dice si alguna cambia de
+  resultado; lo mismo con `[id^=x]` y dentro de `:has()`. Prueba: `test_estilo_clase_contiene`.
+- Sin medidas exactas (el Amiga), `getComputedStyle` e `innerText` de un elemento con cambios sin maquetar encima
+  calculaban su cadena de padres aunque el cambio no tuviera nada que ver: `wf-active` en `<html>`, un `<script>` que entra
+  y sale de `<body>`. `estilo_vivos_alto` (lib/estilo.dash) mira cada aviso una vez y apunta en el elemento qué puede haber
+  cambiado: él con todo lo suyo, sus hijos si dependen de sus hermanos, o solo lo de dentro que nombran las reglas. Los que
+  no, se quedan como están. También salen bien ahora, antes de maquetar, un `:has()` de más arriba y un `.a + .b`.
+- Las reglas con `:empty` apuntan a qué elementos se refieren (`Hojas.empty_de`): meter algo en una caja vacía ya no
+  rehace la caja entera si ninguna la nombra.
+- Amigatronics: estilos calculados en la carga, de 11.492 a 4.655; sus scripts, de 144 a 108 ms en Linux y de 2,98 a 2,47 s
+  en CoffinOS (dos medidas de cada). Las demás webs guardadas, igual.
+- Pruebas: `test_jsdom_calculado_vivos` (150 vueltas de cambios al azar y 1.800 estilos leídos a medias contra los que
+  salen al maquetar).
+
+### 2026-12-31 — Las pruebas ya no pasan por el D-Bus del escritorio
+
+- **Tope para las pruebas (`tools/turnos.py`, nuevo).** Cada programa con ventana abre una conexión al D-Bus de la sesión, que le cuesta dos
+  ficheros a `dbus-broker` (admite 1024), y cada `wpt_js.py` lanza 8 corredores: varias tandas a la vez lo tiraban, y con él el escritorio.
+  `wpt_js.py`, `wpt.py` y `tests_nativo.py` ponen `DBUS_SESSION_BUS_ADDRESS=disabled:` (quitar la variable no basta: se busca en
+  `/run/user/N/bus`) y piden turno: 32 procesos como mucho entre todas las tandas (`TACHYON_TURNOS`). El turno es un `flock` que hereda el
+  proceso, así que se suelta aunque muera. Con tres tandas a la vez: 32 vivos y ninguna conexión.
+- **`tests/run.py`:** los programas de más de 4 MB y los de memcheck corren con 64 MB más (su código es un solo trozo de casi 9, y con 16 aún
+  acababan algunos con RC=10 sin escribir nada), y `# solo-linux` vale también con una explicación detrás.
+
+### 2026-12-31 — Cambios del JavaScript que no cambian nada, y lo que entra vacío
+
+- **Lo mismo escrito de otra manera** (`estilo_valor_igual`): `0` y `0px`, un color con nombre y en `rgb()`, `translate(0)`. Al comparar el
+  estilo de antes con el de ahora contaban como un cambio, y se maquetaba la página.
+- **`[x=…]` de cualquier atributo.** `Hojas.pruebas` (antes `clase_pruebas`, solo la clase) guarda las pruebas de cada atributo que hacen los
+  selectores, y un cambio solo cuenta si alguna da otro resultado. Solo en los que nada más miran las reglas (`class`, `style`, `data-*`,
+  `aria-*`...): el `type` de un `<input>` decide además su `direction`. Una `--x` en el `style` de `<html>`, con una regla `[style*=…]` en
+  la hoja, rehacía el estilo de toda la página (WordPress).
+- **`width` y `height` puestos en un elemento que no los mira** (div, span, una imagen con su tamaño ya sabido) no maquetan.
+- **Un `<div>` que entra y solo lleva absolutos o fijos** (`maqueta_entra_vacia` con `fuera`): se le da su caja y se maquetan ellos solos. Y
+  el que sale sin haber ocupado nada (`maqueta_sale_vacia`), nada. Es lo que hace Modernizr en cada prueba.
+- Con la página guardada: la BBC y Commodore Spain ya no hacen ninguna maqueta entera por esto, y WordPress ya no rehace todo el estilo.
+  Amigatronics sí mueve de sitio sus columnas, y OpenStreetMap lleva el mapa dentro de un flex: siguen igual.
+- Fallos que ya estaban, encontrados con páginas al azar (`test_documento_suelto_azar`, `test_estilo_azar`):
+  - `innerHTML` en un elemento con algo absoluto dentro lo dejaba pintado aunque ya no estuviera (`Toque.vaciado`).
+  - Un `:has(.a:first-child)` se quedaba puesto si a su `.a` le quitaban la clase y se lo llevaban de sitio en el mismo guion (`HasAntes`).
+  - Lo que entraba en una caja que al final no se podía maquetar sola quedaba pintado encima de lo de detrás: lo guardado de esa prueba llevaba
+    el orden de antes (`Guardado.num`, `gu_num`). Solo no vale lo guardado con absolutos que pinta un elemento de fuera.
+  - Una caja con barra dentro de un fijo que va dentro de otro fijo se recortaba fuera de su sitio (`_mover_en`: su hueco no lleva nodo).
+- **`innerText` se lee en Dash** (`jsdom_leido`): la etiqueta de Google lee así la página entera, y en Amigatronics eran 6.000 estilos pedidos
+  uno a uno desde el JavaScript. El del preludio (`textoPintado`) queda para las sombras, la selección y las mayúsculas de lo que no es ASCII.
+  Comparados los dos en 26 páginas guardadas, elemento por elemento: iguales, y entre cuatro y cinco veces más rápido.
+- En CoffinOS, dos medidas de antes y dos de después, en ms. Poner al día lo que cambia el JavaScript: BBC, 1171 y 900 -> 329 y 278;
+  Commodore Spain, 528 y 460 -> 104 y 78; WordPress, 1574 y 1422 -> 1034 y 823. La carga entera: BBC, 6669 y 5841 -> 5723 y 4827; Commodore
+  Spain, 6079 y 5857 -> 5824 y 5485; Amigatronics, 9677 y 9206 -> 9307 y 8731; WordPress, 6213 y 6214 -> 6080 y 4252.
+- WPT de guiones (selectores, cascada, cssom, dom/nodes, position, overflow, img, selección e innerText) y de dibujos (7
+  carpetas, 2.403 de 2.738): los mismos que antes, sin ninguna pérdida.
+
+### 2026-12-31 — Las imágenes las decodifica solo Dash
+
+- **`libimg.a` sin decodificadores repetidos.** Llevaba stb_image, TJpgDec, libwebp y stb_truetype, que Dash ya pone (`image_decode`,
+  `font_from_ttf`). En Linux el enlazador tomaba los de aquí, y lo que se arreglaba en `runtime/imgdec` no llegaba: un JPEG progresivo
+  cortado salía con basura arriba. Quedan Brotli y Hubbub. `o/` se vacía antes de compilar: los `.o` viejos seguían entrando.
+- **nanosvg.** En el Amiga manda el de Dash, que no tenía lo de aquí (`spreadMethod`, foco, `objectBoundingBox`, `href`, filas iguales):
+  va en un parche para Dash con las dos copias juntas, y con los JPEG cortados como en los demás navegadores (blanco debajo, o lo que haya de
+  un progresivo). Fuera de aquí `third_party/nanosvg`, `tjpgd`, `libwebp` y `stb/stb_image*`; sus licencias, en los paquetes, salen de Dash.
+- Arreglado también: el punto exacto del foco de un degradado radial salía del color de fuera.
+- En CoffinOS, con ese Dash, `wordpress.org/news` pasa de 5,88 y 5,88 s a 4,08 y 4,07; Amigatronics, BBC y OpenStreetMap, igual.
+- Batería de Linux 670/670, Acid3 100, dibujos de `svg/` 317/452 y de `css-images` y `css-backgrounds` 521/601, los mismos que antes.
+
+### 2026-12-31 — El ejecutable de AmigaOS 4 pasa de 16 MB y la 0.17.0 no lo admite
+
+- Con lo de la 0.18, `Tachyon` de AmigaOS 4 pesa 17,5 MB. La 0.17.0, al actualizarse, lo bajaba y decía que no era Tachyon: busca
+  `$VER: Tachyon ` con `str_from_buffer` del fichero entero, y un texto de Dash no pasa de 16 MB (24 bits de su cabecera): salía vacío.
+- `actualizar_lleva` lo busca con `buffer_find_byte` y `buffer_equals`, sin copiar nada. Prueba: `test_actualizar_grande`.
+- Para los que ya están instalados, el ejecutable tiene que caber: `tools/adelgaza_os4.py` quita las recolocaciones de los saltos dentro de
+  `.text` (162.903, 2 MB), que el enlazador de AmigaOS 4 deja con `-q` y el de MorphOS no. Queda en 15,6 MB, con todas las demás secciones
+  iguales. `tools/paquete.sh` se para si alguno pasa de 16 MB. En los tres sistemas quedan entre 0,7 y 6 MB de margen.
+- Visto en AmigaOS 4.1 (QEMU), con un GitHub de mentira: la 0.17.0 publicada se actualiza a ese ejecutable y reinicia en él.
+- Tachyon mira si hay versión nueva una vez al día: para repetir la prueba, borrar antes el cajón entero.
+
+### 2026-12-31 — Las fotos que llegan antes que el JavaScript
+
+- **Sus avisos se guardan hasta que lo hay.** `documento_imagenes` sacaba los avisos (load, error, `complete`, `naturalWidth`) aunque
+  `d.js` fuera 0, y se perdían. No se notaba porque, tras los scripts, la página se repasaba entera y se repetían; sin ese repaso (los
+  cambios que no cambian nada ya no maquetan), www.bbc.com/news se quedaba sin una sola foto: las tapa con un fondo gris que quita
+  con su load. Ahora van a `d.avisos_js` y se dan en cuanto hay JavaScript; el load de la página los espera. En el Amiga, que espera
+  a las fotos de lo que se ve antes de los scripts, pasaba más.
+- Mirado también, con una página cuyo script llega el último: los `onload` y `onerror` de `<img>`, `<picture>`, `<input type=image>` e
+  `<image>` de SVG se perdían y ya llegan; los de `<iframe>`, `<object>` y `<script>`, `document.fonts` y las hojas, igual que con un
+  script rápido. Prueba: `test_img_antes_js`.
+- Batería de Linux 674/674 (una, `test_letras_trozos`, repetida sola), Acid3 100, y tres pruebas de imágenes en el Amiga emulado; la BBC
+  guardada, tres de tres con sus fotos.
+
+### 2026-12-31 — Un ancho calc() con % no cuenta al medir
+
+- **El menú de nasa.gov se partía en tres líneas.** Para saber lo más ancho del contenido de una caja, la maqueta le da 4000 px de
+  mentira. Un `width: 50%` ahí es auto, pero un `width: calc(100% - 12px)` se tomaba por 3988 px de verdad. Antes no se veía: esa cuenta
+  se pasaba de 32 bits, salía negativa y se dejaba; con el desborde arreglado (`_en_cien`), un flotante, un inline-block, una celda, una
+  tabla o una rejilla con eso dentro se iban a todo el ancho.
+- Ahora un % dentro de `calc()` o `min()` es como uno suelto (CSS Sizing 3, 5.2.1), en la medida de la caja (`medir_pc`), en lo que cuenta
+  de sus fondos, en las tablas y en las pistas de una rejilla sin ancho. Prueba: `test_calc_en_medida`, con los números de Chrome.
+- Se buscó comparando la versión publicada y esta en ocho webs con fotos, una al lado de la otra: las pruebas automáticas no lo veían.
+
+### 2026-12-31 — 1rem es la letra del <html> de cada documento
+
+- `estilo_rem` es una sola para todo el programa, y quedaba la del último documento al que se le dio estilo. Tras dar estilo a un
+  `<iframe>`, o a la página de otra pestaña, lo que cambiaba después en la primera se medía con la raíz del otro: www.rtve.es, con la
+  suya a 10 px, se veía a 16. `estilo_raiz_de(doc)` la repone al empezar una pasada de estilo o de maqueta. Prueba: `test_rem_marco`.
+- Dibujos de WPT, 44 carpetas: 6102 → 6105 de 7261 con esto y lo de `calc()`, ninguno a peor.
+
+### 2026-12-31 — Una caja fija dentro de otra, desde una sombra, y los colores de los SVG con espacios
+
+- `_mover_en` buscaba las cajas fijas subiendo por `padre`, que se acaba en la raíz de la sombra: si el anfitrión era
+  `position: fixed`, lo pintado dentro se movía con la caja fija de fuera, y la entrada de old.reddit.com salía vacía. Ahora sube
+  por `_ps`. Prueba: `test_fijo_en_sombra`.
+- `_svg_color` dejaba pasar `rgb()` sin convertir, y el decodificador solo lo lee con comas: `rgb(19 19 19/1)`, como lo escribe
+  Tailwind, salía gris en los iconos con `currentColor`. Venía de cb8f56df. Prueba: `test_svg_color_css`.
+
+### 2026-12-31 — El resplandor de nodejs.org: rounded-full, proporción con inset y difuminados que no caben
+
+- Desde 13140c99 se ve lo que lleva `z-index` negativo detrás del `<body>`, y en nodejs.org salía un rectángulo verde donde va un
+  círculo difuminado. Eran tres fallos de antes:
+  - `border-radius: 2147483647px` (el `rounded-full` de Tailwind): la suma de dos radios se pasaba de 32 bits y la caja salía
+    cuadrada, o no salía si llevaba filtro. `_radio_cabe` les pone un tope.
+  - Una caja absoluta con `inset: 0` y `aspect-ratio` se estiraba de alto. Con el ancho sabido, su alto sale de él.
+  - Un grupo con `blur()` de más de un millón de píxeles se pintaba sin difuminar. Desde 20 px de difuminado se prueba con dos
+    veces de margen en vez de tres, y si tampoco cabe no se pinta.
+- Prueba: `test_resplandor`. Quedan distintos de Chrome, como antes: `max-height` con `aspect-ratio` no estrecha la caja, y una con
+  proporción no crece si su contenido es más alto.
+
+### 2026-12-31 — Un font: var(...) que se queda sin tamaño hereda la letra
+
+- `h2 { font: var(--titular) }` con una variable sin tamaño no es un `font` válido, y al calcular tampoco vale: la letra se hereda.
+  Se ignoraba la regla y quedaba la del `<h2>` de fábrica, así que los titulares de reddit.com salían a 27 px en vez de a 18.
+  Prueba: `test_estilo_font_no_vale`.
+- Linux entero y Acid3 100. WPT de letras, variables, cascada y valores, sin cambios: 455 de 719 dibujos y 8956 de 10735 guiones.

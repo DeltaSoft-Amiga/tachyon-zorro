@@ -1,8 +1,6 @@
 #!/bin/sh
-# Los decodificadores de imágenes de dashweb (third_party/tjpgd, third_party/stb, el decodificador de
-# third_party/libwebp y third_party/nanosvg), stb_truetype y el descompresor Brotli (fuentes de @font-face, WOFF2) y
-# Hubbub (HTML5) en
-# build/img-lib/libimg.a, con sus cabeceras, para el "@link" de lib/imagen_dec.dash.
+# El descompresor Brotli y Hubbub (HTML5) en build/img-lib/libimg.a, con sus cabeceras, para el "@link" de lib/html5.dash. Los
+# decodificadores de imágenes y stb_truetype los pone Dash (runtime/imgdec: image_decode, font_from_ttf).
 #
 #   tools/build_img.sh
 #
@@ -13,22 +11,10 @@ R=$(cd "$(dirname "$0")/.." && pwd)
 GCC=${GCC:-/opt/amiga/bin/m68k-amigaos-gcc}
 B=$R/build/img-lib
 mkdir -p "$B"
-# Para 68020 con FPU, como dashweb (./dash --fpu): nanosvg llama a las funciones de -lm (pow, sqrtf...) y
-# un objeto sin FPU las leería del sitio equivocado (el resultado va en fp0, no en d0/d1): los SVG salían
-# de 0x0. IMG_CPU="" para un dashweb sin FPU (sin SVG fiable).
+# Para 68020 con FPU, como dashweb (./dash --fpu). IMG_CPU="" para un dashweb sin FPU.
 CPU=${IMG_CPU--m68020 -m68881}
 CF="-noixemul -O2 -fno-branch-count-reg -fomit-frame-pointer -fbbb=acfhilmnz0 -fno-delete-null-pointer-checks $CPU"
 . "$R/tools/emu68_cf.sh"
-$GCC $CF -I"$R/third_party/tjpgd" -c "$R/third_party/tjpgd/tjpgd.c" -o "$B/tjpgd.o"
-$GCC $CF -I"$R/third_party/stb" -c "$R/third_party/stb/stb_image_impl.c" -o "$B/stb_image.o"
-# libwebp: solo el decodificador (las partes en C de makefile.unix, sin las de SSE/NEON/MIPS)
-W=$R/third_party/libwebp
-mkdir -p "$B/webp"
-for f in "$W"/src/dec/*.c "$W"/src/dsp/*.c "$W"/src/utils/*.c; do
-    $GCC $CF -I"$W" -c "$f" -o "$B/webp/$(basename "$f" .c).o"
-done
-$GCC $CF -I"$R/third_party/nanosvg" -c "$R/third_party/nanosvg/nanosvg_impl.c" -o "$B/nanosvg.o"
-$GCC $CF -I"$R/third_party/stb" -c "$R/third_party/stb/stb_truetype_impl.c" -o "$B/stb_truetype.o"
 # Brotli (google/brotli 1.1.0, MIT): solo el descompresor, para las fuentes WOFF2 (lib/fuente_web.dash)
 BR=$R/third_party/brotli
 mkdir -p "$B/brotli_o"
@@ -43,15 +29,11 @@ for f in $(find "$H/libparserutils/src" "$H/libhubbub/src" -name "*.c" ! -name "
     $GCC $CF -fbbb=- -DNDEBUG -DWITHOUT_ICONV_FILTER -I"$H/libparserutils/include" -I"$H/libparserutils/src" -I"$H/libhubbub/include" -I"$H/libhubbub/src" -c "$f" -o "$B/hubbub_o/${o%.c}.o"
 done
 rm -f "$B/libimg.a"
-${AR:-/opt/amiga/bin/m68k-amigaos-ar} rcs "$B/libimg.a" "$B/tjpgd.o" "$B/stb_image.o" "$B/nanosvg.o" "$B/stb_truetype.o" "$B"/webp/*.o "$B"/hubbub_o/*.o "$B"/brotli_o/*.o
+${AR:-/opt/amiga/bin/m68k-amigaos-ar} rcs "$B/libimg.a" "$B"/hubbub_o/*.o "$B"/brotli_o/*.o
 # (las cabeceras, en build/img-lib/hubbub: se incluyen como <hubbub/hubbub.h>)
 rm -rf "$B/hubbub" "$B/hubbub_inc"
 cp -r "$H/libhubbub/include/hubbub" "$B/"
 rm -rf "$B/brotli"
 mkdir -p "$B/brotli"
 cp "$BR"/include/brotli/decode.h "$BR"/include/brotli/port.h "$BR"/include/brotli/types.h "$BR"/include/brotli/shared_dictionary.h "$B/brotli/"
-mkdir -p "$B/webp_inc/webp"
-cp "$W"/src/webp/decode.h "$W"/src/webp/types.h "$B/webp_inc/webp/"
-cp "$R/third_party/nanosvg/nanosvg.h" "$R/third_party/nanosvg/nanosvgrast.h" "$B/"
-cp "$R/third_party/tjpgd/tjpgd.h" "$R/third_party/tjpgd/tjpgdcnf.h" "$R/third_party/stb/stb_image.h" "$R/third_party/stb/stb_truetype.h" "$B/"
 ls -l "$B/libimg.a"

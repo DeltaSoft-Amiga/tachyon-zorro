@@ -41,6 +41,8 @@ long dwv_reloj(long v);                        /* ms ya sonados (reloj maestro),
 void dwv_servicio(long v);                     /* atender la salida de sonido (a menudo) */
 void dwv_pausa(long v, long pausa);
 long dwv_con_sonido(long v);
+long dwv_sonido_cola(long h);      /* (para la traza) ms de sonido en cola, y veces que se quedó sin nada que tocar */
+long dwv_sonido_cortes(long h);
 long dwv_ir(long v, long ms);
 long dwv_duracion(long v);
 void dwv_cerrar(long v);

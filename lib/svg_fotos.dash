@@ -1,0 +1,529 @@
+# Las fotos y los textos de un SVG que es una imagen (<img src="chapa.svg">, un fondo): <image href="data:image/png;base64,...">,
+# como salen los logotipos de Figma, Canva o Inkscape, y <text>, como las chapas de shields.io. nanosvg no los pinta: donde va
+# uno se deja una marca (svg_foto_marca, svg_letras_marca), y el SVG se dibuja por partes, con la foto o las letras entre lo que
+# se pinta antes y lo que se pinta después. (Los de un <svg> de la página los pone la maqueta.)
+#
+#   d = svg_decodificar(fichero, texto, 640, 480)       # en RGBA, a soltar con image_decoded_free; 0 si no se puede
+
+import "imagen_dec.dash"
+import "svg_camino.dash"
+import "maqueta.dash"
+
+@extern("fuente") func capa_imagen(b: Int, w: Int, h: Int, x: Int, y: Int, iw: Int, ih: Int, src: Int, sw: Int, sh: Int, k: Int, radios: Int) -> Int
+@extern("fuente") func capa_texto(b: Int, w: Int, h: Int, fuente: Int, estilo: Int, texto: String, x: Int, y: Int, rgb: Int, aparte: Int) -> Int
+@extern("fuente") func capa_caja(b: Int, w: Int, h: Int, x: Int, y: Int, cw: Int, ch: Int, radios: Int, g: Int, rgb: Int, alfa: Int) -> Int
+@extern("fuente") func capa_vuelta(i: Int, n: Int, e: Int) -> Int
+@extern("fuente") func capa_plano(dst: Int, dw: Int, dh: Int, src: Int, w: Int, h: Int) -> Int
+@extern("fuente") func capa_juntar(base: Int, capa: Int, n: Int) -> Int
+@extern("fuente") func capa_llena(b: Int, n: Int, rgb: Int, alfa: Int) -> Int
+@extern("fuente") func capa_opaca(b: Int, n: Int, v: Int) -> Int
+@extern("fuente") func capa_trozo(dst: Int, tw: Int, th: Int, src: Int, w: Int, h: Int, k: Int, x: Int, y: Int) -> Int
+
+const SVG_MARCA = "<!--=pon="          # (por donde se buscan; detrás, "foto=" o "letras=")
+const SVG_NADA = "<rect width=\"1\" height=\"1\" fill=\"#000000\" fill-opacity=\"0\" stroke=\"none\"></rect>"
+const SVG_FOTOS_MAX = 200
+
+# (el recuadro que no se ve es para que haya algo que dibujar, aunque no haya más que la foto)
+func svg_foto_marca(x: Double, y: Double, w: Double, h: Double, par: String, opaco: Int, fichero: String) -> String
+    r = SVG_MARCA + "foto=|" + str_from_double(x, 4) + "|" + str_from_double(y, 4) + "|" + str_from_double(w, 4) + "|" + str_from_double(h, 4)
+    return SVG_NADA + r + "|" + str_replace(par, "|", "") + "|" + opaco + "|" + fichero + "=-->"
+end
+
+# Un <text>: se guarda, con su documento, hasta que se suelte la imagen (svg_letras_soltar)
+struct SvgLetras
+    doc: Nodo
+    n: Nodo
+    dentro: [Double]
+end
+
+var _sf_letras: {Int: SvgLetras} = {}
+var _sf_cuantas: Int = 0
+
+func svg_letras_guardar(doc: Nodo, n: Nodo, dentro: [Double]) -> Int
+    _sf_cuantas = _sf_cuantas + 1
+    _sf_letras[_sf_cuantas] = SvgLetras(doc, n, dentro)
+    return _sf_cuantas
+end
+
+func svg_letras_quedan() -> Int
+    return _sf_letras.length
+end
+
+func svg_letras_soltar(cual: Int)
+    if _sf_letras.has(cual)
+        _sf_letras.remove(cual)
+    end
+end
+
+func svg_letras_marca(cual: Int) -> String
+    return SVG_NADA + SVG_MARCA + "letras=|" + cual + "=-->"
+end
+
+# De una caja v (x, y, ancho y alto) a otra, como dice preserveAspectRatio
+func svg_encajar(v: [Double], x: Double, y: Double, w: Double, h: Double, par: String) -> [Double]
+    var sx: Double = w / v[2]
+    var sy: Double = h / v[3]
+    var ox: Double = x
+    var oy: Double = y
+    if str_find(par, "none") < 0
+        if (sx < sy) == (str_find(par, "slice") < 0)
+            sy = sx
+        else
+            sx = sy
+        end
+        if str_find(par, "xMin") < 0
+            var sobra: Double = w - v[2] * sx
+            if str_find(par, "xMax") < 0
+                sobra = sobra / 2.0
+            end
+            ox = ox + sobra
+        end
+        if str_find(par, "YMin") < 0
+            var falta: Double = h - v[3] * sy
+            if str_find(par, "YMax") < 0
+                falta = falta / 2.0
+            end
+            oy = oy + falta
+        end
+    end
+    return [sx, 0.0, 0.0, sy, ox - v[0] * sx, oy - v[1] * sy]
+end
+
+# La matriz con la que capa_plano mira lo de atrás desde lo de delante
+func capa_vuelta_poner(v: [Double])
+    for k in (0..8)
+        var x: Double = v[k]
+        e = 0
+        while e < 60 and x < 500000000.0 and x > -500000000.0
+            x = x * 2.0
+            e = e + 1
+        end
+        capa_vuelta(k, Int(x), e)
+    end
+end
+
+func svg_decodificar(fichero: String, texto: String, maxw: Int, maxh: Int) -> Int
+    if str_find(texto, SVG_MARCA) < 0
+        return _sf_dibujar(fichero, texto, maxw, maxh)
+    end
+    d = _sf_por_partes(fichero, texto, maxw, maxh)
+    _sf_soltar()
+    return d
+end
+
+func _sf_dibujar(fichero: String, texto: String, maxw: Int, maxh: Int) -> Int
+    if not file_write_text(fichero, texto)
+        return 0
+    end
+    d = 0
+    if maxw >= 1280 and maxh >= 1024
+        d = image_decode(fichero, 0 - maxw, 0 - maxh)
+    else
+        d = image_decode(fichero, maxw, maxh)
+    end
+    if d != 0 and not image_decoded_alpha(d)
+        image_decoded_free(d)
+        return 0
+    end
+    return d
+end
+
+func _sf_forma(nombre: String) -> Bool
+    return nombre == "path" or nombre == "rect" or nombre == "circle" or nombre == "ellipse" or nombre == "line" or nombre == "polygon" or nombre == "polyline"
+end
+
+func _sf_atributo(tag: String, cual: String) -> String
+    p = str_find(tag, " " + cual + "=\"")
+    if p < 0
+        return ""
+    end
+    p = p + cual.length + 3
+    q = str_find_from(tag, "\"", p)
+    if q < 0
+        return ""
+    end
+    return tag[p:q]
+end
+
+# (lo que hay hasta aquí, dibujado encima de lo que ya había)
+func _sf_encima(base: Int, fichero: String, partes: [String], abiertas: [String], maxw: Int, maxh: Int) -> Int
+    k = abiertas.length - 1
+    while k >= 0
+        partes.push("</" + abiertas[k] + ">")
+        k = k - 1
+    end
+    d = _sf_dibujar(fichero, str_join(partes, ""), maxw, maxh)
+    if base == 0 or d == 0
+        if base == 0
+            return d
+        end
+        return base
+    end
+    n = image_decoded_width(d) * image_decoded_height(d)
+    if image_decoded_width(base) * image_decoded_height(base) == n
+        capa_juntar(image_decoded_pixels(base), image_decoded_pixels(d), n)
+    end
+    image_decoded_free(d)
+    return base
+end
+
+func _sf_por_partes(fichero: String, texto: String, maxw: Int, maxh: Int) -> Int
+    base = 0
+    fotos = 0
+    formas = 0
+    var trozo: [String] = []        # lo que falta por dibujar, con lo que lo envuelve
+    var queda: [String] = []        # lo mismo sin las formas: con lo que empieza el trozo siguiente
+    var abiertas: [String] = []
+    var giros: [String] = []
+    raiz = ""
+    i = 0
+    while i < texto.length
+        p = str_find_from(texto, "<", i)
+        if p < 0
+            break
+        end
+        if texto[p:p + SVG_MARCA.length] == SVG_MARCA
+            fin = str_find_from(texto, "=-->", p)
+            if fin < 0
+                break
+            end
+            sola = false
+            for x in abiertas
+                sola = sola or x == "defs"
+            end
+            if sola
+                # (en <defs> solo está para quien la use)
+                i = fin + 4
+                continue
+            end
+            if formas > 0 or base == 0
+                base = _sf_encima(base, fichero, trozo, abiertas, maxw, maxh)
+            end
+            if base == 0
+                return 0
+            end
+            marca = str_split(texto[p + SVG_MARCA.length:fin], "|")
+            fotos = fotos + 1
+            if marca[0] == "letras="
+                _sf_texto(base, Int(marca[1]), _sf_matriz(raiz, giros, base))
+            elif fotos <= SVG_FOTOS_MAX
+                _sf_foto(base, marca, _sf_matriz(raiz, giros, base))
+            end
+            formas = 0
+            var otro: [String] = [str_join(queda, "")]
+            trozo = otro
+            i = fin + 4
+            continue
+        end
+        if texto[p:p + 4] == "<!--"
+            fin = str_find_from(texto, "-->", p)
+            if fin < 0
+                break
+            end
+            i = fin + 3
+            continue
+        end
+        q = str_find_from(texto, ">", p)
+        if q < 0
+            break
+        end
+        tag = texto[p:q + 1]
+        cierra = str_code(tag, 1) == 47
+        a = 1
+        if cierra
+            a = 2
+        end
+        b = a
+        while b < tag.length and str_code(tag, b) > 32 and str_code(tag, b) != 62 and str_code(tag, b) != 47
+            b = b + 1
+        end
+        nombre = tag[a:b]
+        todo = texto[i:q + 1]
+        i = q + 1
+        trozo.push(todo)
+        if _sf_forma(nombre)
+            if not cierra and str_find(tag, "fill-opacity=\"0\" stroke=\"none\"") < 0
+                formas = formas + 1
+            end
+        else
+            queda.push(todo)
+        end
+        if cierra
+            if abiertas.length > 0
+                abiertas.remove(abiertas.length - 1)
+                giros.remove(giros.length - 1)
+            end
+        elif str_code(tag, tag.length - 2) != 47
+            if raiz == ""
+                raiz = tag
+            end
+            abiertas.push(nombre)
+            giros.push(_sf_atributo(tag, "transform"))
+        end
+    end
+    if formas > 0 or base == 0
+        base = _sf_encima(base, fichero, trozo, abiertas, maxw, maxh)
+    end
+    return base
+end
+
+# De donde está la marca a los píxeles de lo dibujado
+func _sf_matriz(raiz: String, giros: [String], d: Int) -> [Double]
+    var w: Double = str_to_double(_sf_atributo(raiz, "width"))
+    var h: Double = str_to_double(_sf_atributo(raiz, "height"))
+    m = matriz_nada()
+    if w <= 0.0 or h <= 0.0
+        return m
+    end
+    var px: [Double] = [Double(image_decoded_width(d)) / w, 0.0, 0.0, Double(image_decoded_height(d)) / h, 0.0, 0.0]
+    m = px
+    v = svg_numeros(_sf_atributo(raiz, "viewBox"))
+    if v.length == 4 and v[2] > 0.0 and v[3] > 0.0
+        m = matriz_por(m, svg_encajar(v, 0.0, 0.0, w, h, _sf_atributo(raiz, "preserveAspectRatio")))
+    end
+    for g in giros
+        if g != ""
+            m = matriz_por(m, svg_matriz(g))
+        end
+    end
+    return m
+end
+
+# (la última que se ha decodificado: un dibujo puede repetirla)
+var _sf_ultima: String = ""
+var _sf_puntos: Int = 0
+
+func _sf_soltar()
+    if _sf_puntos != 0
+        imagen_puntos_soltar(_sf_puntos)
+    end
+    _sf_puntos = 0
+    _sf_ultima = ""
+end
+
+# marca: "foto=", x, y, ancho y alto (-1: el de la foto), preserveAspectRatio, opacidad de 0 a 255 y fichero
+func _sf_foto(d: Int, marca: [String], m: [Double])
+    if marca.length < 8
+        return
+    end
+    if _sf_ultima != marca[7]
+        _sf_soltar()
+        _sf_ultima = marca[7]
+        _sf_puntos = imagen_puntos(marca[7], 0 - 1280, 0 - 1024)
+    end
+    f = _sf_puntos
+    if f == 0
+        return
+    end
+    fw = imagen_puntos_ancho(f)
+    fh = imagen_puntos_alto(f)
+    k = 3
+    if image_decoded_alpha(f)
+        k = 4
+    end
+    var x: Double = str_to_double(marca[1])
+    var y: Double = str_to_double(marca[2])
+    var w: Double = str_to_double(marca[3])
+    var h: Double = str_to_double(marca[4])
+    if w < 0.0 and h < 0.0
+        w = Double(fw)
+        h = Double(fh)
+    elif w < 0.0
+        w = h * Double(fw) / Double(fh)
+    elif h < 0.0
+        h = w * Double(fh) / Double(fw)
+    end
+    if w <= 0.0 or h <= 0.0
+        return
+    end
+    var suya: [Double] = [0.0, 0.0, Double(fw), Double(fh)]
+    e = svg_encajar(suya, x, y, w, h, marca[5])
+    # (con slice, el trozo de la foto que cabe en su caja)
+    x0 = 0
+    y0 = 0
+    cw = fw
+    ch = fh
+    if str_find(marca[5], "slice") >= 0 and str_find(marca[5], "none") < 0
+        x0 = Int((x - e[4]) / e[0] + 0.5)
+        y0 = Int((y - e[5]) / e[3] + 0.5)
+        cw = Int(w / e[0] + 0.5)
+        ch = Int(h / e[3] + 0.5)
+        if cw < 1 or ch < 1
+            return
+        end
+        var recortada: [Double] = [0.0, 0.0, Double(cw), Double(ch)]
+        e = svg_encajar(recortada, x, y, w, h, "none")
+    end
+    t = matriz_por(m, e)
+    ow = image_decoded_width(d)
+    oh = image_decoded_height(d)
+    opaco = Int(marca[6])
+    recta = t[1] < 0.0001 and t[1] > -0.0001 and t[2] < 0.0001 and t[2] > -0.0001 and t[0] > 0.0 and t[3] > 0.0
+    de = image_decoded_pixels(f)
+    copia = 0
+    if cw != fw or ch != fh or (k == 3 and not recta)
+        copia = buffer_alloc(cw * ch * 4)
+        if copia == 0
+            return
+        end
+        capa_trozo(copia, cw, ch, de, fw, fh, k, x0, y0)
+        de = copia
+        k = 4
+    end
+    if recta
+        ix = Int(floor(t[4] + 0.5))
+        iy = Int(floor(t[5] + 0.5))
+        iw = Int(floor(t[4] + t[0] * Double(cw) + 0.5)) - ix
+        ih = Int(floor(t[5] + t[3] * Double(ch) + 0.5)) - iy
+        if opaco >= 255
+            capa_imagen(image_decoded_pixels(d), ow, oh, ix, iy, iw, ih, de, cw, ch, k, 0)
+        else
+            b = buffer_alloc(ow * oh * 4)
+            if b != 0
+                capa_llena(b, ow * oh, 0, 0)
+                capa_imagen(b, ow, oh, ix, iy, iw, ih, de, cw, ch, k, 0)
+                _sf_poner(d, b, ow * oh, opaco)
+            end
+        end
+    else
+        _sf_girado(d, de, cw, ch, t, opaco)
+    end
+    if copia != 0
+        buffer_free(copia)
+    end
+end
+
+# Una capa de cw x ch puesta en d con la matriz t
+func _sf_girado(d: Int, de: Int, cw: Int, ch: Int, t: [Double], opaco: Int)
+    v = matriz_vuelta(t)
+    if v.length < 6
+        return
+    end
+    ow = image_decoded_width(d)
+    oh = image_decoded_height(d)
+    b = buffer_alloc(ow * oh * 4)
+    if b != 0
+        var nueve: [Double] = [v[0], v[2], v[4], v[1], v[3], v[5], 0.0, 0.0, 1.0]
+        capa_vuelta_poner(nueve)
+        capa_plano(b, ow, oh, de, cw, ch)
+        _sf_poner(d, b, ow * oh, opaco)
+    end
+end
+
+func _sf_texto(d: Int, cual: Int, m: [Double])
+    if not _sf_letras.has(cual)
+        return
+    end
+    s = _sf_letras[cual]
+    ow = image_decoded_width(d)
+    oh = image_decoded_height(d)
+    recta = m[1] < 0.0001 and m[1] > -0.0001 and m[2] < 0.0001 and m[2] > -0.0001 and m[0] > 0.0 and m[3] > m[0] * 0.99 and m[3] < m[0] * 1.01
+    var derecha: [Double] = m
+    if not recta
+        var e: Double = matriz_escala(m)
+        derecha = [e, 0.0, 0.0, e, 0.0, 0.0]
+    end
+    var opacos: [Int] = []
+    l = maqueta_svg_suelto(s.n, derecha, s.dentro, opacos)
+    if l.length == 0
+        return
+    end
+    if recta
+        _sf_letras_en(image_decoded_pixels(d), ow, oh, l, opacos, 0, 0)
+        return
+    end
+    # (girado, inclinado o estirado: derecho en una capa, y la capa en su sitio)
+    x0 = 1000000
+    y0 = 1000000
+    x1 = -1000000
+    y1 = -1000000
+    for c in l
+        x0 = _sf_menor(x0, c.x)
+        y0 = _sf_menor(y0, c.y)
+        x1 = _sf_mayor(x1, c.x + c.ancho)
+        y1 = _sf_mayor(y1, c.y + c.alto)
+    end
+    x0 = x0 - 2
+    y0 = y0 - 2
+    w = x1 + 2 - x0
+    h = y1 + 2 - y0
+    if w > 4000 or h > 4000 or w * h > 2000000
+        return
+    end
+    b = buffer_alloc(w * h * 4)
+    if b == 0
+        return
+    end
+    capa_llena(b, w * h, 0, 0)
+    _sf_letras_en(b, w, h, l, opacos, x0, y0)
+    var en: [Double] = [1.0 / derecha[0], 0.0, 0.0, 1.0 / derecha[3], Double(x0) / derecha[0], Double(y0) / derecha[3]]
+    _sf_girado(d, b, w, h, matriz_por(m, en), 255)
+    buffer_free(b)
+end
+
+func _sf_menor(a: Int, b: Int) -> Int
+    if a < b
+        return a
+    end
+    return b
+end
+
+func _sf_mayor(a: Int, b: Int) -> Int
+    if a > b
+        return a
+    end
+    return b
+end
+
+func _sf_letras_en(b: Int, w: Int, h: Int, l: [Dibujo], opacos: [Int], x0: Int, y0: Int)
+    i = 0
+    while i < l.length
+        # (los que van juntos con la misma opacidad)
+        j = i
+        mil = 1000
+        if i < opacos.length
+            mil = opacos[i]
+        end
+        while j < l.length and (j >= opacos.length or opacos[j] == mil)
+            j = j + 1
+        end
+        en = b
+        if mil < 995
+            en = 0
+            if mil > 0
+                en = buffer_alloc(w * h * 4)
+            end
+            if en == 0
+                i = j
+                continue
+            end
+            capa_llena(en, w * h, 0, 0)
+        end
+        for k in (i..j - 1)
+            c = l[k]
+            if c.tipo == D_TEXTO
+                capa_texto(en, w, h, c.fuente, c.estilo, c.texto, c.x - x0, c.y - y0, c.color, 0)
+            elif c.tipo == D_LINEA
+                alto = c.alto
+                if alto < 1
+                    alto = 1
+                end
+                capa_caja(en, w, h, c.x - x0, c.y - y0, c.ancho, alto, 0, 0, c.color, 255)
+            end
+        end
+        if en != b
+            capa_opaca(en, w * h, mil * 255 / 1000)
+            capa_juntar(b, en, w * h)
+            buffer_free(en)
+        end
+        i = j
+    end
+end
+
+func _sf_poner(d: Int, b: Int, n: Int, opaco: Int)
+    if opaco < 255
+        capa_opaca(b, n, opaco)
+    end
+    capa_juntar(image_decoded_pixels(d), b, n)
+    buffer_free(b)
+end

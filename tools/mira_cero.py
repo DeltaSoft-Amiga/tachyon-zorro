@@ -19,7 +19,7 @@ def mira(donde, funcion, lineas, destinos):
         if sitio in destinos:
             cero = {}
         nombre, _, partes = orden.partition(" ")
-        m = re.match(r"subal (a[0-5]),\1$", orden) or re.match(r"(?:moveal|moveaw) #0,(a[0-5])$", orden)
+        m = re.match(r"subal (a[0-6]),\1$", orden) or re.match(r"(?:moveal|moveaw) #0,(a[0-6])$", orden)
         if m:
             cero[m[1]] = sitio
             continue
@@ -51,7 +51,7 @@ def fichero(f):
             if lineas:
                 lineas[-1][2] = True
         elif m := re.match(r"^\s*([0-9a-f]+):\s+(.*)$", linea):
-            orden = re.sub(r"\s+", " ", m[2].strip()).replace("%", "")
+            orden = re.sub(r"\bfp\b", "a6", re.sub(r"\s+", " ", m[2].strip()).replace("%", ""))   # (objdump llama fp a a6)
             lineas.append([int(m[1], 16), orden, False])
             if x := re.match(r"(?:b|j|db|fb)\w+ .*?([0-9a-f]+) <", orden):
                 destinos.add(int(x[1], 16))

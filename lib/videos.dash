@@ -15,6 +15,7 @@ import "http.dash"
 import "url.dash"
 import "dom.dash"
 import "temporal.dash"
+import "idioma.dash"
 
 const V_PARADO = 0       # aún no se ha pulsado
 const V_TRAYENDO = 1
@@ -43,6 +44,7 @@ struct Reproductor
     hay_imagen: Bool = false
     buscando: Bool = false   # en pausa se ha saltado a algo que aún no está: al llegar, su imagen
     error: String = ""
+    error_dicho: Bool = false    # (videos_fallo ya lo dio)
     decodificadas: Int = 0   # desde que empezó a sonar
     mostradas: Int = 0       # las que llegaron a pintarse (las demás se saltaron por ir tarde)
     t_decodificar: Int = 0   # ms decodificando
@@ -54,6 +56,8 @@ struct Reproductor
     probar_en: Int = 0       # bytes bajados con los que probar a abrirlo antes de tenerlo entero
     esperando: Bool = false  # suena mientras se baja y la imagen siguiente aún no ha llegado
     t_espera: Int = 0        # time_ms() de cuando empezó a esperar
+    cola_menos: Int = -1     # (traza) lo menos que ha llevado el sonido por delante, y cuándo se dijo
+    t_cola: Int = 0
     bajada_rota: Bool = false  # la descarga falló a medias: lo que falte ya no llegará
     sin_memoria: Bool = false  # deja de traerse por falta de memoria: suena lo que llegó (_video_sin_sitio)
     # se trae en trozos sueltos (lib/http.dash http_volcar_en_trozos; tarea 64g): la tabla del vídeo (video_trozos_
@@ -443,6 +447,7 @@ func videos_alternar(vs: Videos, n: Nodo, base: String)
     end
     if r.estado == V_PARADO or r.estado == V_ERROR
         r.error = ""
+        r.error_dicho = false
         # (otra vez: lo de antes, fuera; el vídeo primero, que lee de los trozos)
         if r.v != 0
             video_cerrar(r.v)
@@ -510,7 +515,7 @@ func _video_empezar(r: Reproductor)
     end
     if r.v == 0
         r.estado = V_ERROR
-        r.error = "no se puede reproducir"
+        r.error = tr(749, "This video can't be played")
         return
     end
     _video_arrancar(r)
@@ -581,7 +586,7 @@ func videos_avanzar(vs: Videos) -> Bool
             end
             if r.v == 0 and r.sin_memoria
                 r.estado = V_ERROR
-                r.error = "sin memoria para el vídeo"
+                r.error = tr(750, "Out of memory for this video")
                 cambio = true
             elif r.v == 0 and ((a and b) or r.hd_img.error or r.hd_son.error)
                 # (no vale: se piden otra vez si fue la red, y si no, a buscar el MP4 único)
@@ -605,7 +610,7 @@ func videos_avanzar(vs: Videos) -> Bool
                 r.probar_en = 0
                 if not _video_probar(r)
                     r.estado = V_ERROR
-                    r.error = "sin memoria para el vídeo"
+                    r.error = tr(750, "Out of memory for this video")
                 end
                 cambio = true
             elif http_avanzar(r.carga)
@@ -621,7 +626,7 @@ func videos_avanzar(vs: Videos) -> Bool
                     r.estado = V_RESOLVIENDO
                 else
                     r.estado = V_ERROR
-                    r.error = "no se pudo traer"
+                    r.error = tr(751, "This video could not be fetched")
                 end
                 cambio = true
             elif _video_probar(r)
@@ -877,6 +882,22 @@ func videos_pila_traza()
     end
 end
 
+# (con la TRAZA) cada 5 s, lo menos que ha llevado el sonido por delante y las veces que se quedó sin nada que tocar
+func _video_sonido_traza(r: Reproductor)
+    if not video_con_sonido(r.v)
+        return
+    end
+    cola = video_sonido_cola(r.v)
+    if r.cola_menos < 0 or cola < r.cola_menos
+        r.cola_menos = cola
+    end
+    if time_ms() - r.t_cola > 5000
+        r.t_cola = time_ms()
+        traza("vídeo: sonido, " + r.cola_menos + " ms por delante lo menos, " + video_sonido_cortes(r.v) + " cortes; " + r.mostradas + " imágenes")
+        r.cola_menos = -1
+    end
+end
+
 func videos_adelantar(vs: Videos) -> Bool
     acabado = false
     if not _video_fallo_dicho
@@ -887,6 +908,9 @@ func videos_adelantar(vs: Videos) -> Bool
         end
     end
     for r in vs.lista
+        if traza_activa and r.estado == V_SONANDO
+            _video_sonido_traza(r)
+        end
         if r.estado == V_SONANDO and not r.lista
             _video_decodificar(r)
             r.fin_vuelta = time_ms()
@@ -926,7 +950,7 @@ func _video_decodificar(r: Reproductor)
     end
     if s == 2
         r.estado = V_ERROR
-        r.error = "la descarga se cortó"
+        r.error = tr(752, "The video download was cut short")
         return
     end
     if s != 1
@@ -1019,6 +1043,18 @@ func videos_estado(vs: Videos) -> VideoEstado
         end
     end
     return VideoEstado(VE_NADA)
+end
+
+# El motivo de un vídeo que acaba de fallar, una sola vez ("": ninguno). Hay que repintar la página: su cartel, con el
+# motivo encima, no lo pinta pintar_videos
+func videos_fallo(vs: Videos) -> String
+    for r in vs.lista
+        if r.estado == V_ERROR and not r.error_dicho
+            r.error_dicho = true
+            return r.error
+        end
+    end
+    return ""
 end
 
 # Milisegundos hasta que toca la siguiente imagen de algún vídeo que suena (1 si ya toca); -1 si no suena
@@ -1290,6 +1326,15 @@ func videos_sin_empezar(vs: Videos, n: Nodo) -> Bool
     end
     r = videos_de(vs, n)
     return r == nil or r.estado == V_PARADO or r.estado == V_ERROR
+end
+
+# ¿Tiene ya alguna imagen suya que enseñar?
+func videos_con_imagen(vs: Videos, n: Nodo) -> Bool
+    if vs == nil
+        return false
+    end
+    r = videos_de(vs, n)
+    return r != nil and r.hay_imagen
 end
 
 # El botón de reproducir (y el error, si lo hubo) encima del cartel
