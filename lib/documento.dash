@@ -3171,6 +3171,9 @@ func _documento_mueven(d: Documento, toques: [Toque], cambios: [EstiloCambio]) -
             if q.tipo == DOM_COMENTARIO or (q.estilo != nil and _val_estilo(q.estilo, "display", "") == "none")
                 continue
             end
+            if q.padre == nil and maqueta_sale_vacia(d.doc, t.nodo, q)
+                continue
+            end
             if q.tipo == DOM_ELEMENTO and q.padre == nil
                 # (entró y salió antes de tener estilo: el <div> con que se mide la barra de desplazamiento)
                 if q.estilo == nil or not q.estilo.has("display")
@@ -3186,8 +3189,12 @@ func _documento_mueven(d: Documento, toques: [Toque], cambios: [EstiloCambio]) -
             if t.nodo.tipo == DOM_COMENTARIO
                 continue
             end
-            if _dentro_de_nodo(t.nodo, d.doc) and not _documento_sin_caja(t.nodo) and not _documento_puede_suelto(d, t.nodo) and maqueta_entra_vacia(d.pagina, d.doc, t.nodo)
+            var sueltos: [Nodo] = []
+            if _dentro_de_nodo(t.nodo, d.doc) and not _documento_sin_caja(t.nodo) and not _documento_puede_suelto(d, t.nodo) and maqueta_entra_vacia(d.pagina, d.doc, t.nodo, sueltos)
                 vacias.push(t.nodo)
+                for h in sueltos
+                    r.push(Toque(TOQUE_ENTRA, h, "", "", ""))
+                end
                 continue
             end
         end
@@ -3210,7 +3217,7 @@ func _documento_mueven(d: Documento, toques: [Toque], cambios: [EstiloCambio]) -
             if dice == CAMBIO_NADA
                 continue
             end
-            if dice == CAMBIO_DISPLAY and maqueta_entra_vacia(d.pagina, d.doc, c.nodo)
+            if dice == CAMBIO_DISPLAY and maqueta_entra_vacia(d.pagina, d.doc, c.nodo, nil)
                 # (un <microsoft-analytics> vacío que pasa a ser un bloque: nada)
                 vacias.push(c.nodo)
                 continue
@@ -3259,7 +3266,7 @@ const CAMBIO_ALGO = 2
 func _documento_cambio_dice(viejo: {String: String}, nuevo: {String: String}) -> Int
     r = CAMBIO_NADA
     for k in nuevo.keys()
-        if not viejo.has(k) or viejo[k] != nuevo[k]
+        if not viejo.has(k) or not estilo_valor_igual(k, viejo[k], nuevo[k])
             if k == "display" and viejo.has(k) and viejo[k] == "inline" and nuevo[k] == "block"
                 # (un absoluto o fijo es un bloque diga lo que diga)
                 if not (_documento_fuera_del_flujo(viejo) and _documento_fuera_del_flujo(nuevo))
@@ -3913,10 +3920,28 @@ func _documento_atributo_pide(n: Nodo, k: String) -> Int
         if q == "option" or q == "optgroup"
             return ATRIBUTO_MUEVE
         end
-    elif k == "srcset" or k == "width" or k == "height" or k == "colspan" or k == "rowspan" or k == "selected" or k == "alt" or k == "dir" or k == "align" or k == "valign" or k == "bgcolor" or k == "color" or k == "face" or k == "border" or k == "cellpadding" or k == "cellspacing" or k == "nowrap" or k == "poster" or k == "data" or k == "start" or k == "reversed" or k == "viewbox" or k == "d" or k == "points"
+    elif k == "width" or k == "height"
+        return _documento_medida_pide(n)
+    elif k == "srcset" or k == "colspan" or k == "rowspan" or k == "selected" or k == "alt" or k == "dir" or k == "align" or k == "valign" or k == "bgcolor" or k == "color" or k == "face" or k == "border" or k == "cellpadding" or k == "cellspacing" or k == "nowrap" or k == "poster" or k == "data" or k == "start" or k == "reversed" or k == "viewbox" or k == "d" or k == "points"
         return ATRIBUTO_MUEVE
     end
     return ATRIBUTO_NADA
+end
+
+# width y height: en un <div> o un <span> no son nada (jQuery los quita y los pone para medir). Los de una <img> son estilo
+# (_pistas_html), y además su proporción mientras no se sabe la de la foto: si ya se sabe, nada más
+func _documento_medida_pide(n: Nodo) -> Int
+    q = n.nombre
+    if q == "img"
+        if n.raro.nat_w > 0 and n.raro.nat_h > 0
+            return ATRIBUTO_NADA
+        end
+        return ATRIBUTO_MUEVE
+    end
+    if q == "div" or q == "span" or q == "p" or q == "a" or q == "li" or q == "ul" or q == "body" or q == "section" or q == "button" or (q == "input" and not dom_input_imagen(n))
+        return ATRIBUTO_NADA
+    end
+    return ATRIBUTO_MUEVE
 end
 
 # Los controles que solo hay que pintar otra vez, a la zona que se repinta
@@ -4133,6 +4158,18 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
         if t.tipo == TOQUE_CONTENIDO and not _documento_sin_caja(t.nodo) and not _documento_texto_igual(d, t.nodo, false)
             return _lig_no("un texto que cambia de forma", t.nodo)
         end
+        if t.tipo == TOQUE_CONTENIDO and t.vaciado != nil and not _documento_sin_caja(t.nodo)
+            # (y los que se fueron con el texto de antes, que podían estar fuera del flujo: innerHTML en un elemento con un menú
+            # absoluto dentro lo dejaba pintado)
+            for q in t.vaciado
+                if q.tipo == DOM_ELEMENTO and q.estilo != nil and q.estilo.has("display") and q.estilo["display"] != "none"
+                    if not _documento_fuera_del_flujo(q.estilo) or maqueta_en_rodillo(d.pagina, t.nodo)
+                        return _lig_no("un elemento que sale", t.nodo)
+                    end
+                    fuera.push(q)
+                end
+            end
+        end
         # (uno que entró y ya salió, como el <script> de un JSONP: no llegó a tener estilo ni dibujos; tarea 76)
         if t.tipo == TOQUE_ENTRA and _dentro_de_nodo(t.nodo, d.doc) and not _documento_sin_caja(t.nodo)
             return _lig_no("un elemento que entra", t.nodo)
@@ -4239,7 +4276,7 @@ func _documento_sin_maqueta(d: Documento, toques: [Toque], cambios: [EstiloCambi
         end
         # (primero si cambia y luego si es de las que no mueven: 3600 cambios de visibility de html5test, 1,3 s)
         for k in n.estilo.keys()
-            if (not c.viejo.has(k) or c.viejo[k] != n.estilo[k]) and not (retoca and _documento_de_retoque(k, c.viejo, n.estilo)) and not _documento_ligera_de(k, c.viejo, n.estilo) and not (corre != nil and (k == "left" or k == "top")) and not (k == "color" and _documento_color_ligero(n, c.viejo)) and not (cambia_anim and _documento_de_animacion(k))
+            if (not c.viejo.has(k) or not estilo_valor_igual(k, c.viejo[k], n.estilo[k])) and not (retoca and _documento_de_retoque(k, c.viejo, n.estilo)) and not _documento_ligera_de(k, c.viejo, n.estilo) and not (corre != nil and (k == "left" or k == "top")) and not (k == "color" and _documento_color_ligero(n, c.viejo)) and not (cambia_anim and _documento_de_animacion(k))
                 viejo = "(nada)"
                 if c.viejo.has(k)
                     viejo = c.viejo[k]
@@ -4667,7 +4704,7 @@ func _documento_pseudo_ligero(viejo: Nodo, nuevo: Nodo) -> Bool
         return false
     end
     for k in nuevo.estilo.keys()
-        if not _documento_ligera_de(k, viejo.estilo, nuevo.estilo) and (not viejo.estilo.has(k) or viejo.estilo[k] != nuevo.estilo[k])
+        if not _documento_ligera_de(k, viejo.estilo, nuevo.estilo) and (not viejo.estilo.has(k) or not estilo_valor_igual(k, viejo.estilo[k], nuevo.estilo[k]))
             return false
         end
     end
@@ -4700,7 +4737,7 @@ end
 # ¿Solo cambia display (y lo que no mueve nada)?
 func _documento_solo_display(viejo: {String: String}, nuevo: {String: String}) -> Bool
     for k in nuevo.keys()
-        if k != "display" and not _documento_ligera_de(k, viejo, nuevo) and (not viejo.has(k) or viejo[k] != nuevo[k])
+        if k != "display" and not _documento_ligera_de(k, viejo, nuevo) and (not viejo.has(k) or not estilo_valor_igual(k, viejo[k], nuevo[k]))
             return false
         end
     end

@@ -14309,3 +14309,31 @@ El corredor de WPT de Linux pide medidas exactas y casi no pasa por aquí: para 
   proceso, así que se suelta aunque muera. Con tres tandas a la vez: 32 vivos y ninguna conexión.
 - **`tests/run.py`:** los programas de más de 4 MB y los de memcheck corren con 64 MB más (su código es un solo trozo de casi 9, y con 16 aún
   acababan algunos con RC=10 sin escribir nada), y `# solo-linux` vale también con una explicación detrás.
+
+### 2026-12-31 — Cambios del JavaScript que no cambian nada, y lo que entra vacío
+
+- **Lo mismo escrito de otra manera** (`estilo_valor_igual`): `0` y `0px`, un color con nombre y en `rgb()`, `translate(0)`. Al comparar el
+  estilo de antes con el de ahora contaban como un cambio, y se maquetaba la página.
+- **`[x=…]` de cualquier atributo.** `Hojas.pruebas` (antes `clase_pruebas`, solo la clase) guarda las pruebas de cada atributo que hacen los
+  selectores, y un cambio solo cuenta si alguna da otro resultado. Solo en los que nada más miran las reglas (`class`, `style`, `data-*`,
+  `aria-*`...): el `type` de un `<input>` decide además su `direction`. Una `--x` en el `style` de `<html>`, con una regla `[style*=…]` en
+  la hoja, rehacía el estilo de toda la página (WordPress).
+- **`width` y `height` puestos en un elemento que no los mira** (div, span, una imagen con su tamaño ya sabido) no maquetan.
+- **Un `<div>` que entra y solo lleva absolutos o fijos** (`maqueta_entra_vacia` con `fuera`): se le da su caja y se maquetan ellos solos. Y
+  el que sale sin haber ocupado nada (`maqueta_sale_vacia`), nada. Es lo que hace Modernizr en cada prueba.
+- Con la página guardada: la BBC y Commodore Spain ya no hacen ninguna maqueta entera por esto, y WordPress ya no rehace todo el estilo.
+  Amigatronics sí mueve de sitio sus columnas, y OpenStreetMap lleva el mapa dentro de un flex: siguen igual.
+- Fallos que ya estaban, encontrados con páginas al azar (`test_documento_suelto_azar`, `test_estilo_azar`):
+  - `innerHTML` en un elemento con algo absoluto dentro lo dejaba pintado aunque ya no estuviera (`Toque.vaciado`).
+  - Un `:has(.a:first-child)` se quedaba puesto si a su `.a` le quitaban la clase y se lo llevaban de sitio en el mismo guion (`HasAntes`).
+  - Lo que entraba en una caja que al final no se podía maquetar sola quedaba pintado encima de lo de detrás: lo guardado de esa prueba llevaba
+    el orden de antes (`Guardado.num`, `gu_num`). Solo no vale lo guardado con absolutos que pinta un elemento de fuera.
+  - Una caja con barra dentro de un fijo que va dentro de otro fijo se recortaba fuera de su sitio (`_mover_en`: su hueco no lleva nodo).
+- **`innerText` se lee en Dash** (`jsdom_leido`): la etiqueta de Google lee así la página entera, y en Amigatronics eran 6.000 estilos pedidos
+  uno a uno desde el JavaScript. El del preludio (`textoPintado`) queda para las sombras, la selección y las mayúsculas de lo que no es ASCII.
+  Comparados los dos en 26 páginas guardadas, elemento por elemento: iguales, y entre cuatro y cinco veces más rápido.
+- En CoffinOS, dos medidas de antes y dos de después, en ms. Poner al día lo que cambia el JavaScript: BBC, 1171 y 900 -> 329 y 278;
+  Commodore Spain, 528 y 460 -> 104 y 78; WordPress, 1574 y 1422 -> 1034 y 823. La carga entera: BBC, 6669 y 5841 -> 5723 y 4827; Commodore
+  Spain, 6079 y 5857 -> 5824 y 5485; Amigatronics, 9677 y 9206 -> 9307 y 8731; WordPress, 6213 y 6214 -> 6080 y 4252.
+- WPT de guiones (selectores, cascada, cssom, dom/nodes, position, overflow, img, selección e innerText) y de dibujos (7
+  carpetas, 2.403 de 2.738): los mismos que antes, sin ninguna pérdida.

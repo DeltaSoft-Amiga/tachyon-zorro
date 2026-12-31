@@ -2098,6 +2098,404 @@ end
     return false
 end
 
+# === innerText ===
+# El texto de un elemento como se lee en la página (HTML, "rendered text collection steps"): lo mismo que textoPintado, del
+# preludio, que se queda con lo que aquí no se hace (sombras, la selección y las mayúsculas de lo que no es ASCII). Los scripts
+# de medida de Google leen así la página entera, y uno a uno desde el JavaScript eran seis mil estilos pedidos
+struct TextoLeido
+    l: [String]
+    utf8: Bool
+    tocado: Bool
+    saltos: Int = 0        # pedidos entre bloques
+    hueco: Bool = false    # un blanco pendiente
+    lleno: Bool = false    # hay algo en la línea
+    raro: Bool = false     # algo que no se hace aquí: vale lo del preludio
+    de: Nodo = nil         # de quién son ws y tt
+    ws: String = ""
+    tt: String = ""
+end
+
+var _leido_no: {String: Int} = nil
+
+# 1: ocupa su sitio, sin texto; 2: no sale
+func _leido_clase(nombre: String) -> Int
+    if _leido_no == nil
+        var d: {String: Int} = {}
+        for k in css_partir("audio video canvas iframe object img input textarea progress meter embed", 32)
+            d[k] = 1
+        end
+        for k in css_partir("script style head template noscript title defs desc", 32)
+            d[k] = 2
+        end
+        _leido_no = d
+    end
+    return _leido_no.get(nombre, 0)
+end
+
+func _leido_dice(p: TextoLeido, n: Nodo, prop: String) -> String
+    e = n.estilo
+    if p.tocado or e == nil or n.raro.trans != nil or n.raro.web_de != nil
+        return jsdom_estilo_calculado(n, prop)
+    elif e.has(prop) and not (prop == "display" and e.has("-dw-l-display"))
+        return e[prop]
+    elif prop == "float"
+        return "none"
+    elif prop == "position"
+        return "static"
+    end
+    return jsdom_estilo_calculado(n, prop)
+end
+
+func _leido_pide(p: TextoLeido, k: Int)
+    if (p.lleno or p.l.length > 0) and k > p.saltos
+        p.saltos = k
+    end
+    p.hueco = false
+end
+
+func _leido_suelta(p: TextoLeido)
+    if p.saltos > 0
+        if p.saltos == 2
+            p.l.push("\n\n")
+        else
+            p.l.push("\n")
+        end
+        p.saltos = 0
+        p.lleno = false
+    end
+end
+
+func _leido_salto(p: TextoLeido, con: String)
+    _leido_suelta(p)
+    p.l.push(con)
+    p.hueco = false
+    p.lleno = false
+end
+
+func _leido_mayus(p: TextoLeido, t: String) -> String
+    if p.tt != "uppercase" and p.tt != "lowercase" and p.tt != "capitalize"
+        return t
+    end
+    i = 0
+    while i < t.length
+        if str_code(t, i) > 127
+            p.raro = true
+            return t
+        end
+        i = i + 1
+    end
+    if p.tt == "uppercase"
+        return str_upper(t)
+    elif p.tt == "lowercase"
+        return str_lower(t)
+    end
+    var l: [String] = []
+    desde = 0
+    antes = 32
+    i = 0
+    while i < t.length
+        c = str_code(t, i)
+        if c >= 97 and c <= 122 and (antes == 32 or antes >= 9 and antes <= 13 or antes == 40 or antes == 91 or antes == 45)
+            l.push(t[desde:i])
+            l.push(str_char(c - 32))
+            desde = i + 1
+        end
+        antes = c
+        i = i + 1
+    end
+    l.push(t[desde:])
+    return str_join(l, "")
+end
+
+func _leido_linea(p: TextoLeido, t: String)
+    # (los blancos seguidos, uno; los de los lados, aparte)
+    var l: [String] = []
+    desde = -1
+    i = 0
+    while i < t.length
+        c = str_code(t, i)
+        if c == 32 or c == 9 or c == 10 or c == 13 or c == 12
+            if desde >= 0
+                l.push(t[desde:i])
+                desde = -1
+            end
+        elif desde < 0
+            desde = i
+        end
+        i = i + 1
+    end
+    if t.length == 0
+        return
+    end
+    c = str_code(t, 0)
+    if (c == 32 or c == 9 or c == 10 or c == 13 or c == 12) and p.lleno and p.saltos == 0
+        p.hueco = true
+    end
+    if desde >= 0
+        l.push(t[desde:])
+    end
+    if l.length == 0
+        return
+    end
+    _leido_suelta(p)
+    if p.hueco
+        p.l.push(" ")
+    end
+    if l.length == 1
+        p.l.push(_leido_mayus(p, l[0]))
+    else
+        p.l.push(_leido_mayus(p, str_join(l, " ")))
+    end
+    p.hueco = desde < 0
+    p.lleno = true
+end
+
+func _leido_texto(p: TextoLeido, n: Nodo, e: Nodo)
+    t = n.texto
+    if p.utf8
+        t = _jsdom_unicode_de(n)
+    end
+    if t == ""
+        return
+    end
+    if e != p.de
+        p.de = e
+        p.ws = _leido_dice(p, e, "white-space")
+        p.tt = _leido_dice(p, e, "text-transform")
+    end
+    ws = p.ws
+    if ws == "" or ws == "normal" or ws == "nowrap"
+        _leido_linea(p, t)
+    elif ws == "pre" or ws == "pre-wrap" or ws == "break-spaces" or ws == "preserve"
+        _leido_suelta(p)
+        if p.hueco
+            p.l.push(" ")
+            p.hueco = false
+        end
+        p.l.push(_leido_mayus(p, str_replace(str_replace(t, "\r\n", "\n"), "\r", "\n")))
+        p.lleno = true
+    elif str_starts(ws, "pre-line") or str_find(ws, "preserve-breaks") >= 0
+        primera = true
+        for x in str_split(t, "\n")
+            if not primera
+                _leido_salto(p, "\n")
+            end
+            primera = false
+            _leido_linea(p, x)
+        end
+    else
+        _leido_linea(p, t)
+    end
+end
+
+# ¿Tiene detrás algún hermano con ese display?
+func _leido_hermano(p: TextoLeido, l: [Nodo], i: Int, d: String) -> Bool
+    j = i + 1
+    while j < l.length
+        if l[j].tipo == DOM_ELEMENTO and _leido_dice(p, l[j], "display") == d
+            return true
+        end
+        j = j + 1
+    end
+    return false
+end
+
+func _leido_con_tr(n: Nodo) -> Bool
+    for h in n.hijos
+        if h.tipo == DOM_ELEMENTO and (h.nombre == "tr" or _leido_con_tr(h))
+            return true
+        end
+    end
+    return false
+end
+
+func _leido_ultima_fila(p: TextoLeido, n: Nodo, l: [Nodo], i: Int) -> Bool
+    if _leido_hermano(p, l, i, "table-row")
+        return false
+    end
+    a = n.padre
+    while a != nil and a.tipo == DOM_ELEMENTO and a.padre != nil
+        d = _leido_dice(p, a, "display")
+        if d != "table-row-group" and d != "table-header-group" and d != "table-footer-group"
+            break
+        end
+        pasado = false
+        for q in a.padre.hijos
+            if q == a
+                pasado = true
+            elif pasado and q.tipo == DOM_ELEMENTO
+                d = _leido_dice(p, q, "display")
+                if (str_starts(d, "table-row") or str_starts(d, "table-header") or str_starts(d, "table-footer")) and (q.nombre == "tr" or _leido_con_tr(q))
+                    return false
+                end
+            end
+        end
+        a = a.padre
+    end
+    return true
+end
+
+# n, el i de sus hermanos l; e, el elemento en que está; ver, si su visibility lo deja ver
+func _leido_nodo(p: TextoLeido, n: Nodo, e: Nodo, ver: Bool, l: [Nodo], i: Int)
+    if n.tipo == DOM_TEXTO
+        if ver
+            _leido_texto(p, n, e)
+        end
+        return
+    end
+    if n.tipo != DOM_ELEMENTO or p.raro
+        return
+    end
+    k = n.nombre
+    d = _leido_dice(p, n, "display")
+    if d == "none" and k != "option" and k != "optgroup"
+        return
+    end
+    v = _leido_dice(p, n, "visibility")
+    se_ve = ver
+    if v != ""
+        se_ve = v == "visible"
+    end
+    clase = _leido_clase(k)
+    if clase == 1
+        if d == "block"
+            _leido_pide(p, 1)
+        else
+            _leido_suelta(p)
+            if p.hueco
+                p.l.push(" ")
+            end
+            p.hueco = false
+            p.lleno = true
+        end
+        return
+    elif clase == 2 and not (d == "block" and (k == "script" or k == "style" or k == "title"))
+        return
+    end
+    if k == "br"
+        if se_ve
+            _leido_salto(p, "\n")
+        end
+        return
+    elif k == "select"
+        _leido_hijos(p, n, n, se_ve, false, true, "")
+        return
+    elif k == "option"
+        _leido_pide(p, 1)
+        _leido_hijos(p, n, n, se_ve, false, false, "")
+        _leido_pide(p, 1)
+        return
+    elif k == "optgroup"
+        _leido_pide(p, 1)
+        _leido_hijos(p, n, n, se_ve, false, false, "option")
+        _leido_pide(p, 1)
+        return
+    end
+    celda = d == "table-cell"
+    fila = d == "table-row"
+    caja = d == "inline-block" or d == "inline-flex" or d == "inline-grid" or d == "inline-table"
+    bloque = false
+    if not celda and not fila
+        bloque = not caja and d != "" and not str_starts(d, "inline") and not str_starts(d, "contents") and not str_starts(d, "ruby") and not str_starts(d, "table-") or d == "table-caption" or k == "caption"
+        if not bloque
+            f = _leido_dice(p, n, "float")
+            s = _leido_dice(p, n, "position")
+            bloque = f != "" and f != "none" or s == "absolute" or s == "fixed"
+        end
+        if not bloque
+            f = _leido_dice(p, e, "display")
+            bloque = f == "flex" or f == "grid" or f == "inline-flex" or f == "inline-grid"
+        end
+    end
+    saltan = 0
+    if k == "p" and se_ve
+        saltan = 2
+    elif bloque
+        saltan = 1
+    end
+    if saltan > 0
+        _leido_pide(p, saltan)
+    end
+    if caja and not bloque
+        # (los blancos de sus lados son suyos, no de la línea)
+        _leido_suelta(p)
+        if p.hueco
+            p.l.push(" ")
+        end
+        p.hueco = false
+        p.lleno = false
+    end
+    if k == "details" and not dom_tiene_atributo(n, "open")
+        j = 0
+        while j < n.hijos.length
+            if n.hijos[j].tipo == DOM_ELEMENTO and n.hijos[j].nombre == "summary"
+                _leido_nodo(p, n.hijos[j], n, se_ve, n.hijos, j)
+                break
+            end
+            j = j + 1
+        end
+    else
+        tabla = d == "table" or d == "inline-table" or fila or d == "table-row-group" or d == "table-header-group" or d == "table-footer-group"
+        _leido_hijos(p, n, n, se_ve, tabla, false, "")
+    end
+    if caja and not bloque
+        p.hueco = false
+        p.lleno = true
+    end
+    if saltan > 0
+        _leido_pide(p, saltan)
+    end
+    if celda and _leido_hermano(p, l, i, "table-cell")
+        _leido_salto(p, "\t")
+    end
+    if fila and not _leido_ultima_fila(p, n, l, i)
+        _leido_salto(p, "\n")
+    end
+end
+
+# (tabla: los textos en blanco no cuentan; elementos: los textos, tampoco; solo: nada más que los de ese nombre)
+func _leido_hijos(p: TextoLeido, n: Nodo, e: Nodo, ver: Bool, tabla: Bool, elementos: Bool, solo: String)
+    l = n.hijos
+    i = 0
+    while i < l.length
+        h = l[i]
+        if h.tipo == DOM_TEXTO and (elementos or tabla and dom_solo_blancos(h.texto)) or solo != "" and (h.tipo != DOM_ELEMENTO or h.nombre != solo)
+            i = i + 1
+            continue
+        end
+        _leido_nodo(p, h, e, ver, l, i)
+        i = i + 1
+    end
+end
+
+# innerText de n: "L" y el texto en Latin-1, o "U" y en UTF-8; "": que lo lea el preludio
+@export func jsdom_leido(n: Nodo) -> String
+    if n.tipo != DOM_ELEMENTO or dom_hay_sombras
+        return ""
+    end
+    _jsdom_estilo_aparte(n)
+    doc = dom_raiz(n)
+    if doc.tipo != DOM_DOCUMENTO
+        return ""
+    end
+    var l: [String] = []
+    p = TextoLeido(l, dom_hay_unicode and _jsdom_con_unicode(n), doc.raro.toques != nil and doc.raro.toques.length > 0)
+    ver = _leido_dice(p, n, "visibility") == "visible"
+    if n.nombre == "select" or n.nombre == "optgroup" or n.nombre == "details"
+        var solo: [Nodo] = []
+        solo.push(n)
+        _leido_nodo(p, n, n, ver, solo, 0)
+    else
+        _leido_hijos(p, n, n, ver, false, false, "")
+    end
+    if p.raro
+        return ""
+    elif p.utf8
+        return "U" + str_join(l, "")
+    end
+    return "L" + str_join(l, "")
+end
+
 # Element.checkVisibility() sin sombras: 0, no se ve; 1, sí; 2, no se sabe aquí (algo de fuera es un <details> o lleva
 # content-visibility) y lo mira el preludio. opaco: que su opacity y las de fuera no sean 0; visible: que su visibility lo sea.
 # Una página de Amazon lo pregunta 3.000 veces, y uno a uno desde el JavaScript eran 38.000 estilos pedidos

@@ -37,6 +37,7 @@ __declspec(dllimport) void __stdcall GetCurrentThreadStackLimits(ULONG_PTR *bajo
 #pragma weak jsdom_modulo_traer
 #pragma weak jsdom_modulo_pedir
 #pragma weak jsdom_red_tic
+#pragma weak jsdom_leido
 #endif
 /* Lo que pasa a Dash como un Int (el motor de JavaScript, un lienzo y sus pÃ­xeles, un anÃ¡lisis de HTML): en el
    escritorio de 64 bits (Dash 3.0), en la memoria de los bÃºferes de Dash, por debajo de 2 GB, para que quepa. En el
@@ -5031,6 +5032,16 @@ static JSValue _jsdom_png(JSContext *ctx, JSValueConst this_val, int argc, JSVal
     return v;
 }
 
+/* __dashweb_leido(elemento): su innerText, o undefined si lo tiene que leer el preludio (lib/jsdom.dash jsdom_leido) */
+static JSValue _jsdom_leido_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL;
+    STRPTR t;
+    if (!n || !jsdom_leido) return JS_UNDEFINED;
+    t = jsdom_leido(n);
+    if (!t || !*t) return JS_UNDEFINED;
+    return *t == 'U' ? JS_NewString(ctx, (const char *)t + 1) : _jsdom_cadena(ctx, t + 1);
+}
+
 /* __dashweb_oculto(elemento, hondo): él o uno de fuera tiene display: none (hondo: también por fuera de su sombra) */
 static JSValue _jsdom_oculto_js(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     _Dash_Nodo *n = argc > 0 ? _jsdom_nodo(ctx, argv[0]) : NULL;
@@ -5929,6 +5940,7 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_puntos", JS_NewCFunction(m->ctx, _lzi_de_puntos, "__dashweb_puntos", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_png", JS_NewCFunction(m->ctx, _jsdom_png, "__dashweb_png", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_se_ve", JS_NewCFunction(m->ctx, _jsdom_se_ve_js, "__dashweb_se_ve", 2));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_leido", JS_NewCFunction(m->ctx, _jsdom_leido_js, "__dashweb_leido", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_oculto", JS_NewCFunction(m->ctx, _jsdom_oculto_js, "__dashweb_oculto", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_pide_modulo", JS_NewCFunction(m->ctx, _jsdom_pide_modulo, "__dashweb_pide_modulo", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_calculado", JS_NewCFunction(m->ctx, _jsdom_calculado, "__dashweb_calculado", 2));

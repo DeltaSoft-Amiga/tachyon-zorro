@@ -3012,6 +3012,7 @@ func maquetar(doc: Nodo, ancho: Int) -> Pagina
         estilo_contar(html)
         raro_marca_num(doc, estilo_cuentas_num())
     end
+    _nu_veces = _nu_veces + 1
     _numerar(html)
     # (el lienzo lleva el fondo de <html>; solo si no tiene, el de <body>: CSS 2.1 14.2. Antes el de <body> pisaba al de
     # <html> y el plateado de Acid3 salía blanco)
@@ -4931,6 +4932,8 @@ end
 # (de ORDEN_PASO en ORDEN_PASO: en medio cabe lo que entre después, sin numerar la página otra vez: _numerar_nuevos)
 const ORDEN_PASO = 1024
 var _orden_arbol: Int = 0
+var _nu_veces: Int = 0           # cuántas veces se ha numerado la página
+var _nu_movido: Bool = false     # lo último numerado cambió el orden de lo de dentro, no solo se corrió entero
 var _nu_oculto: Bool = false     # dentro de algo con display: none: no se mira su estilo
 
 func _numerar(n: Nodo)
@@ -4939,9 +4942,12 @@ func _numerar(n: Nodo)
             _numerar_correr(n, _orden_arbol + ORDEN_PASO - n.orden)
         end
         _orden_arbol = n.nu_fin
+        _nu_movido = false
         return
     end
     _orden_arbol = _orden_arbol + ORDEN_PASO
+    movido = false
+    corre = _orden_arbol - n.orden
     n.orden = _orden_arbol
     if n.raro.letra_pe != nil
         _letra_poner(n)
@@ -4967,7 +4973,11 @@ func _numerar(n: Nodo)
     end
     for h in _vistos_de(n)
         if h.tipo == DOM_ELEMENTO
+            suyo = h.orden
             _numerar(h)
+            if _nu_movido or h.orden - suyo != corre
+                movido = true
+            end
             if h.nu_abs
                 hay = true
             end
@@ -4989,6 +4999,10 @@ func _numerar(n: Nodo)
     n.nu_reloj = dom_reloj
     n.nu_fin = _orden_arbol
     n.nu_abs = hay
+    _nu_movido = movido
+    if movido and n.blq.gu_idx > 0
+        n.blq.gu_num = _nu_veces
+    end
 end
 
 func _numerar_correr(n: Nodo, mas: Int)
@@ -5897,6 +5911,7 @@ struct Guardado
     rodillos: [Rodillo] = nil
     pegajosos: [Pegajoso] = nil
     espera: [GuEspera] = nil   # los absolutos que esperan a una caja de fuera
+    num: Int = 0           # la numeración con que se guardó (_nu_veces)
     rodean: [Int] = nil    # los flotantes de fuera que rodean sus líneas, de seis en seis
     salen: [Flotante] = nil    # y los suyos que sobresalen
     salvos: Bool = false
@@ -5905,6 +5920,9 @@ struct Guardado
     otro: Guardado = nil   # el de antes, con otra clave
 end
 
+# (con espera, lo que pinta el de fuera lleva el número de ahora, y lo guardado, el de entonces: si una numeración posterior los
+# ha cambiado unos respecto a otros, no vale. Un absoluto que entraba en una caja que no se podía maquetar sola quedaba
+# encima de lo que va detrás de él)
 # Un guardado dentro de otro: sus dibujos, sus cajas y sus recortes no se copian, se ponen los suyos con lo que se han corrido
 # desde que se guardó. Una búsqueda de Amazon guardaba ocho veces cada dibujo, una por cada caja que lleva alrededor
 struct GuTramo
@@ -6290,7 +6308,7 @@ func _bloque_guardado(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, conten
         if g.nodo == n and n.sub_cambio <= g.reloj
             cabeza = g
             while g != nil
-                if g.ancho == ancho and g.contenedor == contenedor and (g.alto_def == GU_LIBRE or g.alto_def == alto_c) and g.linea == m.ancho_linea and g.fw == fw and g.fh == fh and g.cat == _cat_atomica and g.modo == modo and g.temporal == _abs_temporal and g.fuera == fuera and g.e_w == e_w and g.e_h == e_h and g.enlace == _enlace_bloque and g.padre_e == _ps(n).estilo and n.sub_cambio <= g.reloj and _gu_rodean(g.rodean, x, y)
+                if g.ancho == ancho and g.contenedor == contenedor and (g.alto_def == GU_LIBRE or g.alto_def == alto_c) and g.linea == m.ancho_linea and g.fw == fw and g.fh == fh and g.cat == _cat_atomica and g.modo == modo and g.temporal == _abs_temporal and g.fuera == fuera and g.e_w == e_w and g.e_h == e_h and g.enlace == _enlace_bloque and g.padre_e == _ps(n).estilo and n.sub_cambio <= g.reloj and (g.espera == nil or g.num >= n.blq.gu_num) and _gu_rodean(g.rodean, x, y)
                     _guardado_poner(m, g, n, x, y, alto_c)
                     return g.alto
                 end
@@ -6382,6 +6400,7 @@ func _bloque_guardado(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, conten
     end
     g = Guardado(n, reloj, ancho, contenedor, alto_g, linea, fw, fh, _cat_atomica, modo, _abs_temporal, fuera, enlace, e_w, e_h, _ps(n).estilo, x, y, n.orden, r, m.blanco, base, dibs, cajas)
     g.rodean = rodean
+    g.num = _nu_veces
     g.toca = _gu_lineas != lineas0
     if _tc_nodo == n
         g.tc = [_tc[0] - x, _tc[1] - y, _tc[2], _tc[3]]
@@ -17186,13 +17205,17 @@ end
 # _mover, al poner en su sitio lo maquetado aparte: lo de un fixed se queda quieto (de: el que se está poniendo, que sí va;
 # nil, ninguno)
 func _mover_en(d: Dibujo, dx: Int, dy: Int, de: Nodo)
-    if not d.raro.fijo or d.nodo == nil
+    # (el hueco de una caja con barra no lleva nodo: su caja. Sin ella se movía, y recortaba lo suyo fuera de sitio)
+    n = d.nodo
+    if n == nil
+        n = d.raro.sub_de
+    end
+    if not d.raro.fijo or n == nil
         _mover(d, dx, dy)
         return
     end
     x = dx
     y = dy
-    n = d.nodo
     while n != nil and n != de and n.tipo == DOM_ELEMENTO or n != nil and n.tipo == DOM_TEXTO
         if n.tipo == DOM_ELEMENTO and n.estilo != nil and n.k.k_pos == KP_FIXED and _caja_de_fijos(n) == nil
             ejes = _ejes_quietos(n.estilo)
@@ -38253,14 +38276,16 @@ end
 # Lo que muchas páginas cuelgan de <body> para usarlo luego: el <div> vacío donde React pone sus ventanas, el que lee los
 # cambios de página en alto (absoluto, sin nada dentro)... No mueve nada: se le da su caja y ya. Antes, la página entera
 
-# ¿Es n, recién entrado, una caja vacía que deja todo como estaba? Si lo es, su caja queda puesta
-func maqueta_entra_vacia(p: Pagina, doc: Nodo, n: Nodo) -> Bool
+# ¿Es n, recién entrado, una caja vacía que deja todo como estaba? Si lo es, su caja queda puesta. Con fuera, vale también si
+# lo que lleva son absolutos o fijos (los iconos de compartir de un blog, en un <div> al final de <body>): ahí van, para
+# maquetarlos solos (maqueta_limite_suelto)
+func maqueta_entra_vacia(p: Pagina, doc: Nodo, n: Nodo, fuera: [Nodo]) -> Bool
     maqueta_cajas_num = maqueta_cajas_num + 1
     a = _pa(n)
     if n.tipo != DOM_ELEMENTO or n.estilo == nil or a == nil or a.tipo != DOM_ELEMENTO or a.estilo == nil or a.sombra != nil
         return false
     end
-    if a.caja_pase != doc.caja_pase or a.blq.caja_bloque != doc.caja_pase or doc.caja_pase == 0 or estilo_con_contadores or not _vacia(n)
+    if a.caja_pase != doc.caja_pase or a.blq.caja_bloque != doc.caja_pase or doc.caja_pase == 0 or estilo_con_contadores or not _vacia_menos(n, fuera)
         return false
     end
     _k(n)
@@ -38291,26 +38316,32 @@ func maqueta_entra_vacia(p: Pagina, doc: Nodo, n: Nodo) -> Bool
             return false
         end
         w = a.caja_w - _borde(a.estilo, "left") - _borde(a.estilo, "right") - _px(a.estilo, "padding-left", a.caja_w) - _px(a.estilo, "padding-right", a.caja_w)
+        junto = 0
         if antes != nil and antes.caja_pase == doc.caja_pase
-            y = antes.caja_y + antes.caja_h + _px(antes.estilo, "margin-bottom", a.caja_w)
-        end
-        # (con su ancho, el suyo: se mide así cuánto es 1em, 10ch o un tanto por ciento)
-        dentro = w
-        for k in ["width", "max-width", "min-width"]
-            t = _val(n.estilo, k, "auto")
-            if t != "auto" and t != "none"
-                if not _medida_puesta(t) and not _medida_en_cien(t)
-                    return false
-                end
-                v = _px(n.estilo, k, dentro)
-                if k == "width" or (k == "max-width" and v < w) or (k == "min-width" and v > w)
-                    w = _mayor_de(v, 0)
-                end
+            # (el margen de abajo del de antes, con los de lo último de dentro que se juntan con él)
+            var otra: Limite = Limite(antes, 0, 0, 0, 0, 0, 0, 0, false, 0, 0, 0, 0)
+            _flujo_margenes(otra, antes, w)
+            junto = otra.fmb
+            y = antes.caja_y + antes.caja_h + junto
+            if fuera != nil and fuera.length > 0 and (otra.fvacio or antes.k.k_caja or not _en_su_sitio(antes))
+                return false
             end
+        end
+        if _vacia_linea(n) and (junto != 0 or antes == nil)
+            # (un renglón sin alto separa los márgenes que se juntarían a través de él)
+            return false
+        end
+        w = _vacia_ancho(n, w)
+        if w < 0
+            return false
         end
     end
     if n.k.k_pos == KP_ABSOLUTE or n.k.k_pos == KP_FIXED
         # (donde diga su left, su top...; si no lo dicen, donde iría en el flujo, que se sabe si es el primero)
+        # (con left y right, su ancho es lo que hay entre los dos)
+        if _val(n.estilo, "left", "auto") != "auto" and _val(n.estilo, "right", "auto") != "auto"
+            return false
+        end
         px = _vacia_lado(p, n, x, "left", "right")
         py = _vacia_lado(p, n, y, "top", "bottom")
         if px == VACIA_NO or py == VACIA_NO
@@ -38327,7 +38358,87 @@ func maqueta_entra_vacia(p: Pagina, doc: Nodo, n: Nodo) -> Bool
     raro_caja_fija(n, _en_fijo(n))
     n.caja_pase = doc.caja_pase
     nodo_blq(n).caja_bloque = doc.caja_pase
-    return true
+    _vacia_dentro(n, doc)
+    # (los de dentro se numeran detrás de él)
+    return fuera == nil or fuera.length == 0 or _orden_entra(n)
+end
+
+# El ancho de n, uno vacío en el flujo de una caja de ancho w (se mide así cuánto es 1em, 10ch o un tanto por ciento); -1 si no
+# se sabe sin maquetarlo
+func _vacia_ancho(n: Nodo, w: Int) -> Int
+    r = w
+    for k in ["width", "max-width", "min-width"]
+        t = _val(n.estilo, k, "auto")
+        if t != "auto" and t != "none"
+            if not _medida_puesta(t) and not _medida_en_cien(t)
+                return -1
+            end
+            v = _px(n.estilo, k, w)
+            if k == "width" or (k == "max-width" and v < r) or (k == "min-width" and v > r)
+                r = _mayor_de(v, 0)
+            end
+        end
+    end
+    return r
+end
+
+# Las cajas de los bloques vacíos de dentro de uno que ya tiene la suya
+func _vacia_dentro(n: Nodo, doc: Nodo)
+    for h in _vistos(n)
+        if h.tipo == DOM_ELEMENTO and h.estilo != nil and _val(h.estilo, "display", "inline") == "block" and not _fuera_del_flujo(h)
+            h.caja_x = n.caja_x
+            h.caja_y = n.caja_y
+            h.caja_w = _mayor_de(_vacia_ancho(h, n.caja_w), 0)
+            h.caja_h = 0
+            raro_caja_mov(h, nil)
+            raro_caja_fija(h, n.raro.caja_fija)
+            h.caja_pase = doc.caja_pase
+            nodo_blq(h).caja_bloque = doc.caja_pase
+            _vacia_dentro(h, doc)
+        end
+    end
+end
+
+# ¿Lleva un guion de los que solo se ven al partir (el que pone Modernizr delante de su <style>)? No se ve, pero es un
+# renglón
+func _vacia_linea(n: Nodo) -> Bool
+    for h in _vistos(n)
+        if h.tipo == DOM_TEXTO and str_find(h.texto, str_char(173)) >= 0
+            return true
+        elif h.tipo == DOM_ELEMENTO and not _oculto(h) and not _fuera_del_flujo(h) and _vacia_linea(h)
+            return true
+        end
+    end
+    return false
+end
+
+# ¿No dejaba nada en su sitio q, que acaba de salir de a? (la caja de pruebas de Modernizr)
+func maqueta_sale_vacia(doc: Nodo, a: Nodo, q: Nodo) -> Bool
+    if q.tipo != DOM_ELEMENTO or q.estilo == nil or q.caja_h != 0 or q.caja_pase != doc.caja_pase or _val(q.estilo, "display", "inline") != "block"
+        return false
+    end
+    if _fuera_del_flujo(q) or estilo_con_contadores or not _vacia(q) or a == nil or a.tipo != DOM_ELEMENTO or a.estilo == nil
+        return false
+    end
+    # (entre dos trozos de texto los partía, y en un flex o una tabla era una casilla)
+    d = _val(a.estilo, "display", "inline")
+    if d != "block" and d != "flow-root" and d != "list-item"
+        return false
+    end
+    lin = _vacia_linea(q)
+    visto = false
+    for h in _vistos(a)
+        if not _vacia_salta(h)
+            if not _vacia_bloque(h)
+                return false
+            end
+            if lin and h.caja_pase == doc.caja_pase and h.caja_y + h.caja_h == q.caja_y and h.caja_h > 0
+                visto = true
+            end
+        end
+    end
+    # (con un renglón separaba los márgenes: si no había ninguno, da igual)
+    return not lin or visto
 end
 
 const VACIA_NO = -2000000000
@@ -38757,6 +38868,12 @@ end
 
 # ¿No pinta ni mide nada, ni ella ni lo de dentro?
 func _vacia(n: Nodo) -> Bool
+    var nada: [Nodo] = nil
+    return _vacia_menos(n, nada)
+end
+
+# Lo mismo sin contar los absolutos y fijos que cuelgan de n, que van a fuera (nil: también cuentan)
+func _vacia_menos(n: Nodo, fuera: [Nodo]) -> Bool
     e = n.estilo
     if e == nil
         return false
@@ -38786,17 +38903,20 @@ func _vacia(n: Nodo) -> Bool
             return false
         end
     end
-    for k in ["box-shadow", "outline-style", "aspect-ratio", "contain", "columns", "column-count", "column-width"]
+    for k in ["box-shadow", "outline-style", "aspect-ratio", "contain", "columns", "column-count", "column-width", "transform", "translate", "scale", "rotate"]
         if e.has(k) and e[k] != "none" and e[k] != "auto"
             return false
         end
     end
     for h in _vistos(n)
         if h.tipo == DOM_ELEMENTO
-            if not _vacia(h)
+            if fuera != nil and h.estilo != nil and _fuera_del_flujo(h) and _val(h.estilo, "display", "inline") != "none"
+                fuera.push(h)
+            elif not _vacia(h)
                 return false
             end
-        elif h.tipo == DOM_TEXTO and str_trim(h.texto) != ""
+        elif h.tipo == DOM_TEXTO and str_trim(str_replace(h.texto, str_char(173), "")) != ""
+            # (un guion de los que solo se ven al partir, el de Modernizr delante de su <style>, tampoco es nada)
             return false
         end
     end
