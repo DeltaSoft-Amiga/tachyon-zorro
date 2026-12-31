@@ -14647,7 +14647,10 @@ Sobre los fallos de CSS 2 de WPT, que es lo que usan esas páginas, y siempre co
   maquetar que al pintar: en uno de dos filas solo cabía una.
 - **`font` con una variable que no da un `font` válido** (`tests/test_estilo_font_no_vale`), sin tamaño o sin familia: la letra se hereda. Los titulares de
   reddit.com salían con el tamaño del `<h2>` de fábrica.
+- **El `load` de los `<link>` y `<style>` escritos en la página** (`tests/test_hojas_onload`, `hojasDeLaPagina`): sale tras `DOMContentLoaded`, solo si alguien lo
+  espera. Muchas webs piden así sus hojas: `<link rel="stylesheet" media="print" onload="this.media='all'">`, o `rel="preload"` que luego
+  pasa a `stylesheet`; se quedaban sin ellas. Si la hoja no llega, sale `load` y no `error`.
 - En el escritorio, la primera página espera a que la ventana tenga su tamaño: se maquetaba dos veces.
 - `tools/espejo.py` no reescribe `www.w3.org`: es el nombre del espacio de nombres de un SVG y no una dirección.
-- Sin arreglar: `font: var(--x)` con `caption` o con `oblique 10deg`; los `onload` y `onerror` escritos en el HTML de `<link>` y `<style>` no saltan; `<object>` da su `load` dos veces;
+- Sin arreglar: `font: var(--x)` con `caption` o con `oblique 10deg`; `<object>` da su `load` dos veces;
   `<video preload=metadata>` no da `loadedmetadata`.
