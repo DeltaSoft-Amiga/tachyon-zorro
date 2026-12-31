@@ -14194,3 +14194,18 @@ WPT: `structured-clone`, 155 de 156; `streams/transferable`, de 0 a 74 de 82; `w
 `test_js_xhr_clases`, `test_js_modulos_dentro` y `test_jsdom_worker`.
 
 `tools/wpt_js.py` aplica los `.headers` de WPT (el de un fichero y el `__dir__.headers` de su carpeta) y da las cabeceras crudas a los `.py`.
+
+### 2026-12-31 — El arranque del JavaScript de cada página
+
+Preparar el JavaScript de una página (el preludio) había pasado de 8,6 a 11,5 ms en Linux desde la 0.17, con lo que ha crecido desde entonces.
+
+- Las funciones del preludio se leen en su primera llamada (`docs/quickjs_amiga.md`, 33): leerlo pasa de 3,4 a 0,05 ms.
+- El recolector de ciclos no corre mientras se prepara (34).
+- `Object.defineProperty`, que el preludio llama miles de veces, lee la descripción de una pasada (35).
+
+Linux: de 11,5 a unos 8,5 ms. Amiga emulado (FS-UAE, 040 con JIT): de unos 1.270 a unos 1.015 ms; falta medirlo en CoffinOS. La memoria no
+sube. Lo que queda está repartido: `JS_CallInternal` se lleva un 18 % y ninguna otra función pasa del 6 %. Por zonas del preludio, lo
+que más pesa y menos se usa son las clases de SVG, los atributos de sus filtros, `DOMMatrix`, los flujos y las clases de CSSOM: se podrían montar
+en su primer uso. QuickJS ya reparte lo pequeño en bloques de 4 KB también en el Amiga: un reparto propio por encima no gana nada.
+
+Prueba: `test_js_describir`.

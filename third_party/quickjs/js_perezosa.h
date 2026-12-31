@@ -13,6 +13,9 @@
  * En una perezosa, cpool[0] es la función de verdad (JS_NULL hasta que se compila) y cpool[1], lo que hace falta para
  * analizarla (PZ_D_*); así el recolector, JS_WriteObject y JS_ReadObject no tienen que saber nada.
  *
+ * Una "diferida" (JS_READ_OBJ_DEFERRED) es una perezosa que ya está compilada: en su primera llamada se lee de la memoria
+ * de la que se leyó el script (js_diferida_leer), donde cpool[1] dice.
+ *
  * Diferencias con compilarlo todo: un error de sintaxis dentro de una función sale al llamarla, no al cargar el script.
  * Por eso solo en scripts de cierto tamaño (JS_SetLazyFunctions).
  */
@@ -466,6 +469,8 @@ static JSValue js_crear_perezosa(JSContext *ctx, JSFunctionDef *fd)
 }
 
 /* Compila la perezosa b y la deja en su cpool[0]. 0, o -1 con una excepción (y b, como estaba) */
+static int js_diferida_leer(JSFunctionBytecode *b);
+
 static int js_perezosa_compilar(JSFunctionBytecode *b)
 {
     JSContext *ctx = b->realm;
@@ -592,7 +597,8 @@ static int js_perezosa_preparar(JSContext *ctx, JSObject *p)
         JS_ThrowStackOverflow(ctx);
         return -1;
     }
-    if (JS_VALUE_GET_TAG(b->cpool[0]) != JS_TAG_FUNCTION_BYTECODE && js_perezosa_compilar(b))
+    if (JS_VALUE_GET_TAG(b->cpool[0]) != JS_TAG_FUNCTION_BYTECODE &&
+        (b->diferida ? js_diferida_leer(b) : js_perezosa_compilar(b)))
         return -1;
     r = JS_VALUE_GET_PTR(b->cpool[0]);
     if (r->closure_var_count > n) {

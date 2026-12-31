@@ -333,6 +333,12 @@ struct JSRuntime {
     uint32_t *atom_hash;
     JSAtomStruct **atom_array;
     int atom_free_index; /* 0 = none */
+    struct {    /* Tachyon: lo leído con JS_READ_OBJ_DEFERRED, para leer sus funciones en su primera llamada */
+        const uint8_t *buf, *fin;
+        JSAtom *atomos;         /* los que ya se han hecho (0: aún no) */
+        uint32_t *sitios;       /* dónde está el texto de cada uno en buf */
+        uint32_t cuantos;
+    } diferido;
     struct JSString *una_letra[256];    /* Tachyon: los textos de un carácter Latin-1 (s[i], charAt, split("")) */
 
     int class_count;    /* size of class_array */
@@ -746,7 +752,8 @@ typedef struct JSFunctionBytecode {
     uint8_t read_only_bytecode : 1;
     uint8_t is_direct_or_indirect_eval : 1; /* used by JS_GetScriptOrModuleName() */
     uint8_t perezosa : 1; /* Tachyon: not compiled yet (js_perezosa.h) */
-    /* XXX: 9 bits available */
+    uint8_t diferida : 1; /* Tachyon: one of those, but compiled, and not read yet: cpool[1] is where (JS_READ_OBJ_DEFERRED) */
+    /* XXX: 8 bits available */
     uint8_t *byte_code_buf; /* (self pointer) */
     int byte_code_len;
     JSAtom func_name;
@@ -2354,6 +2361,16 @@ void JS_GetMemoryLimit(JSRuntime *rt, size_t *limit, size_t *used)
 }
 
 /* use -1 to disable automatic GC */
+/* Tachyon: sin recolector mientras se crea mucho que se va a quedar (el preludio); al soltarlo, su próxima vez se cuenta desde
+   lo que hay entonces */
+void JS_HoldGC(JSRuntime *rt, JS_BOOL hold)
+{
+    size_t size = rt->malloc_ctx.malloc_state.malloc_size, margen = size >> 1;
+    if (rt->gc_margin && margen > rt->gc_margin)
+        margen = rt->gc_margin;
+    rt->malloc_gc_threshold = hold ? (size_t)-1 : size + margen;
+}
+
 void JS_SetGCThreshold(JSRuntime *rt, size_t gc_threshold)
 {
     rt->malloc_gc_threshold = gc_threshold;
@@ -2587,6 +2604,11 @@ void JS_FreeRuntime(JSRuntime *rt)
        FinalizationRegistry */
     JS_RunGCInternal(rt, FALSE);
 
+    for(i = 0; i < rt->diferido.cuantos; i++)
+        JS_FreeAtomRT(rt, rt->diferido.atomos[i]);
+    js_free_rt(rt, rt->diferido.atomos);
+    js_free_rt(rt, rt->diferido.sitios);
+    rt->diferido.cuantos = 0;
     for(i = 0; i < 256; i++) {
         if (rt->una_letra[i])
             JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_STRING, rt->una_letra[i]));
@@ -39119,7 +39141,8 @@ typedef enum BCTagEnum {
     BC_TAG_OBJECT_REFERENCE,
 } BCTagEnum;
 
-#define BC_VERSION 7
+#define BC_VERSION 8
+#define BC_DIFERIDA_MINIMA 48   /* Tachyon: una función más corta se lee con la que la contiene */
 
 typedef struct BCWriterState {
     JSContext *ctx;
@@ -39141,6 +39164,8 @@ typedef struct BCWriterState {
     BOOL sin_texto;         /* JS_WRITE_OBJ_NO_TEXT */
     JSTexto *texto;         /* el último que ha salido */
     JSValueConst func_modulo;   /* JS_WriteCompiled: la función del módulo, antes de enlazarlo */
+    BOOL diferidas;         /* JS_WRITE_OBJ_DEFERRED */
+    int dentro;             /* cuántas funciones contienen a la que se escribe */
 } BCWriterState;
 
 #ifdef DUMP_READ_OBJECT
@@ -39443,13 +39468,22 @@ static int JS_WriteBigInt(BCWriterState *s, JSValueConst obj)
 
 static int JS_WriteObjectRec(BCWriterState *s, JSValueConst obj);
 
+static int js_diferida_leer(JSFunctionBytecode *b);
+
 static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
 {
     JSFunctionBytecode *b = JS_VALUE_GET_PTR(obj);
     uint32_t flags;
-    int idx, i;
+    int idx, i, sitio, marca, largo = -1;
+    BOOL aparte = s->diferidas && s->dentro > 0;
 
+    if (b->diferida) {
+        if (JS_VALUE_GET_TAG(b->cpool[0]) != JS_TAG_FUNCTION_BYTECODE && js_diferida_leer(b))
+            goto fail;
+        b = JS_VALUE_GET_PTR(b->cpool[0]);
+    }
     bc_put_u8(s, BC_TAG_FUNCTION_BYTECODE);
+    sitio = s->dbuf.size;
     flags = idx = 0;
     bc_set_flags(&flags, &idx, b->has_prototype, 1);
     bc_set_flags(&flags, &idx, b->has_simple_parameter_list, 1);
@@ -39463,7 +39497,9 @@ static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
     bc_set_flags(&flags, &idx, b->has_debug, 1);
     bc_set_flags(&flags, &idx, b->is_direct_or_indirect_eval, 1);
     bc_set_flags(&flags, &idx, b->perezosa, 1);
+    bc_set_flags(&flags, &idx, aparte, 1);
     assert(idx <= 16);
+    marca = idx - 1;
     bc_put_u16(s, flags);
     bc_put_u8(s, b->js_mode);
     bc_put_atom(s, b->func_name);
@@ -39476,8 +39512,25 @@ static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
     bc_put_leb128(s, b->closure_var_count);
     bc_put_leb128(s, b->cpool_count);
     bc_put_leb128(s, b->byte_code_len);
+    bc_put_leb128(s, b->vardefs ? b->arg_count + b->var_count : 0);
+    for(i = 0; i < b->closure_var_count; i++) {
+        JSClosureVar *cv = &b->closure_var[i];
+        bc_put_atom(s, cv->var_name);
+        bc_put_leb128(s, cv->var_idx);
+        flags = idx = 0;
+        bc_set_flags(&flags, &idx, cv->closure_type, 3);
+        bc_set_flags(&flags, &idx, cv->is_const, 1);
+        bc_set_flags(&flags, &idx, cv->is_lexical, 1);
+        bc_set_flags(&flags, &idx, cv->var_kind, 4);
+        assert(idx <= 16);
+        bc_put_u16(s, flags);
+    }
+    if (aparte) {
+        /* (aquí, el largo de lo que queda: hasta esto es lo que necesita una función sin leer) */
+        largo = s->dbuf.size;
+        bc_put_u32(s, 0);
+    }
     if (b->vardefs) {
-        bc_put_leb128(s, b->arg_count + b->var_count);
         for(i = 0; i < b->arg_count + b->var_count; i++) {
             JSBytecodeVarDef *vd = &b->vardefs[i];
             bc_put_atom(s, vd->var_name);
@@ -39492,21 +39545,6 @@ static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
             assert(idx <= 8);
             bc_put_u8(s, flags);
         }
-    } else {
-        bc_put_leb128(s, 0);
-    }
-
-    for(i = 0; i < b->closure_var_count; i++) {
-        JSClosureVar *cv = &b->closure_var[i];
-        bc_put_atom(s, cv->var_name);
-        bc_put_leb128(s, cv->var_idx);
-        flags = idx = 0;
-        bc_set_flags(&flags, &idx, cv->closure_type, 3);
-        bc_set_flags(&flags, &idx, cv->is_const, 1);
-        bc_set_flags(&flags, &idx, cv->is_lexical, 1);
-        bc_set_flags(&flags, &idx, cv->var_kind, 4);
-        assert(idx <= 16);
-        bc_put_u16(s, flags);
     }
 
     if (JS_WriteFunctionBytecode(s, b->byte_code_buf, b->byte_code_len))
@@ -39548,9 +39586,23 @@ static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
         }
     }
 
+    s->dentro++;
     for(i = 0; i < b->cpool_count; i++) {
         if (JS_WriteObjectRec(s, b->cpool[i]))
             goto fail;
+    }
+    s->dentro--;
+    if (aparte && !dbuf_error(&s->dbuf)) {
+        uint8_t *q = s->dbuf.buf + largo;
+        uint32_t n = s->dbuf.size - largo - 4;
+        if (n < BC_DIFERIDA_MINIMA) {
+            memmove(q, q + 4, n);
+            s->dbuf.size -= 4;
+            s->dbuf.buf[sitio + marca / 8] &= ~(1 << (marca & 7));
+        } else {
+            for(i = 0; i < 4; i++)
+                q[i] = n >> (i * 8);
+        }
     }
     return 0;
  fail:
@@ -39962,6 +40014,7 @@ static uint8_t *js_escribir(JSContext *ctx, size_t *psize, JSValueConst obj, JSV
     s->ctx = ctx;
     s->func_modulo = func_modulo;
     s->sin_texto = ((flags & JS_WRITE_OBJ_NO_TEXT) != 0);
+    s->diferidas = ((flags & JS_WRITE_OBJ_DEFERRED) != 0);
     s->allow_bytecode = ((flags & JS_WRITE_OBJ_BYTECODE) != 0);
     s->allow_sab = ((flags & JS_WRITE_OBJ_SAB) != 0);
     s->allow_reference = ((flags & JS_WRITE_OBJ_REFERENCE) != 0);
@@ -40091,6 +40144,9 @@ typedef struct BCReaderState {
     BOOL allow_bytecode : 8;
     BOOL is_rom_data : 8;
     BOOL allow_reference : 8;
+    BOOL diferir : 8;           /* JS_READ_OBJ_DEFERRED */
+    BOOL esta : 8;              /* la que viene ahora se lee entera: es la que se ha llamado */
+    uint32_t *sitios;
     /* object references */
     JSObject **objects;
     int objects_count;
@@ -40252,6 +40308,25 @@ static int bc_get_buf(BCReaderState *s, uint8_t *buf, uint32_t buf_len)
     return 0;
 }
 
+static JSString *JS_ReadString(BCReaderState *s);
+
+/* (JS_READ_OBJ_DEFERRED: los nombres también se hacen la primera vez que salen) */
+static JSAtom bc_atomo_hacer(BCReaderState *s, uint32_t idx)
+{
+    const uint8_t *era = s->ptr;
+    JSString *p;
+    JSAtom atom = JS_ATOM_NULL;
+    if (s->sitios) {
+        s->ptr = s->buf_start + s->sitios[idx];
+        p = JS_ReadString(s);
+        if (p)
+            atom = JS_NewAtomStr(s->ctx, p);
+        s->ptr = era;
+        s->idx_to_atom[idx] = atom;
+    }
+    return atom;
+}
+
 static int bc_idx_to_atom(BCReaderState *s, JSAtom *patom, uint32_t idx)
 {
     JSAtom atom;
@@ -40268,7 +40343,15 @@ static int bc_idx_to_atom(BCReaderState *s, JSAtom *patom, uint32_t idx)
             *patom = JS_ATOM_NULL;
             return s->error_state = -1;
         }
-        atom = JS_DupAtom(s->ctx, s->idx_to_atom[idx]);
+        atom = s->idx_to_atom[idx];
+        if (unlikely(atom == JS_ATOM_NULL)) {
+            atom = bc_atomo_hacer(s, idx);
+            if (atom == JS_ATOM_NULL) {
+                *patom = JS_ATOM_NULL;
+                return s->error_state = -1;
+            }
+        }
+        atom = JS_DupAtom(s->ctx, atom);
     }
     *patom = atom;
     return 0;
@@ -40468,6 +40551,33 @@ static int BC_add_object_ref(BCReaderState *s, JSValueConst obj)
     return BC_add_object_ref1(s, JS_VALUE_GET_OBJ(obj));
 }
 
+/* las variables de fuera de una función */
+static int bc_leer_de_fuera(BCReaderState *s, JSFunctionBytecode *b)
+{
+    uint16_t v16;
+    int i, idx;
+    for(i = 0; i < b->closure_var_count; i++) {
+        JSClosureVar *cv = &b->closure_var[i];
+        int var_idx;
+        if (bc_get_atom(s, &cv->var_name))
+            return -1;
+        if (bc_get_leb128_int(s, &var_idx))
+            return -1;
+        cv->var_idx = var_idx;
+        if (bc_get_u16(s, &v16))
+            return -1;
+        idx = 0;
+        cv->closure_type = bc_get_flags(v16, &idx, 3);
+        cv->is_const = bc_get_flags(v16, &idx, 1);
+        cv->is_lexical = bc_get_flags(v16, &idx, 1);
+        cv->var_kind = bc_get_flags(v16, &idx, 4);
+#ifdef DUMP_READ_OBJECT
+        bc_read_trace(s, "name: "); print_atom(s->ctx, cv->var_name); printf("\n");
+#endif
+    }
+    return 0;
+}
+
 static JSValue JS_ReadFunctionTag(BCReaderState *s)
 {
     JSContext *ctx = s->ctx;
@@ -40479,7 +40589,11 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
     int cpool_offset, byte_code_offset;
     int closure_var_offset, vardefs_offset;
     uint64_t function_size;
+    const uint8_t *aqui = s->ptr;
+    uint32_t largo;
+    BOOL aparte, esta = s->esta;
     
+    s->esta = FALSE;
     memset(&bc, 0, sizeof(bc));
 
     if (bc_get_u16(s, &v16))
@@ -40497,6 +40611,7 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
     bc.has_debug = bc_get_flags(v16, &idx, 1);
     bc.is_direct_or_indirect_eval = bc_get_flags(v16, &idx, 1);
     bc.perezosa = bc_get_flags(v16, &idx, 1);
+    aparte = bc_get_flags(v16, &idx, 1);
     bc.read_only_bytecode = s->is_rom_data;
     if (bc_get_u8(s, &v8))
         goto fail;
@@ -40522,6 +40637,36 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
     if (bc_get_leb128_int(s, &local_count))
         goto fail;
 
+    if (aparte && s->diferir && !esta) {
+        /* todavía no: queda lo que hace falta para crear el objeto (sus variables de fuera) y dónde está lo demás */
+        cpool_offset = offsetof(JSFunctionBytecode, debug);
+        closure_var_offset = cpool_offset + 2 * sizeof(JSValue);
+        b = js_mallocz(ctx, closure_var_offset + bc.closure_var_count * sizeof(*b->closure_var));
+        if (!b)
+            goto fail;
+        memcpy(b, &bc, offsetof(JSFunctionBytecode, debug));
+        b->perezosa = b->diferida = 1;
+        b->has_debug = 0;
+        b->byte_code_len = 0;
+        b->cpool_count = 2;
+        b->cpool = (JSValue *)((uint8_t *)b + cpool_offset);
+        b->cpool[0] = JS_NULL;
+        b->cpool[1] = JS_NewInt32(ctx, aqui - s->buf_start);
+        if (b->closure_var_count)
+            b->closure_var = (JSClosureVar *)((uint8_t *)b + closure_var_offset);
+        js_rc(b)->ref_count = 1;
+        add_gc_object(ctx->rt, &b->header, JS_GC_OBJ_TYPE_FUNCTION_BYTECODE);
+        obj = JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b);
+        if (bc_leer_de_fuera(s, b) || bc_get_u32(s, &largo))
+            goto fail;
+        if (largo > s->buf_end - s->ptr) {
+            bc_read_error_end(s);
+            goto fail;
+        }
+        s->ptr += largo;
+        b->realm = JS_DupContext(ctx);
+        return obj;
+    }
     if (bc.has_debug) {
         function_size = sizeof(*b);
     } else {
@@ -40570,6 +40715,8 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
     bc_read_trace(s, "stack=%d bclen=%d locals=%d\n",
                   b->stack_size, b->byte_code_len, local_count);
 
+    if (bc_leer_de_fuera(s, b) || (aparte && bc_get_u32(s, &largo)))
+        goto fail;
     if (local_count != 0) {
         bc_read_trace(s, "vars {\n");
         for(i = 0; i < local_count; i++) {
@@ -40591,29 +40738,6 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
             vd->has_scope = bc_get_flags(v8, &idx, 1);
 #ifdef DUMP_READ_OBJECT
             bc_read_trace(s, "name: "); print_atom(s->ctx, vd->var_name); printf("\n");
-#endif
-        }
-        bc_read_trace(s, "}\n");
-    }
-    if (b->closure_var_count != 0) {
-        bc_read_trace(s, "closure vars {\n");
-        for(i = 0; i < b->closure_var_count; i++) {
-            JSClosureVar *cv = &b->closure_var[i];
-            int var_idx;
-            if (bc_get_atom(s, &cv->var_name))
-                goto fail;
-            if (bc_get_leb128_int(s, &var_idx))
-                goto fail;
-            cv->var_idx = var_idx;
-            if (bc_get_u16(s, &v16))
-                goto fail;
-            idx = 0;
-            cv->closure_type = bc_get_flags(v16, &idx, 3);
-            cv->is_const = bc_get_flags(v16, &idx, 1);
-            cv->is_lexical = bc_get_flags(v16, &idx, 1);
-            cv->var_kind = bc_get_flags(v16, &idx, 4);
-#ifdef DUMP_READ_OBJECT
-            bc_read_trace(s, "name: "); print_atom(s->ctx, cv->var_name); printf("\n");
 #endif
         }
         bc_read_trace(s, "}\n");
@@ -41177,6 +41301,31 @@ static JSValue JS_ReadObjectRec(BCReaderState *s)
     return obj;
 }
 
+/* La primera llamada a una función sin leer (js_perezosa.h): 0, o -1 con una excepción */
+static int js_diferida_leer(JSFunctionBytecode *b)
+{
+    BCReaderState ss, *s = &ss;
+    JSRuntime *rt = b->realm->rt;
+    JSValue f;
+
+    memset(s, 0, sizeof(*s));
+    s->ctx = b->realm;
+    s->buf_start = rt->diferido.buf;
+    s->buf_end = rt->diferido.fin;
+    s->ptr = s->buf_start + JS_VALUE_GET_INT(b->cpool[1]);
+    s->first_atom = JS_ATOM_END;
+    s->idx_to_atom = rt->diferido.atomos;
+    s->idx_to_atom_count = rt->diferido.cuantos;
+    s->sitios = rt->diferido.sitios;
+    s->allow_bytecode = s->diferir = s->esta = TRUE;
+    f = JS_ReadFunctionTag(s);
+    js_texto_soltar(rt, s->texto);
+    if (JS_IsException(f))
+        return -1;
+    b->cpool[0] = f;
+    return 0;
+}
+
 static int JS_ReadObjectAtoms(BCReaderState *s)
 {
     uint8_t v8;
@@ -41202,6 +41351,22 @@ static int JS_ReadObjectAtoms(BCReaderState *s)
         if (!s->idx_to_atom)
             return s->error_state = -1;
     }
+    if (s->diferir) {
+        s->sitios = js_malloc(s->ctx, (s->idx_to_atom_count + 1) * sizeof(s->sitios[0]));
+        if (!s->sitios)
+            return s->error_state = -1;
+        for(i = 0; i < s->idx_to_atom_count; i++) {
+            uint32_t len;
+            s->sitios[i] = s->ptr - s->buf_start;
+            if (bc_get_leb128(s, &len))
+                return -1;
+            len = (len >> 1) << (len & 1);
+            if (len > s->buf_end - s->ptr)
+                return bc_read_error_end(s);
+            s->ptr += len;
+        }
+        return 0;
+    }
     for(i = 0; i < s->idx_to_atom_count; i++) {
         p = JS_ReadString(s);
         if (!p)
@@ -41226,6 +41391,7 @@ static void bc_reader_free(BCReaderState *s)
         }
         js_free(s->ctx, s->idx_to_atom);
     }
+    js_free(s->ctx, s->sitios);
     js_free(s->ctx, s->objects);
 }
 
@@ -41263,6 +41429,7 @@ static JSValue js_leer(JSContext *ctx, const uint8_t *buf, size_t buf_len, int f
     s->is_rom_data = ((flags & JS_READ_OBJ_ROM_DATA) != 0);
     s->allow_sab = ((flags & JS_READ_OBJ_SAB) != 0);
     s->allow_reference = ((flags & JS_READ_OBJ_REFERENCE) != 0);
+    s->diferir = s->allow_bytecode && (flags & JS_READ_OBJ_DEFERRED) != 0 && !ctx->rt->diferido.buf;
     if (s->allow_bytecode)
         s->first_atom = JS_ATOM_END;
     else
@@ -41272,7 +41439,19 @@ static JSValue js_leer(JSContext *ctx, const uint8_t *buf, size_t buf_len, int f
         if (JS_ReadObjectAtoms(s)) {
             obj = JS_EXCEPTION;
         } else {
+            if (s->diferir) {
+                /* (de aquí en adelante, del motor) */
+                ctx->rt->diferido.buf = buf;
+                ctx->rt->diferido.fin = buf + buf_len;
+                ctx->rt->diferido.atomos = s->idx_to_atom;
+                ctx->rt->diferido.sitios = s->sitios;
+                ctx->rt->diferido.cuantos = s->idx_to_atom_count;
+            }
             obj = JS_ReadObjectRec(s);
+            if (s->diferir) {
+                s->idx_to_atom = NULL;
+                s->sitios = NULL;
+            }
         }
         PERFIL_FIN();
     }
@@ -41737,11 +41916,75 @@ static JSValue JS_ToObjectFree(JSContext *ctx, JSValue val)
     return obj;
 }
 
+/* Tachyon: una descripción corriente, {value: f, writable: true...}, sin accesores y con el Object.prototype de siempre: de
+   una pasada por sus propiedades, y no con doce búsquedas. FALSE si no es así (o si está mal: que lo diga el de abajo) */
+static BOOL js_desc_llana(JSContext *ctx, JSPropertyDescriptor *d, JSObject *p)
+{
+    static const uint16_t nombres[6] = { JS_ATOM_enumerable, JS_ATOM_configurable, JS_ATOM_value, JS_ATOM_writable, JS_ATOM_get, JS_ATOM_set };
+    JSObject *base = JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_OBJECT]);
+    JSShape *sh = p->shape;
+    JSShapeProperty *prs = get_shape_prop(sh);
+    int i, flags = 0;
+
+    if (p->class_id != JS_CLASS_OBJECT || p->is_exotic || sh->proto != base || base->shape->proto)
+        return FALSE;
+    for (i = 0; i < 6; i++)
+        if (find_own_property1(base, nombres[i]))
+            return FALSE;
+    d->value = d->getter = d->setter = JS_UNDEFINED;
+    for (i = 0; i < sh->prop_count; i++) {
+        JSValue v = p->prop[i].u.value;
+        if (prs[i].atom == JS_ATOM_NULL)
+            continue;
+        if (prs[i].flags & JS_PROP_TMASK)
+            return FALSE;
+        switch (prs[i].atom) {
+        case JS_ATOM_enumerable:
+            flags |= JS_PROP_HAS_ENUMERABLE | (JS_ToBool(ctx, v) ? JS_PROP_ENUMERABLE : 0);
+            break;
+        case JS_ATOM_configurable:
+            flags |= JS_PROP_HAS_CONFIGURABLE | (JS_ToBool(ctx, v) ? JS_PROP_CONFIGURABLE : 0);
+            break;
+        case JS_ATOM_writable:
+            flags |= JS_PROP_HAS_WRITABLE | (JS_ToBool(ctx, v) ? JS_PROP_WRITABLE : 0);
+            break;
+        case JS_ATOM_value:
+            flags |= JS_PROP_HAS_VALUE;
+            d->value = v;
+            break;
+        case JS_ATOM_get:
+        case JS_ATOM_set:
+            if (!JS_IsUndefined(v) && !JS_IsFunction(ctx, v))
+                return FALSE;
+            if (prs[i].atom == JS_ATOM_get) {
+                flags |= JS_PROP_HAS_GET;
+                d->getter = v;
+            } else {
+                flags |= JS_PROP_HAS_SET;
+                d->setter = v;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    if ((flags & (JS_PROP_HAS_SET | JS_PROP_HAS_GET)) && (flags & (JS_PROP_HAS_VALUE | JS_PROP_HAS_WRITABLE)))
+        return FALSE;
+    d->flags = flags;
+    JS_DupValue(ctx, d->value);
+    JS_DupValue(ctx, d->getter);
+    JS_DupValue(ctx, d->setter);
+    return TRUE;
+}
+
 static int js_obj_to_desc(JSContext *ctx, JSPropertyDescriptor *d,
                           JSValueConst desc)
 {
     JSValue val, getter, setter;
     int flags;
+
+    if (JS_IsObject(desc) && js_desc_llana(ctx, d, JS_VALUE_GET_OBJ(desc)))
+        return 0;
 
     if (!JS_IsObject(desc)) {
         JS_ThrowTypeErrorNotAnObject(ctx);

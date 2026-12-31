@@ -253,6 +253,14 @@ solo prohíbe dentro: `/` y `|` o dos signos seguidos. `new RegExp("http://a.es"
     de cada una se hace al pedirlo. Las coincidencias del preludio no cuentan (`js_re_de_pagina`, por el nombre del fichero, "dashweb"):
     entre el `test()` de la página y su `$1`, el navegador usa expresiones por dentro. Se mira una vez por llamada, no en cada
     coincidencia: `match` y `replace` con la `g` tardan lo mismo que antes.
+33. Funciones que se leen en su primera llamada (`quickjs.c`, `quickjs.h`, `js_perezosa.h`; 2026-12-31). Con `JS_WRITE_OBJ_DEFERRED`, cada función
+    de dentro, si pasa de 48 bytes, va con su largo delante; con `JS_READ_OBJ_DEFERRED` se salta y queda un hueco (`diferida`, con su sitio
+    en el búfer) que `js_diferida_leer` llena al llamarla, también sus nombres. El búfer tiene que durar lo que el motor, y solo puede haber
+    uno por motor. Lo usa el preludio (`tools/preludio_bc.c`, `js_preludio`). `BC_VERSION` pasa a 8.
+34. `JS_HoldGC` (`quickjs.c`; 2026-12-31): para el recolector de ciclos y, al soltarlo, pone su umbral según lo que haya. Mientras corre el
+    preludio casi nada de lo que se crea sobra, y se recorría entero varias veces.
+35. `js_desc_llana` (`quickjs.c`; 2026-12-31): la descripción de `Object.defineProperty`, si es un objeto corriente sin accesores y nadie ha
+    puesto `value`, `get`... en `Object.prototype`, se lee de una pasada por sus propiedades en vez de con doce búsquedas.
 
 ## Textos sin pasar por UTF-8
 

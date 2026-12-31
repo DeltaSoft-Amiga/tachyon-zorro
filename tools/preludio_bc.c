@@ -35,7 +35,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "lib/jsdom_preludio.js no compila: %s\n", e ? e : "?");
         return 1;
     }
-    b = JS_WriteObject(ctx, &largo, v, JS_WRITE_OBJ_BYTECODE);
+    b = JS_WriteObject(ctx, &largo, v, JS_WRITE_OBJ_BYTECODE | JS_WRITE_OBJ_DEFERRED);
     f = b ? fopen(argv[2], "w") : NULL;
     if (!f) return 1;
     fprintf(f, "/* Generado por tools/preludio.py: no editar */\n#define PRELUDIO_BC_LARGO %luUL\nconst unsigned char PRELUDIO_BC[PRELUDIO_BC_LARGO + 1] =", (unsigned long)largo);

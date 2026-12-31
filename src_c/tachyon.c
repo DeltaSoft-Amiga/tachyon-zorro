@@ -2062,8 +2062,11 @@ void js_preludio(LONG js)
         if (l) { UnLock(l); DeleteFile((STRPTR)"PROGDIR:Tachyon.bc"); }
     }
     _js_empieza();
-    f = JS_ReadObject(m->ctx, PRELUDIO_BC, PRELUDIO_LARGO, JS_READ_OBJ_BYTECODE);
+    /* (sus funciones se leen en su primera llamada; y sin recolector: casi todo lo que crea se queda) */
+    JS_HoldGC(m->rt, TRUE);
+    f = JS_ReadObject(m->ctx, PRELUDIO_BC, PRELUDIO_LARGO, JS_READ_OBJ_BYTECODE | JS_READ_OBJ_DEFERRED);
     v = JS_IsException(f) ? f : JS_EvalFunction(m->ctx, f);
+    JS_HoldGC(m->rt, FALSE);
     if (JS_IsException(v)) {
         m->error = _js_excepcion(m->ctx);
         if (!m->error) m->error = strdup("error");
