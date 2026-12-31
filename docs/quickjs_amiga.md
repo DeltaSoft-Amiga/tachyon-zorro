@@ -244,6 +244,8 @@ solo prohíbe dentro: `/` y `|` o dos signos seguidos. `new RegExp("http://a.es"
       con `is_async_iterator` en `BlockEnv`). Antes solo se esperaba en los generadores async, y ahí también con un `for...of`
       corriente, que no lo hace.
     - Queda sin esperar la salida por una excepción.
+31. `JS_TextLength` (`quickjs.c`; 2026-12-31): cuántos caracteres tiene una cadena, sin copiarla. `setAttribute` lo compara con lo que
+    copió para saber si había un carácter nulo.
 
 ## Textos sin pasar por UTF-8
 

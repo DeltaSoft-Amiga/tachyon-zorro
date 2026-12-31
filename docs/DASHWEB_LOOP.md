@@ -14101,3 +14101,24 @@ y las clases de los controladores. Pruebas: `test_fetch_cuerpos`, `test_fetch_re
 
 WPT: `streams`, de 521 a 1.397 de 1.417; `encoding/streams`, de 62 a 117 de 123. Queda `owning` (12, en pruebas), WebAssembly (4), Shift_JIS e
 ISO-2022-JP (6) y las clases por marco (3). Prueba: `test_js_for_await`.
+
+### 2026-12-31 — Los atributos como propiedades (html/dom)
+
+- Una tabla en el preludio (`refleja(clase, propiedad, etiquetas...)`) con todos los atributos que HTML da como propiedades, en vez de las
+  definiciones sueltas: texto, dirección, sí o no, los seis tipos de número con sus límites y las listas de palabras. Lo que más cambia:
+  `li.value`, `video.width` o `td.colSpan` son números; `ol.type` conserva las mayúsculas; `tabIndex` de un enlace o un botón es 0;
+  `formAction` da la dirección del documento; y existen `align`, `bgColor`, `cellPadding`, `cite`, `srclang`...
+- Un solo prototipo por interfaz: el de `td` y `th` es `HTMLTableCellElement.prototype`; el de `<video>` y el de `<audio>` cuelgan de
+  `HTMLMediaElement.prototype` (hay páginas que cambian ahí `play`).
+- `value`, `checked`, `submit`, `reset`, `getContext`, `toDataURL`, `toBlob` y los de `<slot>` están solo en sus etiquetas (`suyo`, en
+  `repartirPrototipos`). React busca `value` en `HTMLInputElement.prototype`.
+- `document.dir`, `fgColor` y los otros colores, `document.body = ...`, `document.title` según la norma (también en un SVG), `dataset` con su
+  prototipo y sus nombres no válidos, `hidden = 'until-found'`, `nonce` fuera del atributo, `String(enlace)`, `track.track` y
+  `video.textTracks` (Tachyon no enseña subtítulos: solo para que las páginas puedan apagarlos).
+- Un carácter nulo en un atributo se conserva: va en `Nodo.unicode` como C0 80 (y 1 y 2, que ahí separan, como C0 81 y C0 82), y en el Latin-1
+  que leen el estilo y la maqueta es "?". `JS_TextLength` en QuickJS, para saber si lo hay sin pasar el texto dos veces.
+
+WPT: `html/dom` (con `dom-tree-accessors`, `resource-metadata-management` y `global-attributes`), de 44.996 a 65.315 de 67.832. De la
+reflexión queda 1 de 61.302: que no llame al `getAttribute` que ponga una página. En las carpetas de alrededor (nodos, formularios,
+imágenes y vídeo, `customElements`, sombras), de 12.312 a 12.456 de 13.575 y ninguna pérdida. De `idlharness` se deja el nombre de cada función ("get
+href"): son mil definiciones más al empezar cada página. Prueba: `test_jsdom_reflejo`.

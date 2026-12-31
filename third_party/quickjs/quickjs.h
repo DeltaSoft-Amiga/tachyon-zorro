@@ -773,6 +773,7 @@ JSValue JS_ToString(JSContext *ctx, JSValueConst val);
 JSValue JS_ToPropertyKey(JSContext *ctx, JSValueConst val);
 const char *JS_ToLatin1(JSContext *ctx, JSValueConst v);
 JSValue JS_NewStringLatin1(JSContext *ctx, const char *s, size_t n);
+int JS_TextLength(JSValueConst v);
 const char *JS_ToCStringLen2(JSContext *ctx, size_t *plen, JSValueConst val1, JS_BOOL cesu8);
 static inline const char *JS_ToCStringLen(JSContext *ctx, size_t *plen, JSValueConst val1)
 {

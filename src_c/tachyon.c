@@ -947,6 +947,47 @@ static char *_js_texto_u(JSContext *ctx, JSValueConst v, char **u) {
     return r;
 }
 
+/* El texto de v en UTF-8 si lleva algun caracter nulo (malloc), con cada uno como C0 80 (y 1 y 2, que separan los atributos en
+   Nodo.unicode, como C0 81 y C0 82); si no, NULL. t: el mismo en Latin-1, que se corta ahi. Los atributos lo guardan en
+   Nodo.unicode, que es de donde los lee el JavaScript */
+static char *_js_con_nulos(JSContext *ctx, JSValueConst v, const char *t) {
+    const char *s;
+    char *r = NULL;
+    size_t n, i, k = 0, q = 0;
+    int largo = JS_TextLength(v);
+    if (largo < 0 || !t || (size_t)largo <= strlen(t)) return NULL;
+    s = JS_ToCStringLen(ctx, &n, v);
+    if (!s) return NULL;
+    for (i = 0; i < n; i++) if (s[i] >= 0 && s[i] < 3) k++;
+    if (k && memchr(s, 0, n) && (r = (char *)malloc(n + k + 1)) != NULL) {
+        for (i = 0; i < n; i++) {
+            if (s[i] < 0 || s[i] > 2) r[q++] = s[i];
+            else { r[q++] = (char)0xC0; r[q++] = (char)(0x80 + s[i]); }
+        }
+        r[q] = 0;
+    }
+    JS_FreeCString(ctx, s);
+    return r;
+}
+
+/* Y al reves: la cadena de JavaScript de un UTF-8 que puede llevar C0 80 */
+static JSValue _js_de_unicode(JSContext *ctx, const char *u) {
+    const char *p = strchr(u, 0xC0);
+    size_t n = strlen(u), i, q = 0;
+    char *b;
+    JSValue r;
+    if (!p) return JS_NewStringLen(ctx, u, n);
+    b = (char *)malloc(n);
+    if (!b) return JS_NewStringLen(ctx, u, n);
+    for (i = 0; i < n; i++) {
+        if ((unsigned char)u[i] == 0xC0 && u[i + 1]) b[q++] = (char)(u[++i] & 0x3F);
+        else b[q++] = u[i];
+    }
+    r = JS_NewStringLen(ctx, b, q);
+    free(b);
+    return r;
+}
+
 static JSValue _js_console_log(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     int i;
     for (i = 0; i < argc; i++) {
@@ -3271,7 +3312,7 @@ static int _jsdom_atr_es(_Dash_Nodo *n, const char *a, const char *k) {
 static JSValue _jsdom_atributo_js(JSContext *ctx, _Dash_Nodo *n, const char *a) {
     if (n->unicode) {
         STRPTR u = jsdom_atributo_unicode(n, (STRPTR)a);
-        if (u && *u) return JS_NewString(ctx, (const char *)u);
+        if (u && *u) return _js_de_unicode(ctx, (const char *)u);
     }
     return _jsdom_cadena(ctx, _jsdom_atr_de(n, a));
 }
@@ -3285,12 +3326,15 @@ static JSValue _jsdom_atr(JSContext *ctx, JSValueConst this_val, int magic) {
 }
 
 static JSValue _jsdom_set_atr(JSContext *ctx, JSValueConst this_val, JSValueConst v, int magic) {
-    char *t;
+    char *t, *u;
     _JSDOM_ESTE_PONER((magic == 0 ? "id" : "className"));
     _js_sin_parecidos = 1;   /* (id y className: ver _jsdom_setAttribute) */
     t = _js_texto(ctx, v);
     _js_sin_parecidos = 0;
-    jsdom_poner_atributo(n, (STRPTR)_jsdom_atr_nombres[magic], (STRPTR)(t ? t : ""));
+    u = _js_con_nulos(ctx, v, t);
+    if (u) jsdom_poner_atributo_unicode(n, (STRPTR)_jsdom_atr_nombres[magic], (STRPTR)u);
+    else jsdom_poner_atributo(n, (STRPTR)_jsdom_atr_nombres[magic], (STRPTR)(t ? t : ""));
+    free(u);
     _jsdom_soltar(t);
     _jsdom_tocado(ctx, n);
     return JS_UNDEFINED;
@@ -3414,6 +3458,10 @@ static JSValue _jsdom_setAttribute(JSContext *ctx, JSValueConst this_val, int ar
     propio = _js_sin_parecidos = a && (!strcmp(a, "class") || !strcmp(a, "id"));
     v = !propio && argc > 1 ? _js_texto_u(ctx, argv[1], &u) : _jsdom_arg(ctx, argc, argv, 1);
     _js_sin_parecidos = 0;
+    if (argc > 1) {
+        char *w = _js_con_nulos(ctx, argv[1], v);
+        if (w) { if (u) _jsdom_soltar(u); u = w; }
+    }
     if (a && u) jsdom_poner_atributo_unicode(n, (STRPTR)a, (STRPTR)u);
     else if (a && v) jsdom_poner_atributo(n, (STRPTR)a, (STRPTR)v);
     if (u) _jsdom_soltar(u);
@@ -3753,12 +3801,25 @@ static int _col_de_html(JSContext *ctx, _Dash_Nodo *nd) {
 }
 
 /* el primero de la lista con id k, o con name k si es de HTML; NULL si ninguno */
+/* si nd se da con ese nombre: por su id o su name. En document (tipo 8), por el id solo un <object>, o una <img> que tenga
+   tambien name (HTML, "named elements" de Document) */
+static int _col_se_llama(_JsCol *c, _Dash_Nodo *nd, const char *k) {
+    if (_jsdom_atr_es(nd, "name", k)) return 2;
+    if (!_jsdom_atr_es(nd, "id", k)) return 0;
+    if (c->tipo == 8 && nd->nombre && strcmp((const char *)nd->nombre, "object")) {
+        STRPTR s = strcmp((const char *)nd->nombre, "img") ? NULL : _jsdom_atr_de(nd, "name");
+        return s && *s;
+    }
+    return 1;
+}
+
 static _Dash_Nodo *_col_por_nombre(JSContext *ctx, _JsCol *c, const char *k) {
     uint32_t i;
     if (!k[0] || c->tipo == 3 || c->tipo == 9) return NULL;
     for (i = 0; i < c->n; i++) {
         _Dash_Nodo *nd = c->nodos[i];
-        if (_jsdom_atr_es(nd, "id", k) || (_jsdom_atr_es(nd, "name", k) && _col_de_html(ctx, nd)))
+        int s = _col_se_llama(c, nd, k);
+        if (s == 1 || (s == 2 && (_col_de_html(ctx, nd) || _jsdom_atr_es(nd, "id", k))))
             return nd;
     }
     return NULL;
@@ -3775,7 +3836,7 @@ static JSValue _col_valor(JSContext *ctx, _JsCol *c, _Dash_Nodo *nd, JSAtom prop
     k = _js_texto(ctx, v);
     for (i = 0; k && i < c->n; i++) {
         _Dash_Nodo *x = c->nodos[i];
-        if (_jsdom_atr_es(x, "name", k) || _jsdom_atr_es(x, "id", k)) n++;
+        if (_col_se_llama(c, x, k)) n++;
     }
     if (k) _jsdom_soltar(k);
     if (n > 1) {

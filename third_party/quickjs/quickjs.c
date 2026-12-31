@@ -4676,6 +4676,18 @@ const char *JS_ToLatin1(JSContext *ctx, JSValueConst v)
     return (const char *)JS_VALUE_GET_STRING(val)->u.str8;
 }
 
+/* Tachyon: how many characters a string has; -1 if v is not a string */
+int JS_TextLength(JSValueConst v)
+{
+    int tag = JS_VALUE_GET_TAG(v);
+
+    if (tag == JS_TAG_STRING)
+        return JS_VALUE_GET_STRING(v)->len;
+    if (tag == JS_TAG_STRING_ROPE)
+        return JS_VALUE_GET_STRING_ROPE(v)->len;
+    return -1;
+}
+
 /* Tachyon: a string from n Latin-1 bytes, copied as they are */
 JSValue JS_NewStringLatin1(JSContext *ctx, const char *s, size_t n)
 {
