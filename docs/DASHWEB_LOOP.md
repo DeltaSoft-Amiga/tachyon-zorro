@@ -14241,8 +14241,28 @@ Prueba: `test_js_primer_uso`.
   `window.external` y la escucha de `resize` de `visualViewport`.
 - El reparto de prototipos y el nombre de las funciones, en C (`__dashweb_repartir`, `__dashweb_nombra`; `docs/quickjs_amiga.md`, 38).
 
-Linux, en el mismo rato: de 5,5 a 3,8 ms por página. Amiga emulado (FS-UAE, 040 con JIT): de entre 640 y 780 a entre 413 y 468 ms. El volcado de lo que ve una página es el mismo salvo el nombre de `Option`, que antes salía vacío,
+Linux, en el mismo rato: de 5,5 a 3,8 ms por página. Amiga emulado (FS-UAE, 040 con JIT): de entre 640 y 780 a entre 413 y 468 ms.
+En CoffinOS (Amiberry, 040 con JIT que compila), dos pasadas: de 48-52 ms en la 0.17 a 28. El volcado de lo que ve una página es el mismo salvo el nombre de `Option`, que antes salía vacío,
 y que las clases de IndexedDB, `Image` y `Option` ya no salen al recorrer `window`, como en Chrome.
 
 Lo siguiente que más pesa: leer la función grande del preludio (0,67 ms: crea unas 3.000 funciones, y casi todas se usan), las tablas de `atributos` y
 `metodos` del final, las animaciones y los `on...` de los elementos.
+
+### 2026-12-31 — Preguntar el estilo de muchos elementos con cambios sin maquetar
+
+Medido con trece webs guardadas en CoffinOS (Amiberry, 040 con JIT; `tests/bench/carga.dash`, que con la opción `z` espera 10 s antes de medir: justo
+al arrancar, el sistema aún está cargando y la misma versión daba 0,8 o 2,8 s).
+
+- Sin medidas exactas (el Amiga), `getComputedStyle` de un elemento con cambios sin maquetar, suyos o de uno de arriba, se calcula al momento
+  (`estilo_calcular_uno`), y con él el de todos sus padres hasta el que cambió. Quien recorre la página (`innerText` de `<body>`, que lo pide el guion de
+  Google Translate) calculaba la cadena entera por cada elemento: en Amigatronics, el 68 % del tiempo de sus scripts.
+- Ahora la última cadena se recuerda (`_frescas`, lib/estilo.dash): se aprovechan los de arriba que coinciden y solo se calcula lo nuevo. Vale mientras
+  no cambien ni los avisos del documento ni `dom_version`; al cambiar, `estilo_fresco_olvidar()`.
+- De paso, `getComputedStyle(e, '::before')`, `::after`, `::first-letter` y `::first-line` de un elemento con cambios sin maquetar dan los de ahora;
+  daban los de la última maqueta.
+
+Amigatronics: scripts, de 451 a 176 ms en Linux y de 4,9-5,3 a 3,1 s en CoffinOS; la carga entera, de 11,7-12,9 a 9,3 s. Prueba:
+`test_jsdom_calculado_cadena` (cambios y lecturas al azar contra lo calculado desde cero, y 300 elementos uno dentro de otro).
+
+El corredor de WPT de Linux pide medidas exactas y casi no pasa por aquí: para probar esto hay que compilar `tools/wpt_testharness.dash` con
+`documento_exacto = false`.
