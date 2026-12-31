@@ -14390,3 +14390,23 @@ El corredor de WPT de Linux pide medidas exactas y casi no pasa por aquí: para 
   `<iframe>`, o a la página de otra pestaña, lo que cambiaba después en la primera se medía con la raíz del otro: www.rtve.es, con la
   suya a 10 px, se veía a 16. `estilo_raiz_de(doc)` la repone al empezar una pasada de estilo o de maqueta. Prueba: `test_rem_marco`.
 - Dibujos de WPT, 44 carpetas: 6102 → 6105 de 7261 con esto y lo de `calc()`, ninguno a peor.
+
+### 2026-12-31 — Una caja fija dentro de otra, desde una sombra, y los colores de los SVG con espacios
+
+- `_mover_en` buscaba las cajas fijas subiendo por `padre`, que se acaba en la raíz de la sombra: si el anfitrión era
+  `position: fixed`, lo pintado dentro se movía con la caja fija de fuera, y la entrada de old.reddit.com salía vacía. Ahora sube
+  por `_ps`. Prueba: `test_fijo_en_sombra`.
+- `_svg_color` dejaba pasar `rgb()` sin convertir, y el decodificador solo lo lee con comas: `rgb(19 19 19/1)`, como lo escribe
+  Tailwind, salía gris en los iconos con `currentColor`. Venía de cb8f56df. Prueba: `test_svg_color_css`.
+
+### 2026-12-31 — El resplandor de nodejs.org: rounded-full, proporción con inset y difuminados que no caben
+
+- Desde 13140c99 se ve lo que lleva `z-index` negativo detrás del `<body>`, y en nodejs.org salía un rectángulo verde donde va un
+  círculo difuminado. Eran tres fallos de antes:
+  - `border-radius: 2147483647px` (el `rounded-full` de Tailwind): la suma de dos radios se pasaba de 32 bits y la caja salía
+    cuadrada, o no salía si llevaba filtro. `_radio_cabe` les pone un tope.
+  - Una caja absoluta con `inset: 0` y `aspect-ratio` se estiraba de alto. Con el ancho sabido, su alto sale de él.
+  - Un grupo con `blur()` de más de un millón de píxeles se pintaba sin difuminar. Desde 20 px de difuminado se prueba con dos
+    veces de margen en vez de tres, y si tampoco cabe no se pinta.
+- Prueba: `test_resplandor`. Quedan distintos de Chrome, como antes: `max-height` con `aspect-ratio` no estrecha la caja, y una con
+  proporción no crece si su contenido es más alto.
