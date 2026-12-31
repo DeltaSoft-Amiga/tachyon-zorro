@@ -276,7 +276,7 @@ lleva su recorte, su capa y el nodo de donde sale.
   fondos, solo cuando alguna maqueta los pinta. Se guardan en `T:` y se borran con el documento.
 - **Decodificar al tamaño en que se ve:** el del HTML, el de la maqueta o el de `srcset` (objetivo 1024 px); como
   mucho 1280x1024.
-- **Decodificadores propios** (`imagen_dec.dash`, `build/img-lib/libimg.a`):
+- **Decodificadores propios** (`imagen_dec.dash`; su C lo lleva Dash, en `runtime/imgdec`):
 
 | Formato | Decodificador | Reducción |
 |---|---|---|

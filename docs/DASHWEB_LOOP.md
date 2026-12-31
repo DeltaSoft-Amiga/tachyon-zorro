@@ -14337,3 +14337,15 @@ El corredor de WPT de Linux pide medidas exactas y casi no pasa por aquí: para 
   Spain, 6079 y 5857 -> 5824 y 5485; Amigatronics, 9677 y 9206 -> 9307 y 8731; WordPress, 6213 y 6214 -> 6080 y 4252.
 - WPT de guiones (selectores, cascada, cssom, dom/nodes, position, overflow, img, selección e innerText) y de dibujos (7
   carpetas, 2.403 de 2.738): los mismos que antes, sin ninguna pérdida.
+
+### 2026-12-31 — Las imágenes las decodifica solo Dash
+
+- **`libimg.a` sin decodificadores repetidos.** Llevaba stb_image, TJpgDec, libwebp y stb_truetype, que Dash ya pone (`image_decode`,
+  `font_from_ttf`). En Linux el enlazador tomaba los de aquí, y lo que se arreglaba en `runtime/imgdec` no llegaba: un JPEG progresivo
+  cortado salía con basura arriba. Quedan Brotli y Hubbub. `o/` se vacía antes de compilar: los `.o` viejos seguían entrando.
+- **nanosvg.** En el Amiga manda el de Dash, que no tenía lo de aquí (`spreadMethod`, foco, `objectBoundingBox`, `href`, filas iguales):
+  va en un parche para Dash con las dos copias juntas, y con los JPEG cortados como en los demás navegadores (blanco debajo, o lo que haya de
+  un progresivo). Fuera de aquí `third_party/nanosvg`, `tjpgd`, `libwebp` y `stb/stb_image*`; sus licencias, en los paquetes, salen de Dash.
+- Arreglado también: el punto exacto del foco de un degradado radial salía del color de fuera.
+- En CoffinOS, con ese Dash, `wordpress.org/news` pasa de 5,88 y 5,88 s a 4,08 y 4,07; Amigatronics, BBC y OpenStreetMap, igual.
+- Batería de Linux 670/670, Acid3 100, dibujos de `svg/` 317/452 y de `css-images` y `css-backgrounds` 521/601, los mismos que antes.

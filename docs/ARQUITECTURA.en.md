@@ -279,7 +279,7 @@ carries its clip, its layer and the node it comes from.
   only when some layout paints them. They are stored in `T:` and deleted with the document.
 - **Decode at the size they are shown at:** the HTML's, the layout's or the `srcset` one (target 1024 px); at most
   1280x1024.
-- **In-house decoders** (`imagen_dec.dash`, `build/img-lib/libimg.a`):
+- **In-house decoders** (`imagen_dec.dash`; their C comes with Dash, in `runtime/imgdec`):
 
 | Format | Decoder | Downscaling |
 |---|---|---|

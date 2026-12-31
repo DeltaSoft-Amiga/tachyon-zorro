@@ -40,7 +40,7 @@ En total: 31 ficheros, 21688 líneas, 48 structs y 347 funciones públicas.
 | JavaScript | [`lib/jsdom.dash`](#jsdom) | 1382 | 47 | El DOM para el JavaScript de una página (QuickJS, lib/js.dash): document, getElementById, querySelector(All) con los selectores de lib/css.d |
 | JavaScript | [`lib/jsdom_preludio.dash`](#jsdom_preludio) | 1066 | 1 | Generado por tools/preludio.py desde lib/jsdom_preludio.js: no editar a mano. |
 | Imágenes y vídeo | [`lib/imagenes.dash`](#imagenes) | 770 | 17 | Imágenes de una página: las &lt;img&gt; y las imágenes de fondo se traen (HTTP/HTTPS a un fichero de T:, o de disco), se decodifican (lib/imagen_d |
-| Imágenes y vídeo | [`lib/imagen_dec.dash`](#imagen_dec) | 435 | 6 | Imágenes decodificadas por dashweb (tarea 29), sin los datatypes: JPEG con TJpgDec (third_party/tjpgd), que decodifica ya reducido a 1/2, 1/ |
+| Imágenes y vídeo | [`lib/imagen_dec.dash`](#imagen_dec) | 435 | 6 | Imágenes decodificadas por dashweb (tarea 29), sin los datatypes: JPEG con TJpgDec, que decodifica ya reducido a 1/2, 1/ |
 | Imágenes y vídeo | [`lib/video.dash`](#video) | 134 | 18 | Vídeo (tarea 30): el núcleo de MintVID (third_party/mintvid: H.264 con libavc, MPEG-1, MPEG-4, MJPEG, Cinepak...; MP4/MOV, AVI, MKV, MPEG-TS |
 | Imágenes y vídeo | [`lib/videos.dash`](#videos) | 534 | 14 | Los vídeos de una página (tarea 30): cada &lt;video&gt; tiene un reproductor |
 | Imágenes y vídeo | [`lib/youtube.dash`](#youtube) | 150 | 6 | YouTube (tarea 30c): de la dirección de un vídeo al MP4 de 360p (H.264 + AAC, itag 18) que se puede reproducir, como hace MintVID (third_par |
@@ -1722,7 +1722,7 @@ de_fondo: Bool = false      # un background-image: espera a que algo lo pinte
 
 ### `lib/imagen_dec.dash` <a id="imagen_dec"></a>
 
-Imágenes decodificadas por dashweb (tarea 29), sin los datatypes: JPEG con TJpgDec (third_party/tjpgd), que decodifica ya reducido a 1/2, 1/4 o 1/8; WebP (con y sin pérdida, con alfa; no animado) con el decodificador de libwebp (third_party/libwebp), que también reduce al decodificar; JPEG progresivo, PNG, GIF y BMP con stb_image (third_party/stb), reducidos después; SVG con nanosvg (third_party/nanosvg), dibujado al tamaño en que se ve (sin él, a su tamaño). El resultado pasa a la pantalla con image_from_rgb de Dash (picture.datatype V43: AmigaOS 3.5+).
+Imágenes decodificadas por dashweb (tarea 29), sin los datatypes: JPEG con TJpgDec, que decodifica ya reducido a 1/2, 1/4 o 1/8; WebP (con y sin pérdida, con alfa; no animado) con el decodificador de libwebp, que también reduce al decodificar; JPEG progresivo, PNG, GIF y BMP con stb_image, reducidos después; SVG con nanosvg, dibujado al tamaño en que se ve (sin él, a su tamaño). El resultado pasa a la pantalla con image_from_rgb de Dash (picture.datatype V43: AmigaOS 3.5+).
 
 ```ruby
 img = imagen_decodificar("T:foto.jpg", 1280, 1024)   # 0 si no se puede: entonces image_load

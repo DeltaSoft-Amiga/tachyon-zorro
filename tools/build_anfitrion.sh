@@ -33,26 +33,11 @@ rm -f "$B/libqjs.a"
 $AR rcs "$B/libqjs.a" "$B"/o/*.o
 cp "$Q/quickjs.h" "$B/"
 
-# Imágenes (tjpgd, stb, libwebp, nanosvg), stb_truetype, Brotli y Hubbub
+# Brotli y Hubbub. Las imágenes (tjpgd, stb_image, libwebp, nanosvg) y stb_truetype las pone Dash (image_decode,
+# font_from_ttf): si van también aquí, el enlazador toma estas y lo que se arregla allí no llega
 B=$R/build/img-lib/$SIS
+rm -rf "$B/o"
 mkdir -p "$B/o"
-$CC $CF -I"$R/third_party/tjpgd" -c "$R/third_party/tjpgd/tjpgd.c" -o "$B/o/tjpgd.o"
-$CC $CF -I"$R/third_party/stb" -c "$R/third_party/stb/stb_image_impl.c" -o "$B/o/stb_image.o"
-$CC $CF -I"$R/third_party/stb" -c "$R/third_party/stb/stb_truetype_impl.c" -o "$B/o/stb_truetype.o"
-$CC $CF -I"$R/third_party/nanosvg" -c "$R/third_party/nanosvg/nanosvg_impl.c" -o "$B/o/nanosvg.o"
-W=$R/third_party/libwebp
-# (solo su C, como en el Amiga: sin __SSE2__ ni NEON, que libwebp toma del procesador y pediría sus ficheros de SSE2
-# y NEON, que aquí no están; por el directo de Dash no enlazaba). En ARM64 pone NEON por __aarch64__: con
-# HAVE_CONFIG_H y un config.h vacío (sin WEBP_HAVE_NEON), no
-WCF=""
-case $SIS in *arm64)
-    mkdir -p "$B/cfg/src/webp"
-    : > "$B/cfg/src/webp/config.h"
-    WCF="-DHAVE_CONFIG_H -I$B/cfg";;
-esac
-for f in "$W"/src/dec/*.c "$W"/src/dsp/*.c "$W"/src/utils/*.c; do
-    $CC $CF $WCF -U__SSE2__ -U__SSE4_1__ -U__ARM_NEON -U__ARM_NEON__ -I"$W" -c "$f" -o "$B/o/webp_$(basename "$f" .c).o"
-done
 BR=$R/third_party/brotli
 for f in "$BR"/common/*.c "$BR"/dec/*.c; do
     $CC $CF -I"$BR/include" -c "$f" -o "$B/o/brotli_$(basename "$(dirname "$f")")_$(basename "$f" .c).o"
@@ -65,13 +50,10 @@ done
 rm -f "$B/libimg.a"
 $AR rcs "$B/libimg.a" "$B"/o/*.o
 # (las cabeceras, como las del Amiga en tools/build_img.sh)
-rm -rf "$B/hubbub" "$B/brotli" "$B/webp_inc"
+rm -rf "$B/hubbub" "$B/brotli"
 cp -r "$H/libhubbub/include/hubbub" "$B/"
-mkdir -p "$B/brotli" "$B/webp_inc/webp"
+mkdir -p "$B/brotli"
 cp "$BR"/include/brotli/decode.h "$BR"/include/brotli/port.h "$BR"/include/brotli/types.h "$BR"/include/brotli/shared_dictionary.h "$B/brotli/"
-cp "$W"/src/webp/decode.h "$W"/src/webp/types.h "$B/webp_inc/webp/"
-cp "$R/third_party/nanosvg/nanosvg.h" "$R/third_party/nanosvg/nanosvgrast.h" "$B/"
-cp "$R/third_party/tjpgd/tjpgd.h" "$R/third_party/tjpgd/tjpgdcnf.h" "$R/third_party/stb/stb_image.h" "$R/third_party/stb/stb_truetype.h" "$B/"
 
 # El vídeo: MintVID como en el Amiga (tools/build_video.sh), pero solo su C: sin el ensamblador de 68k de libavc,
 # MintAMP y el núcleo, y el sonido por SDL3 (third_party/mintvid/escritorio/audio_sdl.c) en vez de Paula
