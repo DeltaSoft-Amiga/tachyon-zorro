@@ -7,7 +7,7 @@ Uso: tools/tests_nativo.py [FILTRO...] [-j N] [-v] [--dash RUTA] [--guardar]
 
 Compara la salida con las líneas "# expect-out:" (sin la de memcheck, que solo da el Amiga). Arranca los servidores de
 "# emu-server:" como run.py. Los que piden algo del Amiga ("# emu-needs:", "# emu-config:" que no sea solo memoria, o
-"# solo-amiga") se saltan. Lo que falla aquí puede ser propio de Linux: se mira en el Amiga antes de darlo por roto.
+"# solo-amiga") se saltan, menos los que dicen "# tambien-linux". Lo que falla aquí puede ser propio de Linux: se mira en el Amiga antes de darlo por roto.
 Una línea de la salida vale en UTF-8 y en Latin-1 (Tachyon guarda los textos en Latin-1 y el Amiga los escribe así). En un
 test, "# linux-out: 3 texto" es lo que se espera aquí en la línea 3 si aquí es otra cosa, y "# linux-latin1" pide que
 los acentos de sus propios textos vayan en Latin-1, como los de una página (en el Amiga van siempre así). Con
@@ -139,7 +139,8 @@ def _correr(args, t0, tests, salida):
         esperado = [e for e in directives(t, "expect-out") if not e.startswith("memcheck:")]
         if not esperado:
             continue
-        if directives(t, "emu-needs") or not solo_memoria(t) or "# solo-amiga" in texto:
+        pide = directives(t, "emu-needs") and "# tambien-linux" not in texto
+        if pide or not solo_memoria(t) or "# solo-amiga" in texto:
             resultados[t.stem] = ("SALTA", "pide algo del Amiga")
             continue
         for d in directives(t, "linux-out"):

@@ -14349,3 +14349,14 @@ El corredor de WPT de Linux pide medidas exactas y casi no pasa por aquí: para 
 - Arreglado también: el punto exacto del foco de un degradado radial salía del color de fuera.
 - En CoffinOS, con ese Dash, `wordpress.org/news` pasa de 5,88 y 5,88 s a 4,08 y 4,07; Amigatronics, BBC y OpenStreetMap, igual.
 - Batería de Linux 670/670, Acid3 100, dibujos de `svg/` 317/452 y de `css-images` y `css-backgrounds` 521/601, los mismos que antes.
+
+### 2026-12-31 — El ejecutable de AmigaOS 4 pasa de 16 MB y la 0.17.0 no lo admite
+
+- Con lo de la 0.18, `Tachyon` de AmigaOS 4 pesa 17,5 MB. La 0.17.0, al actualizarse, lo bajaba y decía que no era Tachyon: busca
+  `$VER: Tachyon ` con `str_from_buffer` del fichero entero, y un texto de Dash no pasa de 16 MB (24 bits de su cabecera): salía vacío.
+- `actualizar_lleva` lo busca con `buffer_find_byte` y `buffer_equals`, sin copiar nada. Prueba: `test_actualizar_grande`.
+- Para los que ya están instalados, el ejecutable tiene que caber: `tools/adelgaza_os4.py` quita las recolocaciones de los saltos dentro de
+  `.text` (162.903, 2 MB), que el enlazador de AmigaOS 4 deja con `-q` y el de MorphOS no. Queda en 15,6 MB, con todas las demás secciones
+  iguales. `tools/paquete.sh` se para si alguno pasa de 16 MB. En los tres sistemas quedan entre 0,7 y 6 MB de margen.
+- Visto en AmigaOS 4.1 (QEMU), con un GitHub de mentira: la 0.17.0 publicada se actualiza a ese ejecutable y reinicia en él.
+- Tachyon mira si hay versión nueva una vez al día: para repetir la prueba, borrar antes el cajón entero.
