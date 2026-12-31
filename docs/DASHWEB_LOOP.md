@@ -14170,3 +14170,27 @@ href"): son mil definiciones más al empezar cada página. Prueba: `test_jsdom_r
 
 WPT: `compression`, 294 de 339 (lo demás pide comprimir en Brotli o WebAssembly); `domxpath`, 1.161 de 1.166 (faltan los errores de otro marco).
 Pruebas: `test_js_compresion`, `test_js_viejos` y `test_js_xpath`.
+
+### 2026-12-31 — Mensajes, copias y Workers
+
+- `clonar` (preludio) es la copia de `structuredClone` y de todos los `postMessage`: errores con su `cause`, `DOMException`, `FileList`, `ImageData`,
+  `ArrayBuffer` que crecen y vistas sin largo; lo que no se puede copiar, `DataCloneError`. Lo que se transfiere se mira antes de copiar y se mueve
+  al final: `ArrayBuffer`, `MessagePort`, `ImageBitmap`, `OffscreenCanvas` y los flujos (el de aquí se vuelca en otro por un `MessageChannel`). Tarda un
+  tercio que antes: un objeto llano no pasa por las listas de lo que no se clona.
+- `MessagePort`, `BroadcastChannel`, `Worker` y `XMLHttpRequest` son `EventTarget` de verdad, con sus `on...` como accesores del prototipo (`conMano`; el
+  valor, en `o[MANOS]`). `XMLHttpRequestEventTarget`, que cambian los medidores de las webs. La subida de un `XMLHttpRequest` se da por
+  acabada al llegar la respuesta o a los 50 ms, y no al instante.
+- Un `Worker` corre en un contexto como el de los marcos (`JS_NewContextShared`), con su global y sin la ventana ni el documento: `Object`, `Array` y
+  `TypeError` son los de la página, y `instanceof` vale a los dos lados. Fuera `__dashweb_reino` y su copia en C. Dentro hay ya canales, puertos, flujos,
+  otros `Worker`, `FileReaderSync` y `self instanceof WorkerGlobalScope`; las direcciones se resuelven desde su script; lo que manda antes
+  de `close()` llega; un error va a su `onerror` y luego al de la página. Hasta 32 por página.
+- Módulos: `new Worker(u, {type: 'module'})` y `<script type=module>` en un marco (el evaluador de `__dashweb_ventana` acepta un tercer argumento). En un
+  marco, los de `defer` van al final, los `<script src>` avisan con `load` o `error`, `document.currentScript` es el suyo y sus errores van a su ventana.
+- `x instanceof MiClase`, con `class MiClase extends EventTarget`, daba verdadero para cualquier cosa que oyera eventos.
+- `SharedWorker` no se define: las webs que lo miran tienen otro camino sin él, y más ligero.
+
+WPT: `structured-clone`, 155 de 156; `streams/transferable`, de 0 a 74 de 82; `webmessaging`, de 134 a 165 de 186; `xhr` (con sus Workers), de 1.179 a
+1.228 de 1.388; `workers`, de 111 a 247 de 431. Lo que queda es casi todo `SharedWorker`. En las carpetas de alrededor, ninguna pérdida. Pruebas: `test_js_mensajes`,
+`test_js_xhr_clases`, `test_js_modulos_dentro` y `test_jsdom_worker`.
+
+`tools/wpt_js.py` aplica los `.headers` de WPT (el de un fichero y el `__dir__.headers` de su carpeta) y da las cabeceras crudas a los `.py`.

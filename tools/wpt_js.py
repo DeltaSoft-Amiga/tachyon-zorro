@@ -222,6 +222,30 @@ class _Almacen:
 _ALMACEN = _Almacen()
 
 
+class _Crudas:
+    """request.raw_headers: las cabeceras como llegaron."""
+    def __init__(self, c):
+        self.c = list((c or {}).items())
+
+    def raw_items(self):
+        return list(self.c)
+
+    def __str__(self):
+        return "".join("%s: %s\n" % x for x in self.c)
+
+
+def _cabeceras_de(ruta):
+    """Las cabeceras de los .headers de un fichero: [(nombre, valor)]."""
+    r = []
+    for f in (os.path.join(os.path.dirname(ruta), "__dir__.headers"), ruta + ".headers"):
+        if os.path.isfile(f):
+            for linea in open(f, encoding="latin-1"):
+                k, dos, v = linea.rstrip("\r\n").partition(":")
+                if dos and k.strip():
+                    r = [x for x in r if x[0].lower() != k.strip().lower() or f == ruta + ".headers" and x[2] == f] + [(k.strip(), v.strip(), f)]
+    return [(k, v) for k, v, _ in r]
+
+
 def _manejador(camino, metodo="GET", cabeceras=None, cuerpo=b""):
     """Un .py de wptserve (def main(request, response)) de la copia de WPT, con lo que usan los de las carpetas pasadas:
     request.method, GET, POST, headers, body, url; response.headers.set/append, status, content y writer; y lo que
@@ -390,7 +414,7 @@ def _manejador(camino, metodo="GET", cabeceras=None, cuerpo=b""):
     peticion = types.SimpleNamespace(method=metodo, GET=Tabla(urllib.parse.parse_qsl(consulta, keep_blank_values=True, encoding="latin-1")),
                                      POST=TablaPost(post), headers=cab, body=cuerpo, url=u.geturl(), url_parts=u,
                                      request_path=camino,
-                                     raw_headers=types.SimpleNamespace(raw_items=lambda: list((cabeceras or {}).items())),
+                                     raw_headers=_Crudas(cabeceras),
                                      cookies={}, server=types.SimpleNamespace(stash=_ALMACEN), auth=_autorizacion(cab))
     # (content empieza como en wptserve: una lista; "content += ..." la alarga)
     respuesta = types.SimpleNamespace(headers=Respuesta(), status=200, content=[], add_required_headers=True)
@@ -641,6 +665,21 @@ def main():
                 self.send_header("Content-Length", str(len(env)))
                 self.end_headers()
                 self.wfile.write(env)
+                return
+            # (un fichero con su .headers al lado, o con un __dir__.headers en su carpeta: esas cabeceras, como en wptserve)
+            mas = _cabeceras_de(ruta) if os.path.isfile(ruta) else []
+            if mas:
+                with open(ruta, "rb") as f:
+                    cuerpo = f.read()
+                self.send_response(200)
+                if not any(k.lower() == "content-type" for k, _ in mas):
+                    self.send_header("Content-Type", self.guess_type(ruta))
+                for k, v in mas:
+                    if k.lower() != "content-length":
+                        self.send_header(k, v)
+                self.send_header("Content-Length", str(len(cuerpo)))
+                self.end_headers()
+                self.wfile.write(cuerpo)
                 return
             super().do_GET()
     global PUERTO2, HOST

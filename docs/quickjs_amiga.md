@@ -147,6 +147,7 @@ En `third_party/quickjs/quickjs.c` (segundo commit del repo, para ver el diff):
     - `JS_NewContextShared(ctx)`: un contexto con su propio objeto global, que hereda del de `ctx`, y su `eval`; `Object`, `Array` y
       los prototipos son los mismos. Un `<iframe>` ejecuta ahí sus scripts, y sus `var` y funciones se quedan en su ventana. Antes
       iban dentro de `new Function` con un `with` y un Proxy: sin caché y sin funciones perezosas.
+      Un Worker, igual (2026-12-31), con otro prototipo en su global para que no vea la ventana.
     - `JS_CloneCompiled(ctx, from, obj, func)`: lo compilado en un contexto, para otro del mismo motor. Un script que cargan la
       página, dos marcos y un Worker se compila una vez.
     - Lo guarda `test_jsdom_marco_contexto`.
