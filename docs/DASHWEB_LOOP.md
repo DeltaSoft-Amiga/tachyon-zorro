@@ -14709,5 +14709,8 @@ Sobre los fallos de CSS 2 de WPT, que es lo que usan esas páginas, y siempre co
 - **Colores de una imagen `.svg`** (`tests/test_svg_colores_fichero`): nanosvg pinta de gris los que no conoce (`rgba()`, `hsl()`, `rgb()` sin comas,
   `#rrggbbaa`, `currentColor`, `transparent`, `inherit` y los nombres con mayúsculas). El fichero que lleve alguno (`_svg_color_raro`) pasa por
   el camino de los SVG de la página, que ya los entiende; los demás se leen tal cual. Sin medir lo que cuesta en el Amiga.
+  Dos dibujos de WPT dejan de pasar (`css/mediaqueries/prefers-color-scheme-svg-image` y `-normal-with-meta-dark`): coincidían porque la
+  imagen y su referencia salían grises. Falta que el `prefers-color-scheme` de un SVG siga el `color-scheme` del elemento que lo enseña.
+- WPT: guiones sin cambios (m 79728/82456, n 1902/2129, o 12663/14035); dibujos 8891 de 11057.
 - Sin arreglar: `font: var(--x)` con `caption` o con `oblique 10deg`; `<object>` da su `load` dos veces;
   `<video preload=metadata>` no da `loadedmetadata`.
