@@ -14065,13 +14065,14 @@ shields.io de los README de GitHub (texto y logo) y los logotipos sacados de Fig
   desde aquí, Tachyon se compila con ese Dash o uno posterior.
 - **Una sonda** (`imagen_ahogada`, lib/imagen_dec.dash): una tarea a -1 que no hace nada, lanzada cuando una foto lleva 150 ms en
   ello. Si Tachyon duerme 350 ms (`imagen_dormido`, desde el bucle principal) y la sonda no ha acabado, a -1 no le toca a nadie: las
-  fotos suben a la prioridad de Tachyon durante 5 s. Luego vuelven a -1 y se mira otra vez. Por el tiempo que lleva una foto
-  no se sabe: puede ser solo grande, y subida le quitaría el procesador a la ventana. Solo cuenta lo que duerme Tachyon, porque si es
-  él quien calcula tampoco les toca, y eso es lo que se quiere.
+  fotos suben a la prioridad de Tachyon. La sonda se queda esperando a -1; en cuanto acaba, es que hay sitio y vuelven a bajar. Por el
+  tiempo que lleva una foto no se sabe: puede ser solo grande, y subida le quitaría el procesador a la ventana. Solo cuenta lo que
+  duerme Tachyon, porque si es él quien calcula tampoco les toca, y eso es lo que se quiere. (Con un plazo fijo de 5 s, al caducar
+  tardaba de 1 a 6 s en volver a darse cuenta.)
 - **Al cerrar una página** se espera a sus fotos a medias (`_imagen_terminar`): a -1, con otro programa calculando, esperaba
-  hasta que el otro acabase. Ahora se sube antes la que se espera.
-- CoffinOS emulado, búsqueda con unas 73 fotos y otro programa calculando sin parar a prioridad 0, dos pasadas: sin esto, "faltan 69"
-  y "faltan 73" a los 6 s igual que al principio; con esto, de 69 a 58 y de 69 a 61, con las que se ven ya puestas. La ventana
-  contesta algo más despacio mientras llegan: de media 0,26 s y 0,25 s antes, 0,37 s y 0,36 s ahora (la peor, de 0,5 a 1,0). Con la
-  máquina libre, igual que antes (73 fotos en 3,3 s y 74 en 3,6) y la sonda no salta nunca.
+  hasta que el otro acabase. Ahora se sube antes la que se espera. Y al salir, la sonda (`imagen_sonda_soltar`).
+- **`imagenes_bajar` no tenía límite de tiempo** (la que baja fotos mientras se calcula el estilo o la maqueta): con el procesador
+  ocupado cada una acababa antes de pedir la siguiente, y recorría las 73 en una llamada: 24 s sin atender la ventana, con la traza
+  puesta. Ahora no pide más pasados `IMAGENES_VUELTA_MS`, como `imagenes_avanzar`.
+@@MEDIDAS@@
 - Prueba: `test_imagen_ahogada` (en el Amiga falla sin el arreglo; en Linux el sistema reparte los núcleos y no distingue).
