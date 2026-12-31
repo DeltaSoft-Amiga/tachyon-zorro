@@ -14472,3 +14472,36 @@ Chrome.
   - Pruebas nuevas: `test_documento_dos_veces`, `test_maqueta_medidas_chrome`.
 - **Lo que lleva algo en línea con márgenes, borde o relleno y un bloque dentro** (también un enlace) se mide mirando a sus hijos, sin
   maquetarlo (`_se_abre`, `_hueco_abierto`). 150 cajas comparadas con Chrome, los mismos anchos.
+
+### 2026-12-31 — Las líneas, comparadas caja a caja con Chrome en webs reales
+
+Se han comparado las cajas de todos los elementos de trece webs guardadas en Tachyon y en Chrome, con todos los textos en la letra Ahem de
+WPT para que las letras de cada uno no estorben. De ahí ha salido casi todo esto:
+
+- **Alto de línea en páginas antiguas** (sin `<!DOCTYPE>` o con el de HTML 4.01 Transitional): la letra de un elemento, o la del bloque,
+  solo da alto a las líneas en que lleva texto suyo, un blanco, o un borde o relleno a los lados (https://quirks.spec.whatwg.org/).
+  `_puntales_raros`; cada `Pieza` sabe de quién es el blanco que lleva delante (`blanco_de`). En una lista, la letra del `<li>` cuenta además
+  en las líneas que no empiezan con un elemento partido por la de antes. Aminet, WHDLoad y OS4Depot miden ya lo mismo de alto que en
+  Chrome.
+- **`line-height` con decimales:** con 22,4 px todas las líneas medían 22, y un párrafo de once quedaba 4 px corto. Lo que se pierde se
+  lleva a la siguiente (`estilo_linea_resto`, `_con_fraccion`): 22, 23, 22, 22, 23... Una portada de Blogger acababa 400 px antes que en Chrome y ahora, 2.
+- **`font-size` con decimales:** va en píxeles enteros, pero el tamaño exacto se guarda aparte si no lo es (`"-tam"`, en centésimas) y de él
+  salen los `em`, los `%` y los `rem` de dentro: un párrafo de `1.1em` en una caja de 14,4 px es letra de 16, no de 15. `getComputedStyle`
+  da el tamaño con sus decimales. Los `px` y `pt` van al entero más cercano; antes se cortaban.
+- **La línea base de un `inline-block` o un `<button>`** es la de su última línea aunque no lleve texto (`_ultima_base`): los que solo llevan un icono
+  quedaban 7 px por debajo de lo de al lado. Un bloque de dentro con `overflow` cuenta por su borde de abajo; una caja flex o una rejilla, por
+  su primera línea base; una tabla, un flotante, un absoluto o algo con `contain: layout`, nada. Antes se buscaba el último texto pintado.
+- **`vertical-align`:** `text-top`, `text-bottom`, `super` y `sub` valen en un `inline-block`, y con las medidas de la letra; `middle` usa la x de la
+  fuente. En una línea con solo un `<br>`, dentro de un elemento de otra letra, cuenta también la del bloque.
+- **Lo que no cabe en la ventana dentro de algo que recorta** (`overflow: hidden`): un `inline-block` o un flotante con `white-space: nowrap` mide lo que
+  mide su texto. Una tira de noticias que corre se quedaba en el ancho de su hueco y cortada.
+- **Flotantes y flex:** un flotante de ancho 0 cabe al lado de otro que ocupa todo el sitio; una caja flex que parte líneas pide de mínimo lo de su elemento
+  más ancho; en una columna flex, los `%` de alto de dentro valen si su base es fija, y si se parte en varias columnas mide la suma.
+- **`text-overflow` con un texto propio** (`text-overflow: "…"`) admite letras de fuera de Latin-1.
+- **`getClientRects`** de un elemento en línea solo cuenta lo de la última maqueta. Y si está dentro de algo con `transform` y lleva un bloque o un
+  `inline-block` sin fondo, el desplazamiento ya no se le suma dos veces.
+- **Valores que no son de su propiedad** (`css_valor_valido`, `CSS_CLAVES_MAS`): se descartan y se queda el de antes, como en los demás navegadores. Hasta
+  ahora solo se miraban unas pocas propiedades, y ganaban `height: expression(...)`, `filter: alpha(...)`, `width: 90px\9`, `white-space: -o-pre-wrap`,
+  `text-align: absmiddle` o `border: 1px foo red`, que en páginas viejas son lo corriente: en las plantillas de Blogger, las columnas del
+  fondo medían 0 de alto. Cada propiedad dice sus palabras y si admite números, longitudes, tantos por ciento, colores o funciones.
+- WPT: dibujos de 8.787 a 8.809 de 11.057, y ninguno perdido. Pruebas nuevas: `test_maqueta_lineas_chrome` y `test_css_valores_chrome`, con lo que da Chrome.

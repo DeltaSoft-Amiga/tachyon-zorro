@@ -8587,7 +8587,7 @@ var _heredables_todas: {String: Int} = nil      # y las de las tablas (estilo_he
 func _se_hereda(p: String) -> Bool
     if _heredables == nil
         var h: {String: Int} = {}
-        for k in ["color", "color-scheme", "font-family", "font-size", "font-weight", "font-stretch", "font-variation-settings", "font-style", "line-height", "text-align", "white-space", "list-style-type", "list-style-image", "list-style-position", "visibility", "text-indent", "letter-spacing", "word-spacing", "text-transform", "text-shadow", "overflow-wrap", "word-wrap", "word-break", "line-break", "-webkit-text-fill-color", "direction", "text-align-last", "text-wrap", "tab-size", "font-variant-caps", "font-synthesis", "font-synthesis-weight", "font-synthesis-style", "font-synthesis-small-caps", "-zoom", "-letra-fija"]
+        for k in ["color", "color-scheme", "font-family", "font-size", "font-weight", "font-stretch", "font-variation-settings", "font-style", "line-height", "text-align", "white-space", "list-style-type", "list-style-image", "list-style-position", "visibility", "text-indent", "letter-spacing", "word-spacing", "text-transform", "text-shadow", "overflow-wrap", "word-wrap", "word-break", "line-break", "-webkit-text-fill-color", "direction", "text-align-last", "text-wrap", "tab-size", "font-variant-caps", "font-synthesis", "font-synthesis-weight", "font-synthesis-style", "font-synthesis-small-caps", "-zoom", "-letra-fija", "-tam"]
             h[k] = 1
         end
         _heredables = h
@@ -11549,7 +11549,7 @@ func _estilo_baja_sencillo(n: Nodo, hojas: Hojas, d: {String: Int}, padre: {Stri
         return false
     end
     for k in d.keys()
-        if k == "font-size" or k == "-letra-fija" or g.has(k) or (css_colores_vivos and (k == "color" or k == "color-scheme"))
+        if k == "font-size" or k == "-letra-fija" or k == "-tam" or g.has(k) or (css_colores_vivos and (k == "color" or k == "color-scheme"))
             return false
         end
         if k == "white-space" and (g.has("white-space-collapse") or g.has("text-wrap-mode"))
@@ -12725,6 +12725,7 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
     end
     if n.nombre == "html" and e.has("font-size")
         estilo_rem = estilo_px(e["font-size"], 0, 0)       # 1rem: el font-size de <html>
+        _rem_centesimas = _tamano_centesimas(e)
         estilo_raiz = e
     end
     if css_hay_contadores and not estilo_con_contadores and (e.has("counter-reset") or e.has("counter-increment") or e.has("counter-set"))
@@ -13457,6 +13458,12 @@ end
 func estilo_sin_zoom(e: {String: String}, k: String) -> String
     z = estilo_zoom_de(e)
     if z == 1000 or z <= 0 or k == "zoom"
+        if k == "font-size" and e.has("-tam")
+            cent = _tamano_centesimas(e)
+            if cent % 100 != 0
+                return str_from_double(Double(cent) / 100.0, 2) + "px"
+            end
+        end
         return e[k]
     end
     if k == "font-size"
@@ -14232,6 +14239,9 @@ func _calcular_con(prep: PrepGan, clave: String, ganadoras: {String: Candidata},
                 # un var() sin valor ni respaldo: inválido al calcular, como si no estuviera (lo heredado se queda)
                 continue
             end
+            if not str_starts(p, "--")
+                v = css_sin_comentarios(v)
+            end
             if _es_revert(v)
                 v = _resolver_var(_revertir_tras(p, v, ca), vars, 0)
             elif not css_valor_valido(p, v) or (not estilo_raro and _de_longitud(p) and _sin_unidad(v))
@@ -14271,18 +14281,27 @@ func _calcular_con(prep: PrepGan, clave: String, ganadoras: {String: Candidata},
         if tl == "inherit" or tl == "unset" or tam == VAR_INVALIDA
             if padre.has("font-size")
                 e["font-size"] = padre["font-size"]
+                _pon_centesimas(e, _tamano_centesimas(padre))
             end
         elif tl == "initial"
+            _pon_centesimas(e, 0)
             e["font-size"] = "" + ESTILO_MEDIUM * estilo_zoom_texto / 100 + "px"
             palabra = true
             if e.has("-letra-fija")
                 e.remove("-letra-fija")
             end
         elif tl != ""
-            letra_puesta = _letra_del_padre(tam, padre)
-            e["font-size"] = "" + _tamano_con_zoom(tam, estilo_px(padre["font-size"], 0, 0)) + "px"
-            if letra_puesta
-                cuentas_letra_fuera()
+            exacto = _tamano_exacto(tl, padre)
+            if exacto >= 0
+                e["font-size"] = "" + (exacto + 50) / 100 + "px"
+                _pon_centesimas(e, exacto)
+            else
+                _pon_centesimas(e, 0)
+                letra_puesta = _letra_del_padre(tam, padre)
+                e["font-size"] = "" + _tamano_con_zoom(tam, estilo_px(padre["font-size"], 0, 0)) + "px"
+                if letra_puesta
+                    cuentas_letra_fuera()
+                end
             end
             clase = _tamano_clase(tl)
             if clase == 1
@@ -14345,13 +14364,16 @@ func _linea_en_px(e: {String: String})
     if not ((c >= 48 and c <= 57) or c == 46 or c >= 65 and str_code(v, v.length - 1) == 41)
         return
     end
-    tam = estilo_px(e["font-size"], 0, 0)
-    r = _calc_vale(v, tam, tam)
-    if not r.unidad or r.v < 0
-        return
+    cent = _tamano_exacto(str_lower(v), e)
+    if cent < 0
+        tam = estilo_px(e["font-size"], 0, 0)
+        r = _calc_vale(v, tam, tam)
+        if not r.unidad or r.v < 0
+            return
+        end
+        # (en centésimas; lo que va en px crece luego con el zoom del texto: aquí, sin él)
+        cent = r.v
     end
-    # (en centésimas; lo que va en px crece luego con el zoom del texto: aquí, sin él)
-    cent = r.v
     if estilo_zoom_texto != 100 and estilo_zoom_texto > 0
         cent = cent * 100 / estilo_zoom_texto
     end
@@ -16651,6 +16673,148 @@ func _tamano_clase(v: String) -> Int
         return 2
     end
     return 1
+end
+
+# El tamaño de letra va en px enteros ("font-size"), y lo que se le quita al redondear, en "-tam": el tamaño en centésimas, si no
+# es entero. Un tamaño en em o % se saca de él: un párrafo de 1.1em en una caja de 14.4px son 15.84, letra de 16, y con la caja ya
+# redondeada a 14 salía de 15
+func _pon_centesimas(e: {String: String}, cent: Int)
+    if cent % 100 != 0
+        e["-tam"] = "" + cent
+    elif e.has("-tam")
+        e.remove("-tam")
+    end
+end
+
+# El font-size de e en centésimas de px ("-tam" no vale si algo ha cambiado el tamaño después: el zoom, una animación...)
+func _tamano_centesimas(e: {String: String}) -> Int
+    r = estilo_px(e["font-size"], 0, 0) * 100
+    if e.has("-tam")
+        cent = str_to_int(e["-tam"], 0)
+        if cent >= r - 50 and cent <= r + 50
+            return cent
+        end
+    end
+    return r
+end
+
+# Lo que le falta (o le sobra, negativo) en 64avos de px al line-height de e en px enteros, lh, para ser el suyo: con 22.4px, lh es 22 y
+# faltan 25. Los navegadores ponen las líneas en 64avos, y un párrafo de once líneas mide 246 px y no 242 (lib/maqueta.dash)
+func estilo_linea_resto(e: {String: String}, lh: Int) -> Int
+    if estilo_zoom_texto != 100 or lh <= 0 or lh > 1000 or not e.has("line-height") or not e.has("font-size")
+        return 0
+    end
+    v = e["line-height"]
+    n = v.length
+    px = n > 2 and str_code(v, n - 1) == 120 and str_code(v, n - 2) == 112
+    if px
+        n = n - 2
+    end
+    entero = 0
+    mil = 0
+    peso = 0
+    i = 0
+    while i < n
+        k = str_code(v, i)
+        if k >= 48 and k <= 57
+            if peso == 0
+                entero = entero * 10 + k - 48
+            else
+                mil = mil + (k - 48) * peso
+                peso = peso / 10
+                if peso == 0
+                    i = n
+                end
+            end
+        elif k == 46 and peso == 0 and mil == 0
+            peso = 1000
+        else
+            return 0
+        end
+        if entero > 1000
+            return 0
+        end
+        i = i + 1
+    end
+    r = 0
+    if px
+        r = (entero * 10000 + mil) * 4 / 625
+    else
+        tam = _tamano_centesimas(e)
+        if tam > 20000 or entero > 100
+            return 0
+        end
+        # (en diezmilésimas de px: 1.6 x 14 px)
+        r = (entero * tam * 100 + mil * tam / 100) * 4 / 625
+    end
+    r = r - lh * 64
+    if r > 64 or r < -64
+        return 0
+    end
+    return r
+end
+
+# El font-size de <html>, en centésimas (_tamano_centesimas)
+var _rem_centesimas: Int = 1600
+
+# El tamaño que da el font-size v (en minúsculas y sin espacios) en centésimas de px, con el estilo del padre; -1 con lo que no es un
+# número con su unidad de siempre (calc(), vw, ch, small...), que se hace en px enteros
+func _tamano_exacto(v: String, padre: {String: String}) -> Int
+    if estilo_zoom_texto != 100 or padre == nil or not padre.has("font-size")
+        return -1
+    end
+    if v == "smaller"
+        return _tamano_centesimas(padre) * 5 / 6
+    elif v == "larger"
+        return _tamano_centesimas(padre) * 6 / 5
+    end
+    n = v.length
+    i = 0
+    entero = 0
+    while i < n and str_code(v, i) >= 48 and str_code(v, i) <= 57
+        entero = entero * 10 + str_code(v, i) - 48
+        i = i + 1
+        if entero > 2000
+            return -1
+        end
+    end
+    mil = 0
+    if i < n and str_code(v, i) == 46
+        i = i + 1
+        peso = 1000
+        while i < n and str_code(v, i) >= 48 and str_code(v, i) <= 57
+            mil = mil + (str_code(v, i) - 48) * peso
+            peso = peso / 10
+            i = i + 1
+        end
+    end
+    if i == 0 or i >= n
+        return -1
+    end
+    u = v[i:]
+    if u == "px"
+        return entero * 100 + (mil + 50) / 100
+    elif u == "pt"
+        return (entero * 400 + mil / 25 + 1) / 3
+    end
+    base = 0
+    if u == "rem"
+        base = estilo_rem * 100
+        if _rem_centesimas >= base - 50 and _rem_centesimas <= base + 50
+            base = _rem_centesimas
+        end
+    elif u == "em" or u == "%"
+        base = _tamano_centesimas(padre)
+    else
+        return -1
+    end
+    if base > 200000 or entero * (base / 100) > 200000
+        return -1
+    end
+    if u == "%"
+        return (entero * base + mil * base / 10000 + 50) / 100
+    end
+    return entero * base + (mil * base + 5000) / 10000
 end
 
 # ¿Su font-family es solo monospace?
