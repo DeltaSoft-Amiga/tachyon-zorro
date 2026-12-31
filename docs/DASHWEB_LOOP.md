@@ -14086,3 +14086,18 @@ Reescritos en el preludio. Lo que cambiaba algo en páginas de verdad:
 WPT: FileAPI y fetch/api, de 1.252 a 1.916 de 2.064. `streams` (carpeta nueva en la copia de WPT): 521 de 1.378; la versión de antes no
 terminaba. Faltan ahí `CountQueuingStrategy`, `ByteLengthQueuingStrategy`, el freno de `WritableStream` y `TransformStream`, `byobRequest`
 y las clases de los controladores. Pruebas: `test_fetch_cuerpos`, `test_fetch_red` (servidor en el 40994), `test_jsdom_fetch_flujo`.
+
+### 2026-12-31 — Streams entero
+
+- `ReadableStream`, `WritableStream`, `TransformStream`, sus lectores, escritores y controladores, `CountQueuingStrategy`,
+  `ByteLengthQueuingStrategy`, `TextEncoderStream` y `TextDecoderStream`, con los algoritmos del estándar (`FLUJO` en el preludio). Los
+  de antes no frenaban (lo escrito se amontonaba) y les faltaban las estrategias, los flujos de bytes con búfer propio y la mitad de los
+  errores.
+- Cada objeto lleva su registro en `x[FL]` (`Symbol.for`, el mismo en los marcos); `C` dice qué es. Las funciones se pasan esos registros
+  y leen con `{trozo, fin, mal}`, sin promesas de más ni pasar por lo que una página haya cambiado en los prototipos.
+- fetch, Response y Blob usan `FLUJO.junta` (todos los bytes), `deBytes`, `pasa`, `deTexto` y `dos` (clone).
+- `for await` en QuickJS: docs/quickjs_amiga.md, 30.
+- El preludio tarda lo mismo en cargar (22 ms en Linux: va compilado).
+
+WPT: `streams`, de 521 a 1.397 de 1.417; `encoding/streams`, de 62 a 117 de 123. Queda `owning` (12, en pruebas), WebAssembly (4), Shift_JIS e
+ISO-2022-JP (6) y las clases por marco (3). Prueba: `test_js_for_await`.
