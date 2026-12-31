@@ -14360,3 +14360,16 @@ El corredor de WPT de Linux pide medidas exactas y casi no pasa por aquí: para 
   iguales. `tools/paquete.sh` se para si alguno pasa de 16 MB. En los tres sistemas quedan entre 0,7 y 6 MB de margen.
 - Visto en AmigaOS 4.1 (QEMU), con un GitHub de mentira: la 0.17.0 publicada se actualiza a ese ejecutable y reinicia en él.
 - Tachyon mira si hay versión nueva una vez al día: para repetir la prueba, borrar antes el cajón entero.
+
+### 2026-12-31 — Las fotos que llegan antes que el JavaScript
+
+- **Sus avisos se guardan hasta que lo hay.** `documento_imagenes` sacaba los avisos (load, error, `complete`, `naturalWidth`) aunque
+  `d.js` fuera 0, y se perdían. No se notaba porque, tras los scripts, la página se repasaba entera y se repetían; sin ese repaso (los
+  cambios que no cambian nada ya no maquetan), www.bbc.com/news se quedaba sin una sola foto: las tapa con un fondo gris que quita
+  con su load. Ahora van a `d.avisos_js` y se dan en cuanto hay JavaScript; el load de la página los espera. En el Amiga, que espera
+  a las fotos de lo que se ve antes de los scripts, pasaba más.
+- Mirado también, con una página cuyo script llega el último: los `onload` y `onerror` de `<img>`, `<picture>`, `<input type=image>` e
+  `<image>` de SVG se perdían y ya llegan; los de `<iframe>`, `<object>` y `<script>`, `document.fonts` y las hojas, igual que con un
+  script rápido. Prueba: `test_img_antes_js`.
+- Batería de Linux 674/674 (una, `test_letras_trozos`, repetida sola), Acid3 100, y tres pruebas de imágenes en el Amiga emulado; la BBC
+  guardada, tres de tres con sus fotos.
