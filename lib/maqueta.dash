@@ -9569,7 +9569,7 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
             degradado.y = degradado.y + cap_a
         end
     end
-    if _midiendo > 0 and n != _medido and ((e.has("width") and e["width"] != "auto" and not str_ends(e["width"], "%")) or _min_ancho(e, 0, 0) > 0)
+    if _midiendo > 0 and n != _medido and ((e.has("width") and e["width"] != "auto" and str_find(e["width"], "%") < 0) or _min_ancho(e, 0, 0) > 0)
         # al medir: una caja con width que no pinta nada (alto 0, sin fondo) también ocupa ese ancho; un rectángulo
         # vacío de su caja lo cuenta (la sonrisa de Acid2: un <strong> de 6em dentro de flotantes)
         marca = _dibujo(D_RECT, x + ml, y + mt, interior + bl + br + pl + pr, 0, 0)
@@ -11185,7 +11185,7 @@ func _redonda(e: {String: String}, ancho: Int, alto: Int) -> Bool
     if ancho - alto > 2 or alto - ancho > 2
         return false
     end
-    return estilo_px(r, estilo_px(e["font-size"], 0, 0), 0) * 2 >= menor
+    return _radio_cabe(estilo_px(r, estilo_px(e["font-size"], 0, 0), 0)) * 2 >= menor
 end
 
 # transform (CSS Transforms 1 y 2): translate, scale y matrix sin giro mueven y escalan lo dibujado alrededor de
@@ -12988,11 +12988,24 @@ func _filtrar_grupo(m: Maquetador, antes: Int, f: [Int])
     if x2 <= x1 or y2 <= y1
         return
     end
-    # (lo que crece con cada filtro)
+    # (lo que crece con cada filtro; si así no cabe, algo menos: de dos veces lo borroso para fuera casi no queda nada)
+    veces = 300
+    muy_borroso = false
+    i = 0
+    while i < f.length
+        if f[i] == F_BORROSO and f[i + 1] >= 2000
+            muy_borroso = true
+            v = f[i + 1] * 3 / 100
+            if (x2 - x1 + 2 * v) * (y2 - y1 + 2 * v) > _grupo_tope
+                veces = 200
+            end
+        end
+        i = i + 6
+    end
     i = 0
     while i < f.length
         if f[i] == F_BORROSO or f[i] == F_SOMBRA
-            v = (f[i + 1] * 3 + 99) / 100
+            v = (f[i + 1] / 100 * veces + f[i + 1] % 100 * veces / 100 + 99) / 100
             x1 = _el_menor(x1, x1 + f[i + 2] - v)
             y1 = _el_menor(y1, y1 + f[i + 3] - v)
             x2 = _el_mayor(x2, x2 + f[i + 2] + v)
@@ -13003,6 +13016,11 @@ func _filtrar_grupo(m: Maquetador, antes: Int, f: [Int])
     r = _grupo_con_filtros(m, antes, m.pagina.dibujos.length - 1, x1, y1, x2, y2, f)
     if r != nil
         m.pagina.dibujos.push(r)
+    elif muy_borroso
+        # (no cabe: mejor sin el resplandor que con un bloque liso)
+        for i in (antes..m.pagina.dibujos.length - 1)
+            m.pagina.dibujos[i].velado = true
+        end
     end
 end
 
@@ -15604,6 +15622,10 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
     alto_css = _val(e, "height", "auto")
     # (un <iframe> no se estira: mide lo suyo)
     estirado = tiene_t and tiene_b and alto_css == "auto" and not es_tabla and al == "" and not dom_es_iframe(n)
+    if estirado and not _es_media(n) and _val(e, "aspect-ratio", "auto") != "auto" and ((tiene_l and tiene_r) or _val(e, "width", "auto") != "auto")
+        # (con proporción y el ancho ya sabido, su alto sale de él: el resplandor de nodejs.org, un círculo con inset: 0)
+        estirado = false
+    end
     en_cien = _alto_en_cien(e)
     at = _px(e, "top", ch)
     ab = _px(e, "bottom", ch)
@@ -17787,7 +17809,7 @@ func _medida_de(m: Maquetador, md: Medida, n: Nodo, alto: Int, antes: Int, x: In
         cuenta = not decoracion
         if decoracion and d.nodo != nil
             w = _val(d.nodo.estilo, "width", "auto")
-            cuenta = (w != "auto" and not str_ends(w, "%")) or _min_ancho(d.nodo.estilo, 0, 0) > 0 or _val(d.nodo.estilo, "display", "") == "table" or _val(d.nodo.estilo, "display", "") == "inline-table" or _val(d.nodo.estilo, "display", "") == "table-cell" or _val(d.nodo.estilo, "display", "") == "inline-block"
+            cuenta = (w != "auto" and str_find(w, "%") < 0) or _min_ancho(d.nodo.estilo, 0, 0) > 0 or _val(d.nodo.estilo, "display", "") == "table" or _val(d.nodo.estilo, "display", "") == "inline-table" or _val(d.nodo.estilo, "display", "") == "table-cell" or _val(d.nodo.estilo, "display", "") == "inline-block"
         end
         if cuenta
             dx0 = d.x
@@ -18995,7 +19017,8 @@ func _ancho_flotante_medir(m: Maquetador, h: Nodo, ancho: Int) -> Int
     end
     # (un ancho en % al medir lo mínimo o lo máximo del contenido, con un sitio de mentira de 1 o FLEX_GRANDE, es auto,
     # como en CSS con el contenedor sin ancho: una tabla con width=100% medía 1 y su columna no crecía; tarea 66)
-    medir_pc = _con_pc(e, "width") and (ancho <= 1 or ancho >= FLEX_GRANDE)
+    # (también dentro de calc(): el menú de nasa.gov, con width: calc(100% - 12px), pedía 3988 y se partía en tres líneas)
+    medir_pc = (_con_pc(e, "width") or _con_algun_pc(e, "width")) and (ancho <= 1 or ancho >= FLEX_GRANDE)
     if e.has("width") and e["width"] != "auto" and not medir_pc
         w = _px(e, "width", ancho)
         es_tabla = e["display"] == "table" or e["display"] == "inline-table"
@@ -19225,7 +19248,7 @@ func _ancho_flotante_medir(m: Maquetador, h: Nodo, ancho: Int) -> Int
         # ::after vacío con borde y margen, se iba a la línea de abajo)
         if decoracion and d.nodo != nil and d.nodo != h
             w = _val(d.nodo.estilo, "width", "auto")
-            cuenta = (w != "auto" and not str_ends(w, "%")) or _min_ancho(d.nodo.estilo, 0, 0) > 0 or _val(d.nodo.estilo, "display", "") == "table" or _val(d.nodo.estilo, "display", "") == "inline-table" or _val(d.nodo.estilo, "display", "") == "table-cell" or _val(d.nodo.estilo, "display", "") == "inline-block"
+            cuenta = (w != "auto" and str_find(w, "%") < 0) or _min_ancho(d.nodo.estilo, 0, 0) > 0 or _val(d.nodo.estilo, "display", "") == "table" or _val(d.nodo.estilo, "display", "") == "inline-table" or _val(d.nodo.estilo, "display", "") == "table-cell" or _val(d.nodo.estilo, "display", "") == "inline-block"
         end
         if cuenta and d.nodo != nil and d.nodo != h
             # lo de un absoluto de dentro no cuenta (CSS 2.1 10.3.7: está fuera del flujo); con right: 0 llegaba al
@@ -32570,7 +32593,7 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
         # hasta sus bordes, como el min-content y el max-content de una tabla en CSS)
         # (con width en %, como auto: lo que piden sus columnas, no los 4000 del sitio de mentira de la medida)
         total = px - x
-        if not (con_ancho_tabla and not str_ends(_val(e, "width", ""), "%")) and total > suma_max + esp * (ncols + 1)
+        if not (con_ancho_tabla and str_find(_val(e, "width", ""), "%") < 0) and total > suma_max + esp * (ncols + 1)
             total = suma_max + esp * (ncols + 1)
         end
         marca = _dibujo(D_TEXTO, x, cy, total, filas.length, 0)
@@ -37057,7 +37080,8 @@ func _pista_medida(t: String, total: Int, e: {String: String}) -> [Int]
         return [PISTA_MAX, 0]
     elif str_ends(x, "fr")
         return [PISTA_FR, _mil(x[:x.length - 2])]
-    elif str_ends(x, "%") and total < 0
+    elif total < 0 and str_find(x, "%") >= 0
+        # (también dentro de calc(): calc(100% - 30px))
         return [PISTA_AUTO, 0]
     end
     return [PISTA_FIJA, _mayor_de(estilo_px(x, estilo_px(_val(e, "font-size", "16px"), 0, 0), total), 0)]
@@ -39643,6 +39667,16 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
     return total_f
 end
 
+# (el "rounded-full" de Tailwind es 2147483647px: la suma de dos se pasaba de 32 bits, y la caja salía cuadrada o no salía)
+func _radio_cabe(r: Int) -> Int
+    if r < 0
+        return 0
+    elif r > 1000000
+        return 1000000
+    end
+    return r
+end
+
 # border-radius (1 a 4 valores, px, em o %; la parte de después de / se salta): los cuatro radios en un Int (un
 # byte cada uno, sin pasar de la mitad del lado menor); 0 si no hay
 func _radios(e: {String: String}, ancho: Int, alto: Int) -> Int
@@ -39681,12 +39715,12 @@ func _radios(e: {String: String}, ancho: Int, alto: Int) -> Int
     var xs: [Int] = []
     var ys: [Int] = []
     for k in (0..3)
-        xs.push(_mayor_de(estilo_px(t[k], em, ancho), 0))
+        xs.push(_radio_cabe(estilo_px(t[k], em, ancho)))
         otro = t[k]
         if altos != nil
             otro = altos[k]
         end
-        ys.push(_mayor_de(estilo_px(otro, em, alto), 0))
+        ys.push(_radio_cabe(estilo_px(otro, em, alto)))
         if xs[k] == 0 or ys[k] == 0
             xs[k] = 0
             ys[k] = 0

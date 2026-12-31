@@ -14350,6 +14350,67 @@ El corredor de WPT de Linux pide medidas exactas y casi no pasa por aquí: para 
 - En CoffinOS, con ese Dash, `wordpress.org/news` pasa de 5,88 y 5,88 s a 4,08 y 4,07; Amigatronics, BBC y OpenStreetMap, igual.
 - Batería de Linux 670/670, Acid3 100, dibujos de `svg/` 317/452 y de `css-images` y `css-backgrounds` 521/601, los mismos que antes.
 
+### 2026-12-31 — El ejecutable de AmigaOS 4 pasa de 16 MB y la 0.17.0 no lo admite
+
+- Con lo de la 0.18, `Tachyon` de AmigaOS 4 pesa 17,5 MB. La 0.17.0, al actualizarse, lo bajaba y decía que no era Tachyon: busca
+  `$VER: Tachyon ` con `str_from_buffer` del fichero entero, y un texto de Dash no pasa de 16 MB (24 bits de su cabecera): salía vacío.
+- `actualizar_lleva` lo busca con `buffer_find_byte` y `buffer_equals`, sin copiar nada. Prueba: `test_actualizar_grande`.
+- Para los que ya están instalados, el ejecutable tiene que caber: `tools/adelgaza_os4.py` quita las recolocaciones de los saltos dentro de
+  `.text` (162.903, 2 MB), que el enlazador de AmigaOS 4 deja con `-q` y el de MorphOS no. Queda en 15,6 MB, con todas las demás secciones
+  iguales. `tools/paquete.sh` se para si alguno pasa de 16 MB. En los tres sistemas quedan entre 0,7 y 6 MB de margen.
+- Visto en AmigaOS 4.1 (QEMU), con un GitHub de mentira: la 0.17.0 publicada se actualiza a ese ejecutable y reinicia en él.
+- Tachyon mira si hay versión nueva una vez al día: para repetir la prueba, borrar antes el cajón entero.
+
+### 2026-12-31 — Las fotos que llegan antes que el JavaScript
+
+- **Sus avisos se guardan hasta que lo hay.** `documento_imagenes` sacaba los avisos (load, error, `complete`, `naturalWidth`) aunque
+  `d.js` fuera 0, y se perdían. No se notaba porque, tras los scripts, la página se repasaba entera y se repetían; sin ese repaso (los
+  cambios que no cambian nada ya no maquetan), www.bbc.com/news se quedaba sin una sola foto: las tapa con un fondo gris que quita
+  con su load. Ahora van a `d.avisos_js` y se dan en cuanto hay JavaScript; el load de la página los espera. En el Amiga, que espera
+  a las fotos de lo que se ve antes de los scripts, pasaba más.
+- Mirado también, con una página cuyo script llega el último: los `onload` y `onerror` de `<img>`, `<picture>`, `<input type=image>` e
+  `<image>` de SVG se perdían y ya llegan; los de `<iframe>`, `<object>` y `<script>`, `document.fonts` y las hojas, igual que con un
+  script rápido. Prueba: `test_img_antes_js`.
+- Batería de Linux 674/674 (una, `test_letras_trozos`, repetida sola), Acid3 100, y tres pruebas de imágenes en el Amiga emulado; la BBC
+  guardada, tres de tres con sus fotos.
+
+### 2026-12-31 — Un ancho calc() con % no cuenta al medir
+
+- **El menú de nasa.gov se partía en tres líneas.** Para saber lo más ancho del contenido de una caja, la maqueta le da 4000 px de
+  mentira. Un `width: 50%` ahí es auto, pero un `width: calc(100% - 12px)` se tomaba por 3988 px de verdad. Antes no se veía: esa cuenta
+  se pasaba de 32 bits, salía negativa y se dejaba; con el desborde arreglado (`_en_cien`), un flotante, un inline-block, una celda, una
+  tabla o una rejilla con eso dentro se iban a todo el ancho.
+- Ahora un % dentro de `calc()` o `min()` es como uno suelto (CSS Sizing 3, 5.2.1), en la medida de la caja (`medir_pc`), en lo que cuenta
+  de sus fondos, en las tablas y en las pistas de una rejilla sin ancho. Prueba: `test_calc_en_medida`, con los números de Chrome.
+- Se buscó comparando la versión publicada y esta en ocho webs con fotos, una al lado de la otra: las pruebas automáticas no lo veían.
+
+### 2026-12-31 — 1rem es la letra del <html> de cada documento
+
+- `estilo_rem` es una sola para todo el programa, y quedaba la del último documento al que se le dio estilo. Tras dar estilo a un
+  `<iframe>`, o a la página de otra pestaña, lo que cambiaba después en la primera se medía con la raíz del otro: www.rtve.es, con la
+  suya a 10 px, se veía a 16. `estilo_raiz_de(doc)` la repone al empezar una pasada de estilo o de maqueta. Prueba: `test_rem_marco`.
+- Dibujos de WPT, 44 carpetas: 6102 → 6105 de 7261 con esto y lo de `calc()`, ninguno a peor.
+
+### 2026-12-31 — Una caja fija dentro de otra, desde una sombra, y los colores de los SVG con espacios
+
+- `_mover_en` buscaba las cajas fijas subiendo por `padre`, que se acaba en la raíz de la sombra: si el anfitrión era
+  `position: fixed`, lo pintado dentro se movía con la caja fija de fuera, y la entrada de old.reddit.com salía vacía. Ahora sube
+  por `_ps`. Prueba: `test_fijo_en_sombra`.
+- `_svg_color` dejaba pasar `rgb()` sin convertir, y el decodificador solo lo lee con comas: `rgb(19 19 19/1)`, como lo escribe
+  Tailwind, salía gris en los iconos con `currentColor`. Venía de cb8f56df. Prueba: `test_svg_color_css`.
+
+### 2026-12-31 — El resplandor de nodejs.org: rounded-full, proporción con inset y difuminados que no caben
+
+- Desde 13140c99 se ve lo que lleva `z-index` negativo detrás del `<body>`, y en nodejs.org salía un rectángulo verde donde va un
+  círculo difuminado. Eran tres fallos de antes:
+  - `border-radius: 2147483647px` (el `rounded-full` de Tailwind): la suma de dos radios se pasaba de 32 bits y la caja salía
+    cuadrada, o no salía si llevaba filtro. `_radio_cabe` les pone un tope.
+  - Una caja absoluta con `inset: 0` y `aspect-ratio` se estiraba de alto. Con el ancho sabido, su alto sale de él.
+  - Un grupo con `blur()` de más de un millón de píxeles se pintaba sin difuminar. Desde 20 px de difuminado se prueba con dos
+    veces de margen en vez de tres, y si tampoco cabe no se pinta.
+- Prueba: `test_resplandor`. Quedan distintos de Chrome, como antes: `max-height` con `aspect-ratio` no estrecha la caja, y una con
+  proporción no crece si su contenido es más alto.
+
 ### 2026-12-31 — Rejillas que se miden menos y fotos que no obligan a maquetar
 
 - **Rejillas (`_grid_medir`):** lo más ancho de cada celda solo se mide si alguna de sus columnas lo usa (`_grid_maximo`). Con `1fr`
@@ -14582,17 +14643,10 @@ Sobre los fallos de CSS 2 de WPT, que es lo que usan esas páginas, y siempre co
   (`_fuente_de_texto`). Un icono lleva la misma corrección de alto que el texto (`_pieza_icono`): su línea medía 1 px de más.
 - **Un `.svg` con los colores en una hoja `<style>`** y además recortes o `<use>` salía negro: el logotipo de openstreetmap.org
   (`tests/test_svg_hoja_colores`).
-- **El color de un SVG escrito como en CSS Color 4** (`tests/test_svg_color_css`): `rgb(19 19 19/1)`, como lo pone Tailwind, salía gris en los iconos. `_svg_color`
-  lo pasa siempre a hexadecimal: el decodificador solo entiende `rgb()` con comas.
 - **`::placeholder` con su letra** (`tests/test_ayuda_letra`): tamaño, familia, grosor y `text-transform`. El alto de línea de un `<textarea>` es el mismo al
   maquetar que al pintar: en uno de dos filas solo cabía una.
-- **`1rem` es de cada documento** (`tests/test_rem_marco`): con un `<iframe>` dentro, lo que cambiaba después en la página usaba la letra del `<html>` del marco
-  (www.rtve.es salía más grande).
-- **Una caja fija con sombra dentro de otra fija** (`tests/test_fijo_en_sombra`): al colocar la de fuera se llevaba lo pintado dentro de la sombra, porque `_mover_en`
-  no pasaba de la raíz de la sombra al anfitrión (el panel de entrada de old.reddit.com salía vacío).
 - **`font` con una variable que no da un `font` válido** (`tests/test_estilo_font_no_vale`), sin tamaño o sin familia: la letra se hereda. Los titulares de
   reddit.com salían con el tamaño del `<h2>` de fábrica.
-- Las fotos que llegan antes que el JavaScript le avisan en cuanto lo hay (`tests/test_img_antes_js`).
 - En el escritorio, la primera página espera a que la ventana tenga su tamaño: se maquetaba dos veces.
 - `tools/espejo.py` no reescribe `www.w3.org`: es el nombre del espacio de nombres de un SVG y no una dirección.
 - Sin arreglar: `font: var(--x)` con `caption` o con `oblique 10deg`; los `onload` y `onerror` escritos en el HTML de `<link>` y `<style>` no saltan; `<object>` da su `load` dos veces;

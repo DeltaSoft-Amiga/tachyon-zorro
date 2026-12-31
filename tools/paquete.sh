@@ -24,6 +24,9 @@ if [ -n "$SIS" ]; then
     DASH=$DASH "$R/tools/build_ppc.sh" "$SIS" > /dev/null
     cd "$DASH"
     PYTHONPATH=$DASH ./dash --"$SIS" "$R/src/dashweb.dash" -o "$B/Tachyon/Tachyon"
+    [ "$SIS" != aos4 ] || python3 "$R/tools/adelgaza_os4.py" "$B/Tachyon/Tachyon"
+    # (Tachyon 0.17.0 y los de antes no se actualizan a un ejecutable de más de 16 MB: lib/actualizar.dash, actualizar_lleva)
+    [ "$(wc -c < "$B/Tachyon/Tachyon")" -lt 16700000 ] || { echo "el ejecutable pasa de 16 MB: desde la 0.17.0 no se podrían actualizar" >&2; exit 1; }
 else
     # (falta o es más vieja que su código: con las de antes de un cambio, el paquete salía sin él y sin decirlo)
     vieja() {
