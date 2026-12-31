@@ -261,6 +261,13 @@ solo prohíbe dentro: `/` y `|` o dos signos seguidos. `new RegExp("http://a.es"
     preludio casi nada de lo que se crea sobra, y se recorría entero varias veces.
 35. `js_desc_llana` (`quickjs.c`; 2026-12-31): la descripción de `Object.defineProperty`, si es un objeto corriente sin accesores y nadie ha
     puesto `value`, `get`... en `Object.prototype`, se lee de una pasada por sus propiedades en vez de con doce búsquedas.
+36. Funciones que nacen hechas (`quickjs.c`, `js_funcion_nueva` y `funcion_shape` en `JSContext`; 2026-12-31): el objeto de una función
+    corriente se crea ya con `length`, `name` y `prototype` en su sitio, con una forma guardada por contexto, en vez de añadirlas una a una.
+    Crear 300.000 funciones, de 32 a 23 ms.
+37. `JS_DefineLazyProperty(ctx, objeto, nombre, f, flags)` (`quickjs.c`, `quickjs.h`; 2026-12-31): una propiedad que vale lo que devuelva
+    `f(nombre)`, llamada la primera vez que se lee, se pide su descripción o se nombra en un guion; `in` y `hasOwnProperty` no la llaman, y se
+    puede pisar o borrar antes. Mientras corre `f`, vale `undefined`. Va por el mismo camino que las `AUTOINIT` de QuickJS (`JS_AUTOINIT_ID_LLAMAR`).
+    El preludio la usa como `perezosa(objeto, nombre, f)`.
 
 ## Textos sin pasar por UTF-8
 

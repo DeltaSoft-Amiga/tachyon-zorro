@@ -374,6 +374,8 @@ void JS_SetMemoryLimit(JSRuntime *rt, size_t limit);
 void JS_GetMemoryLimit(JSRuntime *rt, size_t *limit, size_t *used);
 void JS_SetGCThreshold(JSRuntime *rt, size_t gc_threshold);
 void JS_HoldGC(JSRuntime *rt, JS_BOOL hold); /* Tachyon: no GC until hold = FALSE */
+/* Tachyon: a property whose value is what fn(name) returns, called the first time somebody looks at it ('flags': JS_PROP_C_W_E) */
+int JS_DefineLazyProperty(JSContext *ctx, JSValueConst this_obj, JSAtom prop, JSValueConst fn, int flags);
 /* (Tachyon) lo más que crece la memoria del motor entre dos recogidas, si la mitad de lo que lleva es más (0: sin tope) */
 void JS_SetGCMargin(JSRuntime *rt, size_t margin);
 /* use 0 to disable maximum stack size check */

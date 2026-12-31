@@ -533,6 +533,7 @@ typedef enum {
     JS_AUTOINIT_ID_PROTOTYPE,
     JS_AUTOINIT_ID_MODULE_NS,
     JS_AUTOINIT_ID_PROP,
+    JS_AUTOINIT_ID_LLAMAR,  /* Tachyon: lo que devuelva una función de JavaScript (JS_DefineLazyProperty) */
 } JSAutoInitIDEnum;
 
 /* must be large enough to have a negligible runtime cost and small
@@ -555,6 +556,7 @@ struct JSContext {
     JSShape *mapped_arguments_shape;  /* shape for mapped arguments objects */
     JSShape *regexp_shape;  /* shape for regexp objects */
     JSShape *regexp_result_shape;  /* shape for regexp result objects */
+    JSShape *funcion_shape[2];  /* Tachyon: la de una función recién hecha: length, name y, si es de las que lo tienen, prototype */
 
     JSValue *class_proto;
     JSValue function_proto;
@@ -2944,6 +2946,10 @@ static void JS_MarkContext(JSRuntime *rt, JSContext *ctx,
     if (ctx->arguments_shape)
         mark_func(rt, &ctx->arguments_shape->header);
 
+    for(i = 0; i < 2; i++)
+        if (ctx->funcion_shape[i])
+            mark_func(rt, &ctx->funcion_shape[i]->header);
+
     if (ctx->mapped_arguments_shape)
         mark_func(rt, &ctx->mapped_arguments_shape->header);
 
@@ -3027,6 +3033,8 @@ void JS_FreeContext(JSContext *ctx)
     js_free_shape_null(ctx->rt, ctx->mapped_arguments_shape);
     js_free_shape_null(ctx->rt, ctx->regexp_shape);
     js_free_shape_null(ctx->rt, ctx->regexp_result_shape);
+    js_free_shape_null(ctx->rt, ctx->funcion_shape[0]);
+    js_free_shape_null(ctx->rt, ctx->funcion_shape[1]);
 
     list_del(&ctx->link);
     remove_gc_object(&ctx->header);
@@ -6438,6 +6446,8 @@ static JSAutoInitIDEnum js_autoinit_get_id(JSProperty *pr)
 
 static void js_autoinit_free(JSRuntime *rt, JSProperty *pr)
 {
+    if (js_autoinit_get_id(pr) == JS_AUTOINIT_ID_LLAMAR)
+        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, pr->u.init.opaque));
     JS_FreeContext(js_autoinit_get_realm(pr));
 }
 
@@ -6445,6 +6455,8 @@ static void js_autoinit_mark(JSRuntime *rt, JSProperty *pr,
                              JS_MarkFunc *mark_func)
 {
     mark_func(rt, &js_autoinit_get_realm(pr)->header);
+    if (js_autoinit_get_id(pr) == JS_AUTOINIT_ID_LLAMAR)
+        JS_MarkValue(rt, JS_MKPTR(JS_TAG_OBJECT, pr->u.init.opaque), mark_func);
 }
 
 static void free_property(JSRuntime *rt, JSProperty *pr, int prop_flags)
@@ -8717,6 +8729,51 @@ static JSAutoInitFunc *js_autoinit_func_table[] = {
 };
 
 /* warning: 'prs' is reallocated after it */
+/* Tachyon: la función puede tocar el mismo objeto (y mover sus propiedades): mientras corre, la propiedad vale undefined, y
+   lo que devuelve se pone al final */
+static int js_autoinit_llamar(JSContext *ctx, JSObject *p, JSAtom prop, JSProperty *pr, JSShapeProperty *prs)
+{
+    JSContext *realm = js_autoinit_get_realm(pr);
+    JSValue fn = JS_MKPTR(JS_TAG_OBJECT, pr->u.init.opaque), obj = JS_DupValue(ctx, JS_MKPTR(JS_TAG_OBJECT, p)), val;
+    int ret = -1, flags = prs->flags & JS_PROP_C_W_E;
+    JSVarRef *var_ref = NULL;
+
+    if (p->class_id == JS_CLASS_GLOBAL_OBJECT) {
+        var_ref = js_create_var_ref(ctx, FALSE);
+        if (!var_ref)
+            goto fin;
+        var_ref->is_const = !(flags & JS_PROP_WRITABLE);
+        prs->flags = flags | JS_PROP_VARREF;
+        pr->u.var_ref = var_ref;
+    } else {
+        prs->flags = flags;
+        pr->u.value = JS_UNDEFINED;
+    }
+    val = JS_AtomToString(ctx, prop);
+    if (!JS_IsException(val)) {
+        JSValue r = JS_Call(realm, fn, JS_UNDEFINED, 1, (JSValueConst *)&val);
+        JS_FreeValue(ctx, val);
+        if (!JS_IsException(r))
+            ret = JS_DefinePropertyValue(ctx, obj, prop, r, flags) < 0 ? -1 : 0;
+    }
+    JS_FreeValue(ctx, fn);
+    JS_FreeContext(realm);
+ fin:
+    JS_FreeValue(ctx, obj);
+    return ret;
+}
+
+static int JS_DefineAutoInitProperty(JSContext *ctx, JSValueConst this_obj, JSAtom prop, JSAutoInitIDEnum id, void *opaque, int flags);
+int JS_DefineLazyProperty(JSContext *ctx, JSValueConst this_obj, JSAtom prop, JSValueConst fn, int flags)
+{
+    JSProperty *pr;
+    if (!JS_IsObject(this_obj) || !JS_IsFunction(ctx, fn) || find_own_property(&pr, JS_VALUE_GET_OBJ(this_obj), prop)) {
+        JS_ThrowTypeError(ctx, "bad lazy property");
+        return -1;
+    }
+    return JS_DefineAutoInitProperty(ctx, this_obj, prop, JS_AUTOINIT_ID_LLAMAR, JS_VALUE_GET_PTR(JS_DupValue(ctx, fn)), flags);
+}
+
 static int JS_AutoInitProperty(JSContext *ctx, JSObject *p, JSAtom prop,
                                JSProperty *pr, JSShapeProperty *prs)
 {
@@ -8730,6 +8787,8 @@ static int JS_AutoInitProperty(JSContext *ctx, JSObject *p, JSAtom prop,
 
     realm = js_autoinit_get_realm(pr);
     id = js_autoinit_get_id(pr);
+    if (id == JS_AUTOINIT_ID_LLAMAR)
+        return js_autoinit_llamar(ctx, p, prop, pr, prs);
     func = js_autoinit_func_table[id];
     /* 'func' shall not modify the object properties 'pr' */
     val = func(realm, p, prop, pr->u.init.opaque);
@@ -18222,6 +18281,42 @@ static const uint16_t func_kind_to_class_id[] = {
     [JS_FUNC_ASYNC_GENERATOR] = JS_CLASS_ASYNC_GENERATOR_FUNCTION,
 };
 
+/* Tachyon: el objeto de una función corriente, con sus propiedades puestas de una vez: se hacen miles, y añadírselas una a una
+   era casi todo lo que costaba */
+static JSValue js_funcion_nueva(JSContext *ctx, JSFunctionBytecode *b)
+{
+    int con = b->has_prototype;
+    JSShape *sh = ctx->funcion_shape[con];
+    JSProperty props[3];
+    JSValue obj;
+
+    if (unlikely(!sh)) {
+        sh = js_new_shape2(ctx, get_proto_obj(ctx->class_proto[JS_CLASS_BYTECODE_FUNCTION]), JS_PROP_INITIAL_HASH_SIZE, 2 + con);
+        if (!sh)
+            return JS_EXCEPTION;
+        if (add_shape_property(ctx, &sh, NULL, JS_ATOM_length, JS_PROP_CONFIGURABLE) ||
+            add_shape_property(ctx, &sh, NULL, JS_ATOM_name, JS_PROP_CONFIGURABLE) ||
+            (con && add_shape_property(ctx, &sh, NULL, JS_ATOM_prototype, JS_PROP_WRITABLE | JS_PROP_AUTOINIT))) {
+            js_free_shape(ctx->rt, sh);
+            return JS_EXCEPTION;
+        }
+        ctx->funcion_shape[con] = sh;
+    }
+    props[0].u.value = JS_NewInt32(ctx, b->defined_arg_count);
+    props[1].u.value = JS_AtomToString(ctx, b->func_name == JS_ATOM_NULL ? JS_ATOM_empty_string : b->func_name);
+    if (JS_IsException(props[1].u.value))
+        return JS_EXCEPTION;
+    if (con) {
+        /* (el objeto prototype se hace la primera vez que alguien lo pide) */
+        props[2].u.init.realm_and_id = (uintptr_t)JS_DupContext(ctx) | JS_AUTOINIT_ID_PROTOTYPE;
+        props[2].u.init.opaque = NULL;
+    }
+    obj = JS_NewObjectFromShape(ctx, js_dup_shape(sh), JS_CLASS_BYTECODE_FUNCTION, props);
+    if (con && !JS_IsException(obj))
+        JS_VALUE_GET_OBJ(obj)->is_constructor = TRUE;
+    return obj;
+}
+
 static JSValue js_closure(JSContext *ctx, JSValue bfunc,
                           JSVarRef **cur_var_refs,
                           JSStackFrame *sf, BOOL is_eval)
@@ -18236,6 +18331,14 @@ static JSValue js_closure(JSContext *ctx, JSValue bfunc,
         bfunc = JS_DupValue(ctx, b->cpool[0]);
         JS_FreeValue(ctx, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b));
         b = JS_VALUE_GET_PTR(bfunc);
+    }
+    if (b->func_kind == JS_FUNC_NORMAL) {
+        func_obj = js_funcion_nueva(ctx, b);
+        if (JS_IsException(func_obj)) {
+            JS_FreeValue(ctx, bfunc);
+            return JS_EXCEPTION;
+        }
+        return js_closure2(ctx, func_obj, b, cur_var_refs, sf, is_eval, NULL);
     }
     func_obj = JS_NewObjectClass(ctx, func_kind_to_class_id[b->func_kind]);
     if (JS_IsException(func_obj)) {

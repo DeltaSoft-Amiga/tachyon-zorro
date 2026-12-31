@@ -4563,6 +4563,19 @@ static JSValue _jsdom_esperar(JSContext *ctx, JSValueConst this_val, int argc, J
 
 /* __dashweb_dda(obj): el objeto se porta como document.all en los navegadores ([[IsHTMLDDA]], anexo B de ECMAScript):
    typeof da "undefined", es falso y == null, pero no === undefined (polymer-resin de YouTube lo distingue así) */
+/* __dashweb_perezosa(objeto, nombre, f): una propiedad que vale lo que devuelva f(nombre), llamada la primera vez que alguien la
+   mira: lo que casi ninguna página usa no se monta al empezar */
+static JSValue _jsdom_perezosa(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    JSAtom k;
+    int r;
+    if (argc < 3) return JS_UNDEFINED;
+    k = JS_ValueToAtom(ctx, argv[1]);
+    if (k == JS_ATOM_NULL) return JS_EXCEPTION;
+    r = JS_DefineLazyProperty(ctx, argv[0], k, argv[2], JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE);
+    JS_FreeAtom(ctx, k);
+    return r < 0 ? JS_EXCEPTION : JS_UNDEFINED;
+}
+
 static JSValue _jsdom_dda(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     if (argc >= 1 && JS_IsObject(argv[0])) JS_SetIsHTMLDDA(ctx, argv[0]);
     return JS_UNDEFINED;
@@ -5876,6 +5889,7 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_esperar", JS_NewCFunction(m->ctx, _jsdom_esperar, "__dashweb_esperar", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_cancelar", JS_NewCFunction(m->ctx, _jsdom_cancelar, "__dashweb_cancelar", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_dda", JS_NewCFunction(m->ctx, _jsdom_dda, "__dashweb_dda", 1));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_perezosa", JS_NewCFunction(m->ctx, _jsdom_perezosa, "__dashweb_perezosa", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_galleta", JS_NewCFunction(m->ctx, _jsdom_galleta, "__dashweb_galleta", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_almacen", JS_NewCFunction(m->ctx, _jsdom_almacen, "__dashweb_almacen", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_almacen_poner", JS_NewCFunction(m->ctx, _jsdom_almacen_poner, "__dashweb_almacen_poner", 3));

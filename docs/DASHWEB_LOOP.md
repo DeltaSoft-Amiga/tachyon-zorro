@@ -14209,3 +14209,23 @@ que más pesa y menos se usa son las clases de SVG, los atributos de sus filtros
 en su primer uso. QuickJS ya reparte lo pequeño en bloques de 4 KB también en el Amiga: un reparto propio por encima no gana nada.
 
 Prueba: `test_js_describir`.
+
+### 2026-12-31 — Lo del preludio que casi nadie usa, en su primer uso
+
+- Las clases de eventos, las de SVG (y los atributos de sus elementos), `DOMMatrix` y los flujos se montan la primera vez que alguien los mira
+  (`perezosa`, `alEv`, `alSvg`, `montaMatrices` y `FLUJO()` en `lib/jsdom_preludio.js`; `docs/quickjs_amiga.md`, 37). Lo que se añade a una clase de
+  evento va dentro de `alEv('Clase', function (C) { ... })`, y lo de un elemento de SVG, dentro de `alSvg(function () { ... })`: puesto fuera, montaría
+  la clase al empezar. Dentro del navegador, la clase de un evento se pide con `claseEv('Clase')` si la página ha podido pisar la de la ventana.
+- Las funciones nacen con sus propiedades puestas (36).
+- En un `MouseEvent` hecho por la página, `pageX` y `pageY` salen de `clientX` y `clientY` más lo desplazado, y no de lo que traiga con ese nombre;
+  `pageX` suma ya lo desplazado a lo ancho.
+
+Linux: de 7,5 a 5,75 ms por página (en la 0.17, 8,2). Amiga emulado (FS-UAE, 040 con JIT): de unos 900 a entre 640 y 780 ms; falta medirlo en CoffinOS.
+Lo que ve una página es lo mismo: un volcado de los globales, los prototipos y sus descripciones, 31.550 líneas, solo cambia en un nombre interno.
+
+Lo siguiente que más pesa: las clases de CSSOM (6,5 %), repartir los prototipos (4,5 %), las tablas de valores de CSS (4 %), los atributos reflejados y las
+clases de HTML (6 % entre las dos).
+
+Pendiente, de antes: los elementos de SVG no tienen su `constructor` (`circle.constructor.name` da `EventTarget`), y `SVGCircleElement.prototype` es el de `Element`.
+
+Prueba: `test_js_primer_uso`.
