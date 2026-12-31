@@ -14678,6 +14678,10 @@ Sobre los fallos de CSS 2 de WPT, que es lo que usan esas páginas, y siempre co
     veía. Lo pinta `capa_trazo` (src_c/capas.c) encima del relleno, mitad por dentro y mitad por fuera.
   - `scrollHeight` de un `<textarea>` cuenta el relleno de fábrica (`tests/test_textarea_crece`): la caja que crece con lo escrito escondía la
     última línea.
+  - `Intl`, `toLocaleString`, `toLocaleDateString` y `localeCompare` en once idiomas (es, de, fr, it, pl, pt, nl, sv, da, nb, inglés británico) además
+    del inglés, y en el de Locale si la página no dice ninguno: antes, siempre en inglés, y las listas se ordenaban por código ("Zorro" antes que
+    "árbol"). Se monta la primera vez que una página lo usa (`montaIntl` en el preludio); el orden, en C (`_jsdom_cotejar`). Contra Chrome, 5148 de
+    5160 textos iguales; el resto es el orden entre dos rayas. `tests/test_intl_idiomas`.
   - El borde de un `<fieldset>` parte de `#efefef`, el `ThreeDFace` de hoy.
   - Una sombra de dentro más ancha que la caja (`inset 0 0 0 9999px`, las filas alternas de Bootstrap 5) se pintaba dos veces.
   - Las letras con `background-clip: text` toman el degradado punto a punto (`pintor_letras_degradado`, `tests/test_letras_degradado`): las estrellas

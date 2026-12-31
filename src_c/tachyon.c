@@ -5407,6 +5407,187 @@ static JSValue _jsdom_soporta(JSContext *ctx, JSValueConst this_val, int argc, J
     return JS_NewBool(ctx, r);
 }
 
+/* The order of a dictionary: String.prototype.localeCompare and Intl.Collator. The letter counts first, then its accent and
+   then its case ("arbol" < "Zorro"); punctuation < digits < letters. n with tilde is a letter of its own in Spanish, and so are the
+   last ones of the Nordic alphabets and those of Polish. QuickJS compares the codes. */
+typedef struct { ULONG letra, acento; int alta; } _Coteja;
+static const char _coteja_base[] = "aaaaaaaceeeeiiiidnooooo.ouuuuytsaaaaaaaceeeeiiiidnooooo.ouuuuyty"
+    "aaaaaacccccccc" "dddd" "eeeeeeeeee" "gggggggg" "hhhh" "iiiiiiiiiiii" "jj" "kkk" "llllllllll" "nnnnnnnnn" "oooooooo" "rrrrrr" "ssssssss" "tttttt"
+    "uuuuuuuuuuuu" "ww" "yyy" "zzzzzz" "s";
+
+static int _coteja_lengua(const char *l) {
+    static const char *const son[] = {"es", "sv", "fi", "da", "nb", "no", "nn", "pl"};
+    static const UBYTE cual[] = {1, 2, 2, 5, 3, 3, 3, 4};
+    int i;
+    for (i = 0; l && l[0] && i < 8; i++)
+        if ((l[0] | 32) == son[i][0] && (l[1] | 32) == son[i][1] && (!l[2] || l[2] == '-' || l[2] == '_')) return cual[i];
+    return 0;
+}
+
+static ULONG _coteja_codigo(const UBYTE **s, const UBYTE *fin) {
+    const UBYTE *p = *s;
+    ULONG c = *p++;
+    int n = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : c >= 0xc0 ? 1 : 0;
+    if (n) c &= 0x3f >> n;
+    while (n-- > 0 && p < fin) c = c << 6 | (*p++ & 0x3f);
+    *s = p;
+    return c;
+}
+
+/* The weight of a character; returns the letter that goes after it when it stands for two (0, one) */
+static ULONG _coteja_peso(ULONG c, int lengua, _Coteja *r) {
+    static const char signos[] = "_-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
+    char b = 0;
+    r->acento = 0; r->alta = 0;
+    if (c >= 'a' && c <= 'z') b = (char)c;
+    else if (c >= 'A' && c <= 'Z') { b = (char)(c + 32); r->alta = 1; }
+    else if (c >= '0' && c <= '9') { r->letra = 0xe0 + c - '0'; return 0; }
+    else if (c < 128) {
+        const char *q = c > 32 ? strchr(signos, (int)c) : NULL;
+        r->letra = q ? (ULONG)(q - signos) * 2 + 4 : c == 32 || (c >= 9 && c <= 13) ? 1 : 0;
+        return 0;
+    } else if (c == 0xa0) { r->letra = 1; return 0; }
+    else if (c == 0xa1) { r->letra = 15; return 0; }
+    else if (c == 0xbf) { r->letra = 17; return 0; }
+    else if (c == 0xaa || c == 0xba) { b = c == 0xaa ? 'a' : 'o'; r->acento = c; }
+    else if (c < 0xc0 || c == 0xd7 || c == 0xf7) { r->letra = 0x60 + (c & 0x3f); return 0; }
+    else if (c < 0x180) {
+        b = _coteja_base[c - 0xc0];
+        if (c < 0xdf) r->alta = 1;
+        else if (c == 0x178) r->alta = 1;
+        else if (c >= 0x100 && c != 0x131 && c != 0x138 && c != 0x149 && c != 0x17f) r->alta = (c >= 0x139 && c <= 0x148) || c >= 0x179 ? (int)(c & 1) : !(c & 1);
+        if (r->alta) c = c < 0xdf ? c + 32 : c == 0x178 ? 0xff : c + 1;
+        /* (acute before grave) */
+        r->acento = c == 0xe0 || c == 0xe8 || c == 0xec || c == 0xf2 || c == 0xf9 ? c + 1 : c == 0xe1 || c == 0xe9 || c == 0xed || c == 0xf3 || c == 0xfa ? c - 1 : c;
+        r->letra = 0x100 + 8 * (ULONG)(b - 'a');
+        if (c == 0xdf) return 's';
+        if (c == 0x153 || (c == 0xe6 && !(lengua & 2) && lengua != 5)) return 'e';
+        if (lengua == 1 && c == 0xf1) { r->letra += 4; r->acento = 0; }
+        else if (lengua == 2 || lengua == 3 || lengua == 5) {
+            int k = c == 0xe5 ? 1 : c == 0xe4 || c == 0xe6 ? 2 : c == 0xf6 || c == 0xf8 ? 3 : 0;
+            if (k) r->letra = 0x100 + 8 * 25 + 3 + (ULONG)(lengua == 2 ? k : k == 1 ? 3 : k - 1);
+        } else if (lengua == 4) {
+            if (c == 0x105 || c == 0x107 || c == 0x119 || c == 0x142 || c == 0x144 || c == 0xf3 || c == 0x15b || c == 0x17a) r->letra += 4;
+            else if (c == 0x17c) r->letra += 5;
+        }
+        return 0;
+    } else if (c >= 0x2000 && c < 0x2c00) {
+        r->letra = c >= 0x2010 && c <= 0x2015 ? 7 : c == 0x2018 || c == 0x2019 ? 21 : c == 0x201c || c == 0x201d ? 23 : c == 0x2026 ? 19 : c == 0x2022 ? 49 : 0xa0;
+        r->acento = c;
+        return 0;
+    }
+    else {
+        ULONG d = c;
+        if (c >= 0x386 && c <= 0x3ce) {
+            static const UWORD griegas[] = {0x386, 0x3ac, 0x3b1, 0x388, 0x3ad, 0x3b5, 0x389, 0x3ae, 0x3b7, 0x38a, 0x3af, 0x3b9, 0x38c, 0x3cc, 0x3bf, 0x38e, 0x3cd, 0x3c5, 0x38f, 0x3ce, 0x3c9};
+            int i;
+            for (i = 0; i < 21; i += 3) if (c == griegas[i] || c == griegas[i + 1]) { r->alta = c == griegas[i]; r->acento = griegas[i + 1]; d = griegas[i + 2]; }
+            if (d == c && c >= 0x391 && c <= 0x3a9) { d = c + 32; r->alta = 1; }
+            if (d == 0x3c2) { d = 0x3c3; r->acento = 1; }
+        } else if (c >= 0x400 && c <= 0x45f) {
+            if (c < 0x410) { d = c + 80; r->alta = 1; } else if (c < 0x430) { d = c + 32; r->alta = 1; }
+            if (d == 0x451) { d = 0x435; r->acento = 1; }
+        }
+        r->letra = 0x1000 + d;
+        return 0;
+    }
+    r->letra = 0x100 + 8 * (ULONG)(b - 'a');
+    return 0;
+}
+
+static BOOL _coteja_si(JSContext *ctx, JSValueConst o, const char *que, const char *vale) {
+    JSValue v = JS_IsObject(o) ? JS_GetPropertyStr(ctx, o, que) : JS_UNDEFINED;
+    BOOL r = FALSE;
+    if (JS_IsException(v)) JS_FreeValue(ctx, JS_GetException(ctx));
+    else if (!vale) r = JS_ToBool(ctx, v) > 0;
+    else if (JS_IsString(v)) { const char *s = JS_ToCString(ctx, v); r = s && !strcmp(s, vale); if (s) JS_FreeCString(ctx, s); }
+    JS_FreeValue(ctx, v);
+    return r;
+}
+
+/* a.localeCompare(b, language, options) */
+static JSValue _jsdom_cotejar(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic, JSValue *datos) {
+    size_t la, lb;
+    const char *a, *b;
+    const UBYTE *p, *q, *pf, *qf;
+    JSValueConst o = argc > 2 ? argv[2] : JS_UNDEFINED;
+    ULONG p2 = 0, q2 = 0;
+    int r = 0, acento = 0, alta = 0, lengua = magic & 15, compuesta = 0;
+    BOOL numeros = FALSE, base = FALSE, sin_alta = FALSE, sin_acento = FALSE;
+    if (JS_IsNull(this_val) || JS_IsUndefined(this_val)) return JS_ThrowTypeError(ctx, "String.prototype.localeCompare called on null or undefined");
+    a = JS_ToCStringLen(ctx, &la, this_val);
+    if (!a) return JS_EXCEPTION;
+    b = JS_ToCStringLen(ctx, &lb, argc > 0 ? argv[0] : JS_UNDEFINED);
+    if (!b) { JS_FreeCString(ctx, a); return JS_EXCEPTION; }
+    if (argc > 1 && JS_IsString(argv[1])) {
+        const char *l = JS_ToCString(ctx, argv[1]);
+        if (l) { lengua = _coteja_lengua(l); JS_FreeCString(ctx, l); }
+    }
+    if (JS_IsObject(o)) {
+        numeros = _coteja_si(ctx, o, "numeric", NULL);
+        base = _coteja_si(ctx, o, "sensitivity", "base");
+        sin_alta = base || _coteja_si(ctx, o, "sensitivity", "accent");
+        sin_acento = base || _coteja_si(ctx, o, "sensitivity", "case");
+    }
+    p = (const UBYTE *)a; pf = p + la; q = (const UBYTE *)b; qf = q + lb;
+    while (!r && (p < pf || q < qf || p2 || q2)) {
+        _Coteja x = {0, 0, 0}, y = {0, 0, 0};
+        const UBYTE *p0 = p, *q0 = q;
+        BOOL hp = p2 || p < pf, hq = q2 || q < qf;
+        ULONG c = p2 ? p2 : p < pf ? _coteja_codigo(&p, pf) : 0, d = q2 ? q2 : q < qf ? _coteja_codigo(&q, qf) : 0;
+        if ((c >= 0x300 && c < 0x370) || (d >= 0x300 && d < 0x370)) { compuesta = 1; break; }
+        if (numeros && c >= '0' && c <= '9' && d >= '0' && d <= '9') {
+            const UBYTE *p1, *q1;
+            while (p0 < pf && *p0 == '0') p0++;
+            while (q0 < qf && *q0 == '0') q0++;
+            for (p1 = p0; p1 < pf && *p1 >= '0' && *p1 <= '9'; p1++) ;
+            for (q1 = q0; q1 < qf && *q1 >= '0' && *q1 <= '9'; q1++) ;
+            r = p1 - p0 != q1 - q0 ? (p1 - p0 < q1 - q0 ? -1 : 1) : memcmp(p0, q0, (size_t)(p1 - p0));
+            p = p1; q = q1;
+            continue;
+        }
+        p2 = hp ? _coteja_peso(c, lengua, &x) : 0;
+        q2 = hq ? _coteja_peso(d, lengua, &y) : 0;
+        /* (a control character does not count) */
+        if (hp && !x.letra && y.letra) { if (q == q0) q2 = d; else { q = q0; q2 = 0; } continue; }
+        if (hq && !y.letra && x.letra) { if (p == p0) p2 = c; else { p = p0; p2 = 0; } continue; }
+        if (x.letra != y.letra) r = x.letra < y.letra ? -1 : 1;
+        else {
+            if (!acento && x.acento != y.acento) acento = x.acento < y.acento ? -1 : 1;
+            if (!alta && x.alta != y.alta) alta = x.alta < y.alta ? -1 : 1;
+        }
+    }
+    JS_FreeCString(ctx, a);
+    JS_FreeCString(ctx, b);
+    if (compuesta && !(magic & 16)) {
+        /* (accents on their own: both, composed first) */
+        JSValue s[2], c[3], v;
+        int i;
+        s[0] = JS_ToString(ctx, this_val); s[1] = JS_ToString(ctx, argc > 0 ? argv[0] : JS_UNDEFINED);
+        for (i = 0; i < 2; i++) {
+            JSValue f = JS_GetPropertyStr(ctx, s[i], "normalize");
+            v = JS_Call(ctx, f, s[i], 0, NULL);
+            JS_FreeValue(ctx, f); JS_FreeValue(ctx, s[i]);
+            s[i] = v;
+        }
+        c[0] = s[1]; c[1] = argc > 1 ? argv[1] : JS_UNDEFINED; c[2] = o;
+        v = JS_IsException(s[0]) || JS_IsException(s[1]) ? JS_EXCEPTION : _jsdom_cotejar(ctx, s[0], 3, (JSValueConst *)c, magic | 16, datos);
+        JS_FreeValue(ctx, s[0]); JS_FreeValue(ctx, s[1]);
+        return v;
+    }
+    if (!r && !sin_acento) r = acento;
+    if (!r && !sin_alta) r = lengua == 5 || _coteja_si(ctx, o, "caseFirst", "upper") ? -alta : alta;
+    return JS_NewInt32(ctx, r < 0 ? -1 : r > 0);
+}
+
+/* __dashweb_coteja(language): localeCompare, for the pages of that language */
+static JSValue _jsdom_coteja(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    const char *l = argc > 0 ? JS_ToCString(ctx, argv[0]) : NULL;
+    JSValue f = JS_NewCFunctionData(ctx, _jsdom_cotejar, 1, _coteja_lengua(l), 0, NULL);
+    if (l) JS_FreeCString(ctx, l);
+    return f;
+}
+
 /* magic 0: body, 1: documentElement, 2: head (of this document: also those of createHTMLDocument),
    3: currentScript (the <script> running now, or null) */
 static JSValue _jsdom_parte(JSContext *ctx, JSValueConst this_val, int magic) {
@@ -6141,6 +6322,7 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_foco", JS_NewCFunction(m->ctx, _jsdom_foco, "__dashweb_foco", 3));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_soporta", JS_NewCFunctionMagic(m->ctx, _jsdom_soporta, "__dashweb_soporta", 1, JS_CFUNC_generic_magic, 0));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_css_vale", JS_NewCFunctionMagic(m->ctx, _jsdom_soporta, "__dashweb_css_vale", 2, JS_CFUNC_generic_magic, 1));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_coteja", JS_NewCFunction(m->ctx, _jsdom_coteja, "__dashweb_coteja", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_media", JS_NewCFunction(m->ctx, _jsdom_media, "__dashweb_media", 4));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_documento_nuevo", JS_NewCFunction(m->ctx, _jsdom_documento_nuevo, "__dashweb_documento_nuevo", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_instruccion", JS_NewCFunction(m->ctx, _jsdom_instruccion, "__dashweb_instruccion", 2));
