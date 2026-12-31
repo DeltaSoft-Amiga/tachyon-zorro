@@ -2923,6 +2923,8 @@ struct PeticionJS
     guion: Bool = false    # un <script src> que metió la página: de otro origen, sin permiso, pero no se lee
     en_orden: Bool = false # uno con async = false: se entrega detrás de los que metió antes
     script: Bool = false   # un <script> que mete la página
+    clasico: Bool = false  # un <script src> que no es módulo: su texto se entrega en UTF-8
+    juego: String = ""     # el juego de caracteres de su etiqueta o el de la página, si no dice el suyo
     regla: String = ""     # la regla de su Referer (referrerPolicy de fetch); "", la de su página
     ajena: Bool = false    # la página de un marco, pedida desde otro que va aparte (Marco): sin las cookies del sitio
     desde: Int = 0         # time_ms de cuando se pidió
@@ -2933,6 +2935,9 @@ end
 # con las cookies del usuario (aviso de seguridad del 31/10/2026)
 func _jsdom_entregar(js: Int, p: PeticionJS)
     r = p.carga.respuesta
+    if p.clasico and r.error == ""
+        _jsdom_guion_utf8(r, p.juego)
+    end
     u = url_parse(r.url)
     otro = p.pagina != "" and url_origen(u) != p.pagina
     # (las Set-Cookie no las ve nadie, ni de otro origen lo que no expone: el preludio también lo quita, pero la página
@@ -3079,13 +3084,24 @@ func _jsdom_entregar_guion(js: Int, p: PeticionJS)
         _jsdom_responder(js, p.id, 0, "", "", "", "", "no llegó")
         return
     end
-    cuerpo = r.cuerpo
-    if r.juego == "iso-8859-1" or r.juego == "windows-1252" or r.juego == "latin1" or texto_es_latin9(r.juego)
-        cuerpo = texto_occidental_a_utf8(cuerpo, r.juego)
-    elif r.juego != "" and r.juego != "utf-8" and r.juego != "utf8"
-        cuerpo = texto_a_utf8(cuerpo, r.juego)
+    _jsdom_responder(js, p.id, 200, "", "x-tachyon-ciega: 1\r\n", p.url, r.cuerpo, "")
+end
+
+# El texto de un <script src> que metió la página, en UTF-8: el C lo compila desde ahí (_jsdom_responder). Uno que no dice su juego de
+# caracteres va con el de su etiqueta o el de la página, como los del HTML
+func _jsdom_guion_utf8(r: Respuesta, juego: String)
+    j = texto_juego_de(r.cuerpo, r.juego, "", juego, false)
+    if j != "" and str_lower(j) != "utf-8" and str_lower(j) != "utf8"
+        if texto_es_utf8(j)
+            r.cuerpo = texto_a_utf8(r.cuerpo, j)
+        else
+            r.cuerpo = texto_occidental_a_utf8(r.cuerpo, j)
+        end
     end
-    _jsdom_responder(js, p.id, 200, "", "x-tachyon-ciega: 1\r\n", p.url, cuerpo, "")
+    r.juego = ""
+    if r.cabeceras.has("content-type")
+        r.cabeceras["content-type"] = r.tipo
+    end
 end
 
 # ¿Puede ser un script? Ni imágenes, sonido, vídeo o CSV, ni con nosniff algo que no diga ser JavaScript (Fetch, "should
@@ -3184,6 +3200,8 @@ end
     en_orden = false
     de_script = false
     ajena = false
+    clasico = false
+    juego = ""
     regla = ""
     var raras: [String] = []
     for linea in str_split(cabeceras, "\n")
@@ -3207,6 +3225,9 @@ end
                 guion = metodo == "GET"
                 en_orden = valor == "orden"
             end
+        elif nombre == "x-tachyon-juego"
+            clasico = de_script
+            juego = valor
         elif nombre == "x-tachyon-ajena"
             # (solo quita cookies: da igual quién lo ponga)
             ajena = true
@@ -3285,6 +3306,8 @@ end
     p.guion = guion
     p.en_orden = en_orden
     p.script = de_script
+    p.clasico = clasico
+    p.juego = juego
     p.ajena = ajena
     p.regla = regla
     p.desde = time_ms()
@@ -4024,7 +4047,7 @@ func jsdom_ejecutar_scripts_con(js: Int, doc: Nodo, pagina: String, base: String
             else
                 codigo = dom_texto(s)
                 if nombre != base
-                    codigo = _jsdom_traer(nombre, remota, pagina)
+                    codigo = _jsdom_traer(nombre, remota, pagina, dom_atributo(s, "charset"), dom_atributo(doc, "juego"))
                 end
                 largo = codigo.length
                 llego = largo > 0
@@ -4274,7 +4297,7 @@ end
         return _jsdom_modulo_texto(rp, clase)
     end
     origen = _jsdom_origen(js)
-    d = _jsdom_traer(direccion, origen == "x" or str_starts(origen, "http:") or str_starts(origen, "https:"), origen)
+    d = _jsdom_traer(direccion, origen == "x" or str_starts(origen, "http:") or str_starts(origen, "https:"), origen, "utf-8", "")
     if d == ""
         return JSDOM_MODULO_NO
     end
@@ -4340,8 +4363,8 @@ func _jsdom_scripts(n: Nodo, r: [Nodo])
     end
 end
 
-# de: la dirección de la página que lo pide, o su origen
-func _jsdom_traer(direccion: String, remota: Bool, de: String) -> String
+# de: la dirección de la página que lo pide, o su origen; su_juego: el charset de su <script>; juego: el de la página
+func _jsdom_traer(direccion: String, remota: Bool, de: String, su_juego: String, juego: String) -> String
     if url_es_data(direccion)
         return _jsdom_data(direccion)
     end
@@ -4355,7 +4378,7 @@ func _jsdom_traer(direccion: String, remota: Bool, de: String) -> String
         if r.error != "" or r.estado != 200
             return ""
         end
-        return texto_decodificar_js(r.cuerpo, r.juego)
+        return texto_decodificar_js(r.cuerpo, texto_juego_de(r.cuerpo, r.juego, su_juego, juego, false))
     end
     if remota
         # (una página de internet no carga como script un fichero del Amiga: <script src="S:Startup-Sequence">;
@@ -4367,7 +4390,7 @@ func _jsdom_traer(direccion: String, remota: Bool, de: String) -> String
     if t == nil
         return ""
     end
-    return utf8_a_js_ascii(t)
+    return texto_decodificar_js(t, texto_juego_de(t, "", su_juego, juego, false))
 end
 
 # Lo de dentro de una dirección data: (un <script src="data:text/javascript,...">, en claro o en base64, con escapes %

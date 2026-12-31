@@ -2002,6 +2002,18 @@ static char *_h5_enderezar(const char *texto)
     *q = 0;
     return (char *)r;
 }
+/* ¿La excepción es que el código no está en UTF-8? Entonces se quita (no ha corrido nada) */
+static int _js_mal_utf8(JSContext *ctx)
+{
+    JSValue e = JS_GetException(ctx), t = JS_IsObject(e) ? JS_GetPropertyStr(ctx, e, "message") : JS_UNDEFINED;
+    const char *s = JS_IsString(t) ? JS_ToCString(ctx, t) : NULL;
+    int si = s && !strcmp(s, "invalid UTF-8 sequence");
+    if (s) JS_FreeCString(ctx, s);
+    JS_FreeValue(ctx, t);
+    if (si) JS_FreeValue(ctx, e);
+    else JS_Throw(ctx, e);
+    return si;
+}
 STRPTR js_evaluar(LONG js, STRPTR codigo, STRPTR nombre)
 {
     _JsMotor *m = (_JsMotor *)js;
@@ -6229,6 +6241,12 @@ void _jsdom_responder(LONG js, LONG id, LONG estado, STRPTR razon, STRPTR cabece
         JS_FreeValue(m->ctx, si);
         if (corre) {
             JSValue v = _js_compilar_correr(m->ctx, d, (size_t)n, url ? (const char *)url : "<script>");
+            /* (con bytes sueltos que no son UTF-8, cada uno como su letra: js_evaluar) */
+            if (JS_IsException(v) && _js_mal_utf8(m->ctx)) {
+                char *recto = strlen(d) == (size_t)n ? _h5_enderezar(d) : NULL;
+                v = _js_compilar_correr(m->ctx, recto ? recto : d, recto ? strlen(recto) : (size_t)n, url ? (const char *)url : "<script>");
+                free(recto);
+            }
             if (des) { free(des); des = NULL; }
             d = "";
             n = 0;

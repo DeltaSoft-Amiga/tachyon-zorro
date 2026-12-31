@@ -14505,3 +14505,70 @@ WPT para que las letras de cada uno no estorben. De ahí ha salido casi todo est
   `text-align: absmiddle` o `border: 1px foo red`, que en páginas viejas son lo corriente: en las plantillas de Blogger, las columnas del
   fondo medían 0 de alto. Cada propiedad dice sus palabras y si admite números, longitudes, tantos por ciento, colores o funciones.
 - WPT: dibujos de 8.787 a 8.809 de 11.057, y ninguno perdido. Pruebas nuevas: `test_maqueta_lineas_chrome` y `test_css_valores_chrome`, con lo que da Chrome.
+
+### 2026-12-31 — Listas, tablas y juegos de caracteres de las webs antiguas
+
+Sobre los fallos de CSS 2 de WPT, que es lo que usan esas páginas, y siempre con lo que da Chrome:
+
+- **La viñeta de una lista** va fuera del borde y del relleno de su `<li>`. Se metía hacia dentro con `padding-left`, encima o pegada al texto. Con
+  `direction: rtl`, a la derecha y con el punto del número al otro lado (`_marca`).
+- **Bordes de las tablas con `border-collapse: collapse`:** los de `<col>` y `<colgroup>` también cuentan (`_bc_columnas`). Si el borde de fuera no
+  es igual en todo un lado, la tabla solo le guarda el sitio y cada celda pinta su trozo (`_bc_orilla`): antes se veía a lo largo de todo el lado.
+- **`::before` y `::after` de una tabla, un grupo o una fila** son celdas, filas, títulos o texto suelto según su `display` (`_tabla_hijos`). El
+  truco de `content: " "; display: table` ocupa también el hueco entre celdas que hereda.
+- **Margen de abajo de lo último de dentro:** sale de la caja solo si su alto es el de lo que lleva dentro. Con `min-height`, `max-height` o un
+  `height` en % que lo cambian, se queda (`_con_tope_alto`, `_abajo_fijar`).
+- **Rellenos, márgenes, `top`, `left`, `right`, `bottom`, `text-indent`, `word-spacing` y `vertical-align` con decimales** van al punto más cercano; se
+  cortaban (`_px_al_cercano`). Los de abajo y la derecha, con medio punto, hacia abajo.
+- **`letter-spacing`**, igual, y negativo sin tope (era un cuarto de la letra): `-.31em` en una caja quita los blancos de entre sus columnas, y con el
+  tope la última bajaba a otra línea. El blanco del final de una palabra también lo lleva.
+- **Detrás de un `::before` o un `::first-line` no va nada más:** `a::before:hover` o `p:first-line.dos` no valen y su regla se descarta entera; se aplicaba
+  siempre (`_css_pseudo_cierra`).
+- **Contenido generado:** una cadena partida con `\` y un salto de línea; el blanco que cierra un escape puede ser cualquiera; las comillas de varios niveles.
+  `inherit` de un `calc()` con `em` usa la letra del padre. `font`, `content: counter()` y `border` mal escritos se descartan.
+- **Juego de caracteres de las hojas y los scripts** (`texto_juego_de`): la marca de UTF-8 del principio, el de la cabecera, el `@charset` de la hoja,
+  el `charset` de la etiqueta y, si nada lo dice, el de la página. Se leían siempre como UTF-8, y en una web en ISO-8859-1 un
+  `document.write("España")` de un `.js` salía mal. Un script añadido por el JavaScript con letras así no llegaba a ejecutarse
+  ("invalid UTF-8 sequence"): ahora un byte suelto va como su letra, igual que en los del HTML (`_jsdom_guion_utf8`, `_js_mal_utf8`).
+- En XHTML, el salto de línea del principio de un `<pre>` cuenta (`_xhtml_pre`).
+- **Cajas posicionadas al azar contra Chrome** (`tests/test_maqueta_posicion_chrome`): de 95 distintas de 300 a unas 20. Lo arreglado:
+  - Los `%` de margen, relleno y topes de un absoluto sin `width` son de su contenedor y no de lo que queda hasta el borde (`_ancho_de_absoluto`).
+  - `max-width` con `left` y `right` a la vez cuenta los márgenes; `min-width` con márgenes `auto` ya no lo descentra; un `max-height` en `%` vale también
+    en un contenedor de alto 0.
+  - `table { min-width: 100% }`: lo que sobra se reparte entre las columnas; se quedaban a la izquierda.
+  - `max-width` más corto que el relleno, con `border-box`: mide lo que su relleno; ocupaba todo el ancho.
+  - El margen de arriba de una caja en línea detrás de un bloque vacío se perdía (`_margen_absorbido`).
+  - Un flotante que se sale de una caja de alto fijo cuenta para el contenedor aunque lo demás se salga más.
+  - `top`, `max-height` y `min-height` en `%` dentro de una rejilla son del alto de su celda; `max-height` en `%` también frena el estirado de una caja flex.
+  - `min-height` en `%` sin alto de referencia no separa márgenes; el `height: 100%` de un hijo cuenta con el mínimo y el máximo del padre.
+- **Un absoluto sin `left` que va en una línea**, al lado de un flotante de fuera, volvía al borde al cambiar su texto (`_suelto_rodea`).
+- **Dónde se corta una línea y cuánto mide** (`tests/test_maqueta_cortes_chrome`, 157 casos), con texto y trozos en línea al azar contra Chrome:
+  - `<nobr>` no hacía nada: ahora no se corta. `<wbr>` tampoco: ahora la línea se puede cortar ahí, aunque sea dentro de un `nowrap` (`LADO_WBR`).
+  - El blanco del final de un `white-space: nowrap` es de dentro: por él no se corta. Con otro blanco normal detrás, sí (`_sin_corte_entre`).
+  - Un `<br>` al final de un elemento con relleno, borde o margen a la derecha sacaba una línea de más (`_acaba_en_salto`).
+  - Una línea que solo lleva el borde o el relleno de un elemento no se corta detrás de él: va con lo que sigue.
+  - Un elemento en línea vacío con otra letra, otro `line-height` u otro `vertical-align` cuenta para el alto de su línea (`_vacio_cuenta`); con solo de
+    esos, la línea no mide nada.
+  - `vertical-align: top` o `bottom` en un elemento que lleva una imagen: también cuenta su letra (`_va_grupos`).
+  - De dos blancos seguidos queda el primero, con su `word-spacing`.
+  - `overflow-wrap` y `word-break` no partían nunca una palabra dentro de un elemento con relleno, borde o margen, como la de un `<code>`
+    (`_alguna_se_parte`).
+  - Un elemento vacío con relleno al final de un bloque no baja de línea: se sale (`_solo_quedan_vacios`).
+  - Un `white-space: pre` en línea va junto a la palabra de delante si no hay blanco, y con su blanco si lo hay.
+- **Los atributos de antes de CSS** (`tests/test_atributos_viejos`, 181 casos), comparando con Chrome el estilo de cada etiqueta con cada uno:
+  - Un color sin la almohadilla (`bgcolor="FF8800"`), con blancos o mal escrito no se pintaba: ahora se lee como dice HTML ("legacy color value",
+    `color_de_atributo`). Vale para `bgcolor`, `text`, `link`, `vlink`, `bordercolor`, `<font color>` y `<hr color>`.
+  - `bgcolor` en `<col>` y `<colgroup>`. `valign="center"` no dice nada, y la celda se queda en medio; `valign` solo cuenta en las tablas y en `<img>`.
+  - `align="absmiddle"` en una celda centra; `align` en `<form>`, `<ul>`, `<span>`... mueve solo el texto; en los controles y en `<marquee>`, nada.
+  - `frame` de una tabla: líneas lisas de un punto. `type` de las listas: las letras, solo en `<ol>` y `<li>`; `none`. `hspace` y `vspace` en
+    `<input>` y `<marquee>`. `frameborder="yes"`, sin borde. `<noembed>` y `<datalist>` no se ven. `<font size="x">` no cambia nada.
+  - Sin `<!DOCTYPE>`: `<img align=left>` se separa 3 puntos del texto, y la viñeta de un `<li>` fuera de una lista va dentro.
+- Una viñeta de dentro con un bloque debajo tiene su línea: el margen del bloque ya no sale por arriba (`_marca_hay`).
+- **El orden de pintado** de lo que se guarda de una maqueta a otra: el de algo posicionado de fuera no se corre con lo de dentro (`_gu_suelo`).
+- Sin arreglar en las líneas: un `vertical-align` con solo un `<br>` o un flotante dentro; `-x` en un hueco muy estrecho; un margen negativo al final de un
+  inline-block al medir su ancho.
+- Sin arreglar: al rehacer solo un trozo, un absoluto que no pinta nada y mide el 100 % de una caja que crece se queda con el alto de antes para el JavaScript.
+- WPT: dibujos de 8.809 a 8.886 de 11.057. Se pierden dos: `margin-collapse-038`, que pide lo contrario que
+  `max-height-separates-margin` (se sigue a Chrome), y `font-family-invalid-characters-001`, porque un "?" en un nombre de letra se admite.
+- Pruebas nuevas: `test_maqueta_topes_chrome` y `test_maqueta_tabla_pseudos`, con las cajas de Chrome, `test_tabla_orilla_y_marcas`,
+  `test_css_detras_de_pseudo`, `test_maqueta_espaciado_chrome`, `test_maqueta_posicion_chrome`, `test_maqueta_cortes_chrome`, `test_atributos_viejos` y `test_juego_de_recursos` (con `tests/servers/juegos.py`).

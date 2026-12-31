@@ -461,6 +461,7 @@ struct Hojas
     autor: [Bool]
     traidas: {String: CssTexto} = nil  # textos de hojas ya traídos (lib/recursos.dash): no se piden otra vez
     sitio: String = "x"                # de quién son (estilo_sitio)
+    juego: String = ""                 # el juego de caracteres de la página, para las hojas que no dicen el suyo
     # (al hacerlas, los textos que se usan como hoja: luego traidas se queda solo con ellos; con todo lo traído, el
     # script de 10,8 MB de YouTube seguía en memoria mientras la página estaba abierta; tarea 38c6)
     traidas_usadas: {String: CssTexto} = nil
@@ -627,7 +628,7 @@ func _estilo_leer_navegador() -> HojaCSS
     c = c + "mark { background-color: yellow; color: black } "
     # (noscript: dashweb ejecuta el JavaScript, y con él el HTML pide esconderlo; su contenido es texto crudo: el
     # <iframe> de Google Tag Manager de eldiario.es salía escrito arriba)
-    c = c + "head, script, style, title, meta, link, base, template, noscript, noframes, [hidden] { display: none } frameset, frame { display: block } iframe { border: 2px inset #eee } "
+    c = c + "head, script, style, title, meta, link, base, template, noscript, noframes, noembed, datalist, [hidden] { display: none } frameset, frame { display: block } iframe { border: 2px inset #eee } "
     # (la marca de <summary>, dentro de su línea; un <input type=file>, sin marco: su botón y su texto)
     c = c + "details > summary:first-of-type { display: list-item; list-style: disclosure-closed inside } details[open] > summary:first-of-type { list-style-type: disclosure-open } "
     c = c + "abbr[title], acronym[title] { text-decoration: underline dotted } input[type=file] { padding: 0; border: 0 none } "
@@ -635,7 +636,7 @@ func _estilo_leer_navegador() -> HojaCSS
     c = c + "td, th { display: table-cell; padding: 1px; vertical-align: middle } tbody { display: table-row-group } thead { display: table-header-group } tfoot { display: table-footer-group } "
     # (las columnas no tienen caja: sin esto, un <col> iba en una fila anónima; CSS 2.1, 17.2)
     c = c + "colgroup { display: table-column-group } col { display: table-column } "
-    c = c + "table { border-spacing: 2px; border-collapse: separate; text-indent: 0 } caption { text-align: center } "
+    c = c + "table { border-spacing: 2px; border-collapse: separate; text-indent: 0 } caption { display: table-caption; text-align: center } "
     if estilo_anillo
         c = c + ":focus-visible { outline: auto 1px } "
     end
@@ -648,7 +649,7 @@ func _estilo_leer_navegador() -> HojaCSS
     c = c + "h4 { margin: 1.330em 0 1.33em; font-weight: bold } h5 { font-size: 0.83em; margin: 1.670em 0 1.67em; font-weight: bold } "
     c = c + "h6 { font-size: 0.67em; margin: 2.330em 0 2.33em; font-weight: bold } "
     c = c + "b, strong, th { font-weight: bold } i, em, cite, var, dfn, address { font-style: italic } "
-    c = c + "u, ins { text-decoration: underline } s, strike, del { text-decoration: line-through } "
+    c = c + "u, ins { text-decoration: underline } s, strike, del { text-decoration: line-through } nobr { white-space: nowrap } "
     c = c + "pre, code, tt, kbd, samp, xmp, listing, plaintext { font-family: monospace } pre, xmp, listing, plaintext { white-space: pre } "
     c = c + "xmp, listing, plaintext { display: block; margin-top: 1.0em; margin-bottom: 1em } "
     # (<marquee>: su caja, con el texto quieto)
@@ -798,6 +799,9 @@ end
 # leerlas: _estilo_cargar pedía cada una al llegar a ella, con una conexión nueva, y las 14 que mete el JavaScript de
 # github.com iban en fila
 func _estilo_traer(h: Hojas, doc: Nodo, base: Url, sitio: String)
+    if doc.tipo == DOM_DOCUMENTO
+        h.juego = dom_atributo(doc, "juego")
+    end
     var faltan: [String] = []
     _estilo_faltan(h, doc, base, faltan)
     if faltan.length == 0
@@ -808,6 +812,7 @@ func _estilo_traer(h: Hojas, doc: Nodo, base: Url, sitio: String)
     r.remota = true
     r.de_prisa = true
     r.de = sitio
+    r.juego = h.juego
     for d in faltan
         recursos_pedir(r, d, true, 0)
     end
@@ -1572,14 +1577,14 @@ func _estilo_cargar(h: Hojas, direccion: String, nivel: Int)
         if r.error != "" or r.estado != 200
             return
         end
-        texto = css_sin_comentarios(texto_decodificar_css(r.cuerpo, r.juego))
+        texto = css_sin_comentarios(texto_decodificar_css(r.cuerpo, texto_juego_de(r.cuerpo, r.juego, "", h.juego, true)))
     else
         ruta = url_fichero(direccion)
         leido = file_read_text(ruta)
         if leido == nil
             return
         end
-        texto = texto_css(leido)
+        texto = texto_decodificar_css(leido, texto_juego_de(leido, "", "", h.juego, true))
     end
     h.traidas[direccion] = CssTexto(texto)
     if h.traidas_usadas != nil
@@ -13712,6 +13717,9 @@ var _registradas: {String: Registrada} = nil
 # margin-em-inherit-001)
 func _del_padre(padre: {String: String}, p: String) -> String
     v = padre[p]
+    if str_starts(v, "calc(") and str_find(v, "em") > 0 and str_find(v, "%") < 0 and str_find(v, "rem") < 0 and p != "font-size" and padre.has("font-size")
+        return "" + estilo_px(v, estilo_px(padre["font-size"], 0, 0), 0) + "px"
+    end
     if not str_ends(v, "em") or str_ends(v, "rem") or p == "font-size" or not padre.has("font-size")
         return v
     end
@@ -15821,10 +15829,16 @@ func _contenido_trozos(n: Nodo, c: String) -> [String]
                         j = j + 1
                     end
                     if hex == ""
-                        texto = texto + latin1_a_utf8(c[i + 1:i + 2])
+                        # (con un salto de línea detrás, la cadena sigue en la línea siguiente)
+                        q = str_code(c, i + 1)
+                        if q != 10 and q != 13 and q != 12
+                            texto = texto + latin1_a_utf8(c[i + 1:i + 2])
+                        elif q == 13 and i + 2 < k and str_code(c, i + 2) == 10
+                            i = i + 1
+                        end
                         i = i + 2
                     else
-                        if j < k and str_code(c, j) == 32
+                        if j < k and (str_code(c, j) == 32 or (str_code(c, j) >= 9 and str_code(c, j) <= 13))
                             j = j + 1
                         end
                         codigo = str_to_int(hex, 16)
@@ -16307,7 +16321,8 @@ func _ct_pseudo(n: Nodo, p: Nodo, nivel: Int)
     for t in trozos
         nuevo = nuevo + t
     end
-    if nuevo != p.raro.cuenta
+    # (el texto del principio se sacó sin saber cuántas comillas había abiertas)
+    if nuevo != p.raro.cuenta or (nuevo == "" and p.hijos.length > 0)
         raro_cuenta(p, nuevo)
         p.hijos.clear()
         _pseudo_contenido(p, trozos)
@@ -17046,8 +17061,10 @@ func estilo_px(v: String, em_px: Int, cien: Int) -> Int
         t = _calc_vale(v[i:n], em_px, cien)
         if not t.unidad
             return t.v / 10000
+        elif t.v < 0
+            return 0 - (estilo_em_medio / 100 - t.v) / 100
         end
-        return t.v / 100
+        return (t.v + estilo_em_medio / 100) / 100
     end
     signo = 1
     if i < n and str_code(v, i) == 45
@@ -17116,7 +17133,7 @@ func estilo_px(v: String, em_px: Int, cien: Int) -> Int
             b = _minuscula(str_code(v, i + 1))
         end
         if k == 2 and a == 112 and b == 120
-            r = entero
+            r = entero + (valor4 + estilo_em_medio) / 10000
         elif k == 2 and a == 101 and b == 109
             r = entero * em_px + (valor4 * em_px + estilo_em_medio) / 10000
         elif k == 3 and a == 114 and b == 101 and _minuscula(str_code(v, i + 2)) == 109
@@ -17157,15 +17174,15 @@ func estilo_px(v: String, em_px: Int, cien: Int) -> Int
                 r = _en_cien(valor, cien, 0)
             end
         elif k == 2 and a == 112 and b == 116
-            r = valor3 * 4 / 3000
+            r = (valor3 * 4 + estilo_em_medio * 3 / 10) / 3000
         elif k == 2 and a == 112 and b == 99
-            r = valor3 * 16 / 1000
+            r = entero * 16 + (valor4 * 16 + estilo_em_medio) / 10000
         elif k == 2 and a == 105 and b == 110
-            r = valor3 * 96 / 1000
+            r = entero * 96 + (valor4 * 96 + estilo_em_medio) / 10000
         elif k == 2 and a == 99 and b == 109
-            r = valor3 * 378 / 10000
+            r = Int((Double(entero) + Double(valor4) / 10000.0) * 37.7952756 + Double(estilo_em_medio) / 10000.0)
         elif k == 2 and a == 109 and b == 109
-            r = valor3 * 378 / 100000
+            r = Int((Double(entero) + Double(valor4) / 10000.0) * 3.77952756 + Double(estilo_em_medio) / 10000.0)
         elif a >= 97 and a <= 122
             # las raras (svi, dvmin, cqw, cap, rlh, Q...)
             r = _px_rara(entero, valor4, v[i:n], em_px, cien)
@@ -17195,7 +17212,7 @@ func _px_rara(entero: Int, frac: Int, unidad: String, em_px: Int, cien: Int) -> 
     if str_starts(u, "cq") or str_find(u, "v") >= 0
         _px_ventana = true
     end
-    return Int((Double(entero) + Double(frac) / 10000.0) * k + 0.005)
+    return Int((Double(entero) + Double(frac) / 10000.0) * k + Double(estilo_em_medio) / 10000.0)
 end
 
 # === calc(), min(), max(), clamp() (CSS Values 4) ===
@@ -17634,6 +17651,80 @@ func _pista(r: [Declaracion], p: String, v: String)
     end
 end
 
+# El color de un atributo de antes de CSS (bgcolor, text, link, <font color>), como "#rrggbb"; "" si no dice ninguno. Los navegadores
+# entienden cualquier cosa: sin la almohadilla ("FF8800"), con letras que no son cifras o de otra longitud (HTML, "legacy color value")
+func color_de_atributo(valor: String) -> String
+    if valor == ""
+        return ""
+    end
+    v = str_trim(valor)
+    if v == ""
+        return "#000000"
+    end
+    almohadilla = str_code(v, 0) == 35
+    if not almohadilla
+        v = str_lower(v)
+        if v == "transparent" or (v.length > 2 and css_color_nombre(v) >= 0)
+            return v
+        end
+    end
+    malas = 0
+    i = 0
+    if almohadilla
+        i = 1
+    end
+    desde = i
+    while i < v.length
+        c = str_code(v, i) | 32
+        if not ((c >= 97 and c <= 102) or (str_code(v, i) >= 48 and str_code(v, i) <= 57))
+            malas = malas + 1
+        end
+        i = i + 1
+    end
+    if malas == 0 and almohadilla and (v.length == 7 or v.length == 4)
+        return v
+    end
+    if v.length > 128
+        v = v[:128]
+    end
+    s = ""
+    i = desde
+    while i < v.length
+        c = str_code(v, i)
+        if (c >= 48 and c <= 57) or ((c | 32) >= 97 and (c | 32) <= 102)
+            s = s + str_char(c)
+        else
+            s = s + "0"
+        end
+        i = i + 1
+    end
+    while s.length == 0 or s.length % 3 != 0
+        s = s + "0"
+    end
+    # (sus tres tercios: de cada uno, dos cifras, sin los ceros de delante que tengan los tres)
+    n = s.length / 3
+    k = 0
+    if n > 8
+        k = n - 8
+    end
+    while n - k > 2 and str_code(s, k) == 48 and str_code(s, n + k) == 48 and str_code(s, 2 * n + k) == 48
+        k = k + 1
+    end
+    if n == 1
+        return "#0" + s[:1] + "0" + s[1:2] + "0" + s[2:]
+    end
+    return "#" + s[k:k + 2] + s[n + k:n + k + 2] + s[2 * n + k:2 * n + k + 2]
+end
+
+func _pista_color(r: [Declaracion], p: String, valor: String)
+    if valor != ""
+        v = color_de_atributo(valor)
+        if v != "transparent"
+            _pista(r, p, v)
+        end
+    end
+end
+
 func _pistas_lado(r: [Declaracion], lado: String, ancho: String, tipo: String, color: String)
     _pista(r, "border-" + lado + "-width", ancho)
     _pista(r, "border-" + lado + "-style", tipo)
@@ -17671,7 +17762,7 @@ end
 # border, bordercolor, frame (qué lados de fuera) y rules (qué líneas de dentro: en sus celdas) de una <table>
 func _pistas_borde_tabla(r: [Declaracion], n: Nodo)
     px = _borde_tabla(n)
-    color = str_trim(dom_atributo(n, "bordercolor"))
+    color = color_de_atributo(dom_atributo(n, "bordercolor"))
     reglas = _reglas_tabla(n)
     marco = ""
     if dom_tiene_atributo(n, "frame")
@@ -17695,15 +17786,19 @@ func _pistas_borde_tabla(r: [Declaracion], n: Nodo)
     elif marco != "void"
         marco = ""
     end
-    if marco != "" and not dom_tiene_atributo(n, "border")
+    if marco != ""
+        # (los lados de frame, lisos y de un punto, diga lo que diga border)
         px = 1
     end
     if reglas != ""
         _pista(r, "border-collapse", "collapse")
     end
     tipo = "outset"
-    if color != ""
+    if color != "" or marco != ""
         tipo = "solid"
+    end
+    if color != "" and px == 0 and marco == "" and reglas == ""
+        _pista(r, "border-color", color)
     end
     if px > 0 or marco != "" or reglas != ""
         for lado in ["top", "right", "bottom", "left"]
@@ -17716,6 +17811,46 @@ func _pistas_borde_tabla(r: [Declaracion], n: Nodo)
     end
 end
 
+func _parte_de_tabla(nombre: String) -> Bool
+    return nombre == "td" or nombre == "th" or nombre == "tr" or nombre == "tbody" or nombre == "thead" or nombre == "tfoot" or nombre == "col" or nombre == "colgroup"
+end
+
+# valign, si dice algo: "center" no es nada, y la celda se queda en medio
+func _valign(n: Nodo) -> String
+    if not dom_tiene_atributo(n, "valign")
+        return ""
+    end
+    v = str_lower(str_trim(dom_atributo(n, "valign")))
+    if v == "top" or v == "middle" or v == "bottom" or v == "baseline" or v == "text-top" or v == "text-bottom" or v == "sub" or v == "super"
+        return v
+    end
+    return ""
+end
+
+# 0, en una lista; 1, fuera de todas; 2, fuera de todas y dentro de un <li>
+func _suelto_en(n: Nodo) -> Int
+    r = 1
+    p = n.padre
+    while p != nil and p.tipo == DOM_ELEMENTO
+        if p.nombre == "ul" or p.nombre == "ol" or p.nombre == "menu" or p.nombre == "dir"
+            return 0
+        elif p.nombre == "li"
+            r = 2
+        end
+        p = p.padre
+    end
+    return r
+end
+
+# align de lo que no coloca cajas, solo su texto
+func _pista_alinea(r: [Declaracion], al: String)
+    if al == "middle"
+        _pista(r, "text-align", "center")
+    elif al == "left" or al == "right" or al == "center" or al == "justify" or al == "start" or al == "end"
+        _pista(r, "text-align", al)
+    end
+end
+
 # align, size, noshade y color de un <hr> (HTML 15.3.12)
 func _pistas_hr(r: [Declaracion], n: Nodo)
     al = str_lower(str_trim(dom_atributo(n, "align")))
@@ -17724,7 +17859,7 @@ func _pistas_hr(r: [Declaracion], n: Nodo)
     elif al == "right"
         _pista(r, "margin-right", "0")
     end
-    color = str_trim(dom_atributo(n, "color"))
+    color = color_de_atributo(dom_atributo(n, "color"))
     liso = color != "" or dom_tiene_atributo(n, "noshade")
     grueso = Int(dom_atributo(n, "size"))
     if liso
@@ -17843,7 +17978,7 @@ end
 func _pistas_html(n: Nodo) -> [Declaracion]
     var r: [Declaracion] = []
     raro_en_svg(n, n.nombre == "svg" or (n.padre != nil and n.padre.raro.en_svg and n.padre.nombre != "foreignobject"))
-    if n.atributos.length == 0 and not (n.nombre == "body" and dom_marcos.length > 0) and n.nombre != "td" and n.nombre != "th" and n.nombre != "thead" and n.nombre != "tbody" and n.nombre != "tfoot" and n.nombre != "colgroup" and not (estilo_raro and (n.nombre == "form" or n.nombre == "input" or n.nombre == "textarea"))
+    if n.atributos.length == 0 and not (n.nombre == "body" and dom_marcos.length > 0) and n.nombre != "td" and n.nombre != "th" and n.nombre != "thead" and n.nombre != "tbody" and n.nombre != "tfoot" and n.nombre != "colgroup" and not (estilo_raro and (n.nombre == "form" or n.nombre == "input" or n.nombre == "textarea" or n.nombre == "li" or n.nombre == "ul" or n.nombre == "ol"))
         return r
     end
     nombre = n.nombre
@@ -17892,25 +18027,25 @@ func _pistas_html(n: Nodo) -> [Declaracion]
         _pista(r, "width", _svg_largo(dom_atributo(n, "width")))
         _pista(r, "height", _svg_largo(dom_atributo(n, "height")))
     end
-    if nombre == "body" or nombre == "table" or nombre == "tr" or nombre == "td" or nombre == "th" or nombre == "thead" or nombre == "tbody" or nombre == "tfoot"
-        _pista(r, "background-color", str_trim(dom_atributo(n, "bgcolor")))
+    if nombre == "body" or nombre == "table" or _parte_de_tabla(nombre)
+        _pista_color(r, "background-color", dom_atributo(n, "bgcolor"))
         if dom_atributo(n, "background") != ""
             _pista(r, "background-image", "url(" + dom_atributo(n, "background") + ")")
         end
     end
     if nombre == "marquee"
-        _pista(r, "background-color", str_trim(dom_atributo(n, "bgcolor")))
+        _pista_color(r, "background-color", dom_atributo(n, "bgcolor"))
         _pista(r, "width", _html_largo(dom_atributo(n, "width")))
         _pista(r, "height", _html_largo(dom_atributo(n, "height")))
     end
     if nombre == "iframe" and dom_tiene_atributo(n, "frameborder")
         fb = str_lower(str_trim(dom_atributo(n, "frameborder")))
-        if Int(fb) == 0 and fb != "yes"
+        if Int(fb) == 0
             _pista(r, "border-width", "0")
         end
     end
     if nombre == "body"
-        _pista(r, "color", str_trim(dom_atributo(n, "text")))
+        _pista_color(r, "color", dom_atributo(n, "text"))
         # (los márgenes de antes de CSS: los de IE y los de Netscape, cada uno para los dos lados)
         for par in [["marginwidth", "left", "right"], ["leftmargin", "left", "right"], ["marginheight", "top", "bottom"], ["topmargin", "top", "bottom"]]
             _pista(r, "margin-" + par[1], _html_largo(dom_atributo(n, par[0])))
@@ -17937,9 +18072,9 @@ func _pistas_html(n: Nodo) -> [Declaracion]
         end
         if b != nil and b.tipo == DOM_ELEMENTO
             if n == _visita_de
-                _pista(r, "color", str_trim(dom_atributo(b, "vlink")))
+                _pista_color(r, "color", dom_atributo(b, "vlink"))
             else
-                _pista(r, "color", str_trim(dom_atributo(b, "link")))
+                _pista_color(r, "color", dom_atributo(b, "link"))
             end
         end
     end
@@ -17955,6 +18090,14 @@ func _pistas_html(n: Nodo) -> [Declaracion]
         elif nombre == "img" or nombre == "iframe" or nombre == "object" or nombre == "embed" or dom_input_imagen(n)
             if al == "left" or al == "right"
                 _pista(r, "float", al)
+                if estilo_raro and nombre == "img"
+                    # (sin <!DOCTYPE>, separada del texto como en los navegadores de entonces)
+                    if al == "left"
+                        _pista(r, "margin-right", "3px")
+                    else
+                        _pista(r, "margin-left", "3px")
+                    end
+                end
             elif al == "top"
                 _pista(r, "vertical-align", "top")
             elif al == "texttop"
@@ -17975,9 +18118,14 @@ func _pistas_html(n: Nodo) -> [Declaracion]
             end
         elif nombre.length == 2 and str_code(nombre, 0) == 104 and nombre != "hr"
             # (el de un <h1>, solo el texto)
-            if al == "left" or al == "right" or al == "center" or al == "justify"
-                _pista(r, "text-align", al)
-            end
+            _pista_alinea(r, al)
+        elif nombre == "hr" or nombre == "input" or nombre == "select" or nombre == "textarea" or nombre == "button" or nombre == "marquee"
+            # (el de una raya la mueve a ella, _pistas_hr)
+            al = ""
+        elif al == "absmiddle" and _parte_de_tabla(nombre)
+            _pista(r, "text-align", "center")
+        elif nombre != "div" and nombre != "p" and not _parte_de_tabla(nombre)
+            _pista_alinea(r, al)
         elif al == "center" or al == "middle"
             _pista(r, "text-align", "-webkit-center")
         elif al == "left" or al == "right"
@@ -17994,7 +18142,7 @@ func _pistas_html(n: Nodo) -> [Declaracion]
             _pista(r, "clear", cl)
         end
     end
-    if nombre == "img" or nombre == "object" or nombre == "embed" or dom_input_imagen(n)
+    if nombre == "img" or nombre == "object" or nombre == "embed" or nombre == "input" or nombre == "marquee"
         hs = _html_largo(dom_atributo(n, "hspace"))
         _pista(r, "margin-left", hs)
         _pista(r, "margin-right", hs)
@@ -18003,7 +18151,7 @@ func _pistas_html(n: Nodo) -> [Declaracion]
         _pista(r, "margin-bottom", vs)
         # (<img border="2">: un borde liso del color del texto; HTML 15.4.3)
         grueso = Int(dom_atributo(n, "border"))
-        if grueso > 0 and nombre != "embed"
+        if grueso > 0 and (nombre == "img" or nombre == "object" or dom_input_imagen(n))
             for lado in ["top", "right", "bottom", "left"]
                 _pista(r, "border-" + lado + "-width", "" + grueso + "px")
                 _pista(r, "border-" + lado + "-style", "solid")
@@ -18013,17 +18161,19 @@ func _pistas_html(n: Nodo) -> [Declaracion]
     if nombre == "hr"
         _pistas_hr(r, n)
     end
-    va = str_lower(str_trim(dom_atributo(n, "valign")))
-    if va == "" and (nombre == "td" or nombre == "th")
-        # (el de su fila o su grupo de filas: en los navegadores, vertical-align: inherit; "Búsqueda avanzada" de Google)
-        p = n.padre
-        while va == "" and p != nil and p.tipo == DOM_ELEMENTO and p.nombre != "table"
-            va = str_lower(str_trim(dom_atributo(p, "valign")))
-            p = p.padre
+    if _parte_de_tabla(nombre)
+        va = _valign(n)
+        if va == "" and (nombre == "td" or nombre == "th")
+            # (el de su fila o su grupo de filas: en los navegadores, vertical-align: inherit; "Búsqueda avanzada" de Google)
+            p = n.padre
+            while va == "" and p != nil and p.tipo == DOM_ELEMENTO and p.nombre != "table"
+                va = _valign(p)
+                p = p.padre
+            end
         end
-    end
-    if va != ""
         _pista(r, "vertical-align", va)
+    elif nombre == "img" or nombre == "table"
+        _pista(r, "vertical-align", _valign(n))
     end
     if nombre == "table"
         _pistas_borde_tabla(r, n)
@@ -18033,7 +18183,7 @@ func _pistas_html(n: Nodo) -> [Declaracion]
         # (rules=groups: una línea entre los grupos de filas y entre los de columnas)
         tabla = _tabla_de(n)
         if tabla != nil and _reglas_tabla(tabla) == "groups"
-            color = str_trim(dom_atributo(tabla, "bordercolor"))
+            color = color_de_atributo(dom_atributo(tabla, "bordercolor"))
             if nombre == "colgroup"
                 _pistas_lado(r, "left", "1px", "solid", color)
                 _pistas_lado(r, "right", "1px", "solid", color)
@@ -18053,7 +18203,7 @@ func _pistas_html(n: Nodo) -> [Declaracion]
                 end
             end
             reglas = _reglas_tabla(tabla)
-            color = str_trim(dom_atributo(tabla, "bordercolor"))
+            color = color_de_atributo(dom_atributo(tabla, "bordercolor"))
             tipo = "inset"
             if color != "" or reglas != ""
                 tipo = "solid"
@@ -18075,6 +18225,15 @@ func _pistas_html(n: Nodo) -> [Declaracion]
             _pista(r, "white-space", "nowrap")
         end
     end
+    if estilo_raro and (nombre == "li" or nombre == "ul" or nombre == "ol")
+        # (sin <!DOCTYPE>, la viñeta de un <li> suelto va dentro; las de las listas que lleve, no)
+        suelto = _suelto_en(n)
+        if suelto > 0 and nombre == "li"
+            _pista(r, "list-style-position", "inside")
+        elif suelto == 2
+            _pista(r, "list-style-position", "outside")
+        end
+    end
     if nombre == "ol" or nombre == "ul" or nombre == "li"
         # (el type de una lista; las letras, con su mayúscula o minúscula)
         ty = str_trim(dom_atributo(n, "type"))
@@ -18090,14 +18249,18 @@ func _pistas_html(n: Nodo) -> [Declaracion]
             ty = "decimal"
         else
             ty = str_lower(ty)
-            if ty != "disc" and ty != "circle" and ty != "square"
+            if (ty != "disc" and ty != "circle" and ty != "square" and ty != "none") or nombre == "ol"
                 ty = ""
             end
+        end
+        if nombre == "ul" and str_find("disc circle square none", ty) < 0
+            # (las letras y los números, solo en <ol> y en <li>)
+            ty = ""
         end
         _pista(r, "list-style-type", ty)
     end
     if nombre == "font"
-        _pista(r, "color", str_trim(dom_atributo(n, "color")))
+        _pista_color(r, "color", dom_atributo(n, "color"))
         _pista(r, "font-family", str_trim(dom_atributo(n, "face")))
         tam = str_trim(dom_atributo(n, "size"))
         if tam != ""
@@ -18117,7 +18280,9 @@ func _pistas_html(n: Nodo) -> [Declaracion]
             if k > 7
                 k = 7
             end
-            _pista(r, "font-size", tamanos[k])
+            if str_to_int(tam, 10) != 0 or str_find(tam, "0") >= 0
+                _pista(r, "font-size", tamanos[k])
+            end
         end
     end
     return r

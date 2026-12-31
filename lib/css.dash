@@ -1242,6 +1242,133 @@ func _css_nombres_caja(valor: String) -> Bool
     return true
 end
 
+func _css_clave_borde(p: String) -> Bool
+    return p == "border" or p == "border-top" or p == "border-right" or p == "border-bottom" or p == "border-left"
+end
+
+# content: cadenas, imágenes, attr(), contadores y comillas. counter(nombre, estilo) y counters(nombre, "cadena", estilo), sin nada de más
+func _css_content_vale(valor: String) -> Bool
+    v = str_trim(valor)
+    if v == "" or str_find(v, "var(") >= 0 or str_find(v, "count") < 0
+        return true
+    end
+    for x in css_partir(v, 32)
+        t = str_lower(str_trim(x))
+        varios = str_starts(t, "counters(")
+        if (varios or str_starts(t, "counter(")) and str_ends(t, ")")
+            a = css_partir(t[str_find(t, "(") + 1:t.length - 1], 44)
+            n = a.length
+            if varios
+                if n < 2 or not (str_starts(str_trim(a[1]), "\"") or str_starts(str_trim(a[1]), "'"))
+                    return false
+                end
+                n = n - 1
+            end
+            if n < 1 or n > 2 or (n == 2 and (str_trim(a[a.length - 1]) == "" or str_find("\"'", str_trim(a[a.length - 1])[:1]) >= 0))
+                return false
+            end
+        end
+    end
+    return true
+end
+
+# font: hasta cuatro palabras de letra (cada cosa, una vez), el tamaño con su interlineado y la familia. Con algo de más o sin familia no
+# vale entero ("font: 12px", "font: bold highlighted 100% sans-serif")
+const CSS_FONT_SOLAS = " caption icon menu message-box small-caption status-bar inherit initial unset revert revert-layer revert-rule "
+const CSS_FONT_ANCHOS = " ultra-condensed extra-condensed condensed semi-condensed semi-expanded expanded extra-expanded ultra-expanded "
+const CSS_FONT_TAMANOS = " xx-small x-small small medium large x-large xx-large xxx-large larger smaller math "
+func _css_font_vale(valor: String) -> Bool
+    v = str_trim(valor)
+    if str_find(v, "var(") >= 0
+        return true
+    end
+    var ts: [String] = []
+    for x in css_partir(str_replace(str_replace(v, "\n", " "), "\t", " "), 32)
+        if str_trim(x) != ""
+            ts.push(str_trim(x))
+        end
+    end
+    if ts.length == 1
+        return str_find(CSS_FONT_SOLAS, " " + str_lower(ts[0]) + " ") >= 0
+    end
+    var con: [Bool] = [false, false, false, false]
+    normales = 0
+    i = 0
+    while i < ts.length
+        x = str_lower(ts[i])
+        cual = -1
+        if x == "normal"
+            normales = normales + 1
+        elif x == "italic" or x == "oblique"
+            cual = 0
+            if x == "oblique" and i + 1 < ts.length and (str_ends(str_lower(ts[i + 1]), "deg") or str_ends(str_lower(ts[i + 1]), "rad") or str_ends(str_lower(ts[i + 1]), "turn"))
+                i = i + 1
+            end
+        elif x == "small-caps"
+            cual = 1
+        elif x == "bold" or x == "bolder" or x == "lighter" or (str_find_any(x, "%/(abcdefghijklmnopqrstuvwxyz\"'", 0) < 0 and str_to_double(x) >= 1.0 and str_to_double(x) <= 1000.0)
+            cual = 2
+        elif str_find(CSS_FONT_ANCHOS, " " + x + " ") >= 0
+            cual = 3
+        else
+            break
+        end
+        if cual >= 0
+            if con[cual]
+                return false
+            end
+            con[cual] = true
+            normales = normales + 1
+        end
+        i = i + 1
+    end
+    if normales > 4 or i >= ts.length
+        return false
+    end
+    # el tamaño, con lo que lleve detrás de la barra
+    x = ts[i]
+    i = i + 1
+    linea = ""
+    q = _css_buscar(x, 47, 0)
+    if q >= 0
+        linea = x[q + 1:]
+        x = x[:q]
+        if linea == "" and i < ts.length
+            linea = ts[i]
+            i = i + 1
+        end
+        if linea == ""
+            return false
+        end
+    elif i < ts.length and str_starts(ts[i], "/")
+        linea = ts[i][1:]
+        i = i + 1
+        if linea == "" and i < ts.length
+            linea = ts[i]
+            i = i + 1
+        end
+        if linea == ""
+            return false
+        end
+    end
+    x = str_lower(x)
+    linea = str_lower(linea)
+    if str_find(CSS_FONT_TAMANOS, " " + x + " ") < 0 and (str_starts(x, "-") or not _css_trozo_vale({"#l": true, "#p": true}, x))
+        return false
+    end
+    if linea != "" and linea != "normal" and (str_starts(linea, "-") or not _css_trozo_vale({"#l": true, "#p": true, "#n": true}, linea))
+        return false
+    end
+    if i >= ts.length
+        return false
+    end
+    familia = ts[i]
+    for k in (i + 1..ts.length - 1)
+        familia = familia + " " + ts[k]
+    end
+    return _css_familias_valen(familia)
+end
+
 func css_valor_valido(propiedad: String, valor: String) -> Bool
     if _css_claves == nil
         var d: {String: {String: Bool}} = {}
@@ -1317,6 +1444,14 @@ func css_valor_valido(propiedad: String, valor: String) -> Bool
     if (k0 == 109 or k0 == 112 or (c0 | 32) == 110) and not _css_palabras_de_medida(propiedad, valor)
         return false
     end
+    # (ni un grosor dentro de border)
+    if k0 == 98 and str_starts(propiedad, "border") and str_find(valor, " -") >= 0 and str_find(valor, "(") < 0 and _css_clave_borde(propiedad)
+        for t in css_partir(valor, 32)
+            if str_starts(t, "-") and str_to_double(t) < 0.0
+                return false
+            end
+        end
+    end
     # (ni un radio)
     if str_ends(propiedad, "-radius") and str_find(valor, "-") >= 0 and str_find(valor, "(") < 0
         for t in css_partir(valor, 32)
@@ -1334,6 +1469,10 @@ func css_valor_valido(propiedad: String, valor: String) -> Bool
         return _css_grosores_valen(str_lower(str_trim(valor)))
     elif propiedad == "font-family"
         return _css_familias_valen(valor)
+    elif propiedad == "font"
+        return _css_font_vale(valor)
+    elif propiedad == "content"
+        return _css_content_vale(valor)
     elif propiedad == "list-style"
         return _css_lista_vale(str_lower(str_trim(valor)))
     elif propiedad == "clip"
@@ -1558,7 +1697,14 @@ func _css_familias_valen(v: String) -> Bool
         end
         c = str_code(t, 0)
         if c == 34 or c == 39
-            if t.length < 2 or str_find(t[1:], t[0:1]) != t.length - 2
+            i = 1
+            while i < t.length and str_code(t, i) != c
+                if str_code(t, i) == 92
+                    i = i + 1
+                end
+                i = i + 1
+            end
+            if i != t.length - 1
                 return false
             end
             continue
@@ -1581,7 +1727,8 @@ func _css_familias_valen(v: String) -> Bool
                     return false
                 end
                 principio = false
-            elif (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or c == 95 or c >= 128 or c < 0
+            elif (c >= 97 and c <= 122) or (c >= 65 and c <= 90) or c == 95 or c >= 128 or c < 0 or c == 63
+                # (el 63, "?": lo que no cabe en Latin-1 en un estilo que llega del DOM)
                 principio = false
             elif principio or not (c == 45 or (c >= 48 and c <= 57))
                 return false
@@ -2575,6 +2722,10 @@ func css_selector(texto: String) -> Selector
             end
             vacio = false
             i = j
+        elif actual.pseudo_elemento != "" and _css_pseudo_cierra(actual.pseudo_elemento) and not (c == 58 and str_starts(s[i:], "::marker") and (actual.pseudo_elemento == "before" or actual.pseudo_elemento == "after"))
+            # (detrás de un ::before o un ::first-line no va nada: "p:first-line.dos", "a::before:hover"; Selectors 4, 3.6.3)
+            var no_sigue: Selector = nil
+            return no_sigue
         elif actual.raro != "" and (c == 35 or c == 46 or c == 91)
             var no_pegado: Selector = nil
             return no_pegado
@@ -3440,6 +3591,11 @@ end
 
 const CSS_PSEUDOS = " hover focus focus-within focus-visible active visited link any-link target root empty scope defined first-child last-child only-child first-of-type last-of-type only-of-type nth-child nth-last-child nth-of-type nth-last-of-type is where not has matches -webkit-any -moz-any lang dir host host-context slotted checked disabled enabled required optional valid invalid user-valid user-invalid in-range out-of-range read-only read-write default indeterminate placeholder-shown open heading modal fullscreen popover-open autofill -webkit-autofill playing paused "
 const CSS_PSEUDO_ELEMENTOS = " before after first-line first-letter selection placeholder marker backdrop file-selector-button slotted part cue cue-region highlight target-text search-text spelling-error grammar-error details-content view-transition view-transition-group view-transition-image-pair view-transition-old view-transition-new view-transition-group-children picker picker-icon checkmark column scroll-marker scroll-marker-group scroll-button "
+
+# ¿Uno detrás del que no puede ir ni una pseudoclase? (los demás, como en Chrome, las admiten: ::part(), los de las barras...)
+func _css_pseudo_cierra(nombre: String) -> Bool
+    return nombre == "before" or nombre == "after" or nombre == "first-line" or nombre == "first-letter" or nombre == "marker" or nombre == "placeholder" or nombre == "backdrop"
+end
 
 func css_pseudo_elemento_vale(nombre: String) -> Bool
     if str_starts(nombre, "-webkit-")
