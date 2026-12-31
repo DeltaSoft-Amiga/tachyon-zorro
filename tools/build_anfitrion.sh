@@ -137,8 +137,11 @@ $CC $CF -ffunction-sections -fdata-sections -I"$B" -I"$DASH/runtime/anfitrion/in
 python3 "$R/tools/preludio.py" le
 cp "$R/build/preludio/preludio_bc_le.h" "$B/preludio_bc.h"
 $CC $CF -ffunction-sections -fdata-sections -I"$B" -c "$R/src_c/preludio.c" -o "$B/preludio.o"
+$CC $CF -ffunction-sections -fdata-sections -I"$DASH/runtime/anfitrion/include" -I"$DASH/runtime/dashos" -I"$DASH/runtime/anfitrion" \
+    -DDASH_PLAT_POSIX -I"$DASH/runtime/zlib" -I"$Q" -I"$R/third_party/brotli/include" \
+    -c "$R/src_c/compresion.c" -o "$B/compresion.o"
 rm -f "$B/libpegamento.a"
-$AR rcs "$B/libpegamento.a" "$B/tachyon.o" "$B/preludio.o"
+$AR rcs "$B/libpegamento.a" "$B/tachyon.o" "$B/preludio.o" "$B/compresion.o"
 echo "$LINEA" > "$B/linea"
 
 ls -l "$R"/build/*-lib/"$SIS"/*.a

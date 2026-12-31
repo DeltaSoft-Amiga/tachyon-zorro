@@ -1,0 +1,67 @@
+# CompressionStream y DecompressionStream (src_c/compresion.c): ida y vuelta en los tres formatos que se comprimen, un gzip con todo en
+# la cabecera (extra, nombre, nota y su crc) byte a byte, Brotli, lo que está mal, cortado o con algo detrás, y más de un trozo de salida
+# expect-out: ida y vuelta: deflate 120 bien; deflate-raw bien; gzip 31,139,8 bien;
+# expect-out: gzip entero: Hola, Amiga. Hola, Amiga.
+# expect-out: a trozos: Hola, Amiga. Hola, Amiga.
+# expect-out: zlib: Hola, zlib
+# expect-out: brotli: expected output
+# expect-out: crc mal: TypeError
+# expect-out: cabecera mal: TypeError
+# expect-out: cortado: TypeError
+# expect-out: con algo detras: Hola, zlib TypeError
+# expect-out: vacio: 0
+# expect-out: formatos: TypeError TypeError TypeError bien
+# expect-out: no son bytes: TypeError
+# expect-out: grande: 200000 bien 4
+# expect-out: Response: Hola, zlib
+
+import "../lib/jsdom.dash"
+import "../lib/html5.dash"
+
+func ver(js: Int, nombre: String, codigo: String)
+    js_evaluar(js, "var r = [], listo = 0; (async function () { " + codigo + " })().catch(function (e) { r.push(e.name || e); }).then(function () { listo = 1; });", "t.js")
+    for k in (1..200)
+        if js_evaluar(js, "'' + listo", "t.js") != "1"
+            jsdom_temporizadores(js)
+            time_delay(1)
+        end
+    end
+    Print nombre + ": " + js_evaluar(js, "r.join(' ')", "t.js")
+end
+
+Main
+    doc = dom_desde_html5("<html><body><p>x</p></body></html>")
+    js = js_nuevo()
+    jsdom_preparar(js, doc)
+    c = "var gz = new Uint8Array([31,139,8,30,1,2,3,4,0,3,5,0,101,120,116,114,97,110,111,109,98,114,101,46,116,120,116,0,117,110,97,32,110,111,116,97,0,30,62,243,200,207,73,212,81,112,204,205,76,79,212,83,240,64,226,0,0,16,162,27,161,25,0,0,0]);"
+    c = c + "var zl = new Uint8Array([120,156,243,200,207,73,212,81,168,202,201,76,2,0,18,208,3,130]);"
+    c = c + "var br = new Uint8Array([33,56,0,4,101,120,112,101,99,116,101,100,32,111,117,116,112,117,116,3]);"
+    c = c + "function texto(u) { return new TextDecoder().decode(u); }"
+    # los trozos por s; todo lo que sale, en una lista
+    c = c + "async function pasa(s, trozos) { var w = s.writable.getWriter(), l = [], x; trozos.forEach(function (t) { w.write(t).catch(function () {}); }); w.close().catch(function () {}); for await (x of s.readable) l.push(x); return l; }"
+    c = c + "function une(l) { var n = 0, u; l.forEach(function (x) { n += x.length; }); u = new Uint8Array(n); n = 0; l.forEach(function (x) { u.set(x, n); n += x.length; }); return u; }"
+    c = c + "async function abre(f, u, de) { var t = [], i; for (i = 0; i < u.length; i += de || u.length) t.push(u.slice(i, i + (de || u.length))); return texto(une(await pasa(new DecompressionStream(f), t))); }"
+    js_evaluar(js, c, "t.js")
+    c = "var d = new TextEncoder().encode('Una frase que se repite. '.repeat(40));"
+    c = c + "for (var f of ['deflate', 'deflate-raw', 'gzip']) { var u = une(await pasa(new CompressionStream(f), [d.slice(0, 7), d.slice(7)])), v = await abre(f, u);"
+    c = c + "r.push(f); if (f == 'deflate') r.push(u[0]); if (f == 'gzip') r.push(u.slice(0, 3).join()); r.push((v == texto(d) && u.length < 80 ? 'bien' : 'mal ' + u.length + ' ' + v.length) + ';'); }"
+    ver(js, "ida y vuelta", c)
+    ver(js, "gzip entero", "r.push(await abre('gzip', gz))")
+    ver(js, "a trozos", "r.push(await abre('gzip', gz, 1))")
+    ver(js, "zlib", "r.push(await abre('deflate', zl, 3))")
+    ver(js, "brotli", "r.push(await abre('brotli', br, 5))")
+    ver(js, "crc mal", "var u = gz.slice(); u[u.length - 6] ^= 1; r.push(await abre('gzip', u))")
+    ver(js, "cabecera mal", "var u = gz.slice(); u[14] ^= 1; r.push(await abre('gzip', u, 4))")
+    ver(js, "cortado", "r.push(await abre('deflate', zl.slice(0, -1)))")
+    c = "var s = new DecompressionStream('deflate'), w = s.writable.getWriter(), l = s.readable.getReader(), u = new Uint8Array(zl.length + 1); u.set(zl); w.write(u).catch(function () {});"
+    ver(js, "con algo detras", c + "r.push(texto((await l.read()).value)); await l.read()")
+    ver(js, "vacio", "r.push((await abre('deflate', new Uint8Array([120, 156, 3, 0, 0, 0, 0, 1]))).length)")
+    c = "function hace(f) { try { f(); return 'bien'; } catch (e) { return e.name; } }"
+    c = c + "r.push(hace(function () { new CompressionStream('zip') }), hace(function () { new CompressionStream() }), hace(function () { new CompressionStream('brotli') }), hace(function () { new DecompressionStream('brotli') }))"
+    ver(js, "formatos", c)
+    ver(js, "no son bytes", "await pasa(new CompressionStream('gzip'), ['hola'])")
+    c = "var d = new Uint8Array(200000), i, x = 1; for (i = 0; i < d.length; i++) { x = (x * 1103 + 12345) % 65521; d[i] = x; } var u = une(await pasa(new CompressionStream('gzip'), [d])), l = await pasa(new DecompressionStream('gzip'), [u]), v = une(l), k = 0;"
+    ver(js, "grande", c + "for (i = 0; i < d.length; i++) if (v[i] != d[i]) k++; r.push(v.length, k ? 'mal ' + k : 'bien', l.length)")
+    ver(js, "Response", "r.push(await new Response(new Blob([zl]).stream().pipeThrough(new DecompressionStream('deflate'))).text())")
+    js_liberar(js)
+end

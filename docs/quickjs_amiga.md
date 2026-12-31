@@ -246,6 +246,12 @@ solo prohíbe dentro: `/` y `|` o dos signos seguidos. `new RegExp("http://a.es"
     - Queda sin esperar la salida por una excepción.
 31. `JS_TextLength` (`quickjs.c`; 2026-12-31): cuántos caracteres tiene una cadena, sin copiarla. `setAttribute` lo compara con lo que
     copió para saber si había un carácter nulo.
+32. `RegExp.$1` a `$9`, `lastMatch`, `lastParen`, `leftContext`, `rightContext`, `input` y sus nombres cortos (`quickjs.c`; 2026-12-31).
+    Están fuera de la norma, pero los tienen todos los navegadores y los guiones de hace veinte años los usan sin mirar
+    (`if (/MSIE (\d+)/.test(ua)) v = RegExp.$1`). `js_re_apunta` guarda en el contexto el texto y dónde empieza y acaba cada captura; el texto
+    de cada una se hace al pedirlo. Las coincidencias del preludio no cuentan (`js_re_de_pagina`, por el nombre del fichero, "dashweb"):
+    entre el `test()` de la página y su `$1`, el navegador usa expresiones por dentro. Se mira una vez por llamada, no en cada
+    coincidencia: `match` y `replace` con la `g` tardan lo mismo que antes.
 
 ## Textos sin pasar por UTF-8
 

@@ -322,6 +322,7 @@ typedef struct {
 #define JS_PASOS_PROPS 32    /* los objetos con más propiedades no guardan sus pasos */
 
 struct JSRuntime {
+    JSAtom re_casa;         /* Tachyon: el nombre del preludio, "dashweb" (js_re_apunta) */
     JSMallocContext malloc_ctx;
     const char *rt_info;
 
@@ -556,6 +557,11 @@ struct JSContext {
     JSValue regexp_ctor;
     uint8_t re_sitio[10];   /* Tachyon: dónde está cada propiedad de js_re_props en RegExp.prototype */
     BOOL re_sitios;
+    /* Tachyon: la última coincidencia, para RegExp.$1 y los suyos (js_re_apunta): su texto, cuántas capturas (con la entera) y dónde
+       empieza y acaba cada una; en la última, lastParen */
+    JSString *re_ult;
+    int re_ult_n;
+    uint8_t *re_ult_donde[2 * 11];
     struct { JSString *pattern, *bytecode; int flags; } re_cache[RE_CACHE];    /* las últimas de new RegExp(texto) */
     JSValue promise_ctor;
     JSValue native_error_proto[JS_NATIVE_ERROR_COUNT];
@@ -2989,6 +2995,8 @@ void JS_FreeContext(JSContext *ctx)
             JS_FreeValue(ctx, JS_MKPTR(JS_TAG_STRING, ctx->re_cache[i].bytecode));
         }
     }
+    if (ctx->re_ult)
+        JS_FreeValue(ctx, JS_MKPTR(JS_TAG_STRING, ctx->re_ult));
     JS_FreeValue(ctx, ctx->function_ctor);
     JS_FreeValue(ctx, ctx->function_proto);
 
@@ -50209,8 +50217,86 @@ static inline void js_re_poner_lastIndex(JSValueConst rx, int i)
     JS_VALUE_GET_OBJ(rx)->prop[0].u.value = JS_MKVAL(JS_TAG_INT, i);
 }
 
-/* La siguiente coincidencia desde i: 1, 0 si no hay, -1 con una excepción */
-static int js_re_sigue(JSContext *ctx, uint8_t **capture, const uint8_t *bc, JSString *str, int i)
+/* RegExp.$1 a $9, lastMatch, lastParen, leftContext, rightContext e input: fuera de la norma, pero todos los navegadores los tienen
+   y los guiones de hace veinte años los usan (if (/MSIE (\d+)/.test(ua)) v = RegExp.$1). Se apunta la coincidencia; el texto de cada uno
+   se hace al pedirlo. Las que hace el preludio (se llama "dashweb") no cuentan: para la página, entre su test() y su $1 no hubo otra */
+static BOOL js_re_de_pagina(JSContext *ctx)
+{
+    JSStackFrame *sf = ctx->rt->current_stack_frame;
+    JSFunctionBytecode *b;
+
+    while (sf && (JS_VALUE_GET_TAG(sf->cur_func) != JS_TAG_OBJECT ||
+                  !js_class_has_bytecode(JS_VALUE_GET_OBJ(sf->cur_func)->class_id)))
+        sf = sf->prev_frame;
+    if (!sf)
+        return FALSE;
+    b = JS_VALUE_GET_OBJ(sf->cur_func)->u.func.function_bytecode;
+    if (unlikely(!ctx->rt->re_casa))
+        ctx->rt->re_casa = JS_NewAtom(ctx, "dashweb");
+    return b->has_debug && b->debug.filename != ctx->rt->re_casa;
+}
+
+/* (en cada coincidencia de un match o un replace con la g: lo menos posible) */
+static inline void js_re_apunta(JSContext *ctx, JSString *str, uint8_t **capture, const uint8_t *bc)
+{
+    int i, n = lre_get_capture_count(bc);
+
+    if (ctx->re_ult != str) {
+        if (ctx->re_ult)
+            JS_FreeValue(ctx, JS_MKPTR(JS_TAG_STRING, ctx->re_ult));
+        ctx->re_ult = str;
+        JS_DupValue(ctx, JS_MKPTR(JS_TAG_STRING, str));
+    }
+    if (unlikely(n > 10)) {
+        ctx->re_ult_donde[20] = capture[2 * n - 2];
+        ctx->re_ult_donde[21] = capture[2 * n - 1];
+        n = 10;
+        ctx->re_ult_n = 11;
+    } else {
+        ctx->re_ult_n = n;
+    }
+    for(i = 0; i < 2 * n; i++)
+        ctx->re_ult_donde[i] = capture[i];
+}
+
+/* magic: 0 a 9, la captura; 10, lastParen; 11, leftContext; 12, rightContext; 13, input */
+static JSValue js_re_viejo_get(JSContext *ctx, JSValueConst this_val, int magic)
+{
+    JSString *s = ctx->re_ult;
+    uint8_t *a, *b, *ini, *fin;
+    if (!s)
+        return JS_NewString(ctx, "");
+    if (magic == 13)
+        return JS_DupValue(ctx, JS_MKPTR(JS_TAG_STRING, s));
+    ini = s->u.str8;
+    fin = ini + ((size_t)s->len << s->is_wide_char);
+    if (magic == 11) {
+        a = ini;
+        b = ctx->re_ult_donde[0];
+    } else if (magic == 12) {
+        a = ctx->re_ult_donde[1];
+        b = fin;
+    } else {
+        if (magic == 10)
+            magic = ctx->re_ult_n > 1 ? ctx->re_ult_n - 1 : 11;
+        if (magic >= ctx->re_ult_n)
+            return JS_NewString(ctx, "");
+        a = ctx->re_ult_donde[2 * magic];
+        b = ctx->re_ult_donde[2 * magic + 1];
+    }
+    if (!a || !b)
+        return JS_NewString(ctx, "");
+    return js_sub_string(ctx, s, (a - ini) >> s->is_wide_char, (b - ini) >> s->is_wide_char);
+}
+
+/* (ponerles algo no hace nada, como en los navegadores) */
+static JSValue js_re_viejo_set(JSContext *ctx, JSValueConst this_val, JSValueConst val, int magic)
+{
+    return JS_UNDEFINED;
+}
+
+/* La siguiente coincidencia desde i: 1, 0 si no hay, -1 con una excepción. pag, js_re_de_pagina */
+static int js_re_sigue(JSContext *ctx, uint8_t **capture, const uint8_t *bc, JSString *str, int i, BOOL pag)
 {
     int rc;
     if (i > str->len)
@@ -50223,6 +50309,8 @@ static int js_re_sigue(JSContext *ctx, uint8_t **capture, const uint8_t *bc, JSS
             JS_ThrowInternalError(ctx, "out of memory in regexp execution");
         return -1;
     }
+    if (rc == 1 && pag)
+        js_re_apunta(ctx, str, capture, bc);
     return rc;
 }
 
@@ -50259,7 +50347,7 @@ static JSValue js_re_replace_func(JSContext *ctx, JSValueConst rx, JSRegExp *re,
     uint8_t *pila[RE_CAP_PILA], **capture, *buf = str->u.str8;
     int flags = lre_get_flags(bc), n = lre_get_capture_count(bc), shift = str->is_wide_char;
     int i, k, rc, ini, fin, sigue = 0, donde = 0;
-    BOOL hay = FALSE;
+    BOOL hay = FALSE, pag = js_re_de_pagina(ctx);
     StringBuffer b_s, *b = &b_s;
 
     capture = js_re_huecos(ctx, bc, pila);
@@ -50274,7 +50362,7 @@ static JSValue js_re_replace_func(JSContext *ctx, JSValueConst rx, JSRegExp *re,
     else if (flags & LRE_FLAG_STICKY)
         donde = max_int(JS_VALUE_GET_INT(JS_VALUE_GET_OBJ(rx)->prop[0].u.value), 0);
     for(;;) {
-        rc = js_re_sigue(ctx, capture, bc, str, donde);
+        rc = js_re_sigue(ctx, capture, bc, str, donde, pag);
         if (rc < 0)
             goto fail;
         if (rc == 0) {
@@ -50343,6 +50431,7 @@ static JSValue js_re_replace_func(JSContext *ctx, JSValueConst rx, JSRegExp *re,
 /* match con la g, para una de js_re_normal(10) */
 static JSValue js_re_match_todas(JSContext *ctx, JSValueConst rx, JSRegExp *re, JSString *str)
 {
+    BOOL pag = js_re_de_pagina(ctx);
     const uint8_t *bc = re->bytecode->u.str8;
     uint8_t *pila[RE_CAP_PILA], **capture, *buf = str->u.str8;
     int flags = lre_get_flags(bc), shift = str->is_wide_char, rc, ini, fin, donde = 0;
@@ -50352,7 +50441,7 @@ static JSValue js_re_match_todas(JSContext *ctx, JSValueConst rx, JSRegExp *re, 
     if (!capture)
         return JS_EXCEPTION;
     js_re_poner_lastIndex(rx, 0);
-    while ((rc = js_re_sigue(ctx, capture, bc, str, donde)) > 0) {
+    while ((rc = js_re_sigue(ctx, capture, bc, str, donde, pag)) > 0) {
         if (JS_IsNull(r)) {
             r = JS_NewArray(ctx);
             if (JS_IsException(r))
@@ -50378,6 +50467,7 @@ static JSValue js_re_match_todas(JSContext *ctx, JSValueConst rx, JSRegExp *re, 
 /* split, para una de js_re_normal(10) sin la y: buscar la siguiente es lo mismo que probar en cada posición con la y */
 static JSValue js_re_split(JSContext *ctx, JSRegExp *re, JSString *str, uint32_t lim)
 {
+    BOOL pag = js_re_de_pagina(ctx);
     JSValue bc_val = JS_DupValue(ctx, JS_MKPTR(JS_TAG_STRING, re->bytecode)), r;
     const uint8_t *bc = re->bytecode->u.str8;
     uint8_t *pila[RE_CAP_PILA], **capture, *buf = str->u.str8;
@@ -50395,14 +50485,14 @@ static JSValue js_re_split(JSContext *ctx, JSRegExp *re, JSString *str, uint32_t
     if (lim == 0)
         goto done;
     if (size == 0) {
-        rc = js_re_sigue(ctx, capture, bc, str, 0);
+        rc = js_re_sigue(ctx, capture, bc, str, 0, pag);
         if (rc < 0)
             goto fail;
         if (rc)
             goto done;
     }
     while (q < size) {
-        rc = js_re_sigue(ctx, capture, bc, str, q);
+        rc = js_re_sigue(ctx, capture, bc, str, q, pag);
         if (rc < 0)
             goto fail;
         if (rc == 0)
@@ -50513,6 +50603,8 @@ static JSValue js_regexp_exec(JSContext *ctx, JSValueConst this_val,
         int prop_flags;
         JSProperty props[4];
         
+        if (js_re_de_pagina(ctx))
+            js_re_apunta(ctx, str, capture, re_bytecode);
         if (re_flags & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY)) {
             if (js_regexp_set_lastIndex(ctx, this_val,
                                         (capture[1] - str_buf) >> shift) < 0)
@@ -50676,7 +50768,7 @@ static JSValue js_regexp_replace(JSContext *ctx, JSValueConst this_val, JSValueC
     StringBuffer b_s, *b = &b_s;
     JSString *rp = JS_VALUE_GET_STRING(rep_val);
     const char *group_name_ptr;
-    BOOL fullUnicode, hay = FALSE, liso = string_indexof_char(rp, '$', 0) < 0;
+    BOOL fullUnicode, hay = FALSE, pag = FALSE, liso = string_indexof_char(rp, '$', 0) < 0;
     
     if (!re)
         return JS_EXCEPTION;
@@ -50735,7 +50827,11 @@ static JSValue js_regexp_replace(JSContext *ctx, JSValueConst this_val, JSValueC
             }
             break;
         }
+        if (!hay)
+            pag = js_re_de_pagina(ctx);
         hay = TRUE;
+        if (pag)
+            js_re_apunta(ctx, str, capture, re_bytecode);
         start = (capture[0] - str_buf) >> shift;
         end = (capture[1] - str_buf) >> shift;
         last_index = end;
@@ -50825,7 +50921,7 @@ static JSValue js_regexp_test(JSContext *ctx, JSValueConst this_val,
         int rc, con = lre_get_flags(bc) & (LRE_FLAG_GLOBAL | LRE_FLAG_STICKY);
         if (!capture)
             return JS_EXCEPTION;
-        rc = js_re_sigue(ctx, capture, bc, str, con ? max_int(JS_VALUE_GET_INT(JS_VALUE_GET_OBJ(this_val)->prop[0].u.value), 0) : 0);
+        rc = js_re_sigue(ctx, capture, bc, str, con ? max_int(JS_VALUE_GET_INT(JS_VALUE_GET_OBJ(this_val)->prop[0].u.value), 0) : 0, js_re_de_pagina(ctx));
         if (con && rc >= 0)
             js_re_poner_lastIndex(this_val, rc ? (capture[1] - str->u.str8) >> str->is_wide_char : 0);
         if (capture != pila)
@@ -51369,7 +51465,7 @@ static JSValue js_regexp_Symbol_search(JSContext *ctx, JSValueConst this_val,
             const uint8_t *bc = re->bytecode->u.str8;
             JSString *s = JS_VALUE_GET_STRING(str);
             uint8_t *pila[RE_CAP_PILA], **capture = js_re_huecos(ctx, bc, pila);
-            int rc = capture ? js_re_sigue(ctx, capture, bc, s, 0) : -1;
+            int rc = capture ? js_re_sigue(ctx, capture, bc, s, 0, js_re_de_pagina(ctx)) : -1;
             if (rc > 0)
                 index = JS_NewInt32(ctx, (capture[0] - s->u.str8) >> s->is_wide_char);
             else
@@ -51559,6 +51655,25 @@ done:
 }
 
 static const JSCFunctionListEntry js_regexp_funcs[] = {
+    JS_CGETSET_MAGIC_DEF("$1", js_re_viejo_get, js_re_viejo_set, 1 ),
+    JS_CGETSET_MAGIC_DEF("$2", js_re_viejo_get, js_re_viejo_set, 2 ),
+    JS_CGETSET_MAGIC_DEF("$3", js_re_viejo_get, js_re_viejo_set, 3 ),
+    JS_CGETSET_MAGIC_DEF("$4", js_re_viejo_get, js_re_viejo_set, 4 ),
+    JS_CGETSET_MAGIC_DEF("$5", js_re_viejo_get, js_re_viejo_set, 5 ),
+    JS_CGETSET_MAGIC_DEF("$6", js_re_viejo_get, js_re_viejo_set, 6 ),
+    JS_CGETSET_MAGIC_DEF("$7", js_re_viejo_get, js_re_viejo_set, 7 ),
+    JS_CGETSET_MAGIC_DEF("$8", js_re_viejo_get, js_re_viejo_set, 8 ),
+    JS_CGETSET_MAGIC_DEF("$9", js_re_viejo_get, js_re_viejo_set, 9 ),
+    JS_CGETSET_MAGIC_DEF("lastMatch", js_re_viejo_get, js_re_viejo_set, 0 ),
+    JS_CGETSET_MAGIC_DEF("$&", js_re_viejo_get, js_re_viejo_set, 0 ),
+    JS_CGETSET_MAGIC_DEF("lastParen", js_re_viejo_get, js_re_viejo_set, 10 ),
+    JS_CGETSET_MAGIC_DEF("$+", js_re_viejo_get, js_re_viejo_set, 10 ),
+    JS_CGETSET_MAGIC_DEF("leftContext", js_re_viejo_get, js_re_viejo_set, 11 ),
+    JS_CGETSET_MAGIC_DEF("$`", js_re_viejo_get, js_re_viejo_set, 11 ),
+    JS_CGETSET_MAGIC_DEF("rightContext", js_re_viejo_get, js_re_viejo_set, 12 ),
+    JS_CGETSET_MAGIC_DEF("$'", js_re_viejo_get, js_re_viejo_set, 12 ),
+    JS_CGETSET_MAGIC_DEF("input", js_re_viejo_get, js_re_viejo_set, 13 ),
+    JS_CGETSET_MAGIC_DEF("$_", js_re_viejo_get, js_re_viejo_set, 13 ),
     JS_CFUNC_DEF("escape", 1, js_regexp_escape ),
     JS_CGETSET_DEF("[Symbol.species]", js_get_this, NULL ),
 };

@@ -1050,6 +1050,8 @@ static char *_js_excepcion(JSContext *ctx) {
 /* (256: con 16, al llenarse se decían todas, también las que iban a capturarse en el siguiente trabajo; YouTube
    rechaza a la vez unas 80 búsquedas de iconos en la caché que luego captura, y salían 80 "undefined") */
 #define _JS_RECHAZOS 256
+/* (para src_c/compresion.c, que va en su propio objeto) */
+JSContext *js_contexto(LONG js) { return js ? ((_JsMotor *)js)->ctx : NULL; }
 typedef struct { _JsMotor *m; JSContext *ctx; JSValue promesa, motivo; ULONG serie; } _JSRechazo;
 static _JSRechazo _js_rech[_JS_RECHAZOS];
 static int _js_rech_n;
@@ -3191,6 +3193,29 @@ static char *_jsdom_arg(JSContext *ctx, int argc, JSValueConst *argv, int i) {
     return i < argc ? _js_texto(ctx, argv[i]) : strdup("undefined");
 }
 
+/* Un nombre de etiqueta o de atributo. El DOM los tiene como en la página, en UTF-8 (y de sus mayúsculas solo cambian las inglesas): el
+   que no es todo ASCII se da y se pide así, no en Latin-1 como los textos */
+static JSValue _jsdom_nombre_js(JSContext *ctx, STRPTR s) {
+    const char *p = (const char *)s;
+    for (; p && *p; p++) if (*p & 0x80) return JS_NewString(ctx, (const char *)s);
+    return _jsdom_cadena(ctx, s);
+}
+
+static char *_jsdom_arg_nombre(JSContext *ctx, int argc, JSValueConst *argv, int i) {
+    char *a = _jsdom_arg(ctx, argc, argv, i), *p;
+    const char *u;
+    /* (lo que no cabe en Latin-1 llega como "?") */
+    for (p = a; p && *p && !(*p & 0x80) && *p != '?'; p++);
+    if (!p || !*p || i >= argc) return a;
+    u = JS_ToCString(ctx, argv[i]);
+    if (!u) return a;
+    p = strdup(u);
+    JS_FreeCString(ctx, u);
+    if (!p) return a;
+    _jsdom_soltar(a);
+    return p;
+}
+
 static JSValue _jsdom_lista(JSContext *ctx, DashArrayLong *l) {
     JSValue a = JS_NewArray(ctx);
     LONG i, n = l ? DashArray_length(l) : 0;
@@ -3295,7 +3320,7 @@ static STRPTR _jsdom_atr_de(_Dash_Nodo *n, const char *a) {
     LONG i, k = n->atributos ? DashArray_length(n->atributos) : 0;
     if (!k) return NULL;
     for (i = 0; a[i]; i++) {
-        if (i == 63 || (unsigned char)a[i] >= 0x80) return jsdom_tiene_atributo(n, (STRPTR)a) ? jsdom_atributo(n, (STRPTR)a) : NULL;
+        if (i == 63) return jsdom_tiene_atributo(n, (STRPTR)a) ? jsdom_atributo(n, (STRPTR)a) : NULL;
         b[i] = a[i] >= 'A' && a[i] <= 'Z' ? a[i] + 32 : a[i];
     }
     b[i] = 0;
@@ -3433,7 +3458,7 @@ static JSValue _jsdom_getAttribute(JSContext *ctx, JSValueConst this_val, int ar
     char *a;
     JSValue v;
     _JSDOM_ESTE;
-    a = _jsdom_arg(ctx, argc, argv, 0);
+    a = _jsdom_arg_nombre(ctx, argc, argv, 0);
     v = JS_NULL;
     if (a) {
         STRPTR t = _jsdom_atr_de(n, a);
@@ -3447,7 +3472,7 @@ static JSValue _jsdom_hasAttribute(JSContext *ctx, JSValueConst this_val, int ar
     char *a;
     BOOL r;
     _JSDOM_ESTE;
-    a = _jsdom_arg(ctx, argc, argv, 0);
+    a = _jsdom_arg_nombre(ctx, argc, argv, 0);
     r = a && _jsdom_atr_de(n, a) != NULL;
     _jsdom_soltar(a);
     return JS_NewBool(ctx, r);
@@ -3457,7 +3482,7 @@ static JSValue _jsdom_setAttribute(JSContext *ctx, JSValueConst this_val, int ar
     char *a, *v, *u = NULL;
     int propio;
     _JSDOM_ESTE;
-    a = _jsdom_arg(ctx, argc, argv, 0);
+    a = _jsdom_arg_nombre(ctx, argc, argv, 0);
     /* (en class e id, lo que no cabe en Latin-1 es "?", como al leer el CSS (\2003): un espacio de U+2003 partía la
        clase en dos y ".f\2003g" no casaba; Acid3 33) */
     propio = _js_sin_parecidos = a && (!strcmp(a, "class") || !strcmp(a, "id"));
@@ -3479,7 +3504,7 @@ static JSValue _jsdom_setAttribute(JSContext *ctx, JSValueConst this_val, int ar
 static JSValue _jsdom_removeAttribute(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     char *a;
     _JSDOM_ESTE;
-    a = _jsdom_arg(ctx, argc, argv, 0);
+    a = _jsdom_arg_nombre(ctx, argc, argv, 0);
     if (a) jsdom_quitar_atributo(n, (STRPTR)a);
     _jsdom_soltar(a);
     _jsdom_tocado(ctx, n);
@@ -4691,8 +4716,8 @@ static JSValue _jsdom_attributes(JSContext *ctx, JSValueConst this_val) {
     for (i = 0; i < k; i++) {
         _Dash_Atributo *at = (_Dash_Atributo *)DashArray_get(n->atributos, i);
         JSValue o = JS_NewObject(ctx);
-        JS_SetPropertyStr(ctx, o, "name", _jsdom_cadena(ctx, svg ? dom_atributo_svg(at->nombre) : at->nombre));
-        JS_SetPropertyStr(ctx, o, "nodeName", _jsdom_cadena(ctx, svg ? dom_atributo_svg(at->nombre) : at->nombre));
+        JS_SetPropertyStr(ctx, o, "name", _jsdom_nombre_js(ctx, svg ? dom_atributo_svg(at->nombre) : at->nombre));
+        JS_SetPropertyStr(ctx, o, "nodeName", _jsdom_nombre_js(ctx, svg ? dom_atributo_svg(at->nombre) : at->nombre));
         JS_SetPropertyStr(ctx, o, "value", _jsdom_atributo_js(ctx, n, (const char *)at->nombre));
         JS_SetPropertyStr(ctx, o, "nodeValue", _jsdom_atributo_js(ctx, n, (const char *)at->nombre));
         JS_SetPropertyStr(ctx, o, "specified", JS_TRUE);
@@ -4719,7 +4744,7 @@ static JSValue _jsdom_localName(JSContext *ctx, JSValueConst this_val) {
     STRPTR s;
     if (n->tipo != DOM_ELEMENTO) return JS_NULL;
     s = dom_nombre_svg(n);
-    return _jsdom_cadena(ctx, s && *s ? s : n->nombre);
+    return _jsdom_nombre_js(ctx, s && *s ? s : n->nombre);
 }
 
 /* __dashweb_es_svg(el, 1 | -1): made by createElementNS for SVG, or an HTML element that happens to be called svg */
@@ -4795,7 +4820,7 @@ static JSValue _jsdom_getElementById(JSContext *ctx, JSValueConst this_val, int 
 
 /* magic 0: createElement, 1: createTextNode, 2: createComment */
 static JSValue _jsdom_crear(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic) {
-    char *u = NULL, *t = magic && argc > 0 ? _js_texto_u(ctx, argv[0], &u) : _jsdom_arg(ctx, argc, argv, 0);
+    char *u = NULL, *t = magic && argc > 0 ? _js_texto_u(ctx, argv[0], &u) : _jsdom_arg_nombre(ctx, argc, argv, 0);
     _Dash_Nodo *n;
     JSValue v;
     if (!t) return JS_EXCEPTION;

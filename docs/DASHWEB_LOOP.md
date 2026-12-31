@@ -14152,3 +14152,21 @@ WPT: `html/dom` (con `dom-tree-accessors`, `resource-metadata-management` y `glo
 reflexión queda 1 de 61.302: que no llame al `getAttribute` que ponga una página. En las carpetas de alrededor (nodos, formularios,
 imágenes y vídeo, `customElements`, sombras), de 12.312 a 12.456 de 13.575 y ninguna pérdida. De `idlharness` se deja el nombre de cada función ("get
 href"): son mil definiciones más al empezar cada página. Prueba: `test_jsdom_reflejo`.
+
+### 2026-12-31 — Compresión, lo de los guiones viejos y XPath
+
+- `CompressionStream` y `DecompressionStream` (deflate, deflate-raw y gzip; Brotli, solo descomprimir). `src_c/compresion.c` usa la zlib de
+  Dash y va dentro de `libpegamento.a` (los tres guiones de compilar). La cabecera y la cola de gzip se leen y se escriben ahí: la zlib
+  de Dash va sin ellas.
+- Lo de antes de la norma que los guiones viejos usan sin mirar si está: `RegExp.$1` y los suyos (`docs/quickjs_amiga.md`, 32), `mousewheel` con
+  `wheelDelta`, `layerX`, `fromElement` y `toElement`, `captureEvents`, `document.clear`, `window.toolbar` y las otras barras, `status`,
+  `external` y `scrollIntoViewIfNeeded`.
+- `document.evaluate` y `XPathEvaluator` (XPath 1.0 entero, en el preludio, `xpath()`): cada expresión se vuelve funciones. Se monta la
+  primera vez que se usa. `//x` va por `getElementsByTagName` si ningún predicado mira posiciones, y `@x` comparado con un texto no hace
+  ningún `Attr`.
+- Los nombres de etiqueta y de atributo con letras que no son inglesas van en UTF-8 entre el DOM y JavaScript, como los guarda el DOM: antes
+  `hasAttribute('año')` daba falso y `localName` salía cambiado. En SVG, `getAttributeNS(null, 'viewBox')` ya da su valor.
+- `document.cookie` está en `Document.prototype`, con los demás.
+
+WPT: `compression`, 294 de 339 (lo demás pide comprimir en Brotli o WebAssembly); `domxpath`, 1.161 de 1.166 (faltan los errores de otro marco).
+Pruebas: `test_js_compresion`, `test_js_viejos` y `test_js_xpath`.

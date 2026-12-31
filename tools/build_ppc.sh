@@ -90,5 +90,6 @@ fi
 B=$R/build/pegamento-lib/$SIS
 c "$B/tachyon.o" "$R/src_c/tachyon.c" $PF -I"$B" -I"$Q" -I"$H/libhubbub/include" -I"$H/libparserutils/include" -I"$BR/include"
 c "$B/preludio.o" "$R/src_c/preludio.c" -I"$B"
-lib "$B/libpegamento.a" "$B/tachyon.o" "$B/preludio.o"
+c "$B/compresion.o" "$R/src_c/compresion.c" -I"$DASH/runtime/zlib" -I"$Q" -I"$BR/include"
+lib "$B/libpegamento.a" "$B/tachyon.o" "$B/preludio.o" "$B/compresion.o"
 ls -l "$R"/build/*-lib/"$SIS"/*.a
