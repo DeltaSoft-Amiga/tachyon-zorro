@@ -14373,3 +14373,20 @@ El corredor de WPT de Linux pide medidas exactas y casi no pasa por aquí: para 
   script rápido. Prueba: `test_img_antes_js`.
 - Batería de Linux 674/674 (una, `test_letras_trozos`, repetida sola), Acid3 100, y tres pruebas de imágenes en el Amiga emulado; la BBC
   guardada, tres de tres con sus fotos.
+
+### 2026-12-31 — Un ancho calc() con % no cuenta al medir
+
+- **El menú de nasa.gov se partía en tres líneas.** Para saber lo más ancho del contenido de una caja, la maqueta le da 4000 px de
+  mentira. Un `width: 50%` ahí es auto, pero un `width: calc(100% - 12px)` se tomaba por 3988 px de verdad. Antes no se veía: esa cuenta
+  se pasaba de 32 bits, salía negativa y se dejaba; con el desborde arreglado (`_en_cien`), un flotante, un inline-block, una celda, una
+  tabla o una rejilla con eso dentro se iban a todo el ancho.
+- Ahora un % dentro de `calc()` o `min()` es como uno suelto (CSS Sizing 3, 5.2.1), en la medida de la caja (`medir_pc`), en lo que cuenta
+  de sus fondos, en las tablas y en las pistas de una rejilla sin ancho. Prueba: `test_calc_en_medida`, con los números de Chrome.
+- Se buscó comparando la versión publicada y esta en ocho webs con fotos, una al lado de la otra: las pruebas automáticas no lo veían.
+
+### 2026-12-31 — 1rem es la letra del <html> de cada documento
+
+- `estilo_rem` es una sola para todo el programa, y quedaba la del último documento al que se le dio estilo. Tras dar estilo a un
+  `<iframe>`, o a la página de otra pestaña, lo que cambiaba después en la primera se medía con la raíz del otro: www.rtve.es, con la
+  suya a 10 px, se veía a 16. `estilo_raiz_de(doc)` la repone al empezar una pasada de estilo o de maqueta. Prueba: `test_rem_marco`.
+- Dibujos de WPT, 44 carpetas: 6102 → 6105 de 7261 con esto y lo de `calc()`, ninguno a peor.
