@@ -237,9 +237,13 @@ NULL y la limpieza de stdio de libnix la usaba después (arreglado en Dash, D25)
 `get_class_atom` (libregexp.c) también lee los caracteres sueltos de fuera de los corchetes, y allí aplicaba lo que `v`
 solo prohíbe dentro: `/` y `|` o dos signos seguidos. `new RegExp("http://a.es", "v")` daba SyntaxError. Ahora mira
 `inclass`.
-30. `for await` que acaba solo (`js_iterator_get_value_done` en `quickjs.c`; 2026-12-31): no dejaba el iterador en `undefined`, como
-    hace `js_for_of_next`, y `OP_iterator_close` llamaba a su `return()` aunque el bucle hubiera llegado al final. El bytecode es
-    el mismo.
+30. `for await` (`quickjs.c`; 2026-12-31), como AsyncIteratorClose:
+    - al acabar solo no dejaba el iterador en `undefined` (`js_iterator_get_value_done`), como hace `js_for_of_next`, y
+      `OP_iterator_close` llamaba a su `return()` aunque el bucle hubiera llegado al final;
+    - al salir con `break`, `return` o un `continue` de fuera se espera a lo que da `return()` (`emit_iterator_close` y `emit_return`,
+      con `is_async_iterator` en `BlockEnv`). Antes solo se esperaba en los generadores async, y ahí también con un `for...of`
+      corriente, que no lo hace.
+    - Queda sin esperar la salida por una excepción.
 
 ## Textos sin pasar por UTF-8
 

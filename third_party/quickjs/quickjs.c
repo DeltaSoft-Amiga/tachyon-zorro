@@ -22841,6 +22841,7 @@ typedef struct BlockEnv {
     int label_finally; /* -1 if none */
     int scope_level;
     uint8_t has_iterator : 1;
+    uint8_t is_async_iterator : 1; /* (Tachyon) of a 'for await' */
     uint8_t is_regular_stmt : 1; /* i.e. not a loop statement */
 } BlockEnv;
 
@@ -29473,6 +29474,7 @@ static void push_break_entry(JSFunctionDef *fd, BlockEnv *be,
     be->label_finally = -1;
     be->scope_level = fd->scope_level;
     be->has_iterator = FALSE;
+    be->is_async_iterator = FALSE;
     be->is_regular_stmt = FALSE;
 }
 
@@ -29481,6 +29483,41 @@ static void pop_break_entry(JSFunctionDef *fd)
     BlockEnv *be;
     be = fd->top_break;
     fd->top_break = be->prev;
+}
+
+/* (Tachyon) close the iterator of a loop which is left by a break or a
+   continue: that of a 'for await' waits for its return() (AsyncIteratorClose).
+   iter_obj next catch_offset -> */
+static void emit_iterator_close(JSParseState *s, BOOL is_async)
+{
+    int label_end, label_no_return, label_called;
+
+    if (!is_async) {
+        emit_op(s, OP_iterator_close);
+        return;
+    }
+    emit_op(s, OP_drop); /* catch offset */
+    emit_op(s, OP_drop); /* next */
+    /* 'undefined' if the iteration ended by itself */
+    emit_op(s, OP_dup);
+    emit_op(s, OP_is_undefined_or_null);
+    label_end = emit_goto(s, OP_if_true, -1);
+    emit_op(s, OP_get_field2);
+    emit_atom(s, JS_ATOM_return);
+    /* stack: iter_obj return_func */
+    emit_op(s, OP_dup);
+    emit_op(s, OP_is_undefined_or_null);
+    label_no_return = emit_goto(s, OP_if_true, -1);
+    emit_op(s, OP_call_method);
+    emit_u16(s, 0);
+    emit_op(s, OP_await);
+    emit_op(s, OP_iterator_check_object);
+    label_called = emit_goto(s, OP_goto, -1);
+    emit_label(s, label_no_return);
+    emit_op(s, OP_drop);
+    emit_label(s, label_called);
+    emit_label(s, label_end);
+    emit_op(s, OP_drop);
 }
 
 static __exception int emit_break(JSParseState *s, JSAtom name, int is_cont)
@@ -29509,7 +29546,7 @@ static __exception int emit_break(JSParseState *s, JSAtom name, int is_cont)
         }
         i = 0;
         if (top->has_iterator) {
-            emit_op(s, OP_iterator_close);
+            emit_iterator_close(s, top->is_async_iterator);
             i += 3;
         }
         for(; i < top->drop_count; i++)
@@ -29563,7 +29600,7 @@ static void emit_return(JSParseState *s, BOOL hasval)
             emit_op(s, OP_nip_catch);
             /* stack: iter_obj next ret_val */
             if (top->has_iterator) {
-                if (s->cur_func->func_kind == JS_FUNC_ASYNC_GENERATOR) {
+                if (top->is_async_iterator) {
                     int label_next, label_next2;
                     emit_op(s, OP_nip); /* next */
                     emit_op(s, OP_swap);
@@ -29575,8 +29612,8 @@ static void emit_return(JSParseState *s, BOOL hasval)
                     label_next = emit_goto(s, OP_if_true, -1);
                     emit_op(s, OP_call_method);
                     emit_u16(s, 0);
-                    emit_op(s, OP_iterator_check_object);
                     emit_op(s, OP_await);
+                    emit_op(s, OP_iterator_check_object);
                     label_next2 = emit_goto(s, OP_goto, -1);
                     emit_label(s, label_next);
                     emit_op(s, OP_drop);
@@ -29958,6 +29995,7 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
            that a yield in the expression does not try to close a
            not-yet-created iterator */
         break_entry.has_iterator = TRUE;
+        break_entry.is_async_iterator = is_async;
         break_entry.drop_count += 2;
         if (is_async)
             emit_op(s, OP_for_await_of_start);
@@ -30024,7 +30062,7 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
     emit_label(s, label_break);
     if (is_for_of) {
         /* close and drop enum_rec */
-        emit_op(s, OP_iterator_close);
+        emit_iterator_close(s, is_async);
     } else {
         emit_op(s, OP_drop);
     }
