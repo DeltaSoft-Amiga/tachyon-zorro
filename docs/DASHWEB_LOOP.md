@@ -13805,7 +13805,7 @@ Primera pintada de amigaworld.net en Linux, seis cargas de cada: mediana de 2,9 
   no empieza nada nuevo pasados `IMAGENES_VUELTA_MS`. Sin traza contesta en 0,1-0,8 s, donde tardaba 1-2,6. Con la máquina
   libre, las 71 fotos tardan 2,3 s y antes 3,7 (una medida de cada).
 - Queda: mientras el otro programa siga, las fotos no avanzan. Se decodifican a prioridad -1 (`image_decode_start` de Dash) y no
-  les toca nunca. Hace falta poder subírsela desde Dash.
+  les toca nunca. Hace falta poder subírsela desde Dash. (Hecho el 31-12: "Las fotos avanzan aunque otro programa...".)
 - Una conexión que se corta mientras se abre (TLS a medias, "la red se ha apagado") se intenta otra vez, una sola, y una imagen
   que llega a medias también: con el procesador lento (sin JIT) se perdían de 6 a 9 de las 71 fotos, y la página decía "Listo";
   ahora, 1 de 75. De dónde salen esos cortes no está claro: solo se han visto en Amiberry, y Dash da por apagada la red con
@@ -14101,6 +14101,36 @@ y las clases de los controladores. Pruebas: `test_fetch_cuerpos`, `test_fetch_re
 
 WPT: `streams`, de 521 a 1.397 de 1.417; `encoding/streams`, de 62 a 117 de 123. Queda `owning` (12, en pruebas), WebAssembly (4), Shift_JIS e
 ISO-2022-JP (6) y las clases por marco (3). Prueba: `test_js_for_await`.
+
+### 2026-12-31 — Las fotos avanzan aunque otro programa gaste todo el procesador
+
+- Lo que quedaba de las miniaturas de YouTube paradas (lo contó Israel Ortuño). Dash ya tiene `task_set_priority` (ba133786, su PR 359):
+  desde aquí, Tachyon se compila con ese Dash o uno posterior.
+- **Una sonda** (`imagen_ahogada`, lib/imagen_dec.dash): una tarea a -1 que no hace nada, lanzada cuando una foto lleva 150 ms en
+  ello. Si Tachyon duerme 350 ms (`imagen_dormido`, desde el bucle principal) y la sonda no ha acabado, a -1 no le toca a nadie: las
+  fotos suben a la prioridad de Tachyon. La sonda se queda esperando a -1; en cuanto acaba, es que hay sitio y vuelven a bajar. Por el
+  tiempo que lleva una foto no se sabe: puede ser solo grande, y subida le quitaría el procesador a la ventana. Solo cuenta lo que
+  duerme Tachyon, porque si es él quien calcula tampoco les toca, y eso es lo que se quiere. (Con un plazo fijo de 5 s, al caducar
+  tardaba de 1 a 6 s en volver a darse cuenta.)
+- **Al cerrar una página** se espera a sus fotos a medias (`_imagen_terminar`): a -1, con otro programa calculando, esperaba
+  hasta que el otro acabase. Ahora se sube antes la que se espera. Y al salir, la sonda (`imagen_sonda_soltar`).
+- **`imagenes_bajar` no tenía límite de tiempo** (la que baja fotos mientras se calcula el estilo o la maqueta): con el procesador
+  ocupado cada una acababa antes de pedir la siguiente, y recorría las 73 en una llamada: 24 s sin atender la ventana, con la traza
+  puesta. Ahora no pide más pasados `IMAGENES_VUELTA_MS`, como `imagenes_avanzar`.
+- CoffinOS emulado, búsqueda con unas 73 fotos y otro programa calculando sin parar a prioridad 0: antes, "faltan 71" de principio a
+  fin; ahora, de 62 a 46 en 6 s, con las que se ven ya puestas, y siguen llegando sin parones hasta que el otro acaba. La ventana
+  contesta algo más despacio mientras tanto: de media 0,37 s, y 0,24 antes (la peor, 1,0 s en las dos). Con la máquina libre,
+  igual que antes (73 fotos en 3,3 s y 74 en 3,6) y la sonda no salta. En MorphOS emulado, solo la prueba.
+- Prueba: `test_imagen_ahogada` (en el Amiga falla sin el arreglo; en Linux el sistema reparte los núcleos y no distingue).
+
+### 2026-12-31 — YouTube manda a veces sus datos de otra forma, y no salía la página ligera
+
+- Unas pocas cargas (1 de 80 pedidas desde el PC; 4 vistas en el Amiga emulado) traen los datos en un
+  `<script id="yt-initial-data" type="application/json">` en vez de en `var ytInitialData = {...}`. Tachyon no los encontraba y abría la
+  página entera de YouTube, que en CoffinOS emulado tarda unos 30 s en lugar de 3. `youtube_ligera_html` lee ya las dos formas. Las
+  versiones publicadas hasta la 0.17 no: si YouTube la pone para todos, se quedan sin la página ligera.
+- La traza dice por qué no se pudo hacer (`youtube_ligera_fallo`), y `js_json` deja en `js_error` el motivo.
+- Prueba: `test_youtube_ligera`, y a mano con la página de verdad.
 
 ### 2026-12-31 — Los atributos como propiedades (html/dom)
 

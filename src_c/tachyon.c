@@ -2222,7 +2222,12 @@ LONG js_json(LONG js, STRPTR nombre, STRPTR t, LONG desde, LONG fin)
     _js_empieza();
     v = JS_ParseJSON(m->ctx, c, (size_t)(fin - desde), "<json>");
     free(c);
-    if (JS_IsException(v)) { JS_FreeValue(m->ctx, JS_GetException(m->ctx)); return 0; }
+    if (JS_IsException(v)) {
+        /* (el motivo, para js_error) */
+        if (m->error) free(m->error);
+        m->error = _js_excepcion(m->ctx);
+        return 0;
+    }
     g = JS_GetGlobalObject(m->ctx);
     JS_SetPropertyStr(m->ctx, g, (const char *)nombre, v);
     JS_FreeValue(m->ctx, g);
