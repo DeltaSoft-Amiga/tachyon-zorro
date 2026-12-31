@@ -14410,3 +14410,10 @@ El corredor de WPT de Linux pide medidas exactas y casi no pasa por aquí: para 
     veces de margen en vez de tres, y si tampoco cabe no se pinta.
 - Prueba: `test_resplandor`. Quedan distintos de Chrome, como antes: `max-height` con `aspect-ratio` no estrecha la caja, y una con
   proporción no crece si su contenido es más alto.
+
+### 2026-12-31 — Un font: var(...) que se queda sin tamaño hereda la letra
+
+- `h2 { font: var(--titular) }` con una variable sin tamaño no es un `font` válido, y al calcular tampoco vale: la letra se hereda.
+  Se ignoraba la regla y quedaba la del `<h2>` de fábrica, así que los titulares de reddit.com salían a 27 px en vez de a 18.
+  Prueba: `test_estilo_font_no_vale`.
+- Linux entero y Acid3 100. WPT de letras, variables, cascada y valores, sin cambios: 455 de 719 dibujos y 8956 de 10735 guiones.
