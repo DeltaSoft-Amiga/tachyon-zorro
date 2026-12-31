@@ -14266,3 +14266,19 @@ Amigatronics: scripts, de 451 a 176 ms en Linux y de 4,9-5,3 a 3,1 s en CoffinOS
 
 El corredor de WPT de Linux pide medidas exactas y casi no pasa por aquí: para probar esto hay que compilar `tools/wpt_testharness.dash` con
 `documento_exacto = false`.
+
+### 2026-12-31 — Fotos que pasan a verse mayores, JPEG progresivos y trazos cerrados de SVG
+- Una foto se decodifica al tamaño al que se ve. Si después se ve mayor (una miniatura que se abre en grande, la misma
+  dirección en dos sitios de la página), se quedaba con los píxeles de la pequeña. `imagenes_vista` lo nota y
+  `_imagen_crecer` la pone otra vez en la cola con su fichero, sin bajarla; la que hay se pinta mientras, y su `<img>` no
+  recibe otro `load`. Con menos de un cuarto de diferencia no se hace. En las webs guardadas, ninguna se decodifica dos
+  veces. Prueba: `test_imagenes_crecer`.
+- `_imagen_tamano_final` usa el tamaño visto también cuando es mayor que el de los atributos de la primera `<img>`.
+- Encontrado en el runtime de Dash y enviado a su sesión, con pruebas (Tachyon no lo lleva hasta compilar con ese Dash):
+  un JPEG progresivo se decodificaba entero para reducirlo luego (1900x1425 a 187 px: 739 ms y unos 24 MB; a N/8, 133 ms y
+  1,5 MB, en CoffinOS); uno cortado a medias cerraba el programa en Linux; y nanosvg partía 2047 veces la curva de
+  longitud cero que cierra casi todos los trazos (246 SVG de webs a tres tamaños, idénticos, en un 30 % menos de tiempo;
+  un pincel de 57 KB, cuatro veces más rápido). WordPress en CoffinOS con los dos: de 8,3 a 6,4 s.
+- Visto en CoffinOS (Amiberry): la miniatura de 60x45 que se ve después a 560x420 se decodifica otra vez en 0,7 s.
+- Batería de Linux 668/668 (15 saltados), Acid3 100, WPT de imágenes, fondos y máscaras 521/601 y the-img-element 528/626,
+  iguales que antes.

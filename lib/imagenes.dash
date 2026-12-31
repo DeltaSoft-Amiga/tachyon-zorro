@@ -253,6 +253,8 @@ struct Pedida
     espera: Bool = false
     sin_sitio: Int = 0          # desde cuándo espera a que quepa (MEMORIA_IMAGENES)
     uso: Bool = false           # no es una imagen: el fichero de los iconos de unos <use> (_uso_pedir)
+    crece: Bool = false         # la imagen ya está, pero se ve bastante mayor: otra vez de su fichero (_imagen_crecer)
+    crecida: Int = 0            # y el ancho que se quiso la última vez, para no repetirlo si no pudo ser
 end
 
 # Una pequeña (un icono) se decodifica aquí, sin otro proceso: el PNG de 14x14 tarda 2-3 ms, y arrancarlo y esperar su
@@ -1332,6 +1334,10 @@ func imagenes_avanzar(im: Imagenes, doc: Nodo) -> Int
                     continue
                 end
                 memoria_frenos = memoria_frenos + 1
+                if p.crece
+                    im.cola.remove(i)                # (se queda la que había)
+                    continue
+                end
                 im.por_src[p.src] = 0
                 im.cola.remove(i)
                 _imagen_avisar(im, p.src, 0)
@@ -1553,7 +1559,7 @@ end
 
 # Una decodificada de su fichero: se guarda su pedido (para imagenes_despertar)
 func _imagen_hecha(im: Imagenes, p: Pedida)
-    if p.fichero == "" or p.fuente != ""
+    if p.fichero == "" or p.fuente != "" or p.crece
         return
     end
     var nada: Decodificando = nil
@@ -1649,10 +1655,115 @@ end
 func _imagen_tamano_final(im: Imagenes, p: Pedida)
     if p.con_medidas and im.vistas != nil and im.vistas.has(p.src)
         v = im.vistas[p.src]
-        if v / 65536 >= 16 and v % 65536 >= 16 and v / 65536 < p.maxw and v % 65536 < p.maxh
-            p.maxw = v / 65536
-            p.maxh = v % 65536
+        # (también si es mayor que lo que decía la primera <img> con ella: puede salir en otro sitio)
+        if v / 65536 >= 16 and v % 65536 >= 16
+            p.maxw = _imagen_hasta(v / 65536, IMAGEN_MAX_ANCHO)
+            p.maxh = _imagen_hasta(v % 65536, IMAGEN_MAX_ALTO)
         end
+    end
+end
+
+func _imagen_hasta(n: Int, tope: Int) -> Int
+    if n > tope
+        return tope
+    end
+    return n
+end
+
+# Una imagen que ya está y ahora se ve bastante mayor de lo que se decodificó (una miniatura que se abre en grande, la
+# misma foto en dos sitios): otra vez de su fichero, a su tamaño nuevo. Mientras, se sigue pintando la que hay
+func _imagen_crecer(im: Imagenes, src: String)
+    if im.dormida or im.hechas == nil or not im.por_src.has(src) or im.por_src[src] == 0
+        return
+    end
+    if im.svg_ficheros != nil and im.svg_ficheros.has(src)
+        return
+    end
+    for p in im.cola
+        if p.crece and p.src == src
+            return                                   # (al llegar se mira otra vez)
+        end
+    end
+    vw = _imagen_hasta(im.vistas[src] / 65536, IMAGEN_MAX_ANCHO)
+    vh = _imagen_hasta(im.vistas[src] % 65536, IMAGEN_MAX_ALTO)
+    if vw < 16 or vh < 16
+        return
+    end
+    iw = image_width(im.por_src[src])
+    ih = image_height(im.por_src[src])
+    if iw >= vw and ih >= vh
+        return
+    end
+    for p in im.hechas
+        if p.src == src and p.tinte < 0
+            wh = imagen_fichero_medidas(p.fichero)
+            rw = wh / 65536
+            rh = wh % 65536
+            if (rw > rh) != (iw > ih)
+                rw = wh % 65536                      # (girada por su EXIF)
+                rh = wh / 65536
+            end
+            if rw <= 0 or rh <= 0
+                return
+            end
+            # (el ancho con el que cubre los dos lados)
+            nw = vw
+            if vh * rw / rh > nw
+                nw = vh * rw / rh
+            end
+            nw = _imagen_hasta(nw, rw)
+            if iw * 5 >= nw * 4 or p.crecida * 5 >= nw * 4
+                return
+            end
+            p.crecida = nw
+            p.maxw = vw
+            p.maxh = vh
+            var sin: Carga = nil
+            otra = Pedida(src, p.direccion, p.fichero, sin)
+            otra.maxw = vw
+            otra.maxh = vh
+            otra.de = p.de
+            otra.ref = p.ref
+            otra.llegada = true
+            otra.crece = true
+            im.cola.push(otra)
+            return
+        end
+    end
+end
+
+# Y la nueva, en el sitio de la que había (su <img> no cambia de tamaño ni recibe otro load)
+func _imagen_crecida(im: Imagenes, src: String, img: Int) -> Bool
+    if img == 0
+        return false
+    end
+    if im.dormida or not im.por_src.has(src) or im.por_src[src] == 0 or image_width(img) <= image_width(im.por_src[src])
+        image_free(img)
+        return false
+    end
+    _escaladas_fuera(im, src)
+    image_free(im.por_src[src])
+    im.por_src[src] = img
+    if im.recien == nil
+        var r: {String: Int} = {}
+        im.recien = r
+    end
+    im.recien[src] = 1
+    _imagen_crecer(im, src)
+    return true
+end
+
+# Las copias a otro tamaño de una imagen que ha cambiado ya no valen
+func _escaladas_fuera(im: Imagenes, src: String)
+    var fuera: [String] = []
+    for clave in im.escaladas.keys()
+        if str_starts(clave, src + " ")
+            fuera.push(clave)
+        end
+    end
+    for clave in fuera
+        image_free(im.escaladas[clave])
+        im.escaladas.remove(clave)
     end
 end
 
@@ -1692,6 +1803,9 @@ end
 # La imagen ya decodificada, a su sitio; true si hay imagen (hay que volver a pintar: también un fondo)
 func _imagen_llegada(im: Imagenes, doc: Nodo, p: Pedida, img: Int) -> Bool
     img = _imagen_a_su_vista(im, p.src, img)
+    if p.crece
+        return _imagen_crecida(im, p.src, img)
+    end
     im.por_src[p.src] = img
     wh = 0
     if p.tinte < 0 and not p.de_fondo and p.fuente == ""
@@ -1751,10 +1865,16 @@ func imagenes_vista(im: Imagenes, src: String, ancho: Int, alto: Int)
         end
     end
     if w > 0 and h > 0 and w < 65536 and h < 65536
-        if not im.vistas.has(src)
+        antes = 0
+        if im.vistas.has(src)
+            antes = im.vistas[src]
+        else
             im.espera_v = im.espera_v + 1
         end
-        im.vistas[src] = w * 65536 + h
+        if antes != w * 65536 + h
+            im.vistas[src] = w * 65536 + h
+            _imagen_crecer(im, src)
+        end
     end
 end
 
@@ -3567,17 +3687,7 @@ func imagenes_svg_rehacer(im: Imagenes, n: Nodo) -> Bool
     if nueva == 0
         return false
     end
-    # las copias a otro tamaño de la vieja ya no valen
-    var fuera: [String] = []
-    for clave in im.escaladas.keys()
-        if str_starts(clave, fichero + " ")
-            fuera.push(clave)
-        end
-    end
-    for clave in fuera
-        image_free(im.escaladas[clave])
-        im.escaladas.remove(clave)
-    end
+    _escaladas_fuera(im, fichero)
     image_free(im.por_src[fichero])
     if im.svg_luego != nil and im.svg_luego.has(fichero)
         im.svg_luego.remove(fichero)
