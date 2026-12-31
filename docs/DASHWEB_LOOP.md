@@ -14349,3 +14349,126 @@ El corredor de WPT de Linux pide medidas exactas y casi no pasa por aquí: para 
 - Arreglado también: el punto exacto del foco de un degradado radial salía del color de fuera.
 - En CoffinOS, con ese Dash, `wordpress.org/news` pasa de 5,88 y 5,88 s a 4,08 y 4,07; Amigatronics, BBC y OpenStreetMap, igual.
 - Batería de Linux 670/670, Acid3 100, dibujos de `svg/` 317/452 y de `css-images` y `css-backgrounds` 521/601, los mismos que antes.
+
+### 2026-12-31 — Rejillas que se miden menos y fotos que no obligan a maquetar
+
+- **Rejillas (`_grid_medir`):** lo más ancho de cada celda solo se mide si alguna de sus columnas lo usa (`_grid_maximo`). Con `1fr`
+  o con medidas fijas no hace falta, y era maquetar otra vez todo lo de dentro. La primera maqueta de la BBC pasa de 1.952 bloques
+  y 863 medidas a 1.414 y 384.
+- **`min-width: fit-content`:** si lo más estrecho y el sitio caben ya, no se mide lo más ancho (`_minimo_contenido`). Al medir
+  lo más estrecho o lo más ancho de una caja sin `width`, su contenido ya es la medida (`mn_luego`).
+- **Fotos cuya caja no depende de la imagen** (`width: 100%` con `aspect-ratio: 16/9` o con un `height`): al maquetar se miden también
+  con otras tres imágenes (la más ancha, la más alta y una sin proporción). Si dan lo mismo y nadie más ha mirado su tamaño
+  natural, al llegar no se maqueta nada. Va en `Raro.nat_libre`, con la época de la maqueta (`dom_imagen_libre`).
+- **Una foto se descodifica al tamaño en que se ve** siempre que ya se sepa, no solo si lo dice el HTML.
+- **Fallos que salieron con la prueba al azar:** `aspect-ratio` no contaba en una imagen dentro de un flex (una de 900x20 con
+  `height: 40px; aspect-ratio: 1` medía 1.800 de ancho); el alto que da `aspect-ratio` cambiaba en un píxel según la imagen;
+  `calc(100% - 10px)` pasaba por una medida fija; y una con `width` y `height` en el HTML y otra proporción no
+  avisaba al llegar.
+- Prueba nueva: `test_imagen_libre_azar`.
+- **`canvas.toDataURL` y `toBlob`** daban el PNG sin comprimir: 180 KB por cada canvas de 300x150. El script de emojis de WordPress lo
+  pide varias veces en cada página. Ahora cada línea va como diferencia con la de arriba y se comprimen las repeticiones: 2 KB.
+  Prueba nueva: `test_canvas_png`.
+- **Lo que el JavaScript acaba de esconder mide 0 al momento.** Si un script pide muchas medidas seguidas, algunas se contestan con la
+  maqueta anterior, y un elemento ya escondido seguía dando su ancho de antes: el `:visible` de jQuery lo daba por visible.
+  Prueba nueva: `test_js_escondido`. En WPT, `naturalWidth-naturalHeight-width-height` daba de 219 a 228 según la carga del PC; ahora, 228.
+- **`children`, `childElementCount`, `firstElementChild` y `lastElementChild` ya no están en `Node.prototype`**, sino en los elementos, el
+  documento y los fragmentos. mediaelement.js, el reproductor de vídeo y sonido de WordPress, mira `Node.prototype.children` al cargarse;
+  leerlo ahí lanzaba un error y dejaba sin montar los reproductores de la página (se veía en Commodore Spain). Los fragmentos tienen ahora
+  su prototipo (`DocumentFragment.prototype`), que era el de `Node`. Prueba nueva: `test_js_children_node`.
+- **`constructor` de cada clase de nodo.** Un texto, un comentario, un fragmento, un `<section>` o un elemento de SVG decían ser
+  `EventTarget`; ahora `Text`, `Comment`, `DocumentFragment`, `HTMLElement`, `SVGCircleElement`... Las clases de SVG de una sola etiqueta tienen
+  su propio prototipo: lo que se pone en `SVGCircleElement.prototype` ya no sale en todos los elementos. Prueba nueva:
+  `test_js_constructores`.
+- **Clases del DOM.** `HTMLDivElement` hereda de `HTMLElement`, este de `Element`, `Node` y `EventTarget`, también la propia clase
+  (`HTMLDivElement.__proto__`), y su `prototype` no se puede cambiar. Lo de `history` y `navigator` está en `History.prototype` y
+  `Navigator.prototype`: hay contadores de visitas que cambian ahí `pushState`. `navigator` ya no anuncia `userAgentData`, que no tenía. Leer
+  `onclick` y los demás de algo que no es un nodo lanza `TypeError`, y los métodos del DOM se listan con `for in`. Prueba nueva:
+  `test_js_interfaces`.
+- **Clases, id, nombres y selectores con letras de fuera de Latin-1** (japonés, ruso, griego...). Se guardaban como "?": dos id con las mismas
+  letras eran el mismo, `.台` no era ningún selector y `querySelector('#привет')` lanzaba un error. Ahora lo que no cabe va como una marca
+  única (`_u53F0_`, `utf8_a_marcas` en `lib/texto.dash`), en los atributos que nombran algo (`dom_atr_nombra`), en el CSS y en lo que llega
+  del JavaScript; al leerlo desde un script sale como se escribió. Vale también para `@keyframes`, `font-family` y las variables, y para los
+  enlaces a un ancla de la página. Prueba nueva: `test_letras_fuera_nombres`.
+- **Errores de los selectores.** El `SyntaxError` de un selector que no vale lo lanza ya el C, sin una función de JavaScript por medio en cada
+  `querySelector`, `matches` y `closest`. Sin argumentos, `TypeError`. Un escape de CSS se puede cerrar con un salto de línea de Windows.
+  `insertAdjacentElement`, `insertAdjacentText` y `replaceChild` comprueban lo que se les da antes de mover nada.
+
+**@supports, variables y rtl** (`tests/test_css_supports_gramatica.dash`). `@supports` se lee por su gramática: `and` y `or` no se
+mezclan sin paréntesis, `not` lleva un espacio detrás, `selector()` mira el selector de verdad y una función que no se conoce es
+falso, no un error. `CSS.supports` cierra lo que se deja abierto. Los nombres de las variables distinguen mayúsculas y admiten
+escapes (`--\30`), y `!important` cuenta en ellas. Un bloque con ancho en una caja de derecha a izquierda se aparta con su
+`margin-right`.
+
+**font-synthesis y versalitas.** Con `font-synthesis: none` (o weight, style, small-caps sueltos) una letra de la página no se
+engorda, no se inclina ni se encoge. La "ß" en versalitas va como "SS".
+
+**Flotantes y clear** (`tests/test_maqueta_flotantes_chrome.dash`: casos al azar reducidos, con lo que mide Chrome). `clear: left`
+baja solo por los de la izquierda. Los flotantes siguen contando después de un bloque puesto a su lado. El margen de un bloque
+con clear, y el de una caja que solo tiene dentro uno, no se junta con el de su padre cuando ha bajado de verdad. Los flotantes
+sin ancho no quitan sitio. Una caja con contexto aparte se pone donde cabe entera, a lo alto también. Un flotante más ancho que su
+caja se sale si no choca con otro (CSS 2.1 9.5.1, reglas 3 y 7).
+
+**Flex** (`tests/test_maqueta_flex_chrome.dash`, igual). El reparto se redondea acumulado y no se pasa ni se queda corto; al
+encoger, también. Un flex dentro de otro pide lo de dentro de cada uno, no su `flex-basis`. Un `max-width` en % no cuenta al
+medir. En una columna, lo que no se estira y no cabe mide su mínimo y se sale centrado. `space-around` y `space-evenly` sin sitio
+empiezan por el principio también en `row-reverse`. `min-width` no entra en la base de lo que crece.
+
+**align-content en bloques, celdas y títulos de tabla**: baja o centra lo de dentro, y la caja es un contexto aparte. Lo que no
+cabe se queda arriba si no dice `unsafe`. `margin: auto` centra con el `min-width` ya puesto.
+
+**Corredor de dibujos de WPT**: baja las letras de `@font-face` antes de pintar.
+
+**font-variant es el atajo de siete** (`tests/test_jsdom_letras.dash`): ligatures, caps, alternates, numeric, east-asian, position y
+emoji, tanto en la cascada como en `style` y en `getComputedStyle`. `font` las devuelve a su valor inicial. `CSS.supports` conoce
+también `font-kerning`, `font-optical-sizing` y `font-feature-settings`; se guardan y se leen, pero no cambian el dibujo.
+
+**Hojas que empiezan con la marca BOM**: la primera regla se perdía. `if()` de CSS vuelve a admitir `;` y `!` dentro.
+
+**Banco de carga** (`tests/bench/carga.dash`): la opción "k" escribe la caja de cada elemento, para comparar dos versiones.
+
+**Tablas** (`tests/test_maqueta_tablas_chrome.dash`, casos al azar reducidos, con lo que mide Chrome). El ancho de las columnas se
+reparte como en CSS Tables 3, 3.9 y 3.10: de cada columna, lo más estrecho y lo más ancho de lo suyo, su % y si alguna celda dice
+sus píxeles. Una celda en % ya no borra lo que miden las demás de su columna, y una en px limita a las otras. Las celdas con
+`colspan` reparten lo suyo entre las columnas que abarcan, de las de menos a las de más. Con `table-layout: fixed`, un % es de lo
+que queda sin los espacios, más el relleno de la celda, y `min-width` no cuenta. El alto que falta (de un `rowspan` o del `height`
+de la tabla) va primero a las filas en %, luego a las que empiezan otro `rowspan`, luego a las que tienen algo dentro, en
+proporción, y si no, a las vacías; antes iba entero a la última. Un título mide lo que la tabla aunque esta pase de su `width`, y
+una tabla que flota a la derecha con más contenido que `width` ya no se sale. Las filas sin celdas tienen caja. Dentro
+de una celda o de un elemento de flex o de grid, los % de las columnas de una tabla no la agrandan al medirla. Dos celdas con el
+mismo estilo, una dentro de la otra, ya no lo comparten: al dar a la de fuera el alto de su fila, la de dentro se estiraba igual
+(en un portal, el título de cada noticia salía pegado arriba). El centrado de una celda redondea hacia abajo de la página, como
+Chrome.
+- **Rejillas (`display: grid`), colocación** según CSS Grid 8.5 (`_grid_items`): primero lo que dice fila y columna, luego lo que dice su
+  fila (su columna, con `grid-auto-flow: column`) y al final lo demás, con el cursor donde quedó el último. El ancho cuenta también las
+  columnas que piden los de sitio fijo, y puede haber pistas delante de la primera (`grid-column: -5`).
+- **Rejillas, tamaño de las pistas** según 12.3 a 12.8 (`_grid_medir`, `_grid_medir_varias`, `_grid_reparte`): los que pisan varias pistas
+  reparten lo que les falta hasta el límite de cada una y luego entre las que pueden crecer más; los que pisan alguna `fr`, solo entre las
+  `fr`; con menos de `1fr` en total lo que sobra va a las `auto`. El mínimo automático no cuenta si pisa varias pistas y alguna es `fr`, y no
+  pasa de un máximo fijo. `repeat(auto-fill)` y `repeat(auto-fit)` sin tamaño definido cuentan con el máximo o el mínimo de la rejilla. Una
+  rejilla sin nadie no estira sus pistas si dice `justify-content` o `align-content`.
+- **Rejillas, lo de dentro:** un elemento con márgenes `auto` o sin estirar puede salirse de su celda, y `min-width` cuenta también con
+  `max-width`. Los márgenes en % son del ancho de su celda. `justify-self` entiende `self-start`, `self-end` y `last baseline`. Un
+  posicionado que cuenta desde la rejilla usa su `grid-column` y su `grid-row` aunque no sea hijo directo.
+- **Rejillas en JavaScript:** `grid-template`, `grid-area`, `grid`, las líneas y las pistas se leen y se escriben en su forma canónica
+  (`gridCanon`, `gridAbrir`, `gridJuntar` en el preludio), los valores calculados salen en píxeles, y el atajo `grid` vale también en las
+  hojas (`_grid_atajo`). WPT css-grid (sin grid-lanes): guiones de 6.545 a más de 9.150 de 13.170; dibujos de 544 a 555 de 774. Lo que queda es
+  casi todo escritura vertical. Pruebas nuevas: `test_maqueta_rejillas_chrome`, `test_js_rejilla_valores`.
+- **Línea base de `inline-flex` e `inline-grid`:** la de su primer elemento, aunque no lleve texto (una imagen, un campo, una caja vacía o otra
+  caja flex o rejilla), como en Chrome (`_base_apunta`, `_flex_linea_base`). Antes, sin texto al principio, era la de su último texto: los
+  botones con un icono delante no quedaban a la altura de lo de al lado. Con `align-items: baseline`, una letra que asoma por encima de su
+  línea ya no se toma por "sin texto"; en las celdas de una tabla, igual. Prueba nueva: `test_maqueta_base_flex`.
+- **Lo que se rehace tras un cambio del JavaScript da lo mismo que maquetar la página entera.** `test_documento_ancla_azar` mira unas pocas
+  páginas al azar; con 11.250, seis cambios en cada una, salieron estos fallos, y ahora ninguna es distinta:
+  - Al esconder un bloque que está entre dos textos, los textos no pasaban a la misma línea.
+  - Una caja con `width: max-content`, `min-content` o `fit-content` al lado de un flotante se ponía encima de él: medirla gastaba los
+    flotantes de fuera (`_ancho_flotante` guarda ahora lo que no es suyo: flotantes, cortes de línea y absolutos que esperan).
+  - Un elemento absoluto sin `left` salía en el sitio de otro absoluto que tuviera delante, o dos veces.
+  - Al cambiar lo de dentro de una caja con `width` en % que está al lado de un flotante, el % era del hueco y no de su contenedor.
+  - Una tabla que encoge y ya cabe al lado de un flotante se quedaba debajo. Las que dependen de lo de dentro para caber ya no se rehacen solas.
+  - Un absoluto que va detrás de una caja de alto fijo bajaba con el texto que crecía dentro de ella.
+  - La página no encogía al esconder el último absoluto si no había nada más.
+  - `width: 50%` dentro de una caja de ancho 0 (un menú plegado) valía como `auto` en flotantes, absolutos y columnas flex.
+  - Pruebas nuevas: `test_documento_dos_veces`, `test_maqueta_medidas_chrome`.
+- **Lo que lleva algo en línea con márgenes, borde o relleno y un bloque dentro** (también un enlace) se mide mirando a sus hijos, sin
+  maquetarlo (`_se_abre`, `_hueco_abierto`). 150 cajas comparadas con Chrome, los mismos anchos.
