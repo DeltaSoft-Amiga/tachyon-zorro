@@ -14661,7 +14661,11 @@ Sobre los fallos de CSS 2 de WPT, que es lo que usan esas páginas, y siempre co
   (`MARCA_SOMBRA`, `dib_sombra_de_texto`). Al cortar una línea con puntos suspensivos o con `line-clamp` se cortaba la sombra y se borraba
   el texto: quedaba en negro (www.rtve.es). Contaba además en la caja de su elemento, en su línea base y en lo que se puede desplazar;
   se copiaba y se buscaba dos veces, y al pasar el ratón tomaba el color de la letra. Salen todas las de la lista, hasta ocho, y no solo
-  la primera: con cuatro se hace el borde de unas letras. Las semitransparentes siguen como estaban: por debajo de la mitad no salen.
+  la primera: con cuatro se hace el borde de unas letras.
+- **`text-shadow` difuminada o a medias** (`tests/test_sombra_difuminada`): se pintaba nítida, y ni los halos (`0 0 8px`), ni las de más de 4 px,
+  ni las casi transparentes salían. Ahora el pintor la hace en una capa (`_letras_sombra`, `capa_letras_borrosas` en src_c/capas.c), que solo
+  difumina la opacidad. En pantallas de 256 colores sigue como antes. Las que no se ven (opacidad de menos del 5 %, el truco para suavizar la letra)
+  no se pintan. Se hace en cada pintada: sin medir en el Amiga con mucho texto. El subrayado no lleva su sombra.
 - **Una caja que se desplaza dentro de otra con `transform`** (`tests/test_desborde_transform`): su contenido medía de más lo que la movía el
   `transform`. Un panel centrado con `translate(-50%, -50%)` enseñaba una barra horizontal y bajaba media caja de más.
 - **Piezas corrientes que se pintaban mal** (`tests/test_piezas_pintadas`), halladas con una página de ventanas, tablas, campos, avatares e iconos

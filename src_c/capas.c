@@ -142,6 +142,49 @@ static void _cap_difumina(UBYTE *b, LONG w, LONG h, UBYTE *lin, LONG sigma)
     }
 }
 
+/* text-shadow: las letras de b, borrosas (difuso, en px), de un color y con su opacidad. Solo se difumina la opacidad, que el color es uno.
+   lin, para una fila o una columna */
+static void _cap_media_una(UBYTE *p, LONG n, LONG salto, LONG antes, LONG despues, UBYTE *lin)
+{
+    ULONG d = (ULONG)(antes + despues + 1), m = (65536UL + d / 2) / d, s = 0, v; LONG i; UBYTE *q = p;
+    for (i = 0; i < n; i++, q += salto) lin[i] = *q;
+    for (i = 0; i < despues && i < n; i++) s += lin[i];
+    for (i = 0; i < n; i++, p += salto) {
+        if (i + despues < n) s += lin[i + despues];
+        if (i > antes) s -= lin[i - antes - 1];
+        v = (s * m + 32768) >> 16;
+        *p = (UBYTE)(v > 255 ? 255 : v);
+    }
+}
+
+LONG capa_letras_borrosas(LONG b, LONG w, LONG h, LONG lin, LONG difuso, LONG rgb, LONG alfa)
+{
+    LONG d = (difuso * 94 + 50) / 100, r = d / 2, v, i, k; UBYTE *p, *l = (UBYTE *)lin;
+    if (difuso > 0) for (v = 0; v < 2; v++) {
+        LONG n = v ? h : w, salto = v ? w * 4 : 4, otras = v ? w : h, paso = v ? 4 : w * 4;
+        for (i = 0; i < otras; i++) {
+            p = (UBYTE *)b + 3 + i * paso;
+            if (d < 2) {
+                /* (1 px: un octavo de cada vecino) */
+                LONG a = 0, c;
+                for (k = 0; k < n; k++, p += salto) {
+                    c = *p;
+                    *p = (UBYTE)((a + c * 6 + (k + 1 < n ? p[salto] : 0) + 4) / 8);
+                    a = c;
+                }
+            } else if (d & 1) {
+                for (k = 0; k < 3; k++) _cap_media_una(p, n, salto, r, r, l);
+            } else {
+                _cap_media_una(p, n, salto, r, r - 1, l); _cap_media_una(p, n, salto, r - 1, r, l); _cap_media_una(p, n, salto, r, r, l);
+            }
+        }
+    }
+    for (p = (UBYTE *)b, i = w * h; i > 0; i--, p += 4) if (p[3]) {
+        p[0] = (UBYTE)(rgb >> 16); p[1] = (UBYTE)(rgb >> 8); p[2] = (UBYTE)rgb; p[3] = (UBYTE)((p[3] * alfa + 127) / 255);
+    }
+    return 0;
+}
+
 LONG capa_borrosa(LONG b, LONG w, LONG h, LONG tmp, LONG sigma)
 {
     UBYTE *p = (UBYTE *)b; LONG n, k;
