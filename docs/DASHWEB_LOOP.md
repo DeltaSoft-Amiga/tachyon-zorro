@@ -14735,3 +14735,20 @@ Sobre los fallos de CSS 2 de WPT, que es lo que usan esas páginas, y siempre co
 - WPT: guiones sin pérdidas (`dom/lists/DOMTokenList-coverage-for-attributes`, de 153 a 174); dibujos, de 8891 a 8898 de 11057. Deja de pasar
   `element-replacement-on-replaced-element.tentative`, que pide lo contrario que `element-replacement-image-src.tentative`.
 - En RTVE ya no sale una barra gris debajo de la lista de temas (la página la quita con `::-webkit-scrollbar`).
+
+### 2027-01-01 — Los nombres `-webkit-` de antes y la primera caja flexible
+
+Salió de comparar con Chrome las 23.757 declaraciones distintas de las webs guardadas: 1.469 que Chrome acepta y aquí se tiraban. Quedan 16, de
+cosas que no se hacen (`animation-timeline`, `font-size-adjust`, `mask-type`...).
+
+- **Nombres viejos** (`tests/test_css_nombres_viejos`): unos 50 `-webkit-` valen ya por sí solos (`-webkit-border-radius`, `-box-shadow`,
+  `-box-sizing`, `-transform`, `-filter`, `-opacity`, `-columns`, `-margin-start`, `-padding-before`...), con sus rarezas: dos radios son
+  `a / b`, un `-webkit-background-size` de un valor es de dos (`css_nombre_de_ahora`, `CSS_VIEJAS`).
+- **Valores viejos**: `-webkit-gradient(linear|radial, ...)`, `-webkit-calc()`, `-webkit-fit/max/min-content` (dejaba la caja en ancho 0),
+  `display: -webkit-flex` (`css_valor_viejo`).
+- **Valores pegados**: `1px solid#ccc`, `12px"Arial"`, `" "counter(n)`, como los deja un compresor de CSS. Por `el.style`, todavía no.
+- `@supports` y `CSS.supports` dicen lo mismo que Chrome en 73 de las 77 condiciones de esas webs; las otras 4 son de cosas que no se hacen.
+- **`display: -webkit-box`** (`tests/test_caja_flexible_vieja`): `-webkit-box-pack`, `-align`, `-flex`, `-direction` y la columna. Lo que va en
+  línea dentro no se hace bloque: todo lo seguido es una sola pieza, como en Chrome (`_caja_vieja`, `_en_linea_de_vieja`).
+- amiga.org recupera su fondo en degradado, que salía liso.
+- Comparado también el valor calculado de 21.772 declaraciones: lo que difiere es la forma de escribirlo, que solo ve un script.
