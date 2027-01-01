@@ -14775,3 +14775,31 @@ cosas que no se hacen (`animation-timeline`, `font-size-adjust`, `mask-type`...)
 - **Sangría negativa** al medir una caja: lo que no pinta nada, como una etiqueta vacía con relleno, también ocupa. Las casillas de los filtros
   de una tienda bajaban en escalera.
 - WPT: dibujos 8899 → 8900 de 11057; los guiones, igual.
+
+### 2027-01-01 — Tablas que se pliegan, letras WOFF, lo escondido dentro de una línea y los guiones grandes
+
+Salió de comparar con Chrome las copias de aemet.es, docs.python.org y amazon.es.
+
+- **Filas y celdas** (`_filas_de`, `_celdas_de`): lo que es cada una lo dice `display` y no la etiqueta. Un `<tr>` o un `<tbody>` con
+  `display: none` ya no está; con `block` o `flex` va en una celda anónima (las tablas que se apilan en un móvil).
+- **El alto de `<thead>`, `<tbody>` y `<tfoot>`** (`height`, del CSS o del atributo) se reparte entre sus filas, y el de la tabla va a los
+  `<tbody>`, antes a los que no dicen el suyo; el encabezado no crece si hay cuerpo (`_grupos_reparte`). Prueba: `test_tabla_grupos_alto`.
+- **`line-height: normal`** sale de las medidas de la letra también en WOFF y WOFF2, con el tamaño en centésimas de píxel (`_letra_tablas`,
+  `estilo_letra_cien`): 123 combinaciones de letra y tamaño, iguales que en Chrome. La unidad `ex`, igual. Prueba: `test_letra_medidas`.
+- **Una WOFF con letras de fuera de Latin-1** (polaco, checo, griego, ruso) se pasa a TrueType (`_woff_suelto`): antes una misma palabra
+  mezclaba la letra de la página con la del sistema.
+- **`unicode-range`**: de los trozos de una letra web vale el que lleva la "a". Una japonesa viene en más de cien, y uno que solo traía el
+  © o el punto medio podía quedarse con el sitio del bueno. Si deja fuera el espacio, las medidas de la línea no salen de ella.
+- **`visibility: hidden` y `opacity: 0` dentro de una línea** (`_velar_lineas`): ocupan su sitio y no se pintan; lo de dentro que vuelve a
+  decir `visible`, sí. El "¶" de los títulos de docs.python.org se veía siempre. Prueba: `test_velado_linea`.
+- **`toString()` de las funciones de un script de más de 1 MB** da su texto, como en los demás. Se tiraba para ahorrar memoria, pero desde
+  que el texto es uno para todo el script no cuesta nada (9,8 MB de script: 112,3 MB y 0,34 s, antes y ahora). Amazon busca en él `_super`
+  para saber si una función llama a la de su clase base, y sin eso fallaban dos módulos. Prueba: `test_jsdom_guion_grande`.
+- **`<input type=hidden>`** no está nunca, pida lo que pida la página: con `vertical-align` abría una línea vacía de 20 px. Prueba:
+  `test_campo_oculto`.
+- `tools/espejo.py`: una ruta con `|` vale también si se guardó con `%7C`. A la copia de Amazon le faltaban cinco guiones, y por eso sus
+  carruseles no arrancaban.
+- WPT: dibujos 8900 → 8909 de 11057; `compat`, de 117 a 127 de 143; los demás guiones, igual. Deja de pasar
+  `svg-visibility-hidden-element-with-filter-002` (un filtro dentro de un SVG escondido) y `first-line-opacity-001`, que Chrome tampoco pasa.
+- Queda: la viñeta de un `<li>` visible dentro de una lista escondida; el tirador de un `<input type=range>` con el aspecto que le da la
+  página (`::-webkit-slider-thumb`).

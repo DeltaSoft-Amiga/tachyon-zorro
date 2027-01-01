@@ -61,6 +61,12 @@ def main():
 
     def traer(servidor: str, ruta: str):
         f = dir_ / clave(servidor, ruta)
+        # (un navegador pide la barra vertical de una ruta tal cual y otro como %7C: la copia vale para los dos)
+        for otra in (ruta.replace("|", "%7C"), ruta.replace("%7C", "|")):
+            if not f.exists():
+                f = dir_ / clave(servidor, otra)
+        if not f.exists():
+            f = dir_ / clave(servidor, ruta)
         if f.exists():
             m = json.loads((dir_ / (f.name + ".json")).read_text())
             # (las copias de antes llevan cambiado también www.w3.org: ver reescribir)

@@ -1916,6 +1916,8 @@ static JSValue _jsc_compilar(JSContext *ctx, const char *fuente, size_t n, const
         _JscPendiente *p;
         /* (un m�dulo y un script del mismo texto se compilan distinto: otra suma) */
         suma = _jsc_suma(fuente, n) ^ (tipo == JS_EVAL_TYPE_MODULE ? 0x4d4f4455UL : 0);
+        /* (hasta la 0.18, los de mas de 1 MB se guardaban sin su texto) */
+        if (n > 1048576) suma ^= 0x54585431UL;
         /* (el mismo, ya compilado en esta p�gina para otro de sus contextos: un marco, un Worker) */
         for (p = _jsc_pend; p && !(p->rt == JS_GetRuntime(ctx) && p->suma == suma && p->n == (ULONG)n && strcmp(p->url, nombre) == 0); p = p->sig) ;
         v = p ? JS_CloneCompiled(ctx, p->ctx, p->obj, p->func) : _jsc_leer(ctx, nombre, fuente, n, suma);
@@ -1935,29 +1937,20 @@ static JSValue _jsc_compilar(JSContext *ctx, const char *fuente, size_t n, const
     return v;
 }
 
-/* Compila y ejecuta un script en UTF-8 (fuente[n] a 0, como pide JS_Eval): el valor, o JS_EXCEPTION. Uno de más de
-   1 MB, con 20 s más por MB y sin guardar su código fuente para toString() (QuickJS copia el texto de cada función,
-   también el de las de dentro: con el de YouTube, de 10,8 MB, eran ~15 MB más al analizarlo; sin memoria, QuickJS da
-   errores de sintaxis que no son, como "unexpected end of comment"). Compilar y ejecutar por separado, para
-   js_ms_compilar (como JS_Eval sin COMPILE_ONLY). Lo usan js_evaluar y los scripts que añade la página
-   (_jsdom_responder). */
+/* Compila y ejecuta un script en UTF-8 (fuente[n] a 0, como pide JS_Eval): el valor, o JS_EXCEPTION. Uno de mas de 1 MB, con 20 s
+   mas por MB. Su texto se guarda como el de los demas (es uno para todas sus funciones, JSTexto): amazon.es mira con toString() si
+   una funcion suya llama a la de su clase base. Compilar y ejecutar por separado, para js_ms_compilar (como JS_Eval sin
+   COMPILE_ONLY). Lo usan js_evaluar y los scripts que anade la pagina (_jsdom_responder). */
 static JSValue _js_compilar_correr(JSContext *ctx, const char *fuente, size_t n, const char *nombre)
 {
-    JSRuntime *rt = JS_GetRuntime(ctx);
-    int grande = n > 1048576, quitar = 0;
     ULONG t0;
     JSValue v;
-    if (grande) {
+    if (n > 1048576)
         _js_extra = (LONG)(n / 1048576) * 20;
-        quitar = JS_GetStripInfo(rt);
-        JS_SetStripInfo(rt, quitar | JS_STRIP_SOURCE);
-    }
     t0 = _js_ms();
     /* (de la cach� en disco si ya se compil� otra vez; si no, se compila y se guarda) */
     v = _jsc_compilar(ctx, fuente, n, nombre, JS_EVAL_TYPE_GLOBAL);
     _js_compilado_ms = (LONG)(_js_ms() - t0);
-    if (grande)
-        JS_SetStripInfo(rt, quitar);
     if (!JS_IsException(v))
         v = JS_EvalFunction(ctx, v);
     return v;
