@@ -2121,16 +2121,19 @@ static ULONG _js_bc_compilacion(void)
 }
 
 /* El preludio (src_c/preludio.c: su bytecode, hecho en el PC) en este motor. El error, si lo hay, en js_error */
-extern const unsigned char PRELUDIO_BC[];
+extern const unsigned char *preludio_bc(void);
 extern const unsigned long PRELUDIO_LARGO;
 void js_preludio(LONG js)
 {
     static int borrado = 0;
     _JsMotor *m = (_JsMotor *)js;
+    const unsigned char *bc;
     JSValue f, v;
     if (!m) return;
     free(m->error);
     m->error = NULL;
+    bc = preludio_bc();
+    if (!bc) { m->error = strdup("out of memory"); return; }
     if (!borrado) {
         /* (hasta la 0.13.15 se compilaba aqui y se guardaba en ese fichero: ya no sirve) */
         BPTR l = Lock((STRPTR)"PROGDIR:Tachyon.bc", ACCESS_READ);
@@ -2140,7 +2143,7 @@ void js_preludio(LONG js)
     _js_empieza();
     /* (sus funciones se leen en su primera llamada; y sin recolector: casi todo lo que crea se queda) */
     JS_HoldGC(m->rt, TRUE);
-    f = JS_ReadObject(m->ctx, PRELUDIO_BC, PRELUDIO_LARGO, JS_READ_OBJ_BYTECODE | JS_READ_OBJ_DEFERRED);
+    f = JS_ReadObject(m->ctx, bc, PRELUDIO_LARGO, JS_READ_OBJ_BYTECODE | JS_READ_OBJ_DEFERRED);
     v = JS_IsException(f) ? f : JS_EvalFunction(m->ctx, f);
     JS_HoldGC(m->rt, FALSE);
     if (JS_IsException(v)) {

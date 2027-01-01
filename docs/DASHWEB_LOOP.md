@@ -15160,3 +15160,17 @@ Pruebas: `test_imagen_sin_direccion`, `test_imagen_sin_direccion_foto`, `test_js
 Comprobado: 780 pruebas en Linux; WPT, 8956 de 11057 dibujos y los mismos guiones, sin perder ninguno; Acid3, 100; en el Amiga emulado, las
 de imágenes y vigilantes (poner la foto después, solo en Linux: ese A1200 no las descodifica); AmigaOS 4, MorphOS y Windows compilan. De
 las 36 webs guardadas solo cambian las que se mueven solas. Sin medir en CoffinOS.
+
+### 2027-01-01 — El preludio de JavaScript va comprimido en AmigaOS 4 y MorphOS
+
+- Desde la 0.18.0 los ejecutables de PowerPC habían crecido 1,2 MB, casi todo código: AmigaOS 4, 16,92 MB tras `tools/adelgaza_os4.py`, y
+  MorphOS, 17,33. `tools/paquete.sh` se para en 16,7: la 0.17.0 y las anteriores no se actualizan a uno de más de 16 MB.
+- **tools/preludio.py be-br**, **tools/build_ppc.sh** y **src_c/preludio.c** (`preludio_bc()`): el bytecode del preludio (1,2 MB) va con Brotli
+  (394 KB) y se abre una vez, al arrancar. En 68k, Linux y Windows va como antes. Hace falta la orden `brotli` en el PC que compila.
+- Quedan en 16,07 MB (AmigaOS 4) y 16,51 (MorphOS, 0,19 MB de margen). Si vuelven a pasarse: la tabla de recolocaciones de `.text` son 2,3 MB.
+- Medido en AmigaOS 4.1 (QEMU), con la 0.18.0 al lado: unos 100 ms más, una vez, y 1,8 MB más de memoria. La ventana de Brotli es de 256 KB: con
+  la de 4 MB eran 3,6.
+
+Comprobado: el preludio abierto es idéntico byte a byte (también con ASAN); en Linux, las 171 pruebas de JavaScript y Acid3 (100); cuatro
+en el Amiga emulado; en AmigaOS 4.1, una página con JavaScript. MorphOS y Windows compilan; no se han abierto. La batería entera no se ha
+repetido: en Linux y 68k solo cambia de dónde se lee el puntero.
