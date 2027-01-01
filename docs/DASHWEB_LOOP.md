@@ -14992,3 +14992,24 @@ Pruebas: `test_pintor_subrayado`, `test_svg_guiones_hueco`, `test_maqueta_letras
 Comprobado: batería de Linux, 758 de 758; Acid3, 100; en el Amiga emulado, las tres pruebas nuevas y las de subrayados; AmigaOS 4, MorphOS y
 Windows compilan; WPT, css-text-decor gana cinco y CSS2/text uno, sin pérdidas. En las 33 webs cambian las que llevan enlaces subrayados. En
 CoffinOS, una pantalla con 72 enlaces pasa de 1,1 a 3,8 ms por pintada.
+
+### 2027-01-01 — field-sizing: content, initial-letter y el fondo de los desplegables
+
+- **field-sizing: content** en `<input>`, `<textarea>` y listas a la vista (en los desplegables ya estaba). `_campo_escrito` mide lo escrito o,
+  si está vacío, su `placeholder` con la letra de `::placeholder`; vacío del todo, 1 px. Un `<textarea>` es una caja que se ajusta a su
+  contenido: su ancho, el de la línea más larga sin pasar del sitio que hay, y su alto, el de las líneas que salen en el ancho que le queda
+  después de `max-width`, flex y demás. El reparto en líneas pasa de lib/pintor.dash a lib/maqueta.dash (`maqueta_campo_lineas`).
+  Al teclear, `campo_cambiado` apunta un toque y rehace la maqueta solo si el campo es de estos.
+- **initial-letter**: `_letra_capital` convierte la letra en un flotante del alto de una mayúscula (más lo que baje de la línea base, que dice
+  `capa_rabo`) y del ancho de su tinta. La letra va de la mayúscula de la primera línea a la base de la última. Si sobresale por arriba
+  (`3 raise`, `3 2`), un bloque vacío delante baja el texto. No se hace con `float` propio ni con `writing-mode` vertical.
+- Un `<select>` desplegable con borde de la página o `appearance: none` y sin fondo lleva `#efefef`, como en Chrome.
+
+Medido contra Chrome: 35 casos de campos y 17 de letras, iguales salvo el ancho de letra. Quedan: un campo con `height: 0`, una lista vacía
+y `contain: size` en un `<select>`.
+
+Pruebas: `test_maqueta_campo_justo`, `test_maqueta_letra_capital`.
+
+Comprobado: batería de Linux, 760 de 760; Acid3, 100; en el Amiga emulado, las dos pruebas nuevas y dos más; AmigaOS 4, MorphOS y Windows
+compilan; WPT: initial-letter pasa de 65 fallos a 48 y de 16 a 32 guiones, field-sizing de 19 a 69 de 80, y el resto, sin pérdidas. Las 33
+webs, igual. En CoffinOS, tres webs cargan como con el programa de esta madrugada.

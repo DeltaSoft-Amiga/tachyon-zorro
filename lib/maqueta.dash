@@ -843,6 +843,111 @@ func _letra_nodo(padre: Nodo, t: String, utf: Bool) -> Nodo
     return n
 end
 
+# initial-letter: la letra le de b, de varias líneas de alto. Es un flotante del alto de una mayúscula (y de lo que baje de su línea
+# base), con la base en la de la última línea que ocupa; si sobresale por encima de la primera, lo que sobresale va en un bloque
+# vacío delante. Devuelve lo que se pone en el sitio de la letra
+func _letra_capital(b: Nodo, le: Nodo) -> Nodo
+    v = estilo_capital(le.estilo["initial-letter"])
+    m = _maquetador
+    if v.length == 0 or m == nil or (v[0] == 1000 and v[1] == 1) or _val(le.estilo, "float", "none") != "none" or _val(b.estilo, "writing-mode", "horizontal-tb") != "horizontal-tb"
+        return le
+    end
+    tam = estilo_px(b.estilo["font-size"], 0, 0)
+    f = _fuente_ancha(m, _val(b.estilo, "font-family", ""), tam, _cara_de(b.estilo))
+    font_use(f)
+    alto = _lh_de(m, b.estilo, tam, f)
+    if alto < 0
+        alto = font_height() + 2
+    end
+    # (en centésimas de px)
+    linea = alto * 100 + estilo_linea_resto(b.estilo, alto) * 100 / 64
+    base = (alto - font_height()) * 50 + font_baseline() * 100
+    alza = ((v[0] - 1000) * linea / 1000 * 10 + tam * _mayuscula_de(b.estilo) + 5) / 10
+    var e: {String: String} = {}
+    for k in le.estilo.keys()
+        e[k] = le.estilo[k]
+    end
+    cien = alza * 1000 / _mayuscula_de(e)
+    e["font-size"] = "" + ((cien + 50) / 100) + "px"
+    e["-tam"] = "" + cien
+    f = _fuente_ancha(m, _val(e, "font-family", ""), (cien + 50) / 100, _cara_de(e))
+    font_use(f)
+    sube = font_baseline()
+    mide = font_height()
+    font_style(_estilo_de(f, e))
+    # (lo que baja la letra de su línea base: la Q, la g...)
+    bajo = 0
+    t = le.hijos[0].texto
+    for k in (0..t.length - 1)
+        x = mide
+        while x > sube + bajo and capa_rabo(f, _estilo_de(f, e), str_code(t, k), x - 1, 1) < 0
+            x = x - 1
+        end
+        bajo = _mayor_de(bajo, x - sube)
+    end
+    # (a los lados, también su tinta: sin el aire que trae la letra)
+    izq = 0
+    ancho = font_text_width(t)
+    if t.length > 0
+        x = capa_rabo(f, _estilo_de(f, e), str_code(t, 0), 0, mide)
+        if x >= 0
+            izq = x / 10000 - 1000
+        end
+        x = capa_rabo(f, _estilo_de(f, e), str_code(t, t.length - 1), 0, mide)
+        if x >= 0
+            ancho = font_text_width(t[:t.length - 1]) + x % 10000 - 1000 - izq
+        end
+    end
+    font_style(0)
+    caja = (alza + 50) / 100
+    lineas = _mayor_de(v[0], v[1] * 1000) - 1000
+    arriba = (lineas * (linea / 10) / 100 + base - alza + 50) / 100
+    fuera = _mayor_de(v[0] - v[1] * 1000, 0) * (linea / 10) / 10000
+    e["display"] = "block"
+    e["float"] = "left"
+    if _val(b.estilo, "direction", "ltr") == "rtl"
+        e["float"] = "right"
+    end
+    e["width"] = "" + _mayor_de(ancho, 1) + "px"
+    sangria = _px(b.estilo, "text-indent", 0)
+    if sangria != 0
+        lado = "margin-" + e["float"]
+        e[lado] = "" + (_px(e, lado, 0) + sangria) + "px"
+    end
+    e["text-indent"] = "" + (0 - izq) + "px"
+    e["white-space"] = "nowrap"
+    e["height"] = "" + (caja + bajo) + "px"
+    e["box-sizing"] = "content-box"
+    e["line-height"] = "" + (2 * (caja - sube) + mide) + "px"
+    # (el relleno y el borde crecen alrededor: no bajan la letra)
+    e["margin-top"] = "" + (_px(e, "margin-top", 0) + arriba - fuera - _px(e, "padding-top", 0) - _borde(e, "top")) + "px"
+    le.estilo = e
+    if fuera == 0
+        return le
+    end
+    junto = dom_nodo(DOM_ELEMENTO, "::first-letter", "")
+    hueco = dom_nodo(DOM_ELEMENTO, "::first-letter", "")
+    var ej: {String: String} = {}
+    var eh: {String: String} = {}
+    for k in le.padre.estilo.keys()
+        if estilo_se_hereda(k) or k == "-tam"
+            ej[k] = le.padre.estilo[k]
+            eh[k] = le.padre.estilo[k]
+        end
+    end
+    ej["display"] = "inline"
+    eh["display"] = "block"
+    eh["height"] = "" + fuera + "px"
+    junto.estilo = ej
+    hueco.estilo = eh
+    junto.padre = le.padre
+    hueco.padre = junto
+    le.padre = junto
+    junto.hijos.push(hueco)
+    junto.hijos.push(le)
+    return junto
+end
+
 # Parte el primer texto de b, que tiene ::first-letter
 func _letra_poner(b: Nodo)
     pe = b.raro.letra_pe
@@ -913,6 +1018,9 @@ func _letra_poner(b: Nodo)
     end
     le.padre = p
     le.hijos.push(_letra_nodo(le, s[ini:i], utf))
+    if le.estilo.has("initial-letter")
+        le = _letra_capital(b, le)
+    end
     pe.nodo = le
     pe.resto = _letra_nodo(p, s[i:], utf)
     pe.en = p
@@ -2456,8 +2564,15 @@ func _unidades_de_letra(e: {String: String}, em: Int, con_lh: Bool) -> [Double]
     return r
 end
 
-func _de_letra(e: {String: String}, em: Int, con_lh: Bool) -> [Double]
-    familia = _val(e, "font-family", "")
+# Lo que mide una mayúscula con la letra de e, en milésimas de su tamaño
+func _mayuscula_de(e: {String: String}) -> Int
+    _altos_de(_val(e, "font-family", ""))
+    return _alto_may
+end
+
+var _alto_x: Int = 0
+var _alto_may: Int = 0
+func _altos_de(familia: String)
     x = 0
     may = 0
     if fuentes_web != nil
@@ -2477,6 +2592,15 @@ func _de_letra(e: {String: String}, em: Int, con_lh: Bool) -> [Double]
     elif may == 0
         may = 700
     end
+    _alto_x = x
+    _alto_may = may
+end
+
+func _de_letra(e: {String: String}, em: Int, con_lh: Bool) -> [Double]
+    familia = _val(e, "font-family", "")
+    _altos_de(familia)
+    x = _alto_x
+    may = _alto_may
     alto = Double(em) * 1.2
     if con_lh and em > 0
         f = _fuente_ancha(_maquetador, familia, em, _cara_de(e))
@@ -26216,6 +26340,157 @@ func _estira_columna(n: Nodo, e: {String: String}) -> Bool
     return not _fx_fila and _flex_alineacion(n, p.estilo) == "stretch" and _val(e, "margin-left", "0") != "auto" and _val(e, "margin-right", "0") != "auto"
 end
 
+# Cuántas letras de t caben en w
+func maqueta_caben(t: String, w: Int) -> Int
+    if font_text_width(t) <= w
+        return t.length
+    end
+    a = 0
+    b = t.length
+    while b - a > 1
+        m = (a + b) / 2
+        if font_text_width(t[:m]) <= w
+            a = m
+        else
+            b = m
+        end
+    end
+    return a
+end
+
+# Las líneas de un texto en w de ancho, partido por los blancos (y por la letra si una palabra no cabe), y en qué letra
+# empieza cada una, contando desde base; como mucho tope
+func _textarea_partir(t: String, w: Int, tope: Int, base: Int, lineas: [String], inicios: [Int])
+    if t == "" or font_text_width(t) <= w
+        lineas.push(t)
+        inicios.push(base)
+        return
+    end
+    blanco = font_text_width(" ")
+    ini = 0
+    fin = 0
+    pos = 0
+    ancho = 0
+    hay = false
+    for palabra in str_split(t, " ")
+        resto = palabra
+        aw = font_text_width(resto)
+        # (los blancos que no caben se quedan colgando en su línea: solo una palabra empieza otra)
+        if hay and palabra != "" and ancho + blanco + aw > w
+            lineas.push(t[ini:fin])
+            inicios.push(base + ini)
+            hay = false
+            if lineas.length >= tope
+                return
+            end
+        end
+        p = pos
+        while aw > w and resto.length > 1
+            k = _mayor_de(maqueta_caben(resto, w), 1)
+            lineas.push(resto[:k])
+            inicios.push(base + p)
+            if lineas.length >= tope
+                return
+            end
+            resto = resto[k:]
+            p = p + k
+            aw = font_text_width(resto)
+        end
+        if hay
+            ancho = ancho + blanco + aw
+        else
+            ini = p
+            ancho = aw
+            hay = true
+        end
+        fin = pos + palabra.length
+        pos = fin + 1
+    end
+    lineas.push(t[ini:fin])
+    inicios.push(base + ini)
+end
+
+func maqueta_campo_lineas(t: String, w: Int, tope: Int, lineas: [String], inicios: [Int])
+    base = 0
+    for parrafo in str_split(t, "\n")
+        _textarea_partir(parrafo, w, tope, base, lineas, inicios)
+        if lineas.length >= tope
+            return
+        end
+        base = base + parrafo.length + 1
+    end
+end
+
+func maqueta_campo_texto(n: Nodo) -> String
+    t = dom_texto(n)
+    if n.raro.valor != nil
+        t = n.raro.valor
+    end
+    return str_replace(t, "\r", "")
+end
+
+# ¿Un campo del tamaño de lo que lleva escrito? (field-sizing: content)
+func maqueta_campo_justo(n: Nodo) -> Bool
+    return n.estilo != nil and _val(n.estilo, "field-sizing", "fixed") == "content"
+end
+
+# Lo que mide lo escrito en un campo de esos, o su ayuda si está vacío, con la letra f: [el ancho, el de su palabra más larga, su
+# alto, su línea base]. ancho < 0: sin partir las líneas; sin nada escrito, el sitio del cursor
+func _campo_escrito(m: Maquetador, n: Nodo, f: Int, ancho: Int, alto_linea: Int) -> [Int]
+    varias = n.nombre == "textarea"
+    t = ""
+    if varias
+        t = maqueta_campo_texto(n)
+    else
+        t = dom_valor_campo(n)
+        if str_lower(dom_atributo(n, "type")) == "password"
+            oculto = ""
+            while oculto.length < t.length
+                oculto = oculto + "*"
+            end
+            t = oculto
+        end
+    end
+    font_use(f)
+    font_style(maqueta_estilo_letra(n, f))
+    if t == "" and dom_atributo(n, "placeholder") != ""
+        t = dom_atributo(n, "placeholder")
+        suya = maqueta_letra_ayuda(n, f)
+        if n.raro.ayuda_pe != nil
+            alto_linea = maqueta_alto_linea(n, n.raro.ayuda_pe, suya)
+            font_use(suya)
+        end
+    end
+    base = font_baseline() + (alto_linea - font_height()) / 2
+    largo = 1
+    palabra = 1
+    var lineas: [String] = []
+    if varias
+        for l in str_split(t, "\n")
+            lineas.push(l)
+            for q in str_split(l, " ")
+                palabra = _mayor_de(palabra, font_text_width(q))
+            end
+        end
+        if ancho >= 0
+            lineas.clear()
+            var inicios: [Int] = []
+            maqueta_campo_lineas(t, ancho, 100000, lineas, inicios)
+        end
+    else
+        lineas.push(t)
+    end
+    for l in lineas
+        largo = _mayor_de(largo, font_text_width(l))
+    end
+    if not varias
+        palabra = largo
+    end
+    font_use(f)
+    font_style(maqueta_estilo_letra(n, f))
+    return [largo, palabra, lineas.length * alto_linea, base]
+end
+
 # Un control de formulario: una pieza de su tamaño (lo dibuja el pintor con lo que tenga el nodo)
 func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enlace: String)
     tipo = str_lower(dom_atributo(n, "type"))
@@ -26254,6 +26529,7 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
     w = 0
     h = alto_texto + 6
     b = 3 + base
+    justo = maqueta_campo_justo(n)
     # (un deslizador, un <progress> o un <meter>: su barra, sin texto; las dos últimas bajan un poco de la línea)
     barra = formulario_barra(n)
     baja = 0
@@ -26276,10 +26552,9 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
         alto_letra = 1
     elif n.nombre == "select"
         # (con field-sizing: content, lo que mide la elegida)
-        justo = _val(e, "field-sizing", "fixed") == "content" and formulario_lista(n) == 0
         elegida = formulario_opcion(n)
         for o in formulario_filas(n)
-            if justo and o != elegida
+            if justo and o != elegida and formulario_lista(n) == 0
                 continue
             end
             wo = font_text_width(formulario_fila_texto(o))
@@ -26385,6 +26660,10 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
         h = 27
         b = h - 7
     elif n.nombre == "textarea"
+        lados_justo = _lados_campo(e)
+        if not e.has("border-left-style")
+            lados_justo = lados_justo - 2
+        end
         cols = Int(dom_atributo(n, "cols"))
         if cols <= 0
             cols = 20
@@ -26398,7 +26677,18 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
             w = w - 2
         end
         h = filas * alto_texto + _altos_campo(n, e)
-        if f != m.topaz
+        if justo
+            # (como una caja que se ajusta a su contenido: sin pasar de su línea ni partir palabras)
+            mide = _campo_escrito(m, n, f, -1, alto_texto)
+            w = mide[0]
+            if m.ancho_linea < FLEX_GRANDE
+                w = _menor_de(w, _mayor_de(mide[1], m.ancho_linea - lados_justo - _px(e, "margin-left", 0) - _px(e, "margin-right", 0)))
+            end
+            w = w + lados_justo
+            if f != m.topaz
+                b = h
+            end
+        elif f != m.topaz
             # (con el sitio de su barra; se apoya entero en la línea)
             w = w + 15
             b = h
@@ -26412,6 +26702,20 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
         end
         if formulario_fecha_ayuda(tipo) != ""
             w = font_text_width(formulario_fecha_ayuda(tipo)) + 24 + _lados_campo(e)
+        elif justo
+            mide = _campo_escrito(m, n, f, -1, alto_texto)
+            w = mide[0] + _lados_campo(e)
+            if (tipo == "number" or tipo == "search") and not maqueta_sin_aspecto(e)
+                # (el sitio de las flechas o el de la equis)
+                w = w + 15
+            end
+            if mide[2] > alto_texto
+                # (una ayuda con la letra más grande)
+                b = b + mide[3] - base
+                base = mide[3]
+                h = h + mide[2] - alto_texto
+                alto_texto = mide[2]
+            end
         else
             w = _ancho_campo(m, e, f, tam, cols, true) + _lados_campo(e)
         end
@@ -26462,6 +26766,30 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
             w = wc
             _algo_estirado = true
         end
+    end
+    # (max-width y min-width; en %, no al medir lo mínimo o lo máximo)
+    if e.has("max-width") and e["max-width"] != "none" and not (_con_algun_pc(e, "max-width") and (topes_fuera or m.ancho_linea <= 1 or m.ancho_linea >= FLEX_GRANDE))
+        tope = _px(e, "max-width", m.ancho_linea) + _lados_control(n, e)
+        if tope > 0 and w > tope
+            w = tope
+        end
+    end
+    if e.has("min-width") and (_medida_puesta(e["min-width"]) or (_con_algun_pc(e, "min-width") and not topes_fuera and m.ancho_linea > 1 and m.ancho_linea < FLEX_GRANDE))
+        tope = _px(e, "min-width", m.ancho_linea) + _lados_control(n, e)
+        if w < tope
+            w = tope
+        end
+    end
+    if justo and n.nombre == "textarea"
+        # (las líneas que salen en el ancho que le ha quedado)
+        lados_justo = _lados_campo(e)
+        if not e.has("border-left-style")
+            lados_justo = lados_justo - 2
+        end
+        mide = _campo_escrito(m, n, f, _mayor_de(w - lados_justo, 1), alto_texto)
+        b = b - h
+        h = mide[2] + _altos_campo(n, e)
+        b = b + h
     end
     # el alto con el relleno y el borde de arriba y abajo de la página (el campo del buscador de inicio, 8 px de
     # relleno: tan alto como su botón; el texto va centrado; tarea 45f)
@@ -26536,19 +26864,6 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
         if tope > 0 and h > tope
             b = b - (h - tope) / 2
             h = tope
-        end
-    end
-    # (max-width y min-width; en %, no al medir lo mínimo o lo máximo)
-    if e.has("max-width") and e["max-width"] != "none" and not (_con_algun_pc(e, "max-width") and (topes_fuera or m.ancho_linea <= 1 or m.ancho_linea >= FLEX_GRANDE))
-        tope = _px(e, "max-width", m.ancho_linea) + _lados_control(n, e)
-        if tope > 0 and w > tope
-            w = tope
-        end
-    end
-    if e.has("min-width") and (_medida_puesta(e["min-width"]) or (_con_algun_pc(e, "min-width") and not topes_fuera and m.ancho_linea > 1 and m.ancho_linea < FLEX_GRANDE))
-        tope = _px(e, "min-width", m.ancho_linea) + _lados_control(n, e)
-        if w < tope
-            w = tope
         end
     end
     if e.has("min-height") and (_medida_puesta(e["min-height"]) or (_alto_cien() >= 0 and _medida_en_cien(e["min-height"])))
@@ -26793,7 +27108,10 @@ func formulario_lista(n: Nodo) -> Int
         return 0
     end
     s = Int(dom_atributo(n, "size"))
-    if s > 1
+    if (s > 1 or dom_tiene_atributo(n, "multiple")) and maqueta_campo_justo(n)
+        # (todas)
+        return _mayor_de(formulario_filas(n).length, 1)
+    elif s > 1
         return s
     elif not dom_tiene_atributo(n, "multiple")
         return 0
