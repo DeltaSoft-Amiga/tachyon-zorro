@@ -15036,4 +15036,25 @@ Pruebas: `test_maqueta_anclas`, `test_jsdom_anclas`.
 
 Comprobado: batería de Linux, 762 de 762; Acid3, 100; en el Amiga emulado, las dos pruebas nuevas y dos de cajas absolutas; AmigaOS 4, MorphOS y
 Windows compilan; WPT: css-anchor-position pasa de 6000 a 12189 guiones de 13384 y de 13 a 90 dibujos de 161, y el resto, sin pérdidas. Las 33
-webs, igual. Sin medir en CoffinOS.
+webs, igual. En CoffinOS, tres webs cargan como antes.
+
+### 2027-01-01 — El texto rodea la forma de un flotante (shape-outside)
+
+- **lib/maqueta.dash**: un flotante con `shape-outside` guarda, por cada fila, hasta dónde llega su forma (`Flotante.forma`), y cada línea mira
+  todas las filas que ocupa (`_hueco_de`, `_hueco_forma`, `_alto_fila`). Valen `circle()`, `ellipse()`, `inset()`, `rect()`, `xywh()`,
+  `polygon()`, `path()`, `shape()` y una caja con sus esquinas, con `shape-margin`. Los puntos son los mismos de `clip-path` (`_recorte_en`).
+- **lib/css.dash**: una forma mal escrita no vale y deja la anterior, también en `clip-path` (`_css_forma_bien`).
+- **lib/jsdom_preludio.js**: un solo lector de formas para `shape-outside`, `clip-path` y `offset-path` (`formaLee`, `formaDice`,
+  `formaMezcla`): cómo se escriben, lo que dice `getComputedStyle` y las animaciones.
+- De paso, en **lib/pintor.dash**: una línea que se salía poco por debajo de una caja con `overflow: hidden` se pintaba entera, y los rabos
+  de la "p" y de la "g" asomaban por fuera. Ahora se corta en el borde si lo que asoma lleva tinta (`_tinta_fuera`).
+
+Medido contra Chrome: 25 casos de texto alrededor de una forma; cuatro difieren en 1 o 2 px y uno en 8 (`margin-box` con esquinas redondas:
+Chrome no agranda el radio y la norma sí). Queda: la forma que sale de una imagen o de un degradado (`shape-image-threshold`), el texto en
+vertical y `polygon(round …)` al pintar.
+
+Pruebas: `test_maqueta_shape_outside`, `test_jsdom_shape_outside`, `test_pintor_recorte_rabos`.
+
+Comprobado: batería de Linux, 765 de 765; Acid3, 100; en el Amiga emulado, las dos pruebas de shape-outside y las de clip-path; AmigaOS 4,
+MorphOS y Windows compilan; WPT: css-shapes pasa de 2240 a 6930 guiones de 7178 y de 13 a 147 dibujos de 227, css-masking y motion ganan
+unos 1850 guiones, y el resto, sin pérdidas. Las 33 webs, igual. Sin medir en CoffinOS.
