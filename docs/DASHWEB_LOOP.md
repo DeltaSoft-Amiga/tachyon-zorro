@@ -14752,3 +14752,8 @@ cosas que no se hacen (`animation-timeline`, `font-size-adjust`, `mask-type`...)
   línea dentro no se hace bloque: todo lo seguido es una sola pieza, como en Chrome (`_caja_vieja`, `_en_linea_de_vieja`).
 - amiga.org recupera su fondo en degradado, que salía liso.
 - Comparado también el valor calculado de 21.772 declaraciones: lo que difiere es la forma de escribirlo, que solo ve un script.
+- **La caja antigua, entera** (carpeta `compat` de WPT, de 95 a 117 de 143; `_de_caja_vieja`): sus piezas crecen y encogen lo que diga
+  `-webkit-box-flex`, sin mínimo; el orden lo pone `-webkit-box-ordinal-group`; `flex`, `align-self`, `order` y `flex-wrap` no cuentan; en
+  vertical también es una caja flexible, y sus márgenes no se juntan. `webkit-box-blockify` pide que lo de en línea se haga bloque: Chrome no
+  lo hace, y aquí tampoco.
+- WPT: guiones sin cambios; dibujos, de 8898 a 8899 de 11057.
