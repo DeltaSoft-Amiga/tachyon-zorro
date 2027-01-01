@@ -15058,3 +15058,28 @@ Pruebas: `test_maqueta_shape_outside`, `test_jsdom_shape_outside`, `test_pintor_
 Comprobado: batería de Linux, 765 de 765; Acid3, 100; en el Amiga emulado, las dos pruebas de shape-outside y las de clip-path; AmigaOS 4,
 MorphOS y Windows compilan; WPT: css-shapes pasa de 2240 a 6930 guiones de 7178 y de 13 a 147 dibujos de 227, css-masking y motion ganan
 unos 1850 guiones, y el resto, sin pérdidas. Las 33 webs, igual. Sin medir en CoffinOS.
+
+### 2027-01-01 — Bordes de los campos, cajas partidas que se repiten y el foco sin JavaScript
+
+- **lib/estilo.dash**: un campo, un `<textarea>`, un `<select>` o un botón al que la página solo le da `border-color`, `border-width`,
+  `border-radius` o el fondo conserva lo demás de fábrica (`_sin_su_aspecto`, `_borde_de_fabrica`, `_campo_de_fabrica`). Antes el borde rojo de
+  un campo con un error no salía. Las mismas reglas en un enlace, un campo y un botón ya no comparten el estilo guardado.
+- **lib/jsdom.dash**: `getComputedStyle` da los colores y el fondo de fábrica de los controles; y con solo `border-style`, un ancho de 3px y no 0.
+- **lib/maqueta.dash**: `box-decoration-break: clone`: cada trozo de una caja en línea partida lleva su borde, su relleno y su margen, y lo
+  que ocupan cuenta al repartir la línea (`_clones_de`, `_clones_cortar`). Chrome no cuenta el lado del final y la caja se le sale; aquí, no.
+- `content-visibility: hidden` no maqueta ni pinta lo de dentro (`_saltado`).
+- De derecha a izquierda, el margen, el borde y el relleno de un elemento en línea van cada uno a su lado, también con texto latino
+  (`_linea_huecos_rtl`).
+- **lib/imagenes.dash**: la `opacity` de un `<use>` es la de un grupo: lo que pone se mezcla una sola vez (Linux y Windows).
+- **src/dashweb.dash**: sin JavaScript, el campo que recibe el foco (al cargar con `autofocus`, al pulsarlo o con el tabulador) lleva lo que
+  diga la hoja de `:focus`, `:focus-within` y `:focus-visible` (`foco_solo`).
+- **lib/jsdom_preludio.js**: `getClientRects` de un elemento en línea con otro dentro que también se parte daba líneas repetidas.
+
+Medido contra Chrome: 12 controles por 14 estilos de borde (de unos 160 distintos a 21), 25 casos de derecha a izquierda y 15 de `clone`.
+Queda: `<input type=file>` y `range` con solo el tipo de borde, `text-box-trim`, `clone` con un bloque dentro y al medir `min-content`.
+
+Pruebas: `test_jsdom_borde_controles`, `test_maqueta_clone`, `test_maqueta_saltado`, `test_maqueta_huecos_rtl`, `test_svg_use_opaco`.
+
+Comprobado: batería de Linux, 770 de 770; Acid3, 100; en el Amiga emulado, las cuatro pruebas que valen allí y la de formularios; AmigaOS 4,
+MorphOS y Windows compilan; WPT: los dibujos pasan de 8921 a 8926 de 11057, content-visibility de 10 a 14 de 19, y los guiones, también los de
+formularios, sin pérdidas ni ganancias. Las 33 webs, igual. Sin medir en CoffinOS.

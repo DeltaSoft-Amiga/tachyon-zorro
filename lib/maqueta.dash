@@ -1219,7 +1219,23 @@ func _en_sombra(b: Nodo) -> Bool
 end
 
 # Los hijos de n con su ::before delante y su ::after detrás (lib/estilo.dash)
+# content-visibility: hidden: nada de lo de dentro se maqueta ni se pinta, y la caja mide como si no lo tuviera (CSS Contain 2, 4)
+func _saltado(e: {String: String}) -> Bool
+    if not e.has("content-visibility") or e["content-visibility"] != "hidden"
+        return false
+    end
+    d = "inline"
+    if e.has("display")
+        d = e["display"]
+    end
+    return d != "inline" and d != "contents" and not str_starts(d, "ruby") and (not str_starts(d, "table-") or d == "table-caption" or d == "table-cell")
+end
+
 func _hijos(n: Nodo) -> [Nodo]
+    if css_hay_saltado and n.tipo == DOM_ELEMENTO and n.estilo != nil and _saltado(n.estilo)
+        var ninguno: [Nodo] = []
+        return ninguno
+    end
     # (un <details> cerrado solo enseña su primer <summary>; lo demás, también el texto suelto, no: HTML lo esconde en
     # su sombra; html5test mira que al abrirlo cambie de alto, tarea 76)
     if n.nombre == "details" and n.tipo == DOM_ELEMENTO and not dom_tiene_atributo(n, "open")
@@ -23408,6 +23424,88 @@ func _pieza_hueco(ancho: Int, enlace: String, n: Nodo, lado: Int, desde: Nodo) -
     return p
 end
 
+# === box-decoration-break: clone: cada trozo de una caja en línea partida lleva su borde, su relleno y su margen enteros ===
+
+func _es_clone(n: Nodo) -> Bool
+    return n.estilo != nil and n.estilo.has("box-decoration-break") and n.estilo["box-decoration-break"] == "clone"
+end
+
+func _hay_clones(piezas: [Pieza]) -> Bool
+    var ultimo: Nodo = nil
+    for p in piezas
+        n = _pieza_en_linea(p)
+        if p.lado == 0 and n != nil and n != ultimo
+            ultimo = n
+            if _clones_de(p).length > 0
+                return true
+            end
+        end
+    end
+    return false
+end
+
+# Las cajas de esas que llevan a p dentro, de dentro afuera
+func _clones_de(p: Pieza) -> [Nodo]
+    var r: [Nodo] = []
+    n = _pieza_en_linea(p)
+    if p.lado > 0 and p.nodo != nil and not p.salto
+        # (un hueco es de fuera de su elemento)
+        n = _ps(p.nodo)
+    end
+    while n != nil and n.tipo == DOM_ELEMENTO
+        _k(n)
+        if n.k.k_disp != KD_INLINE or _fuera_del_flujo(n) or _flota(n) != ""
+            break
+        end
+        if _es_clone(n)
+            r.push(n)
+        end
+        n = _ps(n)
+    end
+    return r
+end
+
+func _clon_lado(m: Maquetador, n: Nodo, l: String) -> Int
+    return _px(n.estilo, "margin-" + l, m.ancho_linea) + _borde(n.estilo, l) + _px(n.estilo, "padding-" + l, m.ancho_linea)
+end
+
+func _clones_detras(m: Maquetador, p: Pieza) -> Int
+    r = 0
+    for n in _clones_de(p)
+        if _val(n.estilo, "direction", "ltr") == "rtl"
+            r = r + _clon_lado(m, n, "left")
+        else
+            r = r + _clon_lado(m, n, "right")
+        end
+    end
+    return r
+end
+
+# La línea se corta entre lo que lleva y sigue: cierra en ella las cajas abiertas y devuelve las que abren la siguiente, de dentro
+# afuera (para ponerlas delante una a una)
+func _clones_cortar(m: Maquetador, linea: [Pieza], sigue: Pieza) -> [Pieza]
+    var r: [Pieza] = []
+    i = linea.length - 1
+    while i > 0 and _solo_hueco(linea[i]) and linea[i].lado != 2
+        i = i - 1
+    end
+    antes = _clones_de(linea[i])
+    for n in _clones_de(sigue)
+        if n in antes
+            izq = _clon_lado(m, n, "left")
+            der = _clon_lado(m, n, "right")
+            if _val(n.estilo, "direction", "ltr") == "rtl"
+                t = izq
+                izq = der
+                der = t
+            end
+            linea.push(_pieza_hueco(der, sigue.enlace, n, 2, nil))
+            r.push(_pieza_hueco(izq, sigue.enlace, n, 1, nil))
+        end
+    end
+    return r
+end
+
 # El enlace en que va lo que se maqueta como bloque dentro de un <a> partido (_contenido)
 var _enlace_bloque: String = ""
 
@@ -23865,11 +23963,17 @@ end
 
 # Una caja con container-type o con contain: layout, paint, size..., que es un contexto de formato aparte
 func _aislada(e: {String: String}) -> Bool
+    if css_hay_saltado and _saltado(e)
+        return true
+    end
     return (e.has("container-type") and e["container-type"] != "normal") or (e.has("contain") and e["contain"] != "none" and e["contain"] != "style") or (e.has("align-content") and e["align-content"] != "normal")
 end
 
 # ¿Mide como si no tuviera nada dentro? (container-type, contain: size o inline-size); eje 0, a lo ancho; 1, a lo alto
 func _sin_lo_de_dentro(e: {String: String}, eje: Int) -> Bool
+    if css_hay_saltado and _saltado(e)
+        return true
+    end
     if not e.has("container-type") and not e.has("contain")
         return false
     end
@@ -25545,6 +25649,15 @@ func _piezas(m: Maquetador, n: Nodo, e_padre: {String: String}, piezas: [Pieza],
     # mide 0 pero su fondo se nota)
     con_izq = izq != 0 or (e.has("margin-left") and _px(e, "margin-left", _cien_linea(m)) < 0)
     con_der = der != 0 or (e.has("margin-right") and _px(e, "margin-right", _cien_linea(m)) < 0)
+    if (con_izq or con_der) and _val(e, "direction", "ltr") == "rtl"
+        # (de derecha a izquierda, el de delante es el de la derecha: _aplanar, _fondos_linea)
+        t = izq
+        izq = der
+        der = t
+        u = con_izq
+        con_izq = con_der
+        con_der = u
+    end
     i0 = piezas.length
     if con_izq
         hi = Pieza("", izq, 0, 0, 0, 0, 0, false, destino, 0, false, false)
@@ -30884,6 +30997,8 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
     if e.has("text-wrap") and e["text-wrap"] == "balance" and _flot_linea == nil and _midiendo == 0 and not de_una and piezas.length < 200
         menos = _equilibrar(piezas, ancho, sangria)
     end
+    clones = css_hay_clone and _hay_clones(piezas)
+    menos_bal = menos
     # cada línea, de lx (desde x) y lw de ancho: menos al lado de un flotante
     _hueco(cy, x, ancho)
     lx = _hx
@@ -30942,6 +31057,10 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
             cy0 = cy
             dib0 = m.pagina.dibujos.length
             _linea_antes = antes
+            var repiten: [Pieza] = nil
+            if clones and linea.length > 0 and i_pieza < piezas.length
+                repiten = _clones_cortar(m, linea, piezas[i_pieza])
+            end
             vacio = p.alto
             if linea.length == 0 and p.desde != nil and not estilo_casi_raro
                 vacio = _alto_de_salto(m, p, e1)
@@ -31000,11 +31119,21 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
             linea.clear()
             vacia = true
             ocupado = 0
+            if repiten != nil
+                for r in repiten
+                    linea.insert(0, r)
+                    ocupado = ocupado + r.ancho
+                end
+            end
             _hueco(cy, x, ancho)
             lx = _hx
             lw = _hw
             alto_linea = 1
             continue
+        end
+        if clones
+            # (lo que ocuparán detrás, si la línea se corta aquí, las cajas que se repiten en cada una)
+            menos = menos_bal + _clones_detras(m, p)
         end
         hueco = p.espacio
         if vacia
@@ -31113,6 +31242,15 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
                 var resto: [Pieza] = []
                 while linea.length > k
                     resto.insert(0, linea.pop())
+                end
+                if clones
+                    sigue = p
+                    if resto.length > 0
+                        sigue = resto[0]
+                    end
+                    for r in _clones_cortar(m, linea, sigue)
+                        resto.insert(0, r)
+                    end
                 end
                 quedan = quedan - 1
                 _linea_corta = quedan == 0
@@ -31929,6 +32067,69 @@ func _linea_rtl(linea: [Pieza], huecos: [Int]) -> [Pieza]
     return r
 end
 
+# Los huecos de margen, borde y relleno de un elemento de derecha a izquierda van en la línea con el de delante a la derecha de lo suyo y
+# el de detrás a la izquierda, también si lo suyo es texto latino, que no se da la vuelta. nil si están ya donde deben
+func _linea_huecos_rtl(linea: [Pieza]) -> [Pieza]
+    var nada: [Pieza] = nil
+    var suyos: [Pieza] = nil
+    for p in linea
+        if (p.lado == 1 or p.lado == 2) and p.desde == nil and p.nodo != nil and not p.salto and p.nodo.estilo != nil and p.nodo.estilo.has("direction") and p.nodo.estilo["direction"] == "rtl"
+            if suyos == nil
+                suyos = []
+            end
+            suyos.push(p)
+        end
+    end
+    if suyos == nil
+        return nada
+    end
+    var r: [Pieza] = []
+    for p in linea
+        r.push(p)
+    end
+    movido = false
+    for p in suyos
+        yo = -1
+        primera = -1
+        ultima = -1
+        for i in (0..r.length - 1)
+            if r[i] == p
+                yo = i
+            else
+                n = _pieza_en_linea(r[i])
+                while n != nil and n != p.nodo and n.tipo == DOM_ELEMENTO
+                    n = _ps(n)
+                end
+                if n == p.nodo
+                    if primera < 0
+                        primera = i
+                    end
+                    ultima = i
+                end
+            end
+        end
+        if primera < 0 or (p.lado == 1 and yo > ultima) or (p.lado == 2 and yo < primera)
+            continue
+        end
+        movido = true
+        r.remove(yo)
+        if p.lado == 1
+            # (el blanco que llevaba delante sigue delante de lo suyo)
+            r[yo].espacio = r[yo].espacio + p.espacio
+            p.espacio = 0
+            r.insert(ultima, p)
+        else
+            p.espacio = p.espacio + r[primera].espacio
+            r[primera].espacio = 0
+            r.insert(primera, p)
+        end
+    end
+    if not movido
+        return nada
+    end
+    return r
+end
+
 # Lo que piden de la línea los elementos en línea en que va cada pieza (cada uno, lo de su letra y su line-height, aunque dentro
 # solo lleve una imagen o letra más pequeña; CSS 2.1, 10.8): por encima de la línea base, por debajo, y si alguno da un line-height
 var _puntal_a: Int = 0
@@ -32132,9 +32333,27 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
     if linea.length == 0
         return alto_vacia
     end
-    if not _linea_puesta and linea.length > 1 and _midiendo == 0 and not _lineas_ensayo and _val(e, "direction", "ltr") == "rtl"
+    if not _linea_puesta and linea.length > 1 and _midiendo == 0 and not _lineas_ensayo
         var huecos: [Int] = []
-        reves = _linea_rtl(linea, huecos)
+        var reves: [Pieza] = nil
+        if _val(e, "direction", "ltr") == "rtl"
+            reves = _linea_rtl(linea, huecos)
+        end
+        if css_hay_rtl
+            if huecos.length == 0
+                for p in linea
+                    huecos.push(p.espacio)
+                end
+            end
+            puesta = linea
+            if reves != nil
+                puesta = reves
+            end
+            puesta = _linea_huecos_rtl(puesta)
+            if puesta != nil
+                reves = puesta
+            end
+        end
         if reves != nil
             _linea_puesta = true
             alto_r = _poner_linea(m, reves, x, y, ancho, e, alto_vacia)
@@ -32772,6 +32991,8 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
                 actual.radio = p.lado
                 if p.lado == 0
                     actual.radio = 3
+                elif p.desde == nil and p.lado < 3 and _val(p.nodo.estilo, "direction", "ltr") == "rtl"
+                    actual.radio = 3 - p.lado
                 end
             end
             if p.tab > 0
@@ -33184,14 +33405,15 @@ func _fondos_linea(m: Maquetador, linea: [Pieza], xs: [Int], ds: [Int], inicio: 
                     rtl = _val(n.estilo, "direction", "ltr") == "rtl"
                     if p.lado == 1
                         if rtl
-                            px0 = px0 + _px(n.estilo, "margin-right", m.ancho_linea)
+                            # (a la derecha de lo suyo: _linea_huecos_rtl)
+                            px1 = px1 - _px(n.estilo, "margin-right", m.ancho_linea)
                         else
                             px0 = px0 + _px(n.estilo, "margin-left", m.ancho_linea)
                         end
                         empieza[k] = true
                     else
                         if rtl
-                            px1 = px1 - _px(n.estilo, "margin-left", m.ancho_linea)
+                            px0 = px0 + _px(n.estilo, "margin-left", m.ancho_linea)
                         else
                             px1 = px1 - _px(n.estilo, "margin-right", m.ancho_linea)
                         end
