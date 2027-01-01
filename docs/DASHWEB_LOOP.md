@@ -15083,3 +15083,25 @@ Pruebas: `test_jsdom_borde_controles`, `test_maqueta_clone`, `test_maqueta_salta
 Comprobado: batería de Linux, 770 de 770; Acid3, 100; en el Amiga emulado, las cuatro pruebas que valen allí y la de formularios; AmigaOS 4,
 MorphOS y Windows compilan; WPT: los dibujos pasan de 8921 a 8926 de 11057, content-visibility de 10 a 14 de 19, y los guiones, también los de
 formularios, sin pérdidas ni ganancias. Las 33 webs, igual. Sin medir en CoffinOS.
+
+### 2027-01-01 — Filas de color con celdas altas, mayúsculas en los controles y el aro del foco
+
+- **lib/maqueta.dash**: el color de una fila llega hasta el final de sus celdas de varias filas también con las celdas pegadas
+  (`_fondo_fila_partida`); antes solo con separación. La imagen de una fila sigue hacia abajo y un degradado empieza otra vez en cada alto.
+- `text-transform` en botones, campos, `<textarea>` y desplegables: cambia lo que se ve y lo que miden, no lo que valen
+  (`maqueta_texto_visto`, `maqueta_escrito_visto`).
+- `outline: auto`, el aro del foco: dos píxeles con las esquinas algo redondas, encima del borde o, si no lo hay, uno dentro y otro
+  fuera; el de un enlace, uno más allá. Lo llevan también los campos con el borde o el fondo de la página, que no enseñaban el foco.
+  En el Amiga, el foco de fábrica sigue sin aro.
+- **lib/fuente_web.dash**: una letra que dice valer de 100 a 900 no se engorda al pedirla en negrita aunque su fichero sea de un solo
+  grosor.
+
+Medido contra Chrome: 54 tablas con color, degradado e imagen en filas y grupos; el aro, píxel a píxel, en trece casos. Tres webs más en
+la lista de comparar (36 en total).
+Queda: dos familias que comparten el mismo fichero con distinto peso; las fracciones de alto entre bloques hermanos.
+
+Pruebas: `test_maqueta_fila_partida`, `test_controles_mayusculas`, `test_contorno_auto` y casos nuevos en `test_fuente_negrita`.
+
+Comprobado: batería de Linux, 773 de 773; Acid3, 100; en el Amiga emulado, las tres pruebas nuevas, la de la negrita, la de contornos y la de
+formularios; AmigaOS 4, MorphOS y Windows compilan; WPT: los dibujos pasan de 8926 a 8927 de 11057 y los guiones, sin pérdidas ni ganancias.
+De las 36 webs solo cambia un botón que ahora sale en mayúsculas, como pide su página. Sin medir en CoffinOS.

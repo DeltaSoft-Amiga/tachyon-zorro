@@ -3670,6 +3670,14 @@ func _con_contorno(n: Nodo) -> Bool
     return n.estilo.has("outline-style") and n.estilo["outline-style"] != "none" and n.estilo["outline-style"] != "hidden" and not _con_algo(n.estilo, "clip-path")
 end
 
+# (el borde de un lado; un control de siempre lleva el suyo aunque no lo diga su estilo)
+func _ancho_propio(n: Nodo, lado: String) -> Int
+    if _es_control(n) and not n.estilo.has("border-" + lado + "-style")
+        return 1
+    end
+    return _borde(n.estilo, lado)
+end
+
 func _contorno(m: Maquetador, n: Nodo)
     e = n.estilo
     if _val(e, "visibility", "visible") != "visible" or _cuantos_contornos >= 300
@@ -3686,12 +3694,12 @@ func _contorno(m: Maquetador, n: Nodo)
     end
     tipo = e["outline-style"]
     if tipo == "auto"
-        # (un campo de texto con el cursor ya lleva el suyo: lib/pintor.dash)
+        # (un campo de texto con el cursor ya lleva el suyo, lib/pintor.dash; si su borde es el de la página, no)
         ti = str_lower(dom_atributo(n, "type"))
-        if n.nombre == "textarea" or n.nombre == "input" and ti != "checkbox" and ti != "radio" and ti != "button" and ti != "submit" and ti != "reset" and ti != "image" and ti != "file" and ti != "range" and ti != "color"
+        if not _campo_de_pagina(n) and (n.nombre == "textarea" or n.nombre == "input" and ti != "checkbox" and ti != "radio" and ti != "button" and ti != "submit" and ti != "reset" and ti != "image" and ti != "file" and ti != "range" and ti != "color")
             return
         end
-        g = 1
+        g = 2
     end
     if g <= 0
         return
@@ -3757,6 +3765,15 @@ func _contorno(m: Maquetador, n: Nodo)
     fuera = _px(e, "outline-offset", 0)
     if _val(e, "outline-offset", "") == "inset"
         fuera = 0 - g
+    elif tipo == "auto"
+        # (el aro de los navegadores: dos píxeles, encima del borde o, si no tiene, uno dentro y otro fuera; el de un enlace, uno más allá)
+        fuera = fuera - 1
+        if _ancho_propio(n, "left") > 0 and _ancho_propio(n, "right") > 0 and _ancho_propio(n, "top") > 0 and _ancho_propio(n, "bottom") > 0
+            fuera = fuera - 1
+        end
+        if n.nombre == "a" and not e.has("outline-offset")
+            fuera = fuera + 1
+        end
     end
     cx = n.caja_x
     cy = n.caja_y
@@ -3794,6 +3811,16 @@ func _contorno(m: Maquetador, n: Nodo)
     radios = _radios(e, cw, ch)
     if radios != 0
         radios = maqueta_radios_menos(radios, 0 - fuera - g)
+    end
+    if tipo == "auto" and w >= 8 and h >= 8
+        # (con las esquinas algo redondas aunque la caja no lo sea)
+        var rx: [Int] = []
+        var ry: [Int] = []
+        for k in (0..3)
+            rx.push(_mayor_de(maqueta_radio_de(radios, k), 3))
+            ry.push(_mayor_de(maqueta_radio_alto(radios, k), 3))
+        end
+        radios = _radios_poner(rx, ry)
     end
     hechas = false
     if radios != 0 and (tipo == "dashed" or tipo == "dotted") and maqueta_grupos
@@ -27643,7 +27670,34 @@ func maqueta_campo_texto(n: Nodo) -> String
     if n.raro.valor != nil
         t = n.raro.valor
     end
-    return str_replace(t, "\r", "")
+    return maqueta_escrito_visto(n, str_replace(t, "\r", ""))
+end
+
+# El texto de un control como se enseña: con su text-transform
+func maqueta_texto_visto(n: Nodo, t: String) -> String
+    if t == "" or n.estilo == nil or not n.estilo.has("text-transform")
+        return t
+    end
+    return letras_transformar(t, n.estilo["text-transform"], false)
+end
+
+# Y lo escrito en un campo, sin que cambie lo que mide de largo (una sharp s en mayúsculas son dos letras, y el cursor va por letras)
+func maqueta_escrito_visto(n: Nodo, t: String) -> String
+    r = maqueta_texto_visto(n, t)
+    if r.length == t.length
+        return r
+    elif n.estilo["text-transform"] == "uppercase"
+        return str_upper(t)
+    end
+    return t
+end
+
+func maqueta_etiqueta(n: Nodo) -> String
+    return maqueta_texto_visto(n, formulario_etiqueta(n))
+end
+
+func maqueta_fila_texto(o: Nodo) -> String
+    return maqueta_texto_visto(o, formulario_fila_texto(o))
 end
 
 # ¿Un campo del tamaño de lo que lleva escrito? (field-sizing: content)
@@ -27666,6 +27720,8 @@ func _campo_escrito(m: Maquetador, n: Nodo, f: Int, ancho: Int, alto_linea: Int)
                 oculto = oculto + "*"
             end
             t = oculto
+        else
+            t = maqueta_escrito_visto(n, t)
         end
     end
     font_use(f)
@@ -27774,7 +27830,7 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
             if justo and o != elegida and formulario_lista(n) == 0
                 continue
             end
-            wo = font_text_width(formulario_fila_texto(o))
+            wo = font_text_width(maqueta_fila_texto(o))
             if o.padre != n and o.nombre == "option"
                 # (las de un <optgroup>, con su sangría)
                 wo = wo + 12
@@ -27804,7 +27860,7 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
             b = h
         end
     elif n.nombre == "button" or tipo == "submit" or tipo == "reset" or tipo == "button"
-        w = font_text_width(formulario_etiqueta(n)) + 16
+        w = font_text_width(maqueta_etiqueta(n)) + 16
         h = alto_texto + 8
         b = 4 + base
         if f != m.topaz
@@ -27821,7 +27877,7 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
             if e.has("padding-right")
                 rr = _px(e, "padding-right", 0)
             end
-            w = font_text_width(formulario_etiqueta(n)) + rl + rr + 4
+            w = font_text_width(maqueta_etiqueta(n)) + rl + rr + 4
             if e.has("padding-top")
                 h = alto_texto + _px(e, "padding-top", 0) + _px(e, "padding-bottom", 0) + 4
                 b = (h - alto_texto) / 2 + base
@@ -27837,7 +27893,7 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
             if e.has("padding-right")
                 rr = _px(e, "padding-right", 0)
             end
-            w = font_text_width(formulario_etiqueta(n)) + rl + rr + _borde(e, "left") + _borde(e, "right")
+            w = font_text_width(maqueta_etiqueta(n)) + rl + rr + _borde(e, "left") + _borde(e, "right")
             h = alto_texto + _px(e, "padding-top", 0) + _px(e, "padding-bottom", 0) + _borde(e, "top") + _borde(e, "bottom")
             b = (h - alto_texto) / 2 + base
         end
@@ -36384,11 +36440,32 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
     if _midiendo == 0 and m.cajas != nil
         _cajas_tabla(m, t, filas, cols, grupos, ncols, x + esp, px - x - esp * 2, y0, py, xs, anchos, ys, altos)
     end
+    # (las filas que toca una celda de varias, si van pegadas: su fondo ya no es un rectángulo)
+    var partidas: [Bool] = nil
+    if bajo == nil
+        for cel in celdas
+            if cel.filas > 1
+                if partidas == nil
+                    partidas = []
+                    for r in (0..filas.length - 1)
+                        partidas.push(false)
+                    end
+                end
+                for r in (cel.fila..cel.fila + cel.filas - 1)
+                    if r < partidas.length
+                        partidas[r] = true
+                    end
+                end
+            end
+        end
+    end
     for r in (0..filas.length - 1)
         # el fondo de la fila, debajo de sus celdas
         fe = filas[r].estilo
         if fe.has("background-color") and css_alfa(fe["background-color"]) > 0 and bajo != nil
             _fondo_bajo_celdas(m, bajo, xs, ys, altos, espv, r, r, 0, ncols - 1, filas[r])
+        elif fe.has("background-color") and css_alfa(fe["background-color"]) > 0 and partidas != nil and partidas[r]
+            _fondo_fila_partida(m, celdas, xs, ys, altos, r, filas[r])
         elif fe.has("background-color") and css_alfa(fe["background-color"]) > 0
             # (con los fondos de los bloques: los iconos flotantes de las celdas de amigaworld.net quedaban debajo)
             _fondo_de_tabla(m, x + esp, ys[r], px - x - esp * 2 + esp, altos[r], filas[r])
@@ -37401,6 +37478,42 @@ func _fondo_bajo_celdas(m: Maquetador, celdas: [Celda], xs: [Int], ys: [Int], al
     end
 end
 
+# El fondo de una fila con las celdas pegadas y alguna de varias filas: el de las que empiezan en ella, cada una hasta su final (una
+# de dos filas es entera del color de la primera). Las seguidas de una sola fila, de una vez
+func _fondo_fila_partida(m: Maquetador, celdas: [Celda], xs: [Int], ys: [Int], altos: [Int], r: Int, nodo: Nodo)
+    x0 = 0
+    x1 = 0
+    for cel in celdas
+        if cel.fila != r or cel.tapada
+            continue
+        end
+        cx = xs[cel.col]
+        if cel.filas == 1 and x1 > x0 and cx == x1
+            x1 = cx + cel.ancho
+            continue
+        end
+        if x1 > x0
+            _fondo_de_tabla(m, x0, ys[r], x1 - x0, altos[r], nodo)
+            x1 = x0
+        end
+        if cel.filas == 1
+            x0 = cx
+            x1 = cx + cel.ancho
+        else
+            area = 0
+            for i in (r..r + cel.filas - 1)
+                if i < altos.length
+                    area = area + altos[i]
+                end
+            end
+            _fondo_de_tabla(m, cx, ys[r], cel.ancho, area, nodo)
+        end
+    end
+    if x1 > x0
+        _fondo_de_tabla(m, x0, ys[r], x1 - x0, altos[r], nodo)
+    end
+end
+
 # La imagen de fondo de una fila, un grupo de filas, una columna o un grupo de columnas (filas f0..f1, columnas c0..c1):
 # colocada en su caja (de la primera celda a la última) y pintada solo debajo de sus celdas, una por celda con su
 # recorte (CSS 2.1 17.5.1; WPT table-backgrounds-bs-row-001 y los de rowgroup, column y colgroup)
@@ -37436,22 +37549,35 @@ func _imagen_bajo_celdas(m: Maquetador, celdas: [Celda], xs: [Int], ys: [Int], a
                 end
             end
             i = capas.length - 1
+            pie = ys[cel.fila] + area
             while i >= 0
                 c = _capa_leer(nodo, v, capas[i], i)
                 i = i - 1
-                var d: Dibujo = nil
-                _cat_fondo = true
-                if c.dir != "" or c.img != ""
-                    d = _capa_dibujo(nodo, c, ax, ay, aw)
-                end
-                _cat_fondo = false
-                if d != nil
+                baja = 0
+                otra = c.dir != "" or c.img != ""
+                while otra
+                    otra = false
+                    _cat_fondo = true
+                    d = _capa_dibujo(nodo, c, ax, ay + baja, aw)
+                    _cat_fondo = false
+                    if d == nil
+                        break
+                    end
                     d.alto = ah
+                    if ay + baja + ah < pie and (c.rep == "" or c.rep == "repeat" or c.rep == "repeat-y")
+                        # (una celda que sigue por debajo: el mosaico también, y un degradado empieza otra vez)
+                        if c.dir == "" and (c.tam.length == 0 or _junto(c.tam, "auto") == "auto" or _junto(c.tam, "auto") == "auto auto")
+                            baja = baja + ah
+                            otra = true
+                        elif c.dir != "" and (c.lugar.length == 0 or str_starts(c.lugar[c.lugar.length - 1], "0"))
+                            d.alto = pie - ay
+                        end
+                    end
                     d.recorte = true
                     d.rx0 = xs[cel.col]
                     d.ry0 = ys[cel.fila]
                     d.rx1 = xs[cel.col] + cel.ancho - 1
-                    d.ry1 = ys[cel.fila] + area - 1
+                    d.ry1 = pie - 1
                     m.pagina.dibujos.push(d)
                 end
             end
