@@ -659,6 +659,16 @@ func _pintar_en(p: Pagina, im: Imagenes, desde: Int, x0: Int, y0: Int, ancho: In
             end
         elif d.tipo == D_RECT and d.raro.difuso > 0
             _sombra_difusa(d, x, y, cx0, cy0, cx1, cy1)
+        elif d.tipo == D_LINEA and d.estilo == 7 and _raya_con_cortes(p.dibujos, i_dib - 1, d)
+            for k in (0.._raya_trozos.length / 2 - 1)
+                a = x + _raya_trozos[k * 2]
+                c = x + _raya_trozos[k * 2 + 1] - 1
+                if d.raro.borde != 0
+                    _borde_pintar(d, x, y, _mayor(cx0, a), cy0, _menor(cx1, c), cy1)
+                else
+                    _rect_recortado(a, y, c - a + 1, d.alto, cx0, cy0, cx1, cy1, _lleno(d.color))
+                end
+            end
         elif (d.tipo == D_RECT or d.tipo == D_LINEA) and d.raro.borde != 0
             _borde_pintar(d, x, y, cx0, cy0, cx1, cy1)
         elif d.tipo == D_RECT and d.raro.espaciado > 0
@@ -3652,6 +3662,14 @@ func _borde_pintar(d: Dibujo, x: Int, y: Int, x0: Int, y0: Int, x1: Int, y1: Int
         end
         return
     end
+    if que == BORDE_DOS
+        _borde_llano(d, x, y, d.ancho, (d.alto - 1) / 2, x0, y0, x1, y1)
+        _borde_llano(d, x, y + (d.alto + 1) / 2, d.ancho, (d.alto - 1) / 2, x0, y0, x1, y1)
+        return
+    elif que == BORDE_ONDA
+        _onda_pintar(d, x, y, x0, y0, x1, y1)
+        return
+    end
     raya = g
     hueco = g
     if que == BORDE_RAYAS
@@ -3693,6 +3711,174 @@ func _borde_pintar(d: Dibujo, x: Int, y: Int, x0: Int, y0: Int, x1: Int, y1: Int
     end
 end
 
+# Los trozos de un subrayado (pares: de, a, contados desde d.x) cuando alguna letra lo cruza: se corta alrededor de los rabos de g, p,
+# y..., como en los navegadores (text-decoration-skip-ink). false: va entero. l: los dibujos, con d en i y sus letras detrás
+var _raya_trozos: [Int] = []
+
+func _con_rabo(c: Int) -> Bool
+    if c >= 97
+        return c == 103 or c == 106 or c == 112 or c == 113 or c == 121 or (c >= 123 and c <= 125) or c == 102 or c == 181 or c == 199 or c == 231 or c >= 253
+    end
+    return c == 44 or c == 59 or c == 40 or c == 41 or c == 47 or c == 36 or c == 64 or c == 74 or c == 81 or (c >= 91 and c <= 95 and c != 94)
+end
+
+func _raya_con_cortes(l: [Dibujo], i: Int, d: Dibujo) -> Bool
+    n = d.nodo
+    if n == nil
+        n = d.raro.sub_de
+    end
+    if n != nil and n.tipo != DOM_ELEMENTO
+        n = n.padre
+    end
+    if n != nil and n.estilo != nil and n.estilo.get("text-decoration-skip-ink", "auto") == "none"
+        return false
+    end
+    _raya_trozos.clear()
+    libre = _menor(raya_grosor(d.raro.borde, d.alto), 13)
+    desde = 0
+    j = _mayor(i - 2, 0)
+    fin = _menor(l.length, i + 40)
+    while j < fin
+        c = l[j]
+        j = j + 1
+        if c.tipo != D_TEXTO or c.fuente == 0 or c.texto.length == 0 or c.x >= d.x + d.ancho or c.x + c.ancho <= d.x or c.y >= d.y + d.alto or c.y + c.alto <= d.y
+            if c.tipo == D_TEXTO and j > i + 1
+                break
+            end
+            continue
+        end
+        puesta = false
+        todas = false
+        for k in (0..c.texto.length - 1)
+            letra = str_code(c.texto, k)
+            if not todas and not _con_rabo(letra)
+                if puesta or k > 0
+                    continue
+                end
+            end
+            if not puesta
+                puesta = true
+                font_use(c.fuente)
+                font_style(c.estilo)
+                # (una raya que va sobre las letras las cruza todas)
+                todas = d.y <= c.y + font_baseline()
+                if not todas and not _con_rabo(letra)
+                    continue
+                end
+            end
+            tinta = capa_rabo(c.fuente, c.estilo, letra, d.y - c.y, d.alto)
+            if tinta < 0
+                continue
+            end
+            en = c.x - d.x + font_text_width(c.texto[:k]) + c.raro.espaciado * k
+            a = en + tinta / 10000 - 1000 - libre
+            b = en + tinta % 10000 - 1000 + libre
+            if a > desde
+                _raya_trozos.push(desde)
+                _raya_trozos.push(_menor(a, d.ancho))
+            end
+            desde = _mayor(desde, b)
+        end
+        if puesta
+            font_style(0)
+        end
+    end
+    if desde == 0
+        return false
+    end
+    if desde < d.ancho
+        _raya_trozos.push(desde)
+        _raya_trozos.push(d.ancho)
+    end
+    return true
+end
+
+# Una raya ondulada (text-decoration: wavy): cuánto cubre de cada punto un trozo que se repite, de 0 a 256, y las medidas de ese
+# trozo (las de Chrome: una curva de Bézier con los dos puntos de control en medio, uno arriba y otro abajo)
+var _onda: [Int] = nil
+var _onda_alto: Int = 0
+var _onda_largo: Int = 0
+
+func _onda_hacer(alto: Int)
+    grosor = raya_grosor(BORDE_ONDA, alto)
+    largo = 3 + 4 * grosor
+    var paso: Double = Double(largo) / 2.0
+    var sube: Double = Double(3 * grosor + 1) + 0.5
+    var medio: Double = Double(alto) / 2.0
+    var xs: [Double] = []
+    var ys: [Double] = []
+    # (con un poco de la de antes y de la de después)
+    for i in (0 - 6..30)
+        var t: Double = Double(i) / 24.0
+        var mas: Double = 0.0
+        if i < 0
+            t = t + 1.0
+            mas = 0.0 - Double(largo)
+        elif i > 24
+            t = t - 1.0
+            mas = Double(largo)
+        end
+        xs.push(paso * (3.0 * t - 3.0 * t * t + 2.0 * t * t * t) + mas)
+        ys.push(medio + sube * 3.0 * t * (1.0 - t) * (1.0 - 2.0 * t))
+    end
+    var r: [Int] = []
+    for j in (0..alto - 1)
+        for k in (0..largo - 1)
+            var cerca: Double = 1000000.0
+            for i in (0..xs.length - 2)
+                var dx: Double = xs[i + 1] - xs[i]
+                var dy: Double = ys[i + 1] - ys[i]
+                var px: Double = Double(k) + 0.5 - xs[i]
+                var py: Double = Double(j) + 0.5 - ys[i]
+                var u: Double = (px * dx + py * dy) / (dx * dx + dy * dy)
+                if u < 0.0
+                    u = 0.0
+                elif u > 1.0
+                    u = 1.0
+                end
+                px = px - u * dx
+                py = py - u * dy
+                if px * px + py * py < cerca
+                    cerca = px * px + py * py
+                end
+            end
+            v = Int((Double(grosor) / 2.0 + 0.5 - Double(sqrt(cerca))) * 256.0)
+            r.push(_menor(_mayor(v, 0), 256))
+        end
+    end
+    _onda = r
+    _onda_alto = alto
+    _onda_largo = largo
+end
+
+func _onda_pintar(d: Dibujo, x: Int, y: Int, x0: Int, y0: Int, x1: Int, y1: Int)
+    if _onda == nil or _onda_alto != d.alto
+        _onda_hacer(d.alto)
+    end
+    for j in (0..d.alto - 1)
+        k = 0
+        if _borde_capa == 0
+            if y + j < y0 or y + j > y1
+                continue
+            end
+            k = _mayor(0, x0 - x)
+        end
+        while k < d.ancho and (_borde_capa != 0 or x + k <= x1)
+            c = _onda[j * _onda_largo + k % _onda_largo]
+            n = 1
+            if c >= 250
+                while k + n < d.ancho and _onda[j * _onda_largo + (k + n) % _onda_largo] >= 250
+                    n = n + 1
+                end
+                _borde_llano(d, x + k, y + j, n, 1, x0, y0, x1, y1)
+            else
+                _borde_punto(d, false, x, y, j, k, c, x0, y0, x1, y1)
+            end
+            k = k + n
+        end
+    end
+end
+
 # Lo que se come una punta en la fila q (0, la de fuera) de un lado de g px, en 256avos de px. c: Dibujo.cw o ch
 func _borde_punta(c: Int, q: Int, g: Int) -> Int
     if c % 2 == 0
@@ -3712,7 +3898,9 @@ func _borde_punto(d: Dibujo, vertical: Bool, x: Int, y: Int, j: Int, k: Int, cub
     end
     alfa = alfa * cubre / 256
     if _borde_capa != 0
-        if vertical
+        if not vertical and (x + k < x0 or x + k > x1)
+            return
+        elif vertical
             capa_caja(_borde_capa, _borde_capa_w, _borde_capa_h, x + j, y + k, 1, 1, 0, 0, d.color, alfa)
         else
             capa_caja(_borde_capa, _borde_capa_w, _borde_capa_h, x + k, y + j, 1, 1, 0, 0, d.color, alfa)
@@ -3750,7 +3938,11 @@ var _borde_capa_h: Int = 0
 
 func _borde_llano(d: Dibujo, x: Int, y: Int, w: Int, h: Int, x0: Int, y0: Int, x1: Int, y1: Int)
     if _borde_capa != 0
-        capa_caja(_borde_capa, _borde_capa_w, _borde_capa_h, x, y, w, h, 0, 0, d.color, _alfa_de(d))
+        a = _mayor(x, x0)
+        b = _menor(x + w, x1 + 1)
+        if b > a
+            capa_caja(_borde_capa, _borde_capa_w, _borde_capa_h, a, y, b - a, h, 0, 0, d.color, _alfa_de(d))
+        end
     elif d.raro.espaciado > 0
         _mezcla_recortada(x, y, w, h, x0, y0, x1, y1, d.color, d.raro.espaciado)
     else
@@ -4555,12 +4747,37 @@ func _giro_componer(im: Imagenes, g: Giro) -> Int
         elif c.tipo == D_TEXTO and (c.raro.difuso > 0 or c.raro.cw > 0) and dib_sombra_de_texto(c)
             bien = _sombra_letras_en(derecho, g.w, g.h, c) and bien
         elif c.tipo == D_TEXTO
-            if (c.raro.trazo == nil or c.raro.trazo[3] == 0) and capa_texto(derecho, g.w, g.h, c.fuente, c.estilo, c.texto, c.x, c.y, c.color, c.raro.espaciado) == 0
+            if c.raro.relleno != nil
+                tonos = pintor_letras_degradado(c, c.x, c.y, g.w, g.h)
+                if tonos == 0
+                    bien = false
+                else
+                    if c.recorte
+                        capa_dentro(c.rx0, c.ry0, c.rx1 - c.rx0 + 1, c.ry1 - c.ry0 + 1, _radios_capa(c.redondeo, 1))
+                    end
+                    capa_imagen(derecho, g.w, g.h, 0, 0, g.w, g.h, tonos, g.w, g.h, 4, 0)
+                    buffer_free(tonos)
+                end
+            elif (c.raro.trazo == nil or c.raro.trazo[3] == 0) and capa_texto(derecho, g.w, g.h, c.fuente, c.estilo, c.texto, c.x, c.y, c.color, c.raro.espaciado) == 0
                 bien = false
             end
             if c.raro.trazo != nil and not pintor_contorno_en(derecho, g.w, g.h, c, c.x, c.y)
                 bien = false
             end
+        elif c.tipo == D_LINEA and c.estilo == 7 and _raya_con_cortes(g.dibujos, i_c, c)
+            _borde_capa = derecho
+            _borde_capa_w = g.w
+            _borde_capa_h = g.h
+            for k in (0.._raya_trozos.length / 2 - 1)
+                a = c.x + _raya_trozos[k * 2]
+                b = c.x + _raya_trozos[k * 2 + 1]
+                if c.raro.borde != 0
+                    _borde_pintar(c, c.x, c.y, a, 0, b - 1, g.h - 1)
+                else
+                    capa_caja(derecho, g.w, g.h, a, c.y, b - a, _mayor(c.alto, 1), 0, 0, c.color, 255)
+                end
+            end
+            _borde_capa = 0
         elif (c.tipo == D_LINEA or c.tipo == D_RECT) and c.raro.borde != 0
             _borde_capa = derecho
             _borde_capa_w = g.w

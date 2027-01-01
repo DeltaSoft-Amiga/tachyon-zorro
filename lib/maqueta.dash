@@ -509,6 +509,8 @@ end
 const BORDE_RAYAS = 1
 const BORDE_PUNTOS = 2
 const BORDE_BISEL = 3
+const BORDE_DOS = 4             # (dos rayas y ondulada, las de text-decoration; en el alto del dibujo, toda la banda)
+const BORDE_ONDA = 5
 const BORDE_VERTICAL = 8
 const BORDE_FIN = 16
 
@@ -2097,8 +2099,61 @@ func _raya_forma(v: String) -> Int
         return BORDE_PUNTOS
     elif v == "dashed"
         return BORDE_RAYAS
+    elif v == "double"
+        return BORDE_DOS
+    elif v == "wavy"
+        return BORDE_ONDA
     end
     return 0
+end
+
+# Lo que ocupa de alto una raya de ese grueso: dos, con un punto en medio; la ondulada, lo que sube y baja (como Chrome: una curva
+# con sus puntos de control a tres veces el grueso)
+func raya_alto(forma: Int, grosor: Int) -> Int
+    if forma == BORDE_DOS
+        return grosor * 2 + 1
+    elif forma == BORDE_ONDA
+        return grosor + 2 * raya_onda_sube(grosor)
+    end
+    return grosor
+end
+
+# (y el grueso de la que ocupa alto)
+func raya_grosor(forma: Int, alto: Int) -> Int
+    grosor = alto
+    if forma == BORDE_DOS
+        return alto / 2
+    elif forma == BORDE_ONDA
+        grosor = 1
+        while raya_alto(BORDE_ONDA, grosor) < alto
+            grosor = grosor + 1
+        end
+    end
+    return grosor
+end
+
+func raya_onda_sube(grosor: Int) -> Int
+    return ((6 * grosor + 3) * 2887 + 19999) / 20000
+end
+
+# Dónde empieza la banda de una raya que iba en y: la segunda y la onda van por el lado de fuera (que: 7, subrayado; 8, tachado; 9,
+# por encima)
+func _raya_banda(forma: Int, grosor: Int, y: Int, que: Int) -> Int
+    if forma == BORDE_DOS
+        if que == 9
+            return y - grosor - 1
+        elif que == 8
+            return y - (grosor + 1) / 2
+        end
+    elif forma == BORDE_ONDA
+        y = y - raya_onda_sube(grosor)
+        if que == 7
+            return y + grosor + 1
+        elif que == 9
+            return y - grosor - 1
+        end
+    end
+    return y
 end
 
 func _raya_leer(ed: {String: String}, color: Int, tam: Int)
@@ -2113,7 +2168,7 @@ func _raya_leer(ed: {String: String}, color: Int, tam: Int)
         for w in css_partir(deco, 32)
             if w == "" or w == "underline" or w == "overline" or w == "line-through" or w == "solid" or w == "auto" or w == "from-font"
                 continue
-            elif w == "dotted" or w == "dashed"
+            elif w == "dotted" or w == "dashed" or w == "double" or w == "wavy"
                 _ry_raya = _raya_forma(w)
             elif css_color(w) >= 0
                 _ry_color = css_color(w)
@@ -2158,10 +2213,14 @@ func _raya_tam(n: Nodo, a: Nodo) -> Int
     return _tamano_letra(b.estilo)
 end
 
-# De la línea base al subrayado de ed: como Chrome, medio grueso y algo más en las letras muy grandes
-func _raya_sep(ed: {String: String}, tam: Int) -> Int
+# De la línea base al subrayado de ed, de ese grosor: como Chrome, medio grueso y algo más en las letras muy grandes
+func _raya_sep(ed: {String: String}, tam: Int, grosor: Int) -> Int
     if _val(ed, "text-underline-offset", "auto") != "auto"
         return _px(ed, "text-underline-offset", tam)
+    end
+    # (from-font: donde diga la letra, sea como sea de gruesa)
+    if grosor != _mayor_de(tam / 10, 1) and str_find(_val(ed, "text-underline-position", "auto"), "from-font") < 0
+        return (grosor + 1) / 2
     end
     r = _mayor_de((tam + 19) / 20, 1)
     if tam >= 40
@@ -2217,18 +2276,20 @@ func _raya_poner(m: Maquetador, p: Pieza, de: Nodo, x: Int, y: Int, que: Int)
         return
     end
     largo = p.ancho - p.sub_menos
+    y = _raya_banda(_ry_raya, _ry_grosor, y, que)
+    alto = raya_alto(_ry_raya, _ry_grosor)
     i = m.pagina.dibujos.length - 1
     k = 0
     while i >= 0 and k < 6 and p.espacio > 0
         d = m.pagina.dibujos[i]
-        if d.tipo == D_LINEA and d.estilo == que and d.raro.sub_de == de and d.y == y and d.color == _ry_color and d.alto == _ry_grosor and x >= d.x + d.ancho and x - (d.x + d.ancho) <= p.espacio
+        if d.tipo == D_LINEA and d.estilo == que and d.raro.sub_de == de and d.y == y and d.color == _ry_color and d.alto == alto and x >= d.x + d.ancho and x - (d.x + d.ancho) <= p.espacio
             d.ancho = x + largo - d.x
             return
         end
         i = i - 1
         k = k + 1
     end
-    ln = _dibujo(D_LINEA, x, y, largo, _ry_grosor, _ry_color)
+    ln = _dibujo(D_LINEA, x, y, largo, alto, _ry_color)
     ln.estilo = que
     dib_borde(ln, _ry_raya)
     dib_sub_de(ln, de)
@@ -2242,17 +2303,19 @@ func _subrayar(m: Maquetador, p: Pieza, x: Int, y: Int)
     i = n - 1
     k = 0
     largo = p.ancho - p.sub_menos
+    y = _raya_banda(p.sub_raya, p.sub_grosor, y, 7)
+    alto = raya_alto(p.sub_raya, p.sub_grosor)
     # (detrás de la raya, el texto de cada pieza: una por palabra si son de signos)
     while i >= 0 and k < 16
         d = m.pagina.dibujos[i]
-        if d.tipo == D_LINEA and d.estilo == 7 and d.y == y and d.raro.sub_de == p.sub_de and d.color == p.sub_color and d.alto == p.sub_grosor and x >= d.x + d.ancho and x - (d.x + d.ancho) <= p.alto + p.espacio
+        if d.tipo == D_LINEA and d.estilo == 7 and d.y == y and d.raro.sub_de == p.sub_de and d.color == p.sub_color and d.alto == alto and x >= d.x + d.ancho and x - (d.x + d.ancho) <= p.alto + p.espacio
             d.ancho = x + largo - d.x
             return
         end
         i = i - 1
         k = k + 1
     end
-    ln = _dibujo(D_LINEA, x, y, largo, p.sub_grosor, p.sub_color)
+    ln = _dibujo(D_LINEA, x, y, largo, alto, p.sub_color)
     ln.estilo = 7       # (un subrayado: los de la misma línea se juntan)
     dib_borde(ln, p.sub_raya)
     ln.nodo = p.nodo
@@ -13036,6 +13099,10 @@ func _letra_escalar(m: Maquetador, d: Dibujo, n: Nodo, sx: Int, sy: Int)
     d.estilo = _estilo_de(d.fuente, e)
     d.ancho = d.ancho * sx / 1000
     dib_espaciado(d, d.raro.espaciado * sx / 1000)
+    if d.raro.trazo != nil
+        z = d.raro.trazo
+        dib_trazo(d, [_mayor_de(z[0] * sy / 1000, 1), z[1], z[2], z[3]])
+    end
     font_use(d.fuente)
     d.alto = font_height()
 end
@@ -13206,7 +13273,7 @@ end
 
 # Lo que además se sabe girar: los textos y sus subrayados (capa_texto lee las letras de su fuente)
 func _girable(d: Dibujo) -> Bool
-    if d.raro.rueda != nil or d.raro.pega != nil or d.raro.anim != nil or d.velado or d.raro.relleno != nil
+    if d.raro.rueda != nil or d.raro.pega != nil or d.raro.anim != nil or d.velado or (d.raro.relleno != nil and d.raro.relleno.tipo != D_DEGRADADO)
         return false
     end
     return d.tipo == D_LINEA or (d.tipo == D_TEXTO and d.fuente != 0)
@@ -13217,10 +13284,13 @@ func _sombra_girable(d: Dibujo) -> Bool
     return (d.tipo == D_RECT or d.tipo == D_REDONDO) and d.raro.borde >= 0 and d.raro.anim == nil and not d.velado and d.raro.pega == nil
 end
 
-# Lo que se ve de un fondo por fuera de la caja donde se coloca (arriba, derecha, abajo, izquierda)
+# Lo que se ve de un fondo por fuera de la caja donde se coloca, o del contorno de unas letras (arriba, derecha, abajo, izquierda)
 func _sobra_de(d: Dibujo) -> [Int]
     if d.raro.sobra != nil
         return d.raro.sobra
+    elif d.raro.trazo != nil
+        v = d.raro.trazo[0] / 200 + 1
+        return [v, v, v, v]
     end
     return [0, 0, 0, 0]
 end
@@ -14472,7 +14542,8 @@ func _dar_opacidad(m: Maquetador, n: Nodo, antes: Int)
     i = antes
     while i < p.dibujos.length and not cajas
         t = p.dibujos[i].tipo
-        cajas = not _en_grupo(p.dibujos[i]) and not p.dibujos[i].velado and t != D_TEXTO and t != D_LINEA
+        # (las letras con contorno o con un degradado no tienen un color solo que mezclar)
+        cajas = not _en_grupo(p.dibujos[i]) and not p.dibujos[i].velado and (t != D_TEXTO and t != D_LINEA or p.dibujos[i].raro.trazo != nil or p.dibujos[i].raro.relleno != nil)
         i = i + 1
     end
     if not cajas and (p.dibujos.length == antes or not _sobre_imagen(n))
@@ -15055,7 +15126,7 @@ func _retoque_raya(p: Pagina, r: Retoque, viejo: {String: String}) -> Bool
     color = _ry_color
     grosor = _ry_grosor
     tipo = _ry_raya
-    sep = _raya_sep(e, tam)
+    sep = _raya_sep(e, tam, grosor)
     var ultimo: Dibujo = nil
     for d in p.dibujos
         if d.nodo == nil or not _dentro_de(d.nodo, n)
@@ -15376,6 +15447,13 @@ func _copia_en(d: Dibujo, ox: Int, oy: Int) -> Dibujo
     c.raro = w
     w.espaciado = q.espaciado
     w.paradas = q.paradas
+    w.trazo = q.trazo
+    if d.tipo == D_TEXTO and q.relleno != nil
+        # (dónde cae dentro de su degradado)
+        w.relleno = q.relleno
+        w.cw = q.cw
+        w.ch = q.ch
+    end
     w.borde = q.borde
     if d.tipo == D_RECT and q.borde != 0 and not q.sombra
         # (las puntas de un borde con relieve)
@@ -15410,6 +15488,18 @@ func _componer_clave(c: Dibujo) -> String
         r = r + " b" + c.raro.borde + " " + c.raro.cw + " " + c.raro.ch
     elif c.raro.borde != 0 and dib_sombra_de_texto(c)
         r = r + " t" + c.raro.difuso + " " + c.raro.cw
+    end
+    if c.tipo == D_TEXTO and c.raro.relleno != nil
+        f = c.raro.relleno
+        r = r + " d" + c.raro.cw + " " + c.raro.ch + " " + f.ancho + " " + f.alto + " " + f.color + " " + f.estilo + " " + f.texto
+        if f.raro.paradas != nil
+            for v in f.raro.paradas
+                r = r + "," + v
+            end
+        end
+    end
+    if c.raro.trazo != nil
+        r = r + " z" + c.raro.trazo[0] + "," + c.raro.trazo[1] + "," + c.raro.trazo[2] + "," + c.raro.trazo[3]
     end
     if c.raro.sobra != nil
         r = r + " o" + c.raro.sobra[0] + "," + c.raro.sobra[1] + "," + c.raro.sobra[2] + "," + c.raro.sobra[3]
@@ -17482,6 +17572,50 @@ func _svg_raya(m: Maquetador, u: SvgLetra, x: Int, y: Int, largo: Int, grueso: I
     m.pagina.dibujos.push(ln)
 end
 
+# Las letras t de un <text> con su contorno: v, su x, y, ancho, alto, letra, color, color del contorno y su grueso en centésimas. Con
+# paint-order: stroke, el contorno debajo
+func _svg_con_trazo(m: Maquetador, d: Dibujo, u: SvgLetra, t: String, v: [Int], caja: [Int])
+    debajo = v[5] >= 0 and str_starts(svg_texto_valor(u.n, "paint-order", "normal"), "stroke")
+    veces = 1
+    if debajo
+        veces = 2
+    end
+    for vez in (1..veces)
+        td = _dibujo(D_TEXTO, v[0], v[1], v[2], v[3], v[5])
+        if v[5] < 0
+            td.color = v[6]
+        end
+        td.texto = t
+        td.fuente = v[4]
+        td.estilo = u.estilo
+        td.nodo = u.n
+        td.enlace = d.enlace
+        if vez == 1
+            # (la opacidad del relleno se pone después a todo)
+            a = 255
+            rell = _svg_opaca(u.n, "fill")
+            suya = _svg_opaca(u.n, "stroke")
+            if v[5] >= 0 and maqueta_grupos and suya < rell
+                a = 255 * suya / rell
+            end
+            hueca = 0
+            if v[5] < 0 or debajo
+                hueca = 1
+            end
+            dib_trazo(td, [v[7], v[6], a, hueca])
+        end
+        m.pagina.dibujos.push(td)
+        if (vez == 2 or not debajo) and v[5] >= 0 and caja != nil
+            relleno = _svg_relleno(u.n, caja)
+            if relleno != nil
+                dib_relleno(td, relleno)
+                dib_cw(td, td.x - caja[0])
+                dib_ch(td, td.y - caja[1])
+            end
+        end
+    end
+end
+
 # Unas letras seguidas, desde u; mh, de sus unidades a la página
 func _svg_trozo(m: Maquetador, d: Dibujo, u: SvgLetra, t: String, mh: [Double], escala: Double, recta: Bool, caja: [Int])
     if str_trim(t) == "" or svg_texto_valor(u.n, "visibility", "visible") != "visible"
@@ -17494,7 +17628,19 @@ func _svg_trozo(m: Maquetador, d: Dibujo, u: SvgLetra, t: String, mh: [Double], 
     color = _svg_color(u.n, "fill", "black")
     trazo = _svg_color(u.n, "stroke", "none")
     grueso = 0
-    if trazo >= 0
+    # (el contorno de verdad, con su grueso, como el de -webkit-text-stroke)
+    var fino: Double = 0.0
+    if trazo >= 0 and _svg_sueltos == nil and _svg_opaca(u.n, "stroke") > 0
+        fino = svg_texto_medida(svg_texto_valor(u.n, "stroke-width", "1"), 100.0, svg_texto_tam(u.n)) * escala
+        if fino < 0.05 or fino > 24.0
+            fino = 0.0
+        end
+    end
+    if fino > 0.0
+        if _svg_opaca(u.n, "fill") <= 0
+            color = -1
+        end
+    elif trazo >= 0
         var g: Double = svg_texto_medida(svg_texto_valor(u.n, "stroke-width", "1"), 100.0, svg_texto_tam(u.n)) * escala
         if g < 0.6
             trazo = -1
@@ -17552,7 +17698,13 @@ func _svg_trozo(m: Maquetador, d: Dibujo, u: SvgLetra, t: String, mh: [Double], 
     alto = font_height()
     linea = y + font_baseline()
     font_style(0)
+    if fino > 0.0
+        _svg_con_trazo(m, d, u, t, [px, y, w, alto, f, color, trazo, Int(fino * suya * 100.0 + 0.5)], caja)
+    end
     for vez in (0..1)
+        if fino > 0.0
+            continue
+        end
         c = trazo
         r = grueso
         if vez == 1
@@ -17592,15 +17744,15 @@ func _svg_trozo(m: Maquetador, d: Dibujo, u: SvgLetra, t: String, mh: [Double], 
     while a != nil and a.tipo == DOM_ELEMENTO and a.nombre != "svg"
         deco = _val(a.estilo, "text-decoration", "none")
         if deco != "none"
-            fino = _el_mayor(1, (u.tam + 7) / 14)
+            raya = _el_mayor(1, (u.tam + 7) / 14)
             if str_find(deco, "underline") >= 0
-                _svg_raya(m, u, px, linea + _el_mayor(1, u.tam / 10), w, fino, color, d.enlace)
+                _svg_raya(m, u, px, linea + _el_mayor(1, u.tam / 10), w, raya, color, d.enlace)
             end
             if str_find(deco, "overline") >= 0
-                _svg_raya(m, u, px, y, w, fino, color, d.enlace)
+                _svg_raya(m, u, px, y, w, raya, color, d.enlace)
             end
             if str_find(deco, "line-through") >= 0
-                _svg_raya(m, u, px, linea - u.tam * 3 / 10, w, fino, color, d.enlace)
+                _svg_raya(m, u, px, linea - u.tam * 3 / 10, w, raya, color, d.enlace)
             end
             break
         end
@@ -17671,10 +17823,11 @@ func _svg_plano(m: Maquetador, antes: Int, q: [Double])
         if not _girable(l[i])
             return
         end
-        x1 = _el_menor(x1, l[i].x)
-        y1 = _el_menor(y1, l[i].y)
-        x2 = _el_mayor(x2, l[i].x + l[i].ancho)
-        y2 = _el_mayor(y2, l[i].y + l[i].alto)
+        so = _sobra_de(l[i])
+        x1 = _el_menor(x1, l[i].x - so[3])
+        y1 = _el_menor(y1, l[i].y - so[0])
+        x2 = _el_mayor(x2, l[i].x + l[i].ancho + so[1])
+        y2 = _el_mayor(y2, l[i].y + l[i].alto + so[2])
     end
     w = x2 - x1
     h = y2 - y1
@@ -27841,7 +27994,7 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
             sub_color = _ry_color
             sub_grosor = _ry_grosor
             sub_raya = _ry_raya
-            sub_sep = _raya_sep(ed, tr)
+            sub_sep = _raya_sep(ed, tr, sub_grosor)
             font_use(f)
         end
         # -webkit-text-fill-color: el color de las letras; transparente con background-clip: text, el del fondo
@@ -31001,9 +31154,6 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
             end
             m.pagina.dibujos.push(actual)
         end
-        if p.tachado
-            _tachar(m, p, cx, y + base - pbase + uno + p.base)
-        end
         if _hay_sobre and p.texto != "" and p.ancho > 0
             _sobrerayar(m, p, cx, y + base - pbase + uno)
         end
@@ -31022,6 +31172,10 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
                 alza = _alzado_total(m, p.sub_de)
             end
             _subrayar(m, p, cx, y + base + uno + p.sub_sep - alza)
+        end
+        if p.tachado
+            # (encima de las otras dos)
+            _tachar(m, p, cx, y + base - pbase + uno + p.base)
         end
         cx = cx + p.ancho
     end

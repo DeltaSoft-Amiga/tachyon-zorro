@@ -768,6 +768,46 @@ LONG capa_texto(LONG b, LONG w, LONG h, LONG fuente, LONG estilo, const char *te
     return 1;
 }
 
+/* De que a que punto de una letra, contados desde donde empieza, hay tinta en esas filas (0, la de arriba): lo que un subrayado deja
+   libre (text-decoration-skip-ink). (x0 + 1000) * 10000 + x1 + 1000, con x1 ya fuera; -1, nada */
+LONG capa_rabo(LONG fuente, LONG estilo, LONG letra, LONG fila, LONG filas)
+{
+    const struct TextFont *f = (const struct TextFont *)fuente;
+    const UBYTE *gris = NULL;
+    char t[2];
+    LONG i, bit0, ancho, kern, extra, fil, k, mod, de = 100000, a = -100000;
+    ULONG loc;
+    int sola = 0;
+#ifndef __amigaos__
+    sola = f && !f->tf_CharLoc;
+#endif
+    if (!f || !f->tf_CharData || (!sola && (!f->tf_CharLoc || letra < f->tf_LoChar || letra > f->tf_HiChar))) return -1;
+    t[0] = (char)letra; t[1] = 0;
+    dash_fontweb_ready((void *)f, t, 1);
+    mod = (LONG)f->tf_Modulo * 8;
+#ifndef __amigaos__
+    if (f->tf_Message.mn_Node.ln_Name && strcmp(f->tf_Message.mn_Node.ln_Name, "dash-web-gris.font") == 0)
+        gris = (const UBYTE *)f->tf_CharData + (size_t)f->tf_Modulo * f->tf_YSize;
+#endif
+    estilo &= ~(LONG)f->tf_Style;
+    extra = estilo & 2 ? (f->tf_BoldSmear ? f->tf_BoldSmear : 1) : 0;
+    i = sola ? letra : letra - f->tf_LoChar;
+    loc = sola ? 8 : ((const ULONG *)f->tf_CharLoc)[i];
+    bit0 = (LONG)(loc >> 16); ancho = (LONG)(loc & 0xFFFF);
+    kern = f->tf_CharKern ? ((const WORD *)f->tf_CharKern)[i] : 0;
+    for (fil = fila < 0 ? 0 : fila; fil < fila + filas && fil < (sola ? 8 : f->tf_YSize); fil++) {
+        const UBYTE *bits = (const UBYTE *)f->tf_CharData + (sola ? i * 8 + fil : (size_t)fil * f->tf_Modulo);
+        LONG x0 = kern + (estilo & 4 ? (f->tf_Baseline - fil) / 2 : 0);
+        for (k = 0; k < ancho; k++) {
+            LONG q = k + bit0;
+            if (gris ? gris[fil * mod + q] < 48 : !(bits[q >> 3] & (0x80 >> (q & 7)))) continue;
+            if (x0 + k < de) de = x0 + k;
+            if (x0 + k + extra + 1 > a) a = x0 + k + extra + 1;
+        }
+    }
+    return a < de ? -1 : (de + 1000) * 10000 + a + 1000;
+}
+
 /* El contorno de unas letras (-webkit-text-stroke), encima de dst: src es su capa, ya con sus letras, y medio la mitad del grosor en 1/256 de px. La
    distancia de cada punto al borde sale de la cobertura de los de alrededor: un punto a medias tiene el borde dentro */
 LONG capa_trazo(LONG dst, LONG src, LONG w, LONG h, LONG medio, LONG rgb, LONG alfa)

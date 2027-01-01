@@ -3048,7 +3048,7 @@ func _imagen_svg(im: Imagenes, src: String, fichero: String, capas: Bool) -> Str
     # (y los <use>, un <svg> dentro de otro, visibility y la opacity de un grupo)
     otros = str_find(t, "<use") >= 0 or str_split(t, "<svg").length > 2 or str_find(t, "visibility") >= 0 or (svg_grupos and str_find(t, "<g opacity") >= 0)
     otros = otros or str_find(t, "<pattern") >= 0 or str_find(t, "<marker") >= 0 or str_find(t, "<filter") >= 0 or str_find(t, "vector-effect") >= 0
-    colores = t.length <= 200000 and _svg_color_raro(t)
+    colores = t.length <= 200000 and (_svg_color_raro(t) or str_find(t, "stroke-dashoffset") >= 0)
     if not otros and not fotos and not colores and str_find(t, "clip-path") < 0 and str_find(t, "mask") < 0 and degradados <= str_split(t, "userSpaceOnUse").length - 1
         return f
     end
@@ -5427,8 +5427,10 @@ func _svg_escribir(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
             # (lo de dentro ya está puesto: _svg_baldosas)
             estilo = estilo + ";fill:none"
         end
+        var suya: Double = 1.0
         if _svg_valor(n, "vector-effect", "") == "non-scaling-stroke"
             estilo = estilo + _svg_trazo_fijo(n, raiz)
+            suya = _svg_escala_trazo()
         end
         var regla: Double = svg_regla(n)
         if regla == 0.0
@@ -5436,6 +5438,9 @@ func _svg_escribir(n: Nodo, raiz: Nodo, es_raiz: Bool, w: Int, h: Int) -> String
             estilo = estilo + ";stroke-dasharray:none"
         elif regla > 0.0
             r = r + " pathLength=\"" + str_from_double(regla, 5) + "\""
+        end
+        if regla != 0.0
+            estilo = estilo + _svg_guiones_empiezan(n, suya)
         end
     end
     if estilo != ""
@@ -6357,10 +6362,95 @@ func _svg_de_otro(n: Nodo) -> Bool
     return false
 end
 
-func _svg_trazo_fijo(n: Nodo, raiz: Nodo) -> String
-    # (nanosvg estira los puntos y traza después, con la media de lo que crecen los dos ejes)
+# Los guiones de n cuando su stroke-dashoffset cae en un hueco, que es como se hacen los gráficos de anillo y las ruedas de espera:
+# nanosvg empieza siempre pintando, y salían al revés los guiones y los huecos. Se le dan girados, con un guion de largo 0 delante
+# (que no pinta). "" si no hace falta
+func _svg_guiones_empiezan(n: Nodo, escala: Double) -> String
+    guiones = _svg_de_ahora(n, "stroke-dasharray", "none")
+    salto = _svg_de_ahora(n, "stroke-dashoffset", "0")
+    if guiones == "none" or str_find(guiones + salto, "%") >= 0 or str_find(guiones + salto, "em") >= 0
+        return ""
+    end
+    s = svg_numeros(str_replace(salto, "px", ""))
+    if s.length == 0 or s[0] == 0.0 or escala <= 0.0
+        return ""
+    end
+    v = svg_numeros(str_replace(guiones, "px", ""))
+    for i in (0..v.length - 1)
+        v[i] = v[i] / escala
+    end
+    return _svg_guiones_girados(v, s[0] / escala)
+end
+
+# (lo de este fotograma de su animación, si lo hay)
+func _svg_de_ahora(n: Nodo, p: String, def: String) -> String
+    if n.raro.svg_sobre != nil and n.raro.svg_sobre.has(p)
+        return n.raro.svg_sobre[p]
+    end
+    return _svg_valor(n, p, def)
+end
+
+func _svg_guiones_girados(v: [Double], salto: Double) -> String
+    var l: [Double] = []
+    var total: Double = 0.0
+    vueltas = 1 + v.length % 2
+    for k in (1..vueltas)
+        for x in v
+            if x < 0.0
+                return ""
+            end
+            l.push(x)
+            total = total + x
+        end
+    end
+    # (nanosvg no lee más de 8)
+    if total <= 0.0 or l.length > 6 or salto / total > 100000.0 or salto / total < -100000.0
+        return ""
+    end
+    var o: Double = salto - Double(Int(salto / total)) * total
+    if o < 0.0
+        o = o + total
+    end
+    i = 0
+    while i < l.length and o >= l[i]
+        o = o - l[i]
+        i = i + 1
+    end
+    if i == 0 or i >= l.length
+        return ""
+    end
+    var r: [Double] = []
+    if i % 2 == 1
+        r.push(0.0)
+        r.push(l[i] - o)
+    else
+        r.push(l[i])
+    end
+    k = i + 1
+    while k < i + l.length
+        r.push(l[k % l.length])
+        k = k + 1
+    end
+    t = ";stroke-dashoffset:0;stroke-dasharray:"
+    if i % 2 == 1
+        r.push(o)
+    else
+        t = ";stroke-dashoffset:" + str_from_double(o, 5) + ";stroke-dasharray:"
+    end
+    for x in r
+        t = t + str_from_double(x, 5) + " "
+    end
+    return t
+end
+
+# (nanosvg estira los puntos y traza después, con la media de lo que crecen los dos ejes)
+func _svg_escala_trazo() -> Double
     m = _svg_hasta_fuera()
-    var e: Double = (Double(sqrt(m[0] * m[0] + m[2] * m[2])) + Double(sqrt(m[1] * m[1] + m[3] * m[3]))) / 2.0 * _svg_vista_trazo
+    return (Double(sqrt(m[0] * m[0] + m[2] * m[2])) + Double(sqrt(m[1] * m[1] + m[3] * m[3]))) / 2.0 * _svg_vista_trazo
+end
+
+func _svg_trazo_fijo(n: Nodo, raiz: Nodo) -> String
+    var e: Double = _svg_escala_trazo()
     if e <= 0.0
         return ""
     end

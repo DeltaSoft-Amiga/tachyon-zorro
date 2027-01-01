@@ -14970,3 +14970,25 @@ Prueba: `test_jsdom_guion_marco`.
 
 Comprobado (esto y lo de las cuentas): batería de Linux, 755 de 755; Acid3, 100; en el Amiga emulado, las cinco pruebas; AmigaOS 4, MorphOS y Windows
 compilan; WPT, igual (gana una de xhr); de las 33 webs solo cambia un icono de Bing, a mejor. Sin medir en CoffinOS.
+
+### 2027-01-01 — Subrayados, trazos de SVG que empiezan en un hueco y letras con contorno en un grupo
+
+- **Cortes del subrayado** (text-decoration-skip-ink): al pintar un subrayado (D_LINEA con estilo 7), `_raya_con_cortes` mira las letras que van
+  detrás en la lista y `capa_rabo` (src_c/capas.c) dice de dónde a dónde tiene tinta cada una en las filas de la raya. El hueco es esa tinta
+  más un grueso por lado, como en Chrome. Solo se miran las letras que bajan de la línea; si la raya va a su altura, todas. No se guarda nada
+  en la maqueta.
+- **Rayas `double` y `wavy`**: `BORDE_DOS` y `BORDE_ONDA`; el alto del dibujo es el de toda la banda (`raya_alto`, `raya_grosor`). La onda es
+  la de Chrome: una Bézier con los puntos de control a tres veces el grueso, en un trozo de 3 + 4 veces el grueso que se repite.
+- La separación de una raya con su propio grueso, medio grueso (con `text-underline-position: from-font`, la de la letra).
+- El tachado se pinta encima del subrayado y de la raya de arriba; iba debajo.
+- **stroke-dashoffset en un hueco**: nanosvg empieza siempre pintando. `_svg_guiones_empiezan` le da los guiones ya girados, con uno de largo
+  0 delante. También en los ficheros SVG, con pathLength y con vector-effect.
+- **Letras con contorno o con degradado dentro de un grupo** (opacity, giro, inclinación): `_copia_en` no llevaba `trazo` ni `relleno`.
+  Con `opacity` sola también se hace un grupo: no tienen un color que mezclar.
+- El contorno de un `<text>` de SVG usa el mismo `trazo` que las letras de la página (eran nueve copias movidas un punto).
+
+Pruebas: `test_pintor_subrayado`, `test_svg_guiones_hueco`, `test_maqueta_letras_grupo`.
+
+Comprobado: batería de Linux, 758 de 758; Acid3, 100; en el Amiga emulado, las tres pruebas nuevas y las de subrayados; AmigaOS 4, MorphOS y
+Windows compilan; WPT, css-text-decor gana cinco y CSS2/text uno, sin pérdidas. En las 33 webs cambian las que llevan enlaces subrayados. En
+CoffinOS, una pantalla con 72 enlaces pasa de 1,1 a 3,8 ms por pintada.
