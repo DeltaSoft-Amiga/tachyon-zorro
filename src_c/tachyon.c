@@ -4576,6 +4576,24 @@ static JSValue _jsdom_modulo(JSContext *ctx, JSValueConst this_val, int argc, JS
     return v;
 }
 
+/* __dashweb_guion(codigo, nombre): un <script> en linea que mete el JavaScript (y el texto de un setTimeout o de un javascript:),
+   como los de la pagina: sus let, const y class de arriba los ven los demas, y en modo estricto tambien sus var y function, que con
+   eval se quedan dentro; lanza su error */
+static JSValue _jsdom_guion(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    size_t largo;
+    const char *codigo, *nombre;
+    JSValue v;
+    if (argc < 2) return JS_UNDEFINED;
+    codigo = JS_ToCStringLen(ctx, &largo, argv[0]);
+    if (!codigo) return JS_EXCEPTION;
+    nombre = JS_ToCString(ctx, argv[1]);
+    if (!nombre) { JS_FreeCString(ctx, codigo); return JS_EXCEPTION; }
+    v = _js_compilar_correr(ctx, codigo, largo, nombre);
+    JS_FreeCString(ctx, codigo);
+    JS_FreeCString(ctx, nombre);
+    return v;
+}
+
 /* __dashweb_definido(nombre): customElements.define de ese nombre, para :defined (jsdom_definido) */
 static JSValue _jsdom_definido(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     char *t;
@@ -6263,6 +6281,7 @@ void jsdom_motor_dom(LONG js, struct _Dash_Nodo * doc)
     JS_SetPropertyStr(m->ctx, global, "__dashweb_letras", JS_NewCFunction(m->ctx, _jsdom_letras, "__dashweb_letras", 1));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_rodado", JS_NewCFunction(m->ctx, _jsdom_rodado, "__dashweb_rodado", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_caja", JS_NewCFunction(m->ctx, _jsdom_caja, "__dashweb_caja", 1));
+    JS_SetPropertyStr(m->ctx, global, "__dashweb_guion", JS_NewCFunction(m->ctx, _jsdom_guion, "__dashweb_guion", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_modulo", JS_NewCFunction(m->ctx, _jsdom_modulo, "__dashweb_modulo", 2));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_modulo_falta", JS_NewCFunction(m->ctx, _jsdom_modulo_falta, "__dashweb_modulo_falta", 0));
     JS_SetPropertyStr(m->ctx, global, "__dashweb_definido", JS_NewCFunction(m->ctx, _jsdom_definido, "__dashweb_definido", 1));

@@ -14884,3 +14884,21 @@ su alto entero, no el recortado; lo que se pierde entre bloques hermanos (DuckDu
 Comprobado: batería de Linux 751/751 (14 saltadas), Acid3 100, cuatro pruebas en el Amiga emulado, y AmigaOS 4, MorphOS y
 Windows compilan. WPT, igual: guiones 79728/82456, 1902/2129 y 12688/14036; dibujos 8913/11057. En las 33 webs guardadas
 solo cambia DuckDuckGo, hacia Chrome. Sin medir en CoffinOS.
+
+### 2027-01-01 — Los scripts en línea que mete el JavaScript, como los de la página
+
+Un `<script>` en línea creado por el JavaScript se ejecutaba con `eval` indirecto. Eso no es un script: los `let`, `const` y `class` de
+arriba se quedaban dentro (nadie más los veía), las `var` salían borrables y, con `"use strict"` al principio, ni las `var` ni las
+`function` llegaban a la ventana. En la página de resultados de Bing, un guion de 105 KB que empieza por `"use strict"` y lleva más abajo
+`var _w = _w || {}` tenía su `_w` a `undefined` desde la primera línea y se paraba a la mitad: faltaba el botón "Rewards" y lo que
+venía detrás.
+
+- `__dashweb_guion(código, nombre)` (`_jsdom_guion`, src_c/tachyon.c): lo compila y lo ejecuta como los de la página
+  (`_js_compilar_correr`), con la dirección de la página por nombre; uno de más de 16 KB pasa por la caché de compilados. Lo usan
+  `correr`, el texto de un `setTimeout` y el de un enlace o un formulario `javascript:`. Los de dentro de un marco ya iban así.
+- `reportar`: la línea de un error es la del primer sitio de su pila que no sea del preludio.
+
+Prueba: `test_jsdom_guion_global`.
+
+Comprobado: batería de Linux 752/752, Acid3 100, Amiga emulado 4/4, AmigaOS 4, MorphOS y Windows compilan; WPT, igual que antes en
+guiones y dibujos. Sin medir en CoffinOS.
