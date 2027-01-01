@@ -14825,3 +14825,38 @@ Salió de comparar con Chrome las copias de aemet.es, docs.python.org y amazon.e
 - WPT: guiones y dibujos, igual (8909 de 11057; `compat`, 127 de 143).
 - Queda: los estados `:hover` y `:active` del tirador, los deslizadores verticales y de derecha a izquierda, y un control dentro de una caja
   girada, que no gira.
+
+### 2027-01-01 — Márgenes dentro de los enlaces, buscadores en una fila y el sitio de las fotos
+
+Se compara el alto de todas las cajas de una web con el de Chrome y se busca dónde nace cada diferencia (las que solo la heredan de lo de
+dentro no salen). De ahí:
+
+- **Márgenes a través de un enlace** (CSS 2.1 9.2.1.1 y 8.3.1). `<div><a><h2>` juntaba mal: el margen del título se quedaba dentro de la
+  caja. Ahora `_hijos_m` (lib/maqueta.dash) da los hijos como si el elemento en línea partido no estuviera; si lleva margen, borde o
+  relleno a un lado, ese lado cuenta como una línea. Un borde de 0 px no cuenta. Hacker News y casi todas las portadas.
+- **Controles en una fila flexible.** Un campo con `width: 100%` junto a un botón con `width` encoge lo que le toca: el reparto va por
+  el ancho del contenido, no por el de la caja, y el mínimo es el de su `min-width` (`_control_minimo`).
+- **Alto de los botones y desplegables.** El `line-height` de un `<button>` cuenta; el de un `<input>` de botón, solo si la página lo
+  dibuja; el de un `<select>`, nunca, y su alto no lleva la separación de la letra. El `height` puesto manda aunque sea menor que la letra.
+- **Ancho de un campo de texto sin `width`** (`_ancho_campo`): el ancho medio de su letra (`xAvgCharWidth`, redondeado solo si sube) por
+  una letra menos de las que dice `size`, más el de la más ancha (`xMax - xMin`); en un `<textarea>`, el medio por sus columnas. Antes,
+  con una letra de la página, el de sus "n": el buscador de Aemet salía 25 px estrecho. Comprobado en 90 campos con Arial, Times y
+  Courier a siete tamaños, normal y negrita.
+- **Texto de un botón**, entre sus rellenos y según su `text-align` (`_boton_texto`, lib/pintor.dash): con un icono de fondo a la
+  izquierda se escribía encima.
+- **`width` y `height` de un `<source>`** (HTML 4.8.4.3): los del elegido mandan sobre los del `<img>`. En 20 Minutos la página medía
+  2.265 px de más mientras no llegaban las fotos; ahora, 158, del ancho de las letras.
+- **`<img alt="">` que no llega:** guarda su sitio si se saben sus dos medidas.
+- **Foto absoluta con `filter: blur()`:** su caja para JavaScript ya no cuenta lo que se difumina alrededor.
+
+- **Un absoluto sin `left` ni `right` que iría en línea, sin nada escrito al lado** (CSS 2.1 10.3.7), empieza detrás de los flotantes que lleva
+  delante y tras el `text-indent` (`_est_sin_linea`, `_est_hueco`). La flecha del idioma de amazon.es salía debajo de la bandera. Prueba:
+  `test_absoluto_tras_flotante`.
+
+`test_documento_slots` tenía apuntado el margen de antes (un `<p>` dentro de dos componentes en línea se junta con el de `<body>`: 16 px y no
+24, como en Chrome).
+
+WPT: dibujos, 8913 de 11057 (+4); guiones y `compat`, igual. Batería de Linux, 748 de 748; Acid3, 100; en el Amiga emulado, las nuevas.
+
+Visto y dejado: un `<button>` de ancho fijo con un texto más largo no lo parte en dos líneas; el icono de 16 px delante del texto de una
+foto que no llega; un `<li>` con viñeta cuyo único contenido es un bloque sin texto.
