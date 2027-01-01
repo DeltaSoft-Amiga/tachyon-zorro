@@ -35134,7 +35134,26 @@ var _celda_curso_pc: Bool = false
 var _celda_natural: Int = 0
 var _celda_medida: Int = 0       # (el _celda_natural de la última)
 
-func _celda_maquetar(m: Maquetador, fh: FlexHijo, w: Int, ancho: Int, h: Int, resuelve: Bool) -> Int
+# cerrada: al medir, lo de dentro con height en % que lleva barras no cuenta (_celda_ceros)
+func _celda_maquetar(m: Maquetador, fh: FlexHijo, w: Int, ancho: Int, h: Int, resuelve: Bool, cerrada: Bool) -> Int
+    var ceros: [Nodo] = nil
+    if cerrada
+        ceros = _celda_ceros(fh.nodo)
+    end
+    if ceros != nil
+        var suyos: [String] = []
+        for c in ceros
+            suyos.push(c.estilo["height"])
+            c.estilo["height"] = "0px"
+        end
+        r = _celda_maquetar(m, fh, w, ancho, h, resuelve, false)
+        i = ceros.length - 1
+        while i >= 0
+            ceros[i].estilo["height"] = suyos[i]
+            i = i - 1
+        end
+        return r
+    end
     if h == -1
         rapida = _celda_rapida(m, fh, w, ancho)
         if rapida >= 0
@@ -35211,7 +35230,15 @@ func _celda_maquetar(m: Maquetador, fh: FlexHijo, w: Int, ancho: Int, h: Int, re
     if mnw_antes != "auto"
         ce["min-width"] = "0px"
     end
+    # (ni max-height: la fila crece con lo de dentro)
+    mxh_antes = _val(ce, "max-height", "none")
+    if mxh_antes != "none"
+        ce["max-height"] = "none"
+    end
     alto = _flex_maquetar(m, fh, w, ancho, -1, h)
+    if mxh_antes != "none"
+        ce["max-height"] = mxh_antes
+    end
     if mxw_antes != "none"
         ce["max-width"] = mxw_antes
     end
@@ -35255,6 +35282,29 @@ func _celda_maquetar(m: Maquetador, fh: FlexHijo, w: Int, ancho: Int, h: Int, re
     return alto
 end
 
+# Lo de una celda con su alto dicho (o el de su tabla) que no cuenta al medir su fila: lo que lleva height en % y barras; luego
+# llena la fila que salga (CSS Tables 3, 3.9.2). nil si no hay nada así
+func _celda_ceros(n: Nodo) -> [Nodo]
+    var r: [Nodo] = nil
+    for h in _hijos(n)
+        if h.tipo != DOM_ELEMENTO or h.estilo == nil or _oculto(h)
+            continue
+        end
+        e = h.estilo
+        if e.has("height") and str_find(e["height"], "%") >= 0
+            o = maqueta_overflow(e, 1)
+            if (o == "auto" or o == "scroll") and not _fuera_del_flujo(h)
+                if r == nil
+                    var l: [Nodo] = []
+                    r = l
+                end
+                r.push(h)
+            end
+        end
+    end
+    return r
+end
+
 # lo que ocupan los títulos de la última tabla, arriba y abajo (fuera de su caja: _bloque_en)
 var _tabla_cap_a: Int = 0
 var _tabla_cap_b: Int = 0
@@ -35271,7 +35321,11 @@ end
 
 # (una fila, también si lo está su grupo, aunque ella diga visible)
 func _fila_tapada(f: Nodo) -> Bool
-    return _tapada(f) or (f.padre != nil and f.padre.estilo != nil and _es_grupo_filas(f.padre) and _tapada(f.padre))
+    if _tapada(f)
+        return true
+    end
+    g = _pa(f)
+    return g != nil and g.estilo != nil and _es_grupo_filas(g) and _tapada(g)
 end
 
 # table-layout: fixed vale con cualquier width menos auto y max-content (CSS Tables 3, 3.2.1)
@@ -35370,7 +35424,7 @@ func _cajas_tabla(m: Maquetador, t: Nodo, filas: [Nodo], cols: [Nodo], grupos: [
             continue
         end
         r1 = r
-        while r < filas.length and (filas[r] == g or filas[r].padre == g)
+        while r < filas.length and (filas[r] == g or _pa(filas[r]) == g)
             r = r + 1
         end
         if not _es_grupo_filas(g)
@@ -35544,8 +35598,8 @@ func _grupos_reparte(t: Nodo, filas: [Nodo], altos: [Int], espv: Int, objetivo: 
     var nacio: [Int] = []
     con_cuerpo = false
     for r in (0..filas.length - 1)
-        g = filas[r].padre
-        if r == 0 or g != filas[r - 1].padre
+        g = _pa(filas[r])
+        if r == 0 or g != _pa(filas[r - 1])
             ini.push(r)
             c = -1
             if g != nil and g != t and _clase_de_grupo(g) > 0
@@ -35565,7 +35619,7 @@ func _grupos_reparte(t: Nodo, filas: [Nodo], altos: [Int], espv: Int, objetivo: 
     for k in (0..ini.length - 1)
         nacio[k] = tam[k]
         if como[k] == -2
-            tam[k] = _mayor_de(tam[k], _px(filas[ini[k]].padre.estilo, "height", 0))
+            tam[k] = _mayor_de(tam[k], _px(_pa(filas[ini[k]]).estilo, "height", 0))
         end
         suma = suma + tam[k]
     end
@@ -35596,7 +35650,7 @@ func _grupos_reparte(t: Nodo, filas: [Nodo], altos: [Int], espv: Int, objetivo: 
                 total = 0
                 for k in (0..ini.length - 1)
                     peso = 0
-                    if (como[k] == -paso or (paso == 3 and como[k] >= 0)) and not (con_cuerpo and filas[ini[k]].padre != t and _clase_de_grupo(filas[ini[k]].padre) == 2)
+                    if (como[k] == -paso or (paso == 3 and como[k] >= 0)) and not (con_cuerpo and _pa(filas[ini[k]]) != t and _clase_de_grupo(_pa(filas[ini[k]])) == 2)
                         peso = _mayor_de(tam[k], 1)
                     end
                     pesos[k] = peso
@@ -35644,7 +35698,7 @@ end
 func _con_grupo_alto(t: Nodo, filas: [Nodo]) -> Bool
     var antes: Nodo = nil
     for f in filas
-        g = f.padre
+        g = _pa(f)
         if g != antes and g != nil and g != t and _clase_de_grupo(g) > 0 and _alto_puesto(g.estilo)
             return true
         end
@@ -36005,6 +36059,21 @@ func _tabla_reparte(minc: [Int], maxc: [Int], fija: [Bool], valpc: [Int], desde:
     return r
 end
 
+# El rowspan de una celda de la fila r, sin pasar de su grupo de filas: el de un <thead> no entra en el <tbody>; 0, hasta el final de
+# él (HTML 4.9.12.1)
+func _filas_de_celda(h: Nodo, filas: [Nodo], r: Int) -> Int
+    rs = Int(dom_atributo(h, "rowspan"))
+    if rs == 1 or (rs < 1 and dom_atributo(h, "rowspan") != "0")
+        return 1
+    end
+    g = _pa(filas[r])
+    fin = r + 1
+    while fin < filas.length and (rs == 0 or fin < r + rs) and _pa(filas[fin]) == g
+        fin = fin + 1
+    end
+    return fin - r
+end
+
 func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
     e = t.estilo
     esp = 0
@@ -36041,10 +36110,7 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
             if cs < 1 or cs > 1000
                 cs = 1
             end
-            rs = Int(dom_atributo(h, "rowspan"))
-            if dom_atributo(h, "rowspan") == "0" or r + rs > filas.length
-                rs = filas.length - r
-            end
+            rs = _filas_de_celda(h, filas, r)
             if rs < 1
                 rs = 1
             end
@@ -36091,7 +36157,7 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
             if _val(e, "width", "auto") != "auto"
                 de_fila = ancho
             end
-            for g in t.hijos
+            for g in _tabla_hijos(t)
                 if g.tipo == DOM_ELEMENTO and _es_grupo_filas(g) and not _oculto(g)
                     m.cajas.push(CajaNodo(g, sin_dibujo, 0, 0, x, cy, de_fila, 0))
                 end
@@ -36225,6 +36291,8 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
     if corta
         maqueta_corte = _corte_de_fila(celdas, 0, corte_antes)
     end
+    # (con un height en % que no se sabe de qué es, como sin él)
+    alto_dicho = _alto_puesto(e) or (_alto_definido >= 0 and str_ends(_val(e, "height", "auto"), "%"))
     for cel in celdas
         if corta
             if cel.fila != fila_va
@@ -36253,7 +36321,7 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
         pieza_antes = _en_pieza
         _primera_base = -1
         _en_pieza = 0
-        cel.alto = _celda_maquetar(m, fh, w, ancho, -1, false)
+        cel.alto = _celda_maquetar(m, fh, w, ancho, -1, false, alto_dicho or _alto_puesto(cel.nodo.estilo))
         cel.natural = _celda_medida
         base_suya = _primera_base
         _primera_base = base_antes
@@ -36458,9 +36526,9 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
     # table-header-group-001)
     r = 0
     while r < filas.length
-        g = filas[r].padre
+        g = _pa(filas[r])
         r2 = r
-        while r2 + 1 < filas.length and filas[r2 + 1].padre == g
+        while r2 + 1 < filas.length and _pa(filas[r2 + 1]) == g
             r2 = r2 + 1
         end
         con_sombra = _midiendo == 0 and g != nil and g != t and g.tipo == DOM_ELEMENTO and g.estilo.has("box-shadow") and g.estilo["box-shadow"] != "none"
@@ -36606,7 +36674,7 @@ func _tabla(m: Maquetador, t: Nodo, x: Int, y: Int, ancho: Int) -> Int
             bpv = _borde(ce, "top") + _borde(ce, "bottom") + _px(ce, "padding-top", ancho) + _px(ce, "padding-bottom", ancho)
             if not _celda_estirar(m, cel, ancho, area)
                 fh = FlexHijo(cel.nodo)
-                _celda_maquetar(m, fh, cel.ancho, ancho, area - mv - bpv, resuelve)
+                _celda_maquetar(m, fh, cel.ancho, ancho, area - mv - bpv, resuelve, false)
                 cel.natural = _celda_medida
                 cel.dibujos = fh.dibujos
                 cel.caj0 = fh.caj0
@@ -36700,7 +36768,7 @@ func _orden_fila(f: Nodo, t: Nodo) -> Int
     if _val(f.estilo, "position", "static") == "relative"
         return f.orden
     end
-    g = f.padre
+    g = _pa(f)
     if g != nil and g != t and g.tipo == DOM_ELEMENTO and g.estilo != nil and _es_grupo_filas(g) and _val(g.estilo, "position", "static") == "relative"
         return g.orden
     end
@@ -36713,7 +36781,7 @@ func _movida_fila(f: Nodo, t: Nodo, lado: Int, ancho: Int) -> Int
         return 0
     end
     r = maqueta_movida(f.estilo, lado, ancho, 0)
-    g = f.padre
+    g = _pa(f)
     if g != nil and g != t and g.tipo == DOM_ELEMENTO and g.estilo != nil and _es_grupo_filas(g)
         r = r + maqueta_movida(g.estilo, lado, ancho, 0)
     end
@@ -37026,10 +37094,7 @@ func _colapsar_bordes(t: Nodo)
             if cs < 1 or cs > 1000
                 cs = 1
             end
-            rs = Int(dom_atributo(h, "rowspan"))
-            if dom_atributo(h, "rowspan") == "0" or r + rs > filas.length
-                rs = filas.length - r
-            end
+            rs = _filas_de_celda(h, filas, r)
             if rs < 1
                 rs = 1
             end
@@ -37071,16 +37136,16 @@ func _colapsar_bordes(t: Nodo)
     var fb: [BordeC] = []
     for r in (0..nf - 1)
         f = filas[r]
-        grupo = f.padre
+        grupo = _pa(f)
         en_grupo = grupo != nil and grupo != t and grupo.tipo == DOM_ELEMENTO and _es_grupo_filas(grupo)
         for lado in (0..3)
             b = _bc_de(f.estilo, lado, 5)
             if en_grupo
                 cuenta = lado == 1 or lado == 3
                 if lado == 0
-                    cuenta = r == 0 or filas[r - 1].padre != grupo
+                    cuenta = r == 0 or _pa(filas[r - 1]) != grupo
                 elif lado == 2
-                    cuenta = r == nf - 1 or filas[r + 1].padre != grupo
+                    cuenta = r == nf - 1 or _pa(filas[r + 1]) != grupo
                 end
                 if cuenta
                     b = _bc_gana(b, _bc_de(grupo.estilo, lado, 4))
@@ -37258,8 +37323,9 @@ func _colapsar_bordes(t: Nodo)
     # (los bordes de las filas y sus grupos ya van en sus celdas)
     for f in filas
         _bc_sin_bordes(f)
-        if f.padre != nil and f.padre != t and f.padre.tipo == DOM_ELEMENTO and _es_grupo_filas(f.padre)
-            _bc_sin_bordes(f.padre)
+        gf = _pa(f)
+        if gf != nil and gf != t and gf.tipo == DOM_ELEMENTO and _es_grupo_filas(gf)
+            _bc_sin_bordes(gf)
         end
     end
 end
@@ -37368,14 +37434,14 @@ end
 # <colgroup>, y un <colgroup> sin <col> por sí mismo; en grupos, el <colgroup> de cada una (o nil)
 func _columnas_tabla(t: Nodo, cols: [Nodo], grupos: [Nodo])
     var nadie: Nodo = nil
-    for h in t.hijos
+    for h in _sin_contents(t.hijos)
         if h.tipo != DOM_ELEMENTO or _oculto(h)
             continue
         end
         d = _val(h.estilo, "display", "")
         if d == "table-column-group"
             antes = cols.length
-            for k in h.hijos
+            for k in _sin_contents(h.hijos)
                 if k.tipo == DOM_ELEMENTO and not _oculto(k) and _val(k.estilo, "display", "") == "table-column"
                     for i in (1.._span_col(k))
                         cols.push(k)
@@ -37713,10 +37779,10 @@ func _filas(n: Nodo, filas: [Nodo])
 end
 
 # Los hijos de una tabla, un grupo o una fila, con su ::before y su ::after: también son celdas, filas o texto suelto (tr::before con
-# display: table-cell)
+# display: table-cell). Los de uno con display: contents, en su sitio (un <tr> o un <tbody> así, también)
 func _tabla_hijos(n: Nodo) -> [Nodo]
     if n.raro.pseudo_antes == nil and n.raro.pseudo_despues == nil
-        return n.hijos
+        return _sin_contents(n.hijos)
     end
     var r: [Nodo] = []
     if n.raro.pseudo_antes != nil
@@ -37728,7 +37794,7 @@ func _tabla_hijos(n: Nodo) -> [Nodo]
     if n.raro.pseudo_despues != nil
         r.push(n.raro.pseudo_despues)
     end
-    return r
+    return _sin_contents(r)
 end
 
 # Los hijos de una tabla con el primer grupo de cabecera delante y el primero de pie detrás (CSS 2.1 17.2)
@@ -37777,6 +37843,8 @@ end
 func _filas_de(n: Nodo, hijos: [Nodo], filas: [Nodo])
     var suelta: [Nodo] = []
     blancos = _blancos_cuentan(n)
+    # (un grupo dentro de otro no es una fila: va en una anónima, con las celdas sueltas de su lado)
+    en_grupo = _es_grupo_filas(n)
     for h in hijos
         d = ""
         if h.tipo == DOM_ELEMENTO
@@ -37790,7 +37858,7 @@ func _filas_de(n: Nodo, hijos: [Nodo], filas: [Nodo])
         if h.tipo == DOM_ELEMENTO and (d == "table-row" or (d == "" and h.nombre == "tr"))
             _tramo_anonimo(n, suelta, filas)
             filas.push(h)
-        elif h.tipo == DOM_ELEMENTO and ((d == "" and (h.nombre == "thead" or h.nombre == "tbody" or h.nombre == "tfoot")) or d == "table-row-group" or d == "table-header-group" or d == "table-footer-group")
+        elif h.tipo == DOM_ELEMENTO and not en_grupo and ((d == "" and (h.nombre == "thead" or h.nombre == "tbody" or h.nombre == "tfoot")) or d == "table-row-group" or d == "table-header-group" or d == "table-footer-group")
             _tramo_anonimo(n, suelta, filas)
             _filas(h, filas)
         elif h.tipo == DOM_ELEMENTO
@@ -37821,9 +37889,10 @@ func _celdas_de(fila: Nodo, celdas: [Nodo])
             else
                 suelta.push(h)
             end
-        elif h.tipo == DOM_TEXTO and (blancos or suelta.length > 0 or str_trim(h.texto) != "")
+        elif h.tipo == DOM_TEXTO and (blancos or (suelta.length > 0 and fila.nombre != "tr") or str_trim(h.texto) != "")
             # (el blanco entre dos cosas de la misma celda anónima es suyo, como un espacio entre dos <span>; el de
-            # detrás de la última, fuera: _tramo_anonimo. WPT table-anonymous-objects-085)
+            # detrás de la última, fuera: _tramo_anonimo. WPT table-anonymous-objects-085. En un <tr>, no, como en Chrome:
+            # dos <td> con inline-block y 50% caben en la línea)
             suelta.push(h)
         end
     end
@@ -38880,6 +38949,7 @@ func _flex_hijos(n: Nodo) -> [Nodo]
     en_fila = con_topes and not str_starts(_val(n.estilo, "flex-direction", "row"), "column")
     vieja = n.estilo.has("-dw-caja-vieja")
     var texto: Nodo = nil
+    var blanco: Nodo = nil
     for h in _hijos(n)
         if _oculto(h)
             continue
@@ -38888,23 +38958,33 @@ func _flex_hijos(n: Nodo) -> [Nodo]
             # (lo absoluto parte en dos el texto suelto de los lados)
             var corta: Nodo = nil
             texto = corta
+            blanco = corta
             continue
         end
         # (un <br> va con el texto suelto: salta de línea dentro de él)
         # (y en una caja flexible de las viejas, lo que va en línea, que no se hace bloque: todo lo seguido, una pieza)
         if h.tipo != DOM_ELEMENTO or h.nombre == "br" or vieja and str_starts(_val(h.estilo, "display", "inline"), "inline")
             if h.tipo != DOM_ELEMENTO and _solo_blanco(h) and (not vieja or texto == nil)
+                # (entre dos textos seguidos, uno de ellos en un display: contents, es un espacio)
+                if texto != nil and estilo_hay_contents
+                    blanco = h
+                end
                 continue
             end
             if texto == nil
                 texto = _anonima(n)
                 r.push(texto)
+            elif blanco != nil
+                texto.hijos.push(blanco)
             end
+            var gastado: Nodo = nil
+            blanco = gastado
             texto.hijos.push(h)
             continue
         end
         var nada: Nodo = nil
         texto = nada
+        blanco = nada
         # (un botón con estilo propio se maqueta como una caja con su texto: es él el elemento, con su relleno; en una
         # caja anónima se medía sin él y su texto salía cortado: el "Buscar" de la página de inicio; tarea 45f)
         # (una imagen es ella el elemento: su tamaño, con su proporción; _flex_base_imagen)

@@ -15174,3 +15174,24 @@ las 36 webs guardadas solo cambian las que se mueven solas. Sin medir en CoffinO
 Comprobado: el preludio abierto es idéntico byte a byte (también con ASAN); en Linux, las 171 pruebas de JavaScript y Acid3 (100); cuatro
 en el Amiga emulado; en AmigaOS 4.1, una página con JavaScript. MorphOS y Windows compilan; no se han abierto. La batería entera no se ha
 repetido: en Linux y 68k solo cambia de dónde se lee el puntero.
+
+### 2027-01-01 — Tablas: la alineación de una fila, lo que se desplaza en una celda, rowspan y display: contents
+
+- **lib/estilo.dash**: el `vertical-align` de un `<tr>` o de su grupo, dicho en una regla, es el de sus celdas, como en los navegadores (allí
+  es `inherit`). Va como pista del HTML, con el valor calculado de la fila: con `inherit` no se podría compartir el estilo de las celdas. Al
+  cambiarlo un script, se rehacen (`_fila_alinea_otra`).
+- **lib/maqueta.dash**: en una celda con alto en px, o de una tabla con alto, lo que lleva `overflow: auto|scroll` y `height` en % no cuenta al
+  medir la fila y luego la llena (`_celda_ceros`; CSS Tables 3, 3.9.2). `max-height` no acorta una celda.
+- **lib/maqueta.dash**: un `rowspan` no pasa de su grupo de filas (`_filas_de_celda`), y 0 llega hasta el final de él.
+- **lib/maqueta.dash**: los hijos de una tabla, un grupo o una fila con `display: contents` son de la tabla; el grupo de una fila se busca con
+  `_pa`. Un grupo dentro de otro va en una fila anónima. El blanco entre dos `<td>` con `inline-block` no ocupa.
+- **lib/maqueta.dash**: en una caja flexible, el blanco entre dos textos seguidos, uno de ellos en un `display: contents`, es un espacio.
+
+Pruebas: `test_tabla_contents`, `test_tabla_alinea_fila`, `test_tabla_rowspan_grupo`.
+
+Queda distinto de Chrome: una imagen con `height` en % en una celda sin alto de una tabla que sí lo tiene (Chrome la deja a su tamaño); una
+tabla con `height` en % que no se sabe de qué es, con algo que se desplaza dentro (Chrome la deja en 0).
+
+Comprobado: 783 pruebas en Linux; WPT, 8975 dibujos de 11057 (19 más, ninguno perdido) y los mismos guiones; Acid3, 100; en el Amiga emulado,
+las tres nuevas y tres de maqueta y estilos; AmigaOS 4 (16,07 MB), MorphOS (16,51) y Windows compilan, sin abrirlos. De las 36 webs guardadas
+cambian las que se mueven solas y AEMET, que pega dos celdas en línea como Chrome. Sin medir en CoffinOS.
