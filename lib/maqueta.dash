@@ -2550,9 +2550,22 @@ func _opacar_hasta(p: Pagina, d: Dibujo, hasta: Nodo)
     if _op_nodos != nil and not _opaca_arriba(d.nodo)
         return
     end
+    mil = _opacidad_junta(p, d.nodo, hasta)
+    if mil >= 1000
+        return
+    end
+    dib_color0(d, antes)
+    d.color = _mezclado(d.color, _op_detras, mil)
+end
+
+# La opacity de n y de sus padres hasta hasta, en milésimas, con el color liso que tiene detrás en _op_detras; 1000 si no hay nada
+# que mezclar o no se sabe con qué
+var _op_detras: Int = 0
+
+func _opacidad_junta(p: Pagina, de: Nodo, hasta: Nodo) -> Int
     mil = 1000
     var fuera: Nodo = nil
-    n = d.nodo
+    n = de
     while n != nil and n != hasta
         if n.tipo == DOM_ELEMENTO
             _k(n)
@@ -2564,23 +2577,68 @@ func _opacar_hasta(p: Pagina, d: Dibujo, hasta: Nodo)
         n = _ps(n)
     end
     if mil <= 0 or mil >= 1000
-        return
+        return 1000
     end
-    detras = p.fondo
+    _op_detras = p.fondo
     n = fuera
     while n != nil and n.tipo == DOM_ELEMENTO
         e = n.estilo
         if n.nombre != "html" and n.nombre != "body" and _val(e, "background-image", "none") != "none"
-            return
+            return 1000
         end
         if e.has("background-color") and css_alfa(e["background-color"]) == 255
-            detras = css_color_opaco(e["background-color"])
+            _op_detras = css_color_opaco(e["background-color"])
             break
         end
         n = _ps(n)
     end
-    dib_color0(d, antes)
-    d.color = _mezclado(d.color, detras, mil)
+    return mil
+end
+
+# Un control lo pinta lib/pintor.dash con lo que tenga su nodo: su opacity (1000, entero), con lo de detrás en
+# maqueta_control_detras, y el color de sus letras (-1: transparente del todo)
+func maqueta_control_opacidad(p: Pagina, n: Nodo) -> Int
+    if not _hay_opacidad or n.estilo == nil
+        return 1000
+    end
+    var todos: Nodo = nil
+    return _opacidad_junta(p, n, todos)
+end
+
+func maqueta_control_detras() -> Int
+    return _op_detras
+end
+
+func maqueta_control_mezcla(c: Int, detras: Int, mil: Int) -> Int
+    return _mezclado(c, detras, mil)
+end
+
+func maqueta_control_letras(p: Pagina, n: Nodo) -> Int
+    e = n.estilo
+    if e == nil
+        return 0
+    end
+    v = _val(e, "color", "black")
+    suyo = false
+    if e.has("-webkit-text-fill-color") and str_lower(e["-webkit-text-fill-color"]) != "currentcolor"
+        v = e["-webkit-text-fill-color"]
+        suyo = true
+    end
+    c = css_color_opaco(v)
+    if c < 0
+        return 0
+    end
+    a = css_alfa(v)
+    if a == 0
+        return -1
+    end
+    if a == 255 or suyo or p == nil
+        return c
+    end
+    d = _dibujo(D_TEXTO, 0, 0, 0, 0, c)
+    d.nodo = n
+    _alfa_letras(p, d)
+    return d.color
 end
 
 # El color de las letras de un estilo, sin su opacidad: -2, transparente del todo (ocupan su sitio y no se pintan). Con
@@ -3387,18 +3445,32 @@ func _contorno(m: Maquetador, n: Nodo)
     end
     # (su capa, su recorte y si es fijo, los de lo que él pintó, o lo de dentro de él)
     var ref: Dibujo = nil
+    # (mejor uno sin nada por medio que lo recorte: con un overflow: hidden dentro, el contorno quedaba recortado a él y no se veía)
     var dentro: Dibujo = nil
+    dentro_corta = false
+    mirar = true
     for d in m.pagina.dibujos
         if d.nodo == n
             ref = d
             break
-        elif dentro == nil and d.nodo != nil
-            a = _ps(d.nodo)
+        elif mirar and d.nodo != nil
+            corta = false
+            a = d.nodo
             while a != nil and a != n
+                if a.tipo == DOM_ELEMENTO and a.estilo != nil
+                    _k(a)
+                    corta = corta or a.k.k_recorta
+                end
                 a = _ps(a)
             end
             if a == n
-                dentro = d
+                if dentro == nil or not corta
+                    dentro = d
+                    dentro_corta = corta
+                end
+                mirar = corta
+            elif dentro != nil
+                mirar = false
             end
         end
     end
@@ -3406,6 +3478,7 @@ func _contorno(m: Maquetador, n: Nodo)
     recorta = ref != nil and ref.tipo != D_TEXTO or _val(e, "overflow", "visible") == "visible" and _val(e, "overflow-x", "visible") == "visible"
     if ref == nil
         ref = dentro
+        recorta = recorta and not dentro_corta
     end
     _cuantos_contornos = _cuantos_contornos + 1
     fuera = _px(e, "outline-offset", 0)
@@ -3522,6 +3595,8 @@ func _contorno(m: Maquetador, n: Nodo)
                 d.ry0 = ref.ry0
                 d.rx1 = ref.rx1
                 d.ry1 = ref.ry1
+            elif ref == dentro and dentro_corta
+                _recorte_de_fuera(d, n)
             end
         else
             _recorte_de_fuera(d, n)
@@ -6113,7 +6188,7 @@ func _bloque_de(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
         # (no queda para más: la página llega hasta aquí)
         return 0
     end
-    if _midiendo > 0 and n != _medido and _flot_fuera == nil
+    if _midiendo > 0 and n != _medido and _flot_fuera == nil and _tope_caja == nil
         # al medir, lo de dentro de una caja flex se maqueta una vez por cada medida de cada caja de fuera (con
         # 20 niveles, cientos de veces): lo ya maquetado igual en esta maqueta se resume en dos dibujos
         fw = -2
@@ -6509,7 +6584,7 @@ end
 
 # ¿Se puede guardar lo de n, o poner lo guardado, tal como está ahora el maquetador?
 func _guardable(m: Maquetador, n: Nodo) -> Bool
-    if m.cajas == nil or n.orden <= 0 or _col_lineas != nil or _marca_dentro != nil or _marca_pon != nil or _lineas_ensayo or n == _celda_curso or maqueta_traza > 0
+    if m.cajas == nil or n.orden <= 0 or _tope_caja != nil or _col_lineas != nil or _marca_dentro != nil or _marca_pon != nil or _lineas_ensayo or n == _celda_curso or maqueta_traza > 0
         return false
     end
     if _grid_sub != nil and _grid_sub.nodo == n
@@ -7970,6 +8045,88 @@ func _dibujo_clon(d: Dibujo, dx: Int, dy: Int, dorden: Int) -> Dibujo
     return r
 end
 
+# -webkit-line-clamp: la caja que se está maquetando, las líneas que aún deja ver (contando las de sus bloques) y, si ya no deja
+# más y hay más, hasta dónde llega
+var _tope_caja: Nodo = nil
+var _tope_quedan: Int = 0
+var _tope_hecho: Bool = false
+var _tope_fondo: Int = 0
+
+# ¿Van aparte sus líneas? (un contexto propio dentro de la caja: no se cuentan)
+func _tope_aparte(n: Nodo) -> Bool
+    _k(n)
+    if n.k.k_recorta or n.k.k_flota != 0 or n.k.k_pos == KP_ABSOLUTE or n.k.k_pos == KP_FIXED
+        return true
+    end
+    d = _val(n.estilo, "display", "inline")
+    return (d != "block" and d != "list-item" and d != "inline") or _aislada(n.estilo) or _es_columnas(n.estilo)
+end
+
+func _tope_bloque(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: Int) -> Int
+    caja = _tope_caja
+    quedan = _tope_quedan
+    hecho = _tope_hecho
+    fondo = _tope_fondo
+    _tope_caja = nil
+    if n.estilo.has("-tope-lineas")
+        _tope_caja = n
+        _tope_quedan = Int(n.estilo["-tope-lineas"])
+        _tope_hecho = false
+    end
+    r = _bloque_en(m, n, x, y, ancho, contenedor)
+    _tope_caja = caja
+    _tope_quedan = quedan
+    _tope_hecho = hecho
+    _tope_fondo = fondo
+    return r
+end
+
+# La última línea que se ve acaba en y; n, lo último que lleva: la caja llega hasta ahí, con el relleno y el borde de los bloques
+# que hay por medio
+func _tope_llega(n: Nodo, y: Int, ancho: Int)
+    _tope_hecho = true
+    _tope_fondo = y
+    p = n
+    while p != nil and p != _tope_caja
+        if p.tipo == DOM_ELEMENTO and p.estilo != nil and _val(p.estilo, "display", "inline") != "inline"
+            _tope_fondo = _tope_fondo + _px(p.estilo, "padding-bottom", ancho) + _borde(p.estilo, "bottom")
+        end
+        p = _ps(p)
+    end
+end
+
+# ¿Hay algo más en la caja después de n, lo último de las líneas de un bloque?
+func _tope_sigue(n: Nodo) -> Bool
+    c = n
+    bloque = false
+    while c != nil and c != _tope_caja
+        if c.tipo == DOM_ELEMENTO and c.estilo != nil and _val(c.estilo, "display", "inline") != "inline"
+            bloque = true
+        end
+        p = _ps(c)
+        if p == nil
+            return false
+        end
+        visto = false
+        for h in _hijos(p)
+            if h == c
+                visto = true
+            elif visto and h.tipo == DOM_TEXTO
+                if bloque and str_trim(h.texto) != ""
+                    return true
+                end
+            elif visto and h.tipo == DOM_ELEMENTO and h.estilo != nil
+                d = _val(h.estilo, "display", "inline")
+                if d != "none" and (bloque or d == "block" or d == "flow-root" or d == "list-item" or d == "flex" or d == "grid" or d == "table") and not _fuera_del_flujo(h) and not _es_flotante(h)
+                    return true
+                end
+            end
+        end
+        c = p
+    end
+    return false
+end
+
 func _bloque_de_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: Int) -> Int
     maqueta_bloques = maqueta_bloques + 1
     _maqueta_nivel = _maqueta_nivel + 1
@@ -7978,7 +8135,7 @@ func _bloque_de_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedo
     # solo cambia lo de dentro (tarea 76: maqueta_rehacer, si su alto no cambia)
     var flujo: Limite = nil
     pend0 = _abs_pend.length
-    if _midiendo == 0 and maqueta_limites_flujo and n != _limite_no and _flujo_candidato(n)
+    if _midiendo == 0 and maqueta_limites_flujo and n != _limite_no and _tope_caja == nil and _flujo_candidato(n)
         flujo = Limite(n, 0, 0, 0, 0, 0, 0, _cat_atomica, _cat_fondo, _alto_clave(), m.ancho_linea, m.blanco, _abs_temporal)
         flujo.flujo = true
         flujo.fx = x
@@ -8015,7 +8172,12 @@ func _bloque_de_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedo
             _base_pide = _base_pide + 1
         end
     end
-    r = _bloque_en(m, n, x, y, ancho, contenedor)
+    r = 0
+    if estilo_hay_tope and (n.estilo.has("-tope-lineas") or (_tope_caja != nil and _tope_aparte(n)))
+        r = _tope_bloque(m, n, x, y, ancho, contenedor)
+    else
+        r = _bloque_en(m, n, x, y, ancho, contenedor)
+    end
     _media_bloque = media_antes
     if con_base
         _base_pide = _base_pide - 1
@@ -8937,6 +9099,11 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     if e.has("aspect-ratio") and not es_media and _val(e, "width", "auto") == "auto"
         # (con el alto sabido, el ancho sale de la proporción y los márgenes auto lo centran)
         w = _ancho_de_alto(n, bl + br + pl + pr)
+        if w < 0 and (e.has("max-height") or e.has("min-height")) and _val(e, "height", "auto") == "auto" and _flota(n) == "" and not _fuera_del_flujo(n)
+            # (y un max-height o un min-height, con la proporción, son también topes de su ancho: un vídeo que no pasa de 400 px de
+            # alto no llena la línea)
+            w = _ancho_con_topes_de_alto(e, interior, bl + br + pl + pr, bt + bb + pt + pb)
+        end
         if w >= 0
             auto_i = _val(e, "margin-left", "0") == "auto"
             if auto_i and _val(e, "margin-right", "0") == "auto" and w < interior
@@ -9160,7 +9327,7 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     if e.has("aspect-ratio") and e["aspect-ratio"] != "auto" and _val(e, "height", "auto") == "auto"
         proporcion = _proporcion(e["aspect-ratio"])
         if proporcion > 0
-            if _val(e, "box-sizing", "content-box") == "border-box"
+            if _val(e, "box-sizing", "content-box") == "border-box" and not str_starts(e["aspect-ratio"], "auto")
                 alto_ratio = (interior + pl + pr + bl + br) * 1000 / proporcion - pt - pb - bt - bb
             else
                 alto_ratio = interior * 1000 / proporcion
@@ -9418,6 +9585,9 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
         end
         alto_contenido = alto
     end
+    if _tope_hecho and n == _tope_caja
+        alto = _tope_fondo - cy
+    end
     if n == _celda_curso
         _celda_natural = alto + bt + bb + pt + pb
     end
@@ -9428,7 +9598,10 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     end
     _alto_leido = leido_suyo
     alto_suyo = alto
-    if alto_pct >= 0
+    if alto_ratio >= 0 and alto > alto_ratio and alto_pct == alto_ratio and not _recorta(e) and (not e.has("min-height") or e["min-height"] == "auto")
+        # (el alto que da la proporción crece hasta lo de dentro, si no lo recorta: CSS Sizing 4, 6.2)
+        alto_pct = alto
+    elif alto_pct >= 0
         alto = alto_pct
     end
     if e["display"] == "list-item"
@@ -9493,13 +9666,6 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
             if e.has("box-sizing") and e["box-sizing"] == "border-box"
                 maximo = maximo - bt - bb - pt - pb
             end
-        end
-        if _alto_tope >= 0 and e.has("-tope-mide")
-            # (-webkit-line-clamp: el alto de verdad de sus líneas, no el que se calculó con la letra)
-            if e["-tope-mide"] == "1"
-                maximo = _alto_tope
-            end
-            _alto_tope = -1
         end
         if (e["display"] == "table" or e["display"] == "inline-table") and _val(e, "height", "auto") == "auto"
             # (una tabla no baja de lo que piden sus filas)
@@ -15756,7 +15922,8 @@ func _invisible(n: Nodo) -> Bool
     if e.has("visibility") and (e["visibility"] == "hidden" or e["visibility"] == "collapse")
         return true
     end
-    return e.has("opacity") and (e["opacity"] == "0" or str_starts(e["opacity"], "0.0") or e["opacity"] == ".0")
+    # (al 1 % no se ve: los botones de Amazon, encima de su texto; al 3 %, sí: el gris de sus fotos)
+    return e.has("opacity") and (e["opacity"] == "0" or ((str_starts(e["opacity"], "0.0") or str_starts(e["opacity"], ".0")) and _opacidad(e["opacity"]) < 15))
 end
 
 # Para lib/documento.dash (cambios del JavaScript sin rehacer la maqueta): si n o algún antepasado está escondido
@@ -16402,7 +16569,9 @@ func _absoluto_imagen(m: Maquetador, n: Nodo, cx: Int, cy: Int, cw: Int, ch: Int
     antes_media = m.pagina.dibujos.length
     if marco != nil
         primero = m.pagina.dibujos.length
+        _borde_entero = maqueta_grupos
         _caja_de_pieza(m, n, marco, x, y, tw, th)
+        _borde_entero = false
         x = x + marco[3] + marco[7]
         y = y + marco[0] + marco[4]
         while primero < m.pagina.dibujos.length
@@ -19239,6 +19408,38 @@ func _ancho_de_alto(n: Nodo, caja: Int) -> Int
         return _mayor_de(alto * pr / 1000 - caja, 0)
     end
     return alto * pr / 1000
+end
+
+# El ancho del contenido de una caja con aspect-ratio y el alto sin fijar, entre lo que dan con la proporción su min-height y su
+# max-height; -1 si no lo cambian. cajah y cajav: sus bordes y rellenos, a lo ancho y a lo alto
+func _ancho_con_topes_de_alto(e: {String: String}, ancho: Int, cajah: Int, cajav: Int) -> Int
+    pr = _proporcion(e["aspect-ratio"])
+    if pr <= 0
+        return -1
+    end
+    borde = _val(e, "box-sizing", "content-box") == "border-box"
+    entera = borde and not str_starts(e["aspect-ratio"], "auto")
+    w = ancho
+    for k in ["max-height", "min-height"]
+        if not e.has(k) or not (_medida_puesta(e[k]) or (_alto_definido >= 0 and _medida_en_cien(e[k])))
+            continue
+        end
+        t = _px(e, k, _mayor_de(_alto_definido, 0))
+        if borde and not entera
+            t = _mayor_de(t - cajav, 0)
+        end
+        t = t * pr / 1000
+        if entera
+            t = _mayor_de(t - cajah, 0)
+        end
+        if (k == "max-height" and w > t) or (k == "min-height" and w < t)
+            w = t
+        end
+    end
+    if w == ancho
+        return -1
+    end
+    return w
 end
 
 # De cuánto es un % de margen o de relleno de lo que va en línea: del ancho de la línea, y de nada si es el de mentira con que
@@ -25056,7 +25257,12 @@ func _control_dibujar(m: Maquetador, n: Nodo, fuente: Int, enlace: String, x: In
             mb = sin_marco
         end
         if mb != nil and not _invisible(n)
+            antes = m.pagina.dibujos.length
+            # (su borde, sin mezclar con su opacity: la pone el grupo)
+            _borde_entero = maqueta_grupos
             _caja_de_pieza(m, n, mb, x, y, w, h)
+            _borde_entero = false
+            _dar_opacidad(m, n, antes)
         end
     end
     ctl = _dibujo(D_CONTROL, x, y, w, h, 0)
@@ -27860,7 +28066,7 @@ end
 
 # Al medir lo que ocupa una caja, el text-indent de su primera línea también cuenta (sus dibujos, desde dib0): un hueco delante
 # de lo primero o, si es negativo, sin lo que se sale por la izquierda (x)
-func _sangria_contar(m: Maquetador, dib0: Int, x: Int, sangria: Int)
+func _sangria_contar(m: Maquetador, dib0: Int, x: Int, sangria: Int, linea: [Pieza])
     n = m.pagina.dibujos.length
     if dib0 >= n
         return
@@ -27884,6 +28090,23 @@ func _sangria_contar(m: Maquetador, dib0: Int, x: Int, sangria: Int)
             d.x = x
         end
         i = i + 1
+    end
+    # (y lo que no pinta nada, como una caja vacía con relleno, también ocupa: sin contarlo, la casilla de un filtro se partía en
+    # dos líneas)
+    largo = sangria
+    i = 0
+    while i < linea.length
+        if i > 0
+            largo = largo + linea[i].espacio
+        end
+        largo = largo + linea[i].ancho
+        i = i + 1
+    end
+    if largo > 0 and not _solo_hueco(linea[linea.length - 1])
+        uno = m.pagina.dibujos[dib0]
+        d = _dibujo(D_NADA, x, uno.y, largo, uno.alto, 0)
+        d.nodo = uno.nodo
+        m.pagina.dibujos.push(d)
     end
 end
 
@@ -28165,9 +28388,9 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
     # texto no cuenta, como al principio de la línea; WPT block-in-inline-nested-002)
     vacia = true
     presa = false           # (la línea no se puede cortar por ningún sitio: no se mira otra vez en cada palabra)
-    quedan = -1             # (las líneas que deja ver -webkit-line-clamp: _caja_vieja, lib/estilo.dash)
-    if e.has("-tope-lineas")
-        quedan = Int(e["-tope-lineas"])
+    quedan = -1             # (las líneas que deja ver -webkit-line-clamp: _tope_caja)
+    if _tope_caja != nil and _tope_quedan > 0
+        quedan = _tope_quedan
     end
     i_pieza = 0
     # (::first-line: la primera línea, con otra lista, prim; en prim_de, dónde sigue cada una en la de siempre)
@@ -28204,7 +28427,13 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
             presa = false
             _linea_ultima = true
             quedan = quedan - 1
-            _linea_corta = quedan == 0 and p != piezas[piezas.length - 1]
+            # (un <br> no lleva su nodo: lo último de la línea)
+            ultimo_br = p.nodo
+            if ultimo_br == nil and linea.length > 0
+                ultimo_br = linea[linea.length - 1].nodo
+            end
+            _linea_corta = quedan == 0 and (p != piezas[piezas.length - 1] or (ultimo_br != nil and _tope_sigue(ultimo_br)))
+            tope_llega = _linea_corta and not _lineas_ensayo
             cy0 = cy
             dib0 = m.pagina.dibujos.length
             _linea_antes = antes
@@ -28241,15 +28470,15 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
                 prim = nil
             end
             if sangrado != 0
-                _sangria_contar(m, dib0, x + lx, sangrado)
+                _sangria_contar(m, dib0, x + lx, sangrado, linea)
                 sangrado = 0
             end
             _linea_corta = false
             if p.desde != nil and _midiendo == 0 and m.cajas != nil and not _lineas_ensayo
                 _caja_de_salto(m, p.desde, linea, x + lx + sangria, cy0, lw - sangria, e, p.alto)
             end
-            if quedan == 0
-                _alto_tope = cy - y
+            if tope_llega
+                _tope_llega(ultimo_br, cy, ancho)
             end
             _linea_ultima = false
             if _est_nodos.length > 0 and _midiendo == 0 and not _lineas_ensayo
@@ -28396,12 +28625,12 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
                     antes = linea[linea.length - 1].nodo
                 end
                 if sangrado != 0
-                    _sangria_contar(m, dib0, x + lx, sangrado)
+                    _sangria_contar(m, dib0, x + lx, sangrado, linea)
                     sangrado = 0
                 end
                 _linea_corta = false
-                if quedan == 0
-                    _alto_tope = cy - y
+                if quedan == 0 and not _lineas_ensayo
+                    _tope_llega(linea[linea.length - 1].nodo, cy, ancho)
                 end
                 sangria = 0
                 linea.clear()
@@ -28489,15 +28718,29 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
         _linea_ultima = true
         dib0 = m.pagina.dibujos.length
         _linea_antes = antes
+        # (_poner_linea puede vaciar la lista de lo que no cabe: lo último, de antes)
+        ultimo = linea[linea.length - 1].nodo
+        if quedan > 0
+            quedan = quedan - 1
+            _linea_corta = quedan == 0 and ultimo != nil and _tope_sigue(ultimo)
+        end
+        tope_llega = _linea_corta and not _lineas_ensayo
         h = _poner_linea(m, linea, x + lx + sangria, cy, lw - sangria, e1, 0)
         cy = cy + _con_fraccion(h, su_lh, resto_lh, lleva_lh)
+        _linea_corta = false
+        if tope_llega
+            _tope_llega(ultimo, cy, ancho)
+        end
         if prim != nil and _midiendo == 0 and not _lineas_ensayo
             _primera_fondo(m, prim_capas, dib0)
         end
         if sangrado != 0
-            _sangria_contar(m, dib0, x + lx, sangrado)
+            _sangria_contar(m, dib0, x + lx, sangrado, linea)
         end
         _linea_ultima = false
+    end
+    if _tope_caja != nil and not _lineas_ensayo
+        _tope_quedan = quedan
     end
     return cy - y
 end
@@ -28953,6 +29196,10 @@ func _caja_de_pieza(m: Maquetador, nodo: Nodo, mc: [Int], x: Int, y: Int, ancho:
     elif _campo_de_pagina(nodo) and not formulario_es_fichero(nodo)
         # (un campo es blanco si la página no dice otra cosa)
         color_fondo = 16777215
+    end
+    if color_fondo >= 0 and not maqueta_grupos and ne.has("opacity") and ne["opacity"] != "1"
+        # (sin grupos, su opacity es la de su fondo, como en un bloque)
+        alfa_fondo = alfa_fondo * _opacidad(ne["opacity"]) / 1000
     end
     if color_fondo >= 0
         fd = _dibujo(D_RECT, x, y, ancho, alto, color_fondo)
@@ -29881,7 +30128,9 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
             mb = _img_marco(p.nodo.estilo, ancho)
             if mb != nil
                 if not _invisible(p.nodo)
+                    _borde_entero = maqueta_grupos
                     _caja_de_pieza(m, p.nodo, mb, ix, iy, iw, ih)
+                    _borde_entero = false
                 end
                 ix = ix + mb[3] + mb[7]
                 iy = iy + mb[0] + mb[4]
@@ -30608,7 +30857,6 @@ func _fondos_linea(m: Maquetador, linea: [Pieza], xs: [Int], ds: [Int], inicio: 
     end
 end
 
-var _alto_tope: Int = -1         # (lo que miden las líneas que deja ver)
 var _linea_corta: Bool = false   # (la línea que se pone es la última que deja ver -webkit-line-clamp, y sigue el texto)
 
 func _suelto_acaba(sueltos: [Int], hasta: Int)
@@ -39967,6 +40215,20 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
         if it.saltado
             al = "start"
         end
+        # (con aspect-ratio: si ya llena el ancho de su área, su alto es el de la proporción y no se estira; y si se estira a lo
+        # alto sin pedir el ancho, el ancho sale de ese alto. CSS Grid 6.2)
+        por_alto = false
+        if ne.has("aspect-ratio") and ne["aspect-ratio"] != "auto" and _val(ne, "width", "auto") == "auto" and _val(ne, "height", "auto") == "auto" and not _es_media(it.nodo)
+            js = _val(ne, "justify-self", "auto")
+            if js == "auto"
+                js = _val(e, "justify-items", "normal")
+            end
+            if al == "normal" and (js == "normal" or js == "stretch")
+                al = "start"
+            elif (al == "normal" or al == "stretch") and js != "stretch"
+                por_alto = true
+            end
+        end
         if al == "stretch" and _es_media(it.nodo) and _grid_media_libre(ne)
             # (una imagen estirada: el ancho, el de su área si también lo pide; si no, por su proporción)
             js = _val(ne, "justify-self", "auto")
@@ -39998,6 +40260,18 @@ func _grid(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
                 var sub_antes: GridSub = _grid_sub
                 if _es_subgrid(it.nodo, "columns") or _es_subgrid(it.nodo, "rows")
                     _grid_sub = _grid_sub_para(it, cols, filas, gap_c, gap_f, areas, lineas_c, lineas_f, true, true)
+                end
+                if por_alto
+                    # (con border-box, la proporción es de la caja entera)
+                    bph = _borde(ne, "left") + _borde(ne, "right") + _px(ne, "padding-left", area_w) + _px(ne, "padding-right", area_w)
+                    pr = _proporcion(ne["aspect-ratio"])
+                    w = h * pr / 1000
+                    if _val(ne, "box-sizing", "content-box") == "border-box" and not str_starts(ne["aspect-ratio"], "auto")
+                        w = (h + bpv) * pr / 1000 - bph
+                    end
+                    if pr > 0
+                        it.ancho_ext = _mayor_de(w, 0) + bph + _px(ne, "margin-left", area_w) + _px(ne, "margin-right", area_w)
+                    end
                 end
                 it.alto = _flex_maquetar(m, fh, it.ancho_ext, area_w, it.ancho_ext - _px(ne, "margin-left", area_w) - _px(ne, "margin-right", area_w) - _borde(ne, "left") - _borde(ne, "right") - _px(ne, "padding-left", area_w) - _px(ne, "padding-right", area_w), h)
                 _grid_sub = sub_antes
@@ -43240,6 +43514,15 @@ func maqueta_quitar_puede(p: Pagina, doc: Nodo, b: Nodo, viejo: {String: String}
     end
     if b.raro.caja_fija or b.caja_h <= 0 or b.nombre == "html" or b.nombre == "body"
         return _quit_no("fijo, sin alto, html o body")
+    end
+    if estilo_hay_tope
+        q = a
+        while q != nil and q.estilo != nil
+            if q.estilo.has("-tope-lineas")
+                return _quit_no("cuenta para -webkit-line-clamp")
+            end
+            q = _pa(q)
+        end
     end
     d0 = _val(viejo, "display", "inline")
     if d0 != "block" and d0 != "flow-root"

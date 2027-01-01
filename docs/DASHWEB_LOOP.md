@@ -14757,3 +14757,21 @@ cosas que no se hacen (`animation-timeline`, `font-size-adjust`, `mask-type`...)
   vertical también es una caja flexible, y sus márgenes no se juntan. `webkit-box-blockify` pide que lo de en línea se haga bloque: Chrome no
   lo hace, y aquí tampoco.
 - WPT: guiones sin cambios; dibujos, de 8898 a 8899 de 11057.
+
+### 2027-01-01 — Proporciones, recorte a N líneas y controles translúcidos
+
+- **`aspect-ratio`**: el contenido agranda la caja si no recorta; `max-height` y `min-height` pasan por la proporción a lo ancho
+  (`_ancho_con_topes_de_alto`); con `auto 2/1`, la caja de contenido; y en una rejilla, la pieza que llena su columna no se estira a lo alto.
+  Las secciones de una portada de noticias quedan a la misma altura. Prueba: `test_proporcion_topes`.
+- **`-webkit-line-clamp`** cuenta las líneas de toda la caja, también las de los bloques de dentro (`_tope_caja`, `_tope_bloque`,
+  `_tope_llega`): acaba donde la última que se ve, con su letra de verdad, más el relleno de los bloques de por medio; los puntos salen si
+  sigue algo (`_tope_sigue`), y lo que lleva contexto propio no cuenta. Ya no recorta por su cuenta: eso lo pide la página con `overflow`.
+  Lo de dentro no se guarda ni se maqueta solo, porque depende de las líneas de antes. Prueba: `test_recorte_lineas`.
+- **Los controles** respetan `color: transparent`, `-webkit-text-fill-color`, el color con transparencia y `opacity`, también la de quien los
+  lleva dentro: el pintor mezcla sus colores con lo liso de detrás (`_tinta`, `maqueta_control_letras`). Su caja va en un grupo, y el borde de
+  una imagen o de un control translúcido ya no se mezcla dos veces. `opacity` por debajo del 1,5 % es invisible; antes, todo lo que empezara
+  por 0.0. Prueba: `test_controles_tinta`.
+- **El contorno** (`outline`) de una caja que lleva dentro algo con `overflow: hidden` ya se ve: tomaba el recorte de lo de dentro.
+- **Sangría negativa** al medir una caja: lo que no pinta nada, como una etiqueta vacía con relleno, también ocupa. Las casillas de los filtros
+  de una tienda bajaban en escalera.
+- WPT: dibujos 8899 → 8900 de 11057; los guiones, igual.
