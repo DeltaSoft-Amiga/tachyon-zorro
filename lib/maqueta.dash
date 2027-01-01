@@ -552,6 +552,8 @@ struct Pagina
     svg_formas: [SvgFormas] = nil  # las formas de sus <svg>, para saber cuál hay bajo el ratón (lib/svg_punto.dash)
     gu_alto: Int = 0          # (y el alto de la ventana con que se hicieron)
     con_fondo: Bool = false # (el color de fondo lo dice <html> o <body>: mix-blend-mode se mezcla con él)
+    fondo_solo: Int = 0       # el color de fondo sin mezclar y su opacidad: el de un <iframe> deja ver la página de fuera
+    fondo_alfa: Int = 255
 end
 
 # Un trozo de una línea: una palabra (o una imagen, o un salto de línea forzado)
@@ -1078,6 +1080,10 @@ func _hijos(n: Nodo) -> [Nodo]
             end
         end
         return solo
+    end
+    if n.raro.pseudo_antes != nil and n.raro.pseudo_antes.nombre == "::content"
+        # (content: url(...) en el elemento: solo se ve la imagen)
+        return [n.raro.pseudo_antes]
     end
     # (con Shadow DOM, lo de su sombra y lo que va en sus <slot>: dom_vistos; tarea 81a)
     hijos = n.hijos
@@ -2630,6 +2636,10 @@ func _alfa_letras(p: Pagina, d: Dibujo)
                 break
             end
         end
+        if n == _raiz_color
+            # (ya está en el fondo de la página)
+            break
+        end
         if e.has("background-color")
             a = css_alfa(e["background-color"])
             c = css_color_opaco(e["background-color"])
@@ -2652,10 +2662,12 @@ func _alfa_letras(p: Pagina, d: Dibujo)
     d.color = _mezclado(d.color, detras, alfa * 1000 / 255)
 end
 
+# (la opacidad, en 255 partes, y redondeando: los mismos colores que Chrome)
 func _mezclado(c: Int, detras: Int, mil: Int) -> Int
-    r = (c / 65536 * mil + detras / 65536 * (1000 - mil)) / 1000
-    v = (c / 256 % 256 * mil + detras / 256 % 256 * (1000 - mil)) / 1000
-    a = (c % 256 * mil + detras % 256 * (1000 - mil)) / 1000
+    k = (mil * 255 + 500) / 1000
+    r = (c / 65536 * k + detras / 65536 * (255 - k) + 127) / 255
+    v = (c / 256 % 256 * k + detras / 256 % 256 * (255 - k) + 127) / 255
+    a = (c % 256 * k + detras % 256 * (255 - k) + 127) / 255
     return r * 65536 + v * 256 + a
 end
 
@@ -3177,9 +3189,10 @@ func maquetar(doc: Nodo, ancho: Int) -> Pagina
     # (el lienzo lleva el fondo de <html>; solo si no tiene, el de <body>: CSS 2.1 14.2. Antes el de <body> pisaba al de
     # <html> y el plateado de Acid3 salía blanco)
     _raiz_fondo = nil
+    _raiz_color = nil
     _raiz_caja = nil
     for raiz in [cuerpo, html]
-        if raiz == nil or (raiz == cuerpo and not _sube_el_fondo(html, cuerpo)) or _val(html.estilo, "display", "block") == "none"
+        if raiz == nil or (raiz == cuerpo and (not _sube_el_fondo(html, cuerpo) or _con_fondo_suyo(html.estilo))) or _val(html.estilo, "display", "block") == "none"
             continue
         end
         if _val(raiz.estilo, "background-image", "none") != "none" and not _clip_texto(raiz.estilo)
@@ -3187,9 +3200,23 @@ func maquetar(doc: Nodo, ancho: Int) -> Pagina
         elif raiz == html and raiz.estilo.has("background-color") and css_alfa(raiz.estilo["background-color"]) > 0
             _raiz_fondo = nil
         end
-        if raiz.estilo.has("background-color") and css_color(raiz.estilo["background-color"]) >= 0
-            p.fondo = css_color(raiz.estilo["background-color"])
-            p.con_fondo = true
+        if raiz.estilo.has("background-color") and css_color_opaco(raiz.estilo["background-color"]) >= 0
+            alfa = css_alfa(raiz.estilo["background-color"])
+            if html.estilo.has("opacity")
+                # (la de <html> también cuenta para el fondo de la página: es de su grupo)
+                alfa = alfa * _opacidad(html.estilo["opacity"]) / 1000
+            end
+            if alfa > 0
+                # (un color translúcido, sobre el blanco de la ventana: Compositing 1, 10)
+                p.fondo = _mezclado(css_color_opaco(raiz.estilo["background-color"]), 16777215, alfa * 1000 / 255)
+                p.con_fondo = true
+                p.fondo_solo = css_color_opaco(raiz.estilo["background-color"])
+                p.fondo_alfa = alfa
+                _raiz_color = nil
+                if alfa < 255
+                    _raiz_color = raiz
+                end
+            end
         end
     end
     marcos = _frameset_de(html)
@@ -3236,6 +3263,7 @@ func maquetar(doc: Nodo, ancho: Int) -> Pagina
     end
     _raiz_fondo = nil
     _opacar_todos(p, p.dibujos)
+    _raiz_color = nil
     if p.limites != nil
         _limites_fuera(p, p.limites)
     end
@@ -4078,7 +4106,7 @@ func _rodillos_puestos(p: Pagina, doc: Nodo, nuevos: [Rodillo])
     var ultimos: [Int] = []
     for r in nuevos
         # (unos pocos píxeles son la letra, algo más alta que su línea: sin barra)
-        if (r.mano_x and r.max_x > 4 or r.mano_y and r.max_y > 4) and _val(r.nodo.estilo, "scrollbar-width", "auto") != "none" and not _invisible(r.nodo)
+        if (r.mano_x and r.max_x > 4 or r.mano_y and r.max_y > 4) and not _invisible(r.nodo) and _barra_de(r.nodo)[0] + _barra_de(r.nodo)[1] > 0
             con_barra.push(r)
             ultimos.push(-1)
         end
@@ -4104,12 +4132,13 @@ func _rodillos_puestos(p: Pagina, doc: Nodo, nuevos: [Rodillo])
         if ultimo >= 0
             de = p.dibujos[ultimo]
             cuantas = 0
-            if r.mano_y and r.max_y > 4
+            hay = _barra_de(r.nodo)
+            if r.mano_y and r.max_y > 4 and hay[1] > 0
                 r.tira_y = _tirador_nuevo(r, de)
                 p.dibujos.insert(ultimo + 1, r.tira_y)
                 cuantas = cuantas + 1
             end
-            if r.mano_x and r.max_x > 4
+            if r.mano_x and r.max_x > 4 and hay[0] > 0
                 r.tira_x = _tirador_nuevo(r, de)
                 p.dibujos.insert(ultimo + 1, r.tira_x)
                 cuantas = cuantas + 1
@@ -4245,8 +4274,57 @@ end
 
 const RODILLO_BARRA = 6
 
+# Las barras de n: el grueso de la de abajo y el de la de la derecha (0, sin ella), el color del tirador y su opacidad. Lo dicen
+# scrollbar-width y scrollbar-color; si ninguna dice nada, ::-webkit-scrollbar (CSS Scrollbars 1 y Chrome)
+func _barra_de(n: Nodo) -> [Int]
+    grueso = _val(n.estilo, "scrollbar-width", "auto")
+    if grueso == "none"
+        return [0, 0, 0, 0]
+    end
+    color = 10066329
+    alfa = 255
+    g = RODILLO_BARRA
+    if grueso == "thin"
+        g = 4
+    end
+    gx = g
+    gy = g
+    v = estilo_de_tabla(n, "scrollbar-color")
+    suyo = n.raro.barra_pe
+    if v != "" and v != "auto"
+        cs = css_partir(str_trim(v), 32)
+        v = ""
+        if cs.length == 2
+            v = cs[0]
+        end
+    elif suyo != nil and grueso == "auto"
+        if suyo.has("no-x")
+            gx = 0
+        end
+        if suyo.has("no-y")
+            gy = 0
+        end
+        v = suyo.get("color", "")
+    else
+        v = ""
+    end
+    if v != "" and css_color_opaco(v) >= 0
+        color = css_color_opaco(v)
+        alfa = css_alfa(v)
+        if alfa == 0
+            return [0, 0, 0, 0]
+        end
+    end
+    return [gx, gy, color, alfa]
+end
+
 func _tirador_nuevo(r: Rodillo, de: Dibujo) -> Dibujo
-    d = _dibujo(D_RECT, 0, 0, RODILLO_BARRA, RODILLO_BARRA, 10066329)
+    b = _barra_de(r.nodo)
+    g = _mayor_de(b[0], b[1])
+    d = _dibujo(D_RECT, 0, 0, g, g, b[2])
+    if b[3] < 255
+        dib_espaciado(d, b[3])
+    end
     d.nodo = r.nodo
     d.cat = de.cat
     d.capa = de.capa
@@ -4288,14 +4366,14 @@ func _tiradores(r: Rodillo)
     k = r.marca
     if r.tira_y != nil
         v = _tirador(k.alto - 4, k.alto, r.max_y, r.y, r.atras_y)
-        r.tira_y.x = k.x + k.ancho - RODILLO_BARRA - 2
+        r.tira_y.x = k.x + k.ancho - r.tira_y.ancho - 2
         r.tira_y.y = k.y + 2 + v[0]
         r.tira_y.alto = v[1]
     end
     if r.tira_x != nil
         v = _tirador(k.ancho - 4, k.ancho, r.max_x, r.x, r.atras_x)
         r.tira_x.x = k.x + 2 + v[0]
-        r.tira_x.y = k.y + k.alto - RODILLO_BARRA - 2
+        r.tira_x.y = k.y + k.alto - r.tira_x.alto - 2
         if k.alto < 30
             # (en una caja baja, más fina: que no tape la línea)
             r.tira_x.alto = 3
@@ -8972,8 +9050,8 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
     end
     # background-clip: text: el fondo solo se ve dentro de las letras (las pinta _palabras con su color)
     recorta_texto = _clip_texto(e)
-    if recorta_texto or n == _raiz_fondo
-        # (el de la raíz, en toda la página: _telon)
+    if recorta_texto or n == _raiz_fondo or n == _raiz_color
+        # (el de la raíz, en toda la página: _telon y Pagina.fondo)
         fondo = -1
     end
     # (sombra, fondo, imagen de fondo y bordes: el paso de los fondos de los bloques)
@@ -10593,7 +10671,13 @@ end
 # El fondo con imágenes de <html> o, si no tiene, el de <body>: en toda la página, colocado en la caja de <html> (CSS
 # Backgrounds 3, 2.11). Con background-attachment: fixed, en la vista
 var _raiz_fondo: Nodo = nil
+var _raiz_color: Nodo = nil      # la que da el color de la página, si es translúcido: no se pinta otra vez en su caja
 var _raiz_caja: [Int] = nil
+
+# ¿Lleva <html> su propio fondo, color o imagen? Entonces el de <body> se queda en su caja (CSS Backgrounds 3, 2.11.2)
+func _con_fondo_suyo(e: {String: String}) -> Bool
+    return _val(e, "background-image", "none") != "none" or (e.has("background-color") and css_alfa(e["background-color"]) > 0)
+end
 
 func _sube_el_fondo(html: Nodo, cuerpo: Nodo) -> Bool
     d = _val(cuerpo.estilo, "display", "block")

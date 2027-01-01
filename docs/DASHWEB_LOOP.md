@@ -14714,3 +14714,24 @@ Sobre los fallos de CSS 2 de WPT, que es lo que usan esas páginas, y siempre co
 - WPT: guiones sin cambios (m 79728/82456, n 1902/2129, o 12663/14035); dibujos 8891 de 11057.
 - Sin arreglar: `font: var(--x)` con `caption` o con `oblique 10deg`; `<object>` da su `load` dos veces;
   `<video preload=metadata>` no da `loadedmetadata`.
+
+### 2027-01-01 — Fondos translúcidos, `content` con una imagen y las barras de las cajas
+
+- **Fondo translúcido de la página** (`tests/test_fondo_translucido`): `html` o `body` con `rgba()` se pintaba entero o no se pintaba. Ahora se
+  mezcla con el blanco de debajo, cuenta la `opacity` de `<html>` y, si los dos llevan color, el de `<body>` se queda en su caja. En un
+  `<iframe>` con ese fondo se ve la página de fuera (`Pagina.fondo_solo` y `fondo_alfa`, `_marco_pintar`).
+- Cambiar con el ratón solo la opacidad de un fondo (`rgba(0,0,0,.6)` a `.9`) no lo repintaba (`_documento_otro_color`).
+- **La mezcla de colores es la de Chrome**: la opacidad en 255 partes y con redondeo (`_mezclado`). 108 de 108 componentes iguales; antes
+  fallaban 17, por uno.
+- **`content: url()` en un elemento** (`tests/test_content_imagen`): se ve la imagen en vez de lo que lleva dentro; en un `<img>`, en vez de
+  la suya. `content` admite `image-set()` (la primera). Una `url()` con comillas sueltas dentro no vale, como en Chrome.
+- **Barras de las cajas que se desplazan** (`tests/test_barras_estilo`): toman el color de `scrollbar-color` (se hereda), con `scrollbar-width:
+  thin` son más finas, y `::-webkit-scrollbar { display: none }`, el ancho 0 o el color transparente las quitan. El color de
+  `::-webkit-scrollbar-thumb` vale si no hay `scrollbar-color`. Doce de las webs guardadas lo usan. Sin hacer: el color del carril, las puntas
+  redondas y `:hover` del tirador.
+- El campo de fichero toma el color de letra de su sitio, y apagado sale gris.
+- `relList`, `htmlFor`, `sandbox` y `sizes` solo existen en los elementos de HTML (`relList`, también en el `<a>` de SVG).
+- Las sombras de letras difuminadas, medidas en CoffinOS: una página con 17 tarda 12 ms más por pintada. No hace falta guardarlas.
+- WPT: guiones sin pérdidas (`dom/lists/DOMTokenList-coverage-for-attributes`, de 153 a 174); dibujos, de 8891 a 8898 de 11057. Deja de pasar
+  `element-replacement-on-replaced-element.tentative`, que pide lo contrario que `element-replacement-image-src.tentative`.
+- En RTVE ya no sale una barra gris debajo de la lista de temas (la página la quita con `::-webkit-scrollbar`).
