@@ -147,6 +147,11 @@ const ID_SITIO_JS = 208        # menú Herramientas: el JavaScript de esta web, 
 const ID_SITIO_IMG = 209
 const ID_SITIOS = 210          # y las que tienen algo cambiado (tachyon:sitios)
 const ID_COPIAR_MENU = 207     # menú Edición: copiar; el del botón derecho (ID_COPIAR) es siempre de la página
+const ID_PEGAR_IR = 211        # menú Edición y el de la barra de la dirección: ir a la que hay en el portapapeles
+const ID_BARRA_CORTAR = 212    # el botón derecho sobre la barra de la dirección
+const ID_BARRA_COPIAR = 213
+const ID_BARRA_PEGAR = 214
+const ID_BARRA_TODO = 215
 const ID_CERRADA = 100    # + número de ventana: su botón de cerrar
 const ID_RATON = 120      # + número de ventana: el ratón se movió sobre su página (o salió; D63, tarea 37f3)
 const ID_ARRASTRE = 150   # + número de ventana: el ratón se mueve sobre su página con el botón pulsado, o lo suelta
@@ -310,6 +315,7 @@ end
 var dw_poca_memoria: Int = 4096
 
 var dw_ventanas: [Ventana] = []
+var dw_ultima_activa: Ventana = nil    # la última que se vio activa
 # El informe de depuración (tarea 54): el que enseña tachyon:informe (se manda ese) y la última página que se abrió
 var dw_informe: String = ""
 var dw_ultima_pagina: String = ""
@@ -1826,7 +1832,7 @@ func direccion_escrita(t: String) -> String
     if atajo != ""
         return direccion_de_busqueda(atajo, atajo_texto(t))
     end
-    if es_busqueda(t)
+    if es_busqueda(t) and not es_ruta_del_disco(t)
         return direccion_de_busqueda(buscador_elegido(), t)
     end
     if t != ""
@@ -3469,6 +3475,46 @@ func guardar_pagina(w: Ventana)
     end
 end
 
+# La primera línea con algo del portapapeles, como la quiere la barra de la dirección
+func portapapeles_linea() -> String
+    texto = clip_read_text()
+    if not control_en_utf8()
+        texto = utf8_to_latin1(texto)
+    end
+    texto = str_trim(str_replace(str_replace(texto, "\r", "\n"), "\t", " "))
+    i = str_find(texto, "\n")
+    if i >= 0
+        texto = str_trim(texto[:i])
+    end
+    return texto
+end
+
+# Pegar e ir, como en Chrome (lo pidió Anubis): a la dirección copiada, o a buscar esas palabras, sin pasar por la barra
+func pegar_e_ir(w: Ventana)
+    texto = portapapeles_linea()
+    if texto == ""
+        dw_estado(w, tr(754, "There's no text to paste"))
+        return
+    end
+    sugerencias_cerrar(w)
+    navegar(w, direccion_escrita(texto))
+end
+
+# El botón derecho sobre la barra de la dirección (lo pidió Anubis). MUI 5 trae uno suyo en sus campos, pero sin
+# "pegar e ir" y con el programa parado mientras está abierto; MUI 3.8, ninguno
+func menu_de_la_barra(w: Ventana, ev: Int)
+    if mui_active_object(w.v.window) != w.v.url
+        activar(w.v.window, w.v.url)
+    end
+    if ev == ID_BARRA_TODO
+        mui_string_edit(w.v.url, 3)
+    elif ev == ID_BARRA_PEGAR
+        pegar(w)
+    else
+        menu_copiar(w, ev == ID_BARRA_CORTAR)
+    end
+end
+
 # Amiga+V (menú Proyecto, tarea 70; lo contaron Alex Agauser y Ferrán García): el String de MUI 3.8 no pega (mete
 # una "v"). Con la barra de direcciones activa, la primera línea del portapapeles donde está el cursor; con la página
 # activa y un campo con el foco, en ese campo (como con el puntero sobre la página, tarea 59). Con MUI 3.8, Amiga+V
@@ -3476,16 +3522,8 @@ end
 func pegar(w: Ventana)
     activo = mui_active_object(w.v.window)
     if activo == w.v.url
-        texto = clip_read_text()
-        if not control_en_utf8()
-            texto = utf8_to_latin1(texto)
-        end
-        i = str_find(texto, "\n")
-        if i >= 0
-            texto = texto[:i]
-        end
-        texto = str_trim(str_replace(str_replace(texto, "\r", ""), "\t", " "))
-        if texto == ""
+        texto = portapapeles_linea()
+        if texto == "" or mui_string_edit(w.v.url, 2)
             return
         end
         antes = mui_get_text(w.v.url)
@@ -3577,12 +3615,20 @@ func campo_cortar(w: Ventana) -> Bool
     return true
 end
 
-# Copiar y cortar del menú Edición: con el cursor en la barra de la dirección o en la de buscar, lo que tenga (MUI no dice
-# qué parte está marcada); si no, lo de la página. Van sin tecla en el menú: en el escritorio los atajos de los menús se
+# Copiar y cortar del menú Edición: con el cursor en la barra de la dirección o en la de buscar, lo marcado (con MUI 3.8, que
+# no marca, todo lo que tenga); si no, lo de la página. Van sin tecla en el menú: en el escritorio los atajos de los menús se
 # miran antes que el campo, y Ctrl+C dejaría de copiar lo marcado en la barra
 func menu_copiar(w: Ventana, cortar: Bool)
     activo = mui_active_object(w.v.window)
     if activo != 0 and (activo == w.v.url or activo == w.v.busca_texto)
+        que = 1
+        if cortar
+            que = 0
+        end
+        if mui_string_edit(activo, que)
+            dw_estado(w, tr(580, "Copied"))
+            return
+        end
         t = mui_get_text(activo)
         if not control_en_utf8()
             t = latin1_to_utf8(t)
@@ -7303,6 +7349,10 @@ func ventana_vacia() -> Ventana
     mui_canvas_buffered(v.pagina, true)
     mui_on_close(v.window, ID_CERRADA + k)
     mui_on_drop(v.window, ID_SOLTADO + k)
+    if os_name() == "AmigaOS" and library_version("muimaster.library") < 20
+        # (los campos de MUI 3.8 no marcan nada)
+        mui_set_enabled(v.barra_todo, false)
+    end
     if dw_abierta_ms < 0
         dw_abierta_ms = time_ms()
     end
@@ -7408,9 +7458,17 @@ func leer_pagina(w: Ventana)
     navegar(w, "tachyon:lectura")
 end
 
+# Una ruta entera de Linux (/home/...); las del Amiga y las de Windows llevan dos puntos
+func es_ruta_del_disco(d: String) -> Bool
+    return str_starts(d, "/") and os_name() != "AmigaOS"
+end
+
 # Una dirección escrita sin esquema ("amiga.org", o con su puerto "localhost:8080", "127.0.0.1:8080/x"), con http://;
 # las que llevan esquema o son una ruta del Amiga ("Work:pagina.html"), tal cual
 func con_esquema(d: String) -> String
+    if es_ruta_del_disco(d)
+        return d
+    end
     p = str_find(d, ":")
     if p < 0
         return "http://" + d
@@ -7654,12 +7712,18 @@ func activa() -> Ventana
     for w in dw_ventanas
         if w.abierta
             if mui_window_active(w.v.window)
+                dw_ultima_activa = w
                 return w
             end
             if primera == nil
                 primera = w
             end
         end
+    end
+    # (ninguna: la última que lo estuvo. En el Amiga, el menú del botón derecho es una ventana aparte, y al elegir puede que la
+    # de Tachyon aún no lo esté otra vez)
+    if dw_ultima_activa != nil and dw_ultima_activa.abierta
+        return dw_ultima_activa
     end
     return primera
 end
@@ -8156,6 +8220,14 @@ Main
             end
             if ev == ID_COPIAR_MENU or ev == ID_CORTAR
                 menu_copiar(w, ev == ID_CORTAR)
+                continue
+            end
+            if ev == ID_PEGAR_IR
+                pegar_e_ir(w)
+                continue
+            end
+            if ev >= ID_BARRA_CORTAR and ev <= ID_BARRA_TODO
+                menu_de_la_barra(w, ev)
                 continue
             end
             if ev == ID_IR

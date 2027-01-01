@@ -7,6 +7,9 @@ sale viva (lib/viva.dash), y al borrar cookies o caché la de la sesión se pide
 nada, atrás sí la trae viva: así se sabe que la prueba mira lo que dice. Y con el programa en una carpeta de solo lectura,
 lo suyo va a ENVARC:Tachyon/ y sigue ahí al volver a abrirlo (lib/datos.dash).
 
+Y la barra de la dirección: su menú del botón derecho copia, corta y pega, "pegar e ir" va a lo copiado, y una ruta del
+disco escrita ahí se abre.
+
 Uso: tests/test_navegador_datos.py [TROZO DEL NOMBRE...]. Lo pasa también tools/tests_nativo.py. Compila src/dashweb.dash con
 $DASH_NATIVO. Los clics van por tiempo (DASH_EVENTS): si la máquina va cargada y no llegan, se repite más despacio."""
 import hashlib
@@ -25,6 +28,8 @@ ROOT = Path(__file__).resolve().parent.parent
 DASH = os.environ.get("DASH_NATIVO") or str(Path.home() / "Projects/dash/dash")
 # (sin los iconos del paquete al lado, los botones llevan su nombre: el de atrás y la barra de la dirección, ahí)
 ATRAS, DIRECCION, PAGINA = "70,68", "690,68", "300,300"
+# (las opciones del menú de la barra, abierto en DIRECCION)
+CORTAR, COPIAR, PEGAR, PEGAR_IR = "726,92", "726,136", "726,180", "726,225"
 
 
 class Servidor(http.server.BaseHTTPRequestHandler):
@@ -54,11 +59,17 @@ def huella(cajon):
 
 
 def corre(exe, raiz, url, pasos, paso_ms, *args):
-    """Abre url y hace un paso cada paso_ms: un clic ("x,y") o una dirección. La traza"""
+    """Abre url y hace un paso cada paso_ms: un clic ("x,y"), el menú de la barra ("menu x,y": la opción de ahí), Return o una
+    dirección. La traza"""
     ev, t = [], paso_ms
     for p in pasos:
         if re.fullmatch(r"\d+,\d+", p):
             ev.append(f"click@{t}:{p}")
+        elif p.startswith("menu "):
+            ev += [f"rclick@{t}:{DIRECCION}", f"click@{t + 400}:{p[5:]}"]
+            t += 400
+        elif p == "\n":
+            ev.append(f"key@{t}:\n")
         else:
             # (la barra de la dirección: al final, borrarla entera, y la nueva con su intro)
             ev += [f"click@{t}:{DIRECCION}", f"raw@{t + 100}:107"] + [f"raw@{t + 120 + i * 5}:14" for i in range(60)]
@@ -171,6 +182,20 @@ def main():
             exe.parent.chmod(0o755)
         return ""
 
+    def barra(sv, ms, d, pasos, veces):
+        # (una que no está: sin caché, cada visita es una petición)
+        sv.pedidas.clear()
+        corre(monta(raiz, compilado, d), raiz, f"http://127.0.0.1:{sv.server_port}/otra", pasos, ms)
+        n = [p for p, _ in sv.pedidas if p == "/otra"]
+        return "" if len(n) == veces else f"pedida {len(n)} veces, y no {veces}"
+
+    def ruta(sv, ms, d):
+        sv.pedidas.clear()
+        exe = monta(raiz, compilado, d)
+        (exe.parent / "local.html").write_text(f"<img src='http://127.0.0.1:{sv.server_port}/foto'>")
+        corre(exe, raiz, f"http://127.0.0.1:{sv.server_port}/otra", [str(exe.parent / "local.html")], ms)
+        return "" if "/foto" in [p for p, _ in sv.pedidas] else "no se abrió"
+
     try:
         compilado = raiz / "compilado"
         if os.environ.get("TACHYON_LINUX"):       # (uno ya compilado)
@@ -188,6 +213,10 @@ def main():
                 ("borrar el historial", borrar, "tachyon:borrar?hacer=1&historial=1", []),
                 ("la ventana privada no toca la caché del disco", privada),
                 ("donde no se puede escribir, en ENVARC:", solo_lectura),
+                ("el menú de la barra: copiar, y pegar e ir", barra, ["menu " + COPIAR, "tachyon:ayuda", "menu " + PEGAR_IR], 2),
+                ("el menú de la barra: cortar la deja vacía", barra, ["menu " + CORTAR, "\n"], 1),
+                ("el menú de la barra: cortar, pegar y Return", barra, ["menu " + CORTAR, "menu " + PEGAR, "\n"], 2),
+                ("una ruta del disco en la barra", ruta),
             ]]
             for c in casos:
                 c.result()          # (lo que se haya roto en la prueba misma)

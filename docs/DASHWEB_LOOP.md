@@ -15174,3 +15174,16 @@ las 36 webs guardadas solo cambian las que se mueven solas. Sin medir en CoffinO
 Comprobado: el preludio abierto es idéntico byte a byte (también con ASAN); en Linux, las 171 pruebas de JavaScript y Acid3 (100); cuatro
 en el Amiga emulado; en AmigaOS 4.1, una página con JavaScript. MorphOS y Windows compilan; no se han abierto. La batería entera no se ha
 repetido: en Linux y 68k solo cambia de dónde se lee el puntero.
+
+### 2027-01-01 — El botón derecho en la barra de la dirección, y un menú que no para la página (lo pidió Anubis)
+
+- **src/navegador.dashui**, **src/dashweb.dash**: la barra de la dirección tiene menú del botón derecho: cortar, copiar, pegar, pegar e ir y
+  marcar todo (`menu_de_la_barra`). "Pegar e ir" está también en el menú Edición (`pegar_e_ir`): va a la dirección copiada, o busca esas
+  palabras. Cortar y copiar toman lo marcado (`mui_string_edit`, de Dash); con MUI 3.8, que no marca, la barra entera, y "marcar todo" sale
+  apagado. Dos textos nuevos (753 y 754) en los nueve idiomas.
+- El menú del botón derecho ya no para el programa en el Amiga (es de Dash: antes lo abría MUI, que no devuelve el control hasta cerrarlo).
+  Con un vídeo en marcha y el menú abierto 10 s: la página se quedaba 10,1 s parada; ahora, 0,4 s como mucho.
+- **src/dashweb.dash**: `activa()`, si ninguna ventana lo está, da la última que lo estuvo y no la primera: el menú es una ventana aparte.
+- **src/dashweb.dash**: en Linux, una ruta del disco (`/home/...`) escrita en la barra se abre; se tomaba por una web.
+
+Pruebas: cuatro casos nuevos en `tests/test_navegador_datos.py` (el menú de la barra y la ruta del disco).
