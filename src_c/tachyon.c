@@ -321,6 +321,43 @@ static size_t _js_pila_tope(void) {
     return 4UL * 1024 * 1024;       /* (en el escritorio, Dash 3.0: la pila del sistema, de 8 MB o más) */
 #endif
 }
+/* Le queda poca pila a lo que se maqueta? (lib/maqueta.dash deja de bajar por lo anidado antes de quedarse sin ella) */
+#if !defined(__amigaos__) && !defined(_WIN32)
+#include <pthread.h>
+extern int pthread_getattr_np(pthread_t, pthread_attr_t *);
+#endif
+LONG pila_justa(void) {
+#ifdef __amigaos__
+    struct Task *yo = FindTask(NULL);
+#ifdef __MORPHOS__
+    ULONG bajo = (ULONG)yo->tc_ETask->PPCSPLower;
+#else
+    ULONG bajo = (ULONG)yo->tc_SPLower;
+#endif
+    ULONG sp = (ULONG)__builtin_frame_address(0), queda = 96 * 1024, toda = (ULONG)yo->tc_SPUpper - bajo;
+    if (toda < 4 * queda) queda = toda / 4;
+    return sp > bajo && sp - bajo < queda;
+#elif defined(_WIN32)
+    ULONG_PTR bajo = 0, alto = 0, sp = (ULONG_PTR)__builtin_frame_address(0);
+    GetCurrentThreadStackLimits(&bajo, &alto);
+    return sp > bajo && sp - bajo < (alto - bajo) / 4;
+#else
+    static char *bajo = NULL;
+    static size_t toda = 0;
+    char *sp = (char *)__builtin_frame_address(0);
+    if (!toda) {
+        pthread_attr_t a;
+        void *p = NULL;
+        if (!pthread_getattr_np(pthread_self(), &a)) {
+            pthread_attr_getstack(&a, &p, &toda);
+            pthread_attr_destroy(&a);
+        }
+        bajo = (char *)p;
+        if (!toda) toda = 1;
+    }
+    return bajo && sp > bajo && (size_t)(sp - bajo) < toda / 4;
+#endif
+}
 typedef struct _JsMotorS {
     JSRuntime *rt;
     JSContext *ctx;
@@ -6599,6 +6636,7 @@ typedef struct {
     char *nombre;            /* element: its name in lower case */
     char *texto;             /* text and comment (UTF-8) */
     LONG padre;
+    LONG hondo;              /* a cuantos del documento (_h5_agregar) */
     LONG form;               /* un campo: el <form> abierto al llegar el */
     LONG *hijos;
     LONG nh, ch;
@@ -6704,6 +6742,7 @@ static void _h5_meter(_H5 *h, LONG padre, LONG hijo, LONG pos) {
     p->hijos[pos] = hijo;
     p->nh++;
     _H5N(h, hijo)->padre = padre;
+    _H5N(h, hijo)->hondo = p->hondo + 1;
 }
 
 static void _h5_sacar(_H5 *h, LONG hijo) {
@@ -6828,9 +6867,19 @@ static BOOL _h5_juntar(_H5 *h, LONG anterior, LONG hijo) {
     return TRUE;
 }
 
+/* Lo mas hondo que se anidan las etiquetas: lo que pasa de ahi queda al lado, como en los navegadores (512) */
+#ifdef __amigaos__
+#define _H5_HONDO 256
+#else
+#define _H5_HONDO 512
+#endif
+
 static hubbub_error _h5_agregar(void *ctx, void *padre, void *hijo, void **r) {
     _H5 *h = (_H5 *)ctx;
     _H5Nodo *p = _H5N(h, padre);
+    if (p->hondo >= _H5_HONDO && _H5N(h, hijo)->nombre) {
+        while (p->hondo >= _H5_HONDO && p->padre) { padre = (void *)p->padre; p = _H5N(h, padre); }
+    }
     LONG ultimo = p->nh ? p->hijos[p->nh - 1] : 0;
     if (_h5_juntar(h, ultimo, (LONG)hijo)) { *r = (void *)ultimo; return HUBBUB_OK; }
     _h5_sacar(h, (LONG)hijo);

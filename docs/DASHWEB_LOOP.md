@@ -15105,3 +15105,20 @@ Pruebas: `test_maqueta_fila_partida`, `test_controles_mayusculas`, `test_contorn
 Comprobado: batería de Linux, 773 de 773; Acid3, 100; en el Amiga emulado, las tres pruebas nuevas, la de la negrita, la de contornos y la de
 formularios; AmigaOS 4, MorphOS y Windows compilan; WPT: los dibujos pasan de 8926 a 8927 de 11057 y los guiones, sin pérdidas ni ganancias.
 De las 36 webs solo cambia un botón que ahora sale en mayúsculas, como pide su página. Sin medir en CoffinOS.
+
+### 2027-01-01 — Tope de anidado de las etiquetas
+
+- **src_c/tachyon.c**, **lib/dom.dash**: las etiquetas se anidan hasta 512 niveles, como en los navegadores (256 en AmigaOS); lo que pasa de
+  ahí queda al lado, y se sigue viendo (`_H5_HONDO`, `DOM_HONDO`).
+- **lib/maqueta.dash**: con cajas anidadas por un script, la maqueta deja de bajar cuando queda poca pila (`pila_justa`: un cuarto de la que
+  haya; en AmigaOS, 96 KB como mucho).
+- Una prueba de `shadow-dom` cerraba el corredor de WPT y faltaba en el resultado sin que se notara; ahora pasa.
+
+Medido: 18 tipos de caja a 400 y 2000 niveles en Linux; hasta 1000 `<div>` en el Amiga emulado con 1 MB de pila.
+Queda: 10.000 niveles creados por un script.
+
+Prueba: `test_anidado_hondo`.
+
+Comprobado: batería de Linux, 774 de 774; Acid3, 100; WPT: una prueba más en `shadow-dom`, los dibujos igual (8927 de 11057) y ninguna pérdida;
+en el Amiga emulado, la prueba nueva, la de flex, la de HTML5 y la del contorno; AmigaOS 4, MorphOS y Windows compilan. Las 36 webs, igual.
+Sin medir en CoffinOS.
