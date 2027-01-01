@@ -15122,3 +15122,26 @@ Prueba: `test_anidado_hondo`.
 Comprobado: batería de Linux, 774 de 774; Acid3, 100; WPT: una prueba más en `shadow-dom`, los dibujos igual (8927 de 11057) y ninguna pérdida;
 en el Amiga emulado, la prueba nueva, la de flex, la de HTML5 y la del contorno; AmigaOS 4, MorphOS y Windows compilan. Las 36 webs, igual.
 Sin medir en CoffinOS.
+
+### 2027-01-01 — Grupos con fotos que faltan, sombras de las filas y colores heredados
+
+- **lib/pintor.dash**, **lib/imagenes.dash**: un grupo con `opacity` esperaba a todas sus imágenes, y si una no llegaba (o era una `<img>` sin
+  dirección) se pintaba entero sin mezclar. Ahora se mezcla con su hueco (`_imagen_fallida`, `_hueco_en_capa`); también con un fondo que no está.
+- **lib/maqueta.dash**: `box-shadow` en `<tr>`, `<tbody>`, `<thead>` y `<tfoot>`, por fuera y por dentro (`_sombra_de_fila`).
+- **lib/maqueta.dash**: los radios de una sombra con extensión crecen menos si son más pequeños que ella (`_radios_extendidos`), y su hueco
+  lleva los de la caja (`maqueta_radios_de_sombra`).
+- **lib/pintor.dash**: un fondo que se ve debajo del borde lleva sus esquinas redondas también con el borde tan grueso como el radio.
+- **lib/maqueta.dash**: un `border-image` más ancho que el borde va debajo de lo que lleva la caja (`_borde_imagen_entra`).
+- **lib/estilo.dash**: `background: inherit` (y los demás que no se heredan solos) de un valor con `currentcolor` usa la letra de quien lo
+  hereda (`-vivo-PROPIEDAD` guarda cómo estaba escrito). `content: linear-gradient(...)` en `::before` y `::after` que son cajas.
+- **lib/css.dash**: no valen `hsl()` con comas mal escrito en `background`, `border-radius` con más de cuatro valores por lado ni con dos
+  barras; sí `border-image-width` con porcentajes y `auto`; un comentario detrás de `%` separa.
+
+Queda: un absoluto que no es de la caja de su padre con `opacity` se mezcla aparte; el alt de una `<img>` sin dirección.
+
+Pruebas: `test_hueco_en_grupo`, `test_sombra_de_fila`, `test_color_vivo_heredado`, `test_css_valores_chrome`.
+
+Comprobado: batería de Linux, 777 de 777; Acid3, 100; WPT: los dibujos pasan de 8927 a 8956 de 11057 (23 en `css-color`, 4 en
+`css-backgrounds`, 1 en `css-content` y 1 en `css-images`) y los guiones, igual, sin pérdidas; en el Amiga emulado, las dos pruebas nuevas que no
+pintan y cuatro más de sombras, filas y valores; AmigaOS 4, MorphOS y Windows compilan. Las 36 webs, igual.
+Sin medir en CoffinOS.

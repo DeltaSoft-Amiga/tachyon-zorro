@@ -776,10 +776,44 @@ func _alt_pintar(d: Dibujo, x: Int, y: Int)
     if d.fuente == 0 or d.nodo.estilo == nil or (d.recorte and (d.x < d.rx0 or d.x + d.ancho > d.rx1 + 1))
         return
     end
-    font_use(d.fuente)
-    font_style(maqueta_estilo_letra(d.nodo, d.fuente))
+    lineas = _alt_lineas(d)
     gfx_pen(_lapiz(_mayor(_color_campo(d.nodo), 0)))
     ty = y + 3
+    for linea in lineas
+        if not d.recorte or (ty - y + d.y >= d.ry0 and ty - y + d.y + font_height() <= d.ry1 + 1)
+            gfx_text_at(x + 3, ty + font_baseline(), linea)
+        end
+        ty = ty + font_height()
+    end
+end
+
+# El hueco de una imagen que no llegó, en un grupo: su marco gris y su alt (con alt="", nada)
+func _hueco_en_capa(b: Int, w: Int, h: Int, d: Dibujo)
+    if d.nodo != nil and d.nodo.raro.alt_visto != nil
+        if d.nodo.raro.alt_visto.texto == ""
+            return
+        end
+        if d.fuente != 0 and d.nodo.estilo != nil
+            ty = d.y + 3
+            for linea in _alt_lineas(d)
+                capa_texto(b, w, h, d.fuente, maqueta_estilo_letra(d.nodo, d.fuente), linea, d.x + 3, ty, _mayor(_color_campo(d.nodo), 0), 0)
+                ty = ty + font_height()
+            end
+        end
+    end
+    capa_caja(b, w, h, d.x, d.y, d.ancho, 1, 0, 0, 12632256, 255)
+    capa_caja(b, w, h, d.x, d.y + d.alto - 1, d.ancho, 1, 0, 0, 12632256, 255)
+    capa_caja(b, w, h, d.x, d.y + 1, 1, d.alto - 2, 0, 0, 12632256, 255)
+    capa_caja(b, w, h, d.x + d.ancho - 1, d.y + 1, 1, d.alto - 2, 0, 0, 12632256, 255)
+end
+
+# Las líneas de ese alt (y su letra, puesta)
+func _alt_lineas(d: Dibujo) -> [String]
+    font_use(d.fuente)
+    font_style(maqueta_estilo_letra(d.nodo, d.fuente))
+    var r: [String] = []
+    y = 0
+    ty = 3
     linea = ""
     for p in str_split(d.nodo.raro.alt_visto.texto + " \n", " ")
         junta = p
@@ -796,12 +830,11 @@ func _alt_pintar(d: Dibujo, x: Int, y: Int)
         while linea != "" and font_text_width(linea) > d.ancho - 6
             linea = linea[:linea.length - 1]
         end
-        if not d.recorte or (ty - y + d.y >= d.ry0 and ty - y + d.y + font_height() <= d.ry1 + 1)
-            gfx_text_at(x + 3, ty + font_baseline(), linea)
-        end
+        r.push(linea)
         ty = ty + font_height()
         linea = p
     end
+    return r
 end
 
 # Lo que cae de una sombra en x0..x1, y0..y1
@@ -820,7 +853,7 @@ func _sombra_esquinas(d: Dibujo, x: Int, y: Int, bx: Int, by: Int, cx0: Int, cy0
         return
     end
     # (los suyos, no los de la sombra, que con extensión son mayores)
-    radios = maqueta_radios_menos(d.radio, (d.ancho - d.raro.cw) / 2)
+    radios = maqueta_radios_de_sombra(d.radio, (d.ancho - d.raro.cw) / 2)
     if radios == 0
         return
     end
@@ -4124,6 +4157,13 @@ func _toca_esquina(d: Dibujo, x: Int, y: Int, w: Int, h: Int) -> Bool
     b = y - m
     c = x + d.ancho - 1 + m
     e = y + d.alto - 1 + m
+    if d.raro.sobra != nil
+        # (un fondo que se ve también debajo del borde)
+        a = a - d.raro.sobra[3]
+        b = b - d.raro.sobra[0]
+        c = c + d.raro.sobra[1]
+        e = e + d.raro.sobra[2]
+    end
     for k in (0..3)
         r = maqueta_radio_de(d.redondeo, k)
         if r > 0
@@ -4501,6 +4541,13 @@ func _giro_preparar(im: Imagenes, g: Giro)
     if g.clave == "" or not _giro_cargado(im, g)
         return
     end
+    if not str_ends(g.clave, "!") and _giro_con_fallidas(im, g)
+        # (con el hueco de una imagen que no llegó: no es lo mismo que con ella)
+        if g.clave_con == g.clave
+            g.clave_con = g.clave + "!"
+        end
+        g.clave = g.clave + "!"
+    end
     img = 0
     b = _giro_componer(im, g)
     if b != 0
@@ -4511,9 +4558,23 @@ func _giro_preparar(im: Imagenes, g: Giro)
     g.listo = img != 0
 end
 
+# ¿Una imagen que no va a llegar? (sin dirección, o que no se pudo traer)
+func _imagen_fallida(im: Imagenes, c: Dibujo) -> Bool
+    return (c.tipo == D_IMAGEN or c.tipo == D_FONDO) and (c.texto == "" or (im.fallidas != nil and im.fallidas.has(c.texto))) and imagenes_cargada(im, c.texto) == 0
+end
+
+func _giro_con_fallidas(im: Imagenes, g: Giro) -> Bool
+    for c in g.dibujos
+        if _imagen_fallida(im, c) or (c.tipo == D_GIRADO and _giro_con_fallidas(im, c.raro.giro))
+            return true
+        end
+    end
+    return false
+end
+
 func _giro_cargado(im: Imagenes, g: Giro) -> Bool
     for c in g.dibujos
-        if (c.tipo == D_IMAGEN or c.tipo == D_FONDO) and imagenes_cargada(im, c.texto) == 0
+        if (c.tipo == D_IMAGEN or c.tipo == D_FONDO) and imagenes_cargada(im, c.texto) == 0 and not _imagen_fallida(im, c)
             return false
         elif c.tipo == D_GIRADO and not _giro_cargado(im, c.raro.giro)
             return false
@@ -4605,7 +4666,11 @@ func _giro_componer(im: Imagenes, g: Giro) -> Int
         if c.recorte
             capa_dentro(c.rx0, c.ry0, c.rx1 - c.rx0 + 1, c.ry1 - c.ry0 + 1, _radios_capa(c.redondeo, 1))
         end
-        if c.tipo == D_IMAGEN
+        if _imagen_fallida(im, c)
+            if c.tipo == D_IMAGEN
+                _hueco_en_capa(derecho, g.w, g.h, c)
+            end
+        elif c.tipo == D_IMAGEN
             q = imagenes_puntos(im, c.texto, c.ancho, c.alto)
             if q == 0
                 bien = false
@@ -4656,7 +4721,7 @@ func _giro_componer(im: Imagenes, g: Giro) -> Int
                 buffer_free(otro)
             end
         elif c.raro.sombra
-            capa_dentro(c.raro.cx, c.raro.cy, c.raro.cw, c.raro.ch, _radios_capa(c.radio, 1))
+            capa_dentro(c.raro.cx, c.raro.cy, c.raro.cw, c.raro.ch, _radios_capa(maqueta_radios_de_sombra(c.radio, (c.ancho - c.raro.cw) / 2), 1))
             capa_sombra(derecho, g.w, g.h, c.x, c.y, c.ancho, c.alto, _radios_capa(c.radio, 0), c.raro.difuso, c.color, _alfa_de(c))
         elif c.tipo == D_TEXTO and (c.raro.difuso > 0 or c.raro.cw > 0) and dib_sombra_de_texto(c)
             bien = _sombra_letras_en(derecho, g.w, g.h, c) and bien
