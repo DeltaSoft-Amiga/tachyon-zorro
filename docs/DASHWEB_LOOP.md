@@ -14924,3 +14924,49 @@ Prueba: `test_pintor_fondo_escala`; piezas q18 y q19.
 Comprobado: batería de Linux 753/753, Acid3 100, Amiga emulado 4/4, AmigaOS 4, MorphOS y Windows compilan; WPT: guiones, igual; dibujos,
 8914/11057 (gana uno). De las 33 webs solo cambian Bing (hacia Chrome: 0,01608 → 0,01577) y la bandera de Amazon, que ya sale entera
 aunque con una raya tenue encima: la tira de imágenes se encoge de una vez y asoma parte de la fila anterior. Sin medir en CoffinOS.
+
+### 2027-01-01 — Las cuentas que dan un número o un ángulo
+
+Un anuncio de Bing lleva su icono con `transform: scale(calc(0.4375))` y no salía: `calc()` se resolvía donde se mide una longitud, y
+donde va un número suelto daba 0 o nada. Probadas una a una, fallaban `opacity`, `flex-grow`, `flex`, `font-weight`, `aspect-ratio`,
+`columns`, `tab-size`, `repeat()`, `hue-rotate()`, `brightness()`, el ángulo de `linear-gradient()` y `conic-gradient()`, `skew()` y
+`stroke-*`.
+
+- `_cuentas_sueltas` (lib/estilo.dash), en `_poner_valor` y solo para esas propiedades (`_de_numero`) cuando llevan un paréntesis: cada
+  cuenta que da un número, un ángulo o un tiempo se cambia por lo que vale. Las que llevan medidas, % o algo que no se entiende (`rgb(from …
+  calc(r / 2))`) se quedan. `_cuentas_en_px`, para los trazos de SVG, que van en un texto.
+- Los atajos `flex` y `columns` miran si cada parte es un número o una medida: la cuenta se hace antes. En JavaScript, `el.style.flex`
+  también la admite.
+- La matriz de `_planos` lee cuentas, y además entra con una escala distinta a lo ancho y a lo alto si hay letras: salían sin deformar.
+
+Visto y dejado: lo que no es válido se acepta (`scale(min(50%, .8))`, `scale(a b)` sin coma, `calc(1fr)`); el texto de `el.style` de
+`aspect-ratio` y `cubic-bezier()` con cuentas.
+
+Prueba: `test_estilo_cuentas_numero`; piezas p28 y q20.
+
+Además, las medidas de un fichero SVG:
+
+- `width="1em" height="1em"` (también rem, ex y ch), que es lo que llevan los iconos de muchas colecciones: nanosvg no sabe cuánto es y el
+  icono salía a la medida de su `viewBox`. `_imagen_svg_medidas` las pasa a px con la letra de 16 de fábrica, que es la que hay dentro de una
+  imagen.
+- `naturalWidth` y `naturalHeight` de uno que solo lleva `viewBox` son lo que cabe en 300x150 (daba siempre 300 de ancho). Para la maqueta
+  sigue igual.
+
+Prueba: `test_maqueta_imagen_medidas`, con esos casos.
+
+### 2027-01-01 — Scripts que se meten en el documento de un marco
+
+`ejecutarScript` solo miraba los de la página: uno creado con `marco.contentDocument.createElement('script')`, o que mete un script del propio
+marco, no corría nunca ni daba su `load`.
+
+- `guionDeMarco`: corre en la ventana del marco (`w.__evaluar`), con sus `let` y `var`, también en un marco vacío. El de `src` se pide sin
+  parar la página. No corren los de otro origen ni los de un marco con `sandbox` sin permiso, como los que trae el documento.
+- `marcoScriptsHtml` marca los que trae el documento antes de empezar, para que uno que se mete desde otro no corra dos veces.
+- En un marco XHTML, los corre `marcoScriptsXhtml`, que mira su espacio de nombres (Acid3, prueba 80).
+
+En una página abierta del disco, los scripts de un `srcdoc` siguen sin correr, a propósito.
+
+Prueba: `test_jsdom_guion_marco`.
+
+Comprobado (esto y lo de las cuentas): batería de Linux, 755 de 755; Acid3, 100; en el Amiga emulado, las cinco pruebas; AmigaOS 4, MorphOS y Windows
+compilan; WPT, igual (gana una de xhr); de las 33 webs solo cambia un icono de Bing, a mejor. Sin medir en CoffinOS.

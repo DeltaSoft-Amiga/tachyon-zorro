@@ -7822,6 +7822,9 @@ func _declarar(ganadoras: {String: Candidata}, d: Declaracion, autor: Bool, esp:
     elif p == "columns"
         cuantas = "auto"
         ancho = "auto"
+        if str_find(v, "(") >= 0
+            v = _cuentas_sueltas(v)
+        end
         for t in _palabras(v)
             if t != "auto"
                 if _sin_unidad(t) and str_to_int(t, 0) > 0
@@ -8096,6 +8099,9 @@ func _declarar(ganadoras: {String: Candidata}, d: Declaracion, autor: Bool, esp:
     elif p == "font-variant"
         _variantes(ganadoras, v, d.importante, autor, esp, orden)
     elif p == "flex"
+        if str_find(v, "(") >= 0
+            v = _cuentas_sueltas(v)
+        end
         _flex_atajo(ganadoras, v, d.importante, autor, esp, orden)
     elif p == "flex-flow"
         for t in _palabras(v)
@@ -13875,6 +13881,111 @@ func _cuentas_enteras(v: String) -> String
     return r + v[desde:]
 end
 
+# ¿Una propiedad que lleva números sueltos o ángulos? (sus cuentas se hacen aquí; las de medidas, donde se mide)
+func _de_numero(p: String) -> Bool
+    c = str_code(p, 0)
+    if c == 111
+        return p == "opacity"
+    elif c == 102
+        return p == "flex-grow" or p == "flex-shrink" or p == "font-weight" or p == "filter" or p == "fill-opacity"
+    elif c == 98
+        return p == "background-image" or p == "backdrop-filter"
+    elif c == 97
+        return p == "aspect-ratio"
+    elif c == 115
+        return p == "scale" or str_starts(p, "stroke-") or p == "stop-opacity"
+    elif c == 116
+        return p == "transform" or p == "tab-size"
+    elif c == 103
+        return p == "grid-template-columns" or p == "grid-template-rows"
+    end
+    return p == "rotate" or p == "zoom" or p == "mask-image" or p == "-webkit-mask-image" or p == "border-image-source"
+end
+
+func _nombre_de_cuenta(f: String) -> Bool
+    if f == "calc" or f == "min" or f == "max" or f == "clamp" or f == "-webkit-calc"
+        return true
+    end
+    return f in ["round", "mod", "rem", "abs", "sign", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt", "hypot", "log", "exp"]
+end
+
+# "1.500000" -> "1.5"
+func _sin_ceros(n: String) -> String
+    while str_ends(n, "0")
+        n = n[:n.length - 1]
+    end
+    if str_ends(n, ".")
+        n = n[:n.length - 1]
+    end
+    if n == "-0" or n == ""
+        return "0"
+    end
+    return n
+end
+
+# Las cuentas que dan un número, un ángulo o un tiempo, hechas: opacity: calc(1 / 2) es 0.5, y hue-rotate(calc(60deg * 2)),
+# hue-rotate(120deg). Las que llevan medidas o algo que no se entiende (rgb(from ... calc(r / 2))), como estaban
+func _cuentas_sueltas(v: String) -> String
+    r = ""
+    desde = 0
+    i = str_find(v, "(")
+    while i >= 0
+        k = i
+        while k > desde and _es_de_nombre(str_code(v, k - 1))
+            k = k - 1
+        end
+        if k == i or not _nombre_de_cuenta(str_lower(v[k:i]))
+            # (lo de dentro, por su cuenta)
+            i = str_find_from(v, "(", i + 1)
+            continue
+        end
+        hondo = 1
+        j = i + 1
+        while j < v.length and hondo > 0
+            x = str_code(v, j)
+            if x == 40
+                hondo = hondo + 1
+            elif x == 41
+                hondo = hondo - 1
+            end
+            j = j + 1
+        end
+        t = str_lower(v[k:j])
+        c = cuenta(t)
+        if not cuenta_mal and not c.nada and c.l == 0 and c.v < 1000000.0 and c.v > -1000000.0
+            n = _sin_ceros(str_from_double(c.v, 6))
+            if c.a == 1
+                if str_find(t, "deg") >= 0 or str_find(t, "rad") >= 0 or str_find(t, "turn") >= 0
+                    n = n + "deg"
+                else
+                    n = n + "s"
+                end
+            end
+            if c.a == 0 or c.a == 1
+                r = r + v[desde:k] + n
+                desde = j
+            end
+        end
+        i = str_find_from(v, "(", j)
+    end
+    return r + v[desde:]
+end
+
+# Lo de un trazo de SVG, que va en un texto: cada cuenta de medidas fijas, en px
+func _cuentas_en_px(v: String) -> String
+    r = ""
+    for t in _palabras(v)
+        if str_find(t, "(") > 0 and str_find(t, "%") < 0
+            c = cuenta(str_lower(t))
+            if not cuenta_mal and c.l == 1 and str_find(t, "em") < 0 and str_find(t, "v") < 0
+                t = _sin_ceros(str_from_double(c.v, 3)) + "px"
+            end
+        end
+        r = r + " " + t
+    end
+    return r[1:]
+end
+
 func _poner_valor(e: {String: String}, padre: {String: String}, p: String, v: String)
     if v.length == 12 and p == "color" and str_lower(v) == "currentcolor"
         # (en color es el del padre: CSS Color 4, 9.1)
@@ -13883,6 +13994,15 @@ func _poner_valor(e: {String: String}, padre: {String: String}, p: String, v: St
     if not _es_palabra(v)
         if _de_entero(p) and str_find(v, "(") >= 0
             e[p] = _cuentas_enteras(v)
+            return
+        end
+        if _de_numero(p) and str_find(v, "(") >= 0
+            e[p] = _cuentas_sueltas(v)
+            if p == "aspect-ratio" and str_find(e[p], "/") < 0 and _numero_solo(e[p])
+                e[p] = e[p] + " / 1"
+            elif str_starts(p, "stroke-")
+                e[p] = _cuentas_en_px(e[p])
+            end
             return
         end
         e[p] = v
