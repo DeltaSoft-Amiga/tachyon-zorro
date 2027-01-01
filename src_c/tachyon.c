@@ -6417,13 +6417,17 @@ void jsdom_desplazado(LONG js)
     if (!m || !m->extra) return;
     JS_FreeValue(m->ctx, _jsdom_llamar(m->ctx, "__dashweb_desplazado", 0, NULL));
 }
-void jsdom_intersecciones(LONG js, LONG todo)
+LONG jsdom_intersecciones(LONG js, LONG todo)
 {
     _JsMotor *m = (_JsMotor *)js;
     JSValue a;
-    if (!m || !m->extra) return;
+    LONG n;
+    if (!m || !m->extra) return 0;
     a = JS_NewBool(m->ctx, todo);
-    JS_FreeValue(m->ctx, _jsdom_llamar(m->ctx, "__dashweb_intersecciones", 1, &a));
+    a = _jsdom_llamar(m->ctx, "__dashweb_intersecciones", 1, &a);
+    n = JS_ToBool(m->ctx, a) == 1;
+    JS_FreeValue(m->ctx, a);
+    return n;
 }
 void _jsdom_responder(LONG js, LONG id, LONG estado, STRPTR razon, STRPTR cabeceras, STRPTR url, STRPTR cuerpo, STRPTR error)
 {

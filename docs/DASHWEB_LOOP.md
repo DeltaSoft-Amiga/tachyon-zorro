@@ -15145,3 +15145,18 @@ Comprobado: batería de Linux, 777 de 777; Acid3, 100; WPT: los dibujos pasan de
 `css-backgrounds`, 1 en `css-content` y 1 en `css-images`) y los guiones, igual, sin pérdidas; en el Amiga emulado, las dos pruebas nuevas que no
 pintan y cuatro más de sombras, filas y valores; AmigaOS 4, MorphOS y Windows compilan. Las 36 webs, igual.
 Sin medir en CoffinOS.
+
+### 2027-01-01 — Fotos que se cargan al llegar a ellas, y lo que la página hace tras moverse
+
+- **lib/imagenes.dash**: una `<img>` sin dirección (la lleva en `data-src` hasta que se ve) enseña su `alt` en la línea; sin él, es una
+  imagen de 0x0 en su sitio (`_alt_sin_direccion`). Con `width: 100%; height: auto` era un cuadro gris de todo el ancho. Al ponerle la
+  dirección o cambiar su `alt`, lo nuevo (**lib/jsdom.dash**). `imagen_alt_poner` y lo suyo pasan aquí desde lib/documento.dash.
+- **src/dashweb.dash**: lo que la página hace al avisarle un IntersectionObserver o un ResizeObserver se atiende en la misma vuelta
+  (`jsdom_intersecciones` dice si avisó a alguno); si los ponía a mirar desde un temporizador, sus fotos no llegaban hasta mover el ratón.
+- **src/dashweb.dash**: tras desplazarse, los `setTimeout` y `requestAnimationFrame` que pone la página corren a su hora (`js_pronto`).
+
+Pruebas: `test_imagen_sin_direccion`, `test_imagen_sin_direccion_foto`, `test_jsdom_vigia_avisa`.
+
+Comprobado: 780 pruebas en Linux; WPT, 8956 de 11057 dibujos y los mismos guiones, sin perder ninguno; Acid3, 100; en el Amiga emulado, las
+de imágenes y vigilantes (poner la foto después, solo en Linux: ese A1200 no las descodifica); AmigaOS 4, MorphOS y Windows compilan. De
+las 36 webs guardadas solo cambian las que se mueven solas. Sin medir en CoffinOS.
