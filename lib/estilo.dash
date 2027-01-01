@@ -296,7 +296,7 @@ func _pseudo_elemento_de(sel: Selector) -> String
     if pe == "-webkit-input-placeholder"
         pe = "placeholder"
     end
-    if pe == "-webkit-scrollbar" or pe == "-webkit-scrollbar-thumb"
+    if pe == "-webkit-scrollbar" or pe == "-webkit-scrollbar-thumb" or pe == "-webkit-slider-thumb" or pe == "-webkit-slider-runnable-track"
         # (con el ratón encima del tirador: sin hacer)
         for p in ultima.pseudo
             if p == "hover" or p == "active"
@@ -506,6 +506,7 @@ struct Hojas
     hay_linea: Bool = false     # y con ::first-line
     hay_ayuda: Bool = false     # y con ::placeholder
     hay_barra: Bool = false     # y con ::-webkit-scrollbar
+    hay_desliza: Bool = false   # y con las piezas de un deslizador
     # las propiedades --x que algún var() nombra: las demás no se guardan (Tailwind declara unas 45 en cada
     # elemento y WordPress unas 60 que se heredan; copiarlas en cada nodo era lo que más costaba)
     vars_usadas: {String: Int} = nil
@@ -683,7 +684,7 @@ func _estilo_leer_navegador() -> HojaCSS
     c = c + "[popover] { display: block; position: fixed; top: 0; right: 0; bottom: 0; left: 0; width: fit-content; height: fit-content; margin: auto; border: 3px solid black; padding: 0.25em; overflow: auto; background-color: white; color: black } "
     c = c + "[inert] { interactivity: inert !important } "
     # (diga lo que diga la página: con vertical-align abría una línea vacía)
-    c = c + "input[type=hidden] { display: none !important } "
+    c = c + "input[type=hidden] { display: none !important } input[type=range] { color: #9d968e } "
     c = c + "[popover]:not(:popover-open):not(dialog[open]) { display: none } dialog:popover-open { display: block } "
     c = c + "::backdrop { display: block; position: fixed; top: 0; right: 0; bottom: 0; left: 0 } :modal::backdrop { background-color: rgba(0,0,0,0.1) } "
     c = c + "img { display: inline }"
@@ -5334,10 +5335,16 @@ func _indice_acabar(h: Hojas)
     h.hay_linea = false
     h.hay_ayuda = false
     h.hay_barra = false
+    h.hay_desliza = false
     for k in h.indice_pe.keys()
         if str_starts(k, "-webkit-scrollbar")
             # (solo la miran las cajas que se desplazan)
             h.hay_barra = true
+            continue
+        end
+        if str_starts(k, "-webkit-slider-")
+            # (solo la miran los deslizadores)
+            h.hay_desliza = true
             continue
         end
         if str_starts(k, "placeholder ")
@@ -12864,6 +12871,9 @@ func _estilo_propio_fin(n: Nodo, hojas: Hojas, ganadoras: {String: Candidata}, d
     if (hojas.hay_barra or n.raro.barra_pe != nil) and (e.has("overflow") or e.has("overflow-x") or e.has("overflow-y"))
         raro_barra_pe(n, _barra_estilo(n, hojas, e, vars))
     end
+    if n.nombre == "input" and (hojas.hay_desliza or n.raro.carril_pe != nil or n.raro.tirador_pe != nil) and _desliza_estilo(n, hojas, e, vars)
+        letra_otra = true
+    end
     if estilo_con_contadores and (not comparar or antes_a != n.raro.pseudo_antes or antes_d != n.raro.pseudo_despues or (viejo != e and (viejo == nil or _ct_otro(viejo, e))))
         dom_cuentas = dom_cuentas + 1
     end
@@ -14358,6 +14368,9 @@ func _calcular_con(prep: PrepGan, clave: String, ganadoras: {String: Candidata},
             tam = _resolver_var(ganadoras["font-size"].valor, vars, 0)
             if _es_revert(tam)
                 tam = _resolver_var(_revertir_tras("font-size", tam, ganadoras["font-size"]), vars, 0)
+            elif tam != VAR_INVALIDA and str_find(ganadoras["font-size"].valor, "var(") >= 0 and (str_trim(tam) == "" or not css_valor_valido("font-size", css_sin_comentarios(tam)))
+                # (no vale al calcular: el del padre. El buscador de archive.org lo pone a auto por una --x, y salía de 0 px)
+                tam = "inherit"
             end
         end
         if css_hay_cq
@@ -14434,8 +14447,65 @@ func _calcular_con(prep: PrepGan, clave: String, ganadoras: {String: Candidata},
     if ganadoras.has("clear")
         _lado_logico(e, "clear", padre)
     end
+    if _registradas != nil and vars != padre_vars
+        for p in prep.propias
+            if _registradas.has(p) and vars_hay(vars, p) and str_find(vars_valor(vars, p), "em") > 0 and str_find(_registradas[p].sintaxis, "length") >= 0
+                vars_poner(vars, p, _em_en_px(vars_valor(vars, p), e))
+            end
+        end
+    end
     _calc_vars = vars
     return e
+end
+
+# El valor de una --x registrada como medida, con sus em ya en px de la letra de su elemento, que es como se hereda (CSS Properties
+# and Values 1, 2.4). La barra de archive.org va con --topnavUnit--: calc(1em / 16), y cada botón la contaba con su letra: 0 px
+func _em_en_px(v: String, e: {String: String}) -> String
+    r = ""
+    desde = 0
+    hondo = 0
+    i = 0
+    while i <= v.length
+        c = 32
+        if i < v.length
+            c = str_code(v, i)
+        end
+        if c == 40
+            hondo = hondo + 1
+        elif c == 41
+            hondo = hondo - 1
+        elif hondo == 0 and (c == 32 or c == 44)
+            r = r + _em_en_px_una(v[desde:i], e)
+            if i < v.length
+                r = r + str_char(c)
+            end
+            desde = i + 1
+        end
+        i = i + 1
+    end
+    return r
+end
+
+func _em_en_px_una(v: String, e: {String: String}) -> String
+    if v.length < 3 or not e.has("font-size") or str_find(v, "em") < 0 or str_find(v, "%") >= 0 or str_find(v, "var(") >= 0
+        return v
+    end
+    c = str_code(v, 0)
+    if c >= 65 and not (str_starts(v, "calc(") or str_starts(v, "min(") or str_starts(v, "max(") or str_starts(v, "clamp("))
+        return v
+    end
+    cent = _tamano_centesimas(e)
+    nada = _calc_vale(v, 0, 0)
+    mucha = _calc_vale(v, 10000, 0)
+    if not nada.unidad or not mucha.unidad
+        return v
+    end
+    px = (Double(nada.v) + Double(mucha.v - nada.v) * Double(cent) / 1000000.0) / 100.0
+    if str_find(v, "min(") >= 0 or str_find(v, "max(") >= 0 or str_find(v, "clamp(") >= 0
+        # (sin regla de tres: con su letra, a la centésima)
+        px = Double(_calc_vale(v, (cent + 50) / 100, 0).v) / 100.0
+    end
+    return str_from_double(px, 4) + "px"
 end
 
 # Un line-height en % o en em, en px de la letra del elemento que lo pone: es lo que heredan los de dentro (CSS 2.1
@@ -15677,9 +15747,10 @@ func _estilo_pseudo_suelto(n: Nodo, hojas: Hojas, e: {String: String}, vars: Var
         end
         _con_pseudo_elemento = false
     end
-    de_barra = str_starts(cual, "-webkit-")
+    de_barra = str_starts(cual, "-webkit-scrollbar")
+    de_desliza = str_starts(cual, "-webkit-slider-")
     for p in ganadoras.keys()
-        if not de_barra and not _letra_admite(p) or cual == "first-line" and not _linea_admite(p)
+        if not de_barra and not de_desliza and not _letra_admite(p) or cual == "first-line" and not _linea_admite(p)
             ganadoras.remove(p)
         end
     end
@@ -15696,6 +15767,10 @@ func _estilo_pseudo_suelto(n: Nodo, hojas: Hojas, e: {String: String}, vars: Var
             end
         end
         return de_ella
+    end
+    if de_desliza
+        _attr_nodo = n
+        return _calcular(ganadoras, e, vars, "block")
     end
     if cual == "placeholder"
         # (solo lo suyo: su color de siempre no es el del campo)
@@ -15728,6 +15803,42 @@ func _estilo_pseudo_suelto(n: Nodo, hojas: Hojas, e: {String: String}, vars: Var
     end
     _attr_nodo = n
     return _calcular(ganadoras, e, vars, "inline")
+end
+
+# El carril y el tirador que la página pone a un deslizador (::-webkit-slider-runnable-track y ::-webkit-slider-thumb): un
+# nodo cada uno, con su estilo; el tirador hereda del carril. true si cambian
+func _desliza_estilo(n: Nodo, hojas: Hojas, e: {String: String}, vars: Vars) -> Bool
+    var carril: {String: String} = nil
+    var tirador: {String: String} = nil
+    if hojas.hay_desliza and str_lower(dom_atributo(n, "type")) == "range"
+        carril = _estilo_pseudo_suelto(n, hojas, e, vars, "-webkit-slider-runnable-track")
+        if carril != nil
+            tirador = _estilo_pseudo_suelto(n, hojas, carril, vars, "-webkit-slider-thumb")
+        else
+            tirador = _estilo_pseudo_suelto(n, hojas, e, vars, "-webkit-slider-thumb")
+        end
+    end
+    c = _desliza_pieza(n, n.raro.carril_pe, carril, "::-webkit-slider-runnable-track")
+    t = _desliza_pieza(n, n.raro.tirador_pe, tirador, "::-webkit-slider-thumb")
+    if c == n.raro.carril_pe and t == n.raro.tirador_pe
+        return false
+    end
+    raro_desliza_pe(n, c, t)
+    return true
+end
+
+func _desliza_pieza(n: Nodo, viejo: Nodo, e: {String: String}, nombre: String) -> Nodo
+    if e == nil or (viejo != nil and _estilo_iguales(viejo.estilo, e))
+        if e != nil
+            return viejo
+        end
+        var nada: Nodo = nil
+        return nada
+    end
+    p = dom_nodo(DOM_ELEMENTO, nombre, "")
+    p.estilo = e
+    p.padre = n
+    return p
 end
 
 # Lo que dicen ::-webkit-scrollbar y su tirador de las barras de n, una caja que se desplaza; nil si nada

@@ -14803,3 +14803,25 @@ Salió de comparar con Chrome las copias de aemet.es, docs.python.org y amazon.e
   `svg-visibility-hidden-element-with-filter-002` (un filtro dentro de un SVG escondido) y `first-line-opacity-001`, que Chrome tampoco pasa.
 - Queda: la viñeta de un `<li>` visible dentro de una lista escondida; el tirador de un `<input type=range>` con el aspecto que le da la
   página (`::-webkit-slider-thumb`).
+
+### 2027-01-01 — Los deslizadores con el aspecto de la página, las medidas registradas y las hojas de CodeMirror
+- **Un `<input type=range>` con `::-webkit-slider-runnable-track` y `::-webkit-slider-thumb`** se pinta con el carril y el tirador de la
+  página (`struct Desliza`, `_desliza_hacer`), con las reglas de Chrome: piezas `border-box`, el carril a lo ancho y centrado en alto, el
+  tirador desde arriba del carril y recorriendo el ancho de dentro menos el suyo. El tirador es el de la página solo si el control y él
+  llevan `appearance: none`. Se arrastra y recibe el ratón aunque sea más alto que el control o este lleve `pointer-events: none` (la barra
+  de precio de Amazon son dos, uno encima de otro). Las copias de un dibujo son tres (bloques guardados, `_copia_en` y `_dibujo_copia`): un
+  campo nuevo de `DibujoRaro` va en las tres y en `_dibujo_raro_mismo`. Pruebas: `test_deslizador_pagina`, `test_control_margenes` (el
+  margen de arriba de un control en bloque se ponía dos veces).
+- **`getComputedStyle(campo).appearance`** dice `none` cuando lo es.
+- **Una `--x` registrada como medida se hereda en px**: sus `em` son los del elemento que la pone (`_em_en_px`). La barra de archive.org va
+  con `--topnavUnit--: calc(1em / 16)` y `CSS.registerProperty`; cada botón la contaba con su letra, y seis iconos medían 0.
+- **`font-size: var(--x)` con un valor que no vale** (`auto`) se queda con el tamaño heredado, no con 0. Prueba de las dos:
+  `test_css_var_registradas`.
+- **Las hojas de `adoptedStyleSheets` en una sombra** pasan por `texto_css`, como un `<style>`. Las clases de CodeMirror empiezan por "ͼ" y
+  llegaban como "?": el editor de MDN salía sin colores ni forma. Prueba: `test_sombra_adoptada_griega`.
+- **`min-height` y `max-height` con `height` en %** mandan también en el alto en que una caja flex o de rejilla reparte y estira lo suyo.
+  Prueba: `test_flex_alto_pct_topes`.
+- **Una caja que anima su `opacity`** ya no enseña, negra, la sombra que se guarda de reserva. Prueba: `test_animacion_reserva`.
+- WPT: guiones y dibujos, igual (8909 de 11057; `compat`, 127 de 143).
+- Queda: los estados `:hover` y `:active` del tirador, los deslizadores verticales y de derecha a izquierda, y un control dentro de una caja
+  girada, que no gira.

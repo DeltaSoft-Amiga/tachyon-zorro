@@ -209,6 +209,27 @@ struct DibujoRaro
     color0: Int = -1     # el color de un texto (o de su subrayado) sin la opacity de fuera; -1: sin ella (_opacar)
     corte: [Int] = nil   # (con anim) su recorte por partes: si lo hay de dentro de lo animado (0 o 1) y dónde (x0, y0, x1,
                          # y1), que va con él, y lo mismo del de los de fuera, que se queda quieto
+    desliza: Desliza = nil  # las piezas de un deslizador que pone la página
+end
+
+# El carril y el tirador de un deslizador cuando los pone la página (input[type=range] con appearance: none, o con
+# ::-webkit-slider-runnable-track): los dibujos de cada uno, desde 0, 0, y dónde van. Dónde está el tirador, según el valor, lo
+# mira el pintor: cambiarlo no rehace la maqueta
+struct Desliza
+    suyo: Bool = false      # el tirador es el de la página; si no, la bola de siempre
+    barra: Bool = false     # con la barra del sistema debajo
+    carril: Pagina = nil
+    tirador: Pagina = nil
+    alto: Int = 0           # lo que mide el carril con sus márgenes
+    cx: Int = 0             # el carril, desde la esquina del control
+    cy: Int = 0
+    cw: Int = 0
+    ch: Int = 0
+    x: Int = 0              # el tirador con el valor más bajo, y lo que recorre
+    y: Int = 0
+    w: Int = 16
+    h: Int = 16
+    largo: Int = 0
 end
 
 var dib_nada: DibujoRaro = DibujoRaro()
@@ -269,6 +290,12 @@ end
 func dib_fijo(d: Dibujo, v: Bool)
     if v or d.raro != dib_nada
         dibujo_raro(d).fijo = v
+    end
+end
+
+func dib_desliza(d: Dibujo, v: Desliza)
+    if v != nil or d.raro != dib_nada
+        dibujo_raro(d).desliza = v
     end
 end
 
@@ -7349,7 +7376,7 @@ func _dibujo_raro_mismo(d: DibujoRaro, c: DibujoRaro, dx: Int, dy: Int) -> Bool
     if d.espaciado != c.espaciado or d.difuso != c.difuso or d.espera != c.espera or d.anim != c.anim or d.sombra != c.sombra or d.cw != c.cw or d.ch != c.ch or d.sub_de != c.sub_de or d.borde != c.borde or d.color0 != c.color0 or d.fijo != c.fijo
         return false
     end
-    if d.paradas != c.paradas or d.mosaico != c.mosaico or d.sobra != c.sobra or d.relleno != c.relleno
+    if d.desliza != c.desliza or d.paradas != c.paradas or d.mosaico != c.mosaico or d.sobra != c.sobra or d.relleno != c.relleno
         return false
     end
     mx = 0
@@ -8017,6 +8044,9 @@ func _dibujo_clon(d: Dibujo, dx: Int, dy: Int, dorden: Int) -> Dibujo
     end
     w.borde = q.borde
     w.color0 = q.color0
+    if d.tipo == D_CONTROL
+        w.desliza = q.desliza
+    end
     if d.tipo != D_TEXTO
         if q.paradas != nil
             w.paradas = q.paradas
@@ -9436,6 +9466,9 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
             if alto_fijo < 0
                 alto_fijo = 0
             end
+            alto_fijo = _alto_con_topes_de(e, alto_fijo, bt + bb + pt + pb, alto_ref)
+        elif alto_fijo >= 0
+            # (también en %: los números de las líneas de CodeMirror van en una de height: 100% con su min-height en px, y se encogían)
             alto_fijo = _alto_con_topes_de(e, alto_fijo, bt + bb + pt + pb, alto_ref)
         end
         # (sus cajas se pintan enteras, como un inline-block)
@@ -14204,8 +14237,9 @@ func _dar_opacidad(m: Maquetador, n: Nodo, antes: Int)
         # (la suya va ya en su imagen)
         mil = 1000
     end
-    # (la de los elementos en línea que lo llevan: <a> con opacity alrededor de una imagen o de un bloque)
-    if not _hijo_de_caja(n)
+    # (la de los elementos en línea que lo llevan: <a> con opacity alrededor de una imagen o de un bloque; la pieza de un
+    # deslizador, solo la suya: la del control la pone el pintor)
+    if not _hijo_de_caja(n) and not str_starts(n.nombre, "::-webkit-slider-")
         a = _ps(n)
         while a != nil and a.tipo == DOM_ELEMENTO
             _k(a)
@@ -15164,6 +15198,7 @@ func _copia_en(d: Dibujo, ox: Int, oy: Int) -> Dibujo
     end
     w.mosaico = q.mosaico
     w.sobra = q.sobra
+    w.desliza = q.desliza
     if d.tipo == D_GIRADO
         w.giro = q.giro
     end
@@ -20336,6 +20371,7 @@ func _dibujo_copia(d: Dibujo) -> Dibujo
     w.salvo = q.salvo
     w.mosaico = q.mosaico
     w.sobra = q.sobra
+    w.desliza = q.desliza
     w.color0 = q.color0
     if q.corte != nil
         var ct: [Int] = []
@@ -25248,6 +25284,10 @@ func _control_en_bloque(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, cont
     end
     c = _caja_leida(n, contenedor)
     mt = c[0]
+    if _margen_absorbido(n)
+        # (ya lo pone su padre)
+        mt = 0
+    end
     mb = c[1]
     ml = c[2]
     mr = c[3]
@@ -25329,6 +25369,10 @@ func _control_dibujar(m: Maquetador, n: Nodo, fuente: Int, enlace: String, x: In
         if campo
             dib_espaciado(ctl, 1)
         end
+        # (también escondido: se puede destapar sin maquetar)
+        if _desliza_propio(n)
+            dib_desliza(ctl, _desliza_hacer(m, n, w, h))
+        end
     end
     # (con opacity: 0 o visibility: hidden, velado: la casilla invisible que abre los menús de Wikipedia salía
     # como un recuadro junto a sus iconos; tarea 42g)
@@ -25356,6 +25400,187 @@ func formulario_barra(n: Nodo) -> Int
         return 1
     end
     return 0
+end
+
+# ¿Un deslizador con el carril o el tirador de la página? (con appearance: none no lleva los del sistema, aunque ella no los ponga)
+func _desliza_propio(n: Nodo) -> Bool
+    return formulario_barra(n) == 1 and (maqueta_sin_aspecto(n.estilo) or n.raro.carril_pe != nil)
+end
+
+# Sus medidas, en un control de ese ancho por dentro. Como en Chrome: el carril, a lo ancho y en medio; el tirador, arriba en él
+# y de lado a lado según el valor. Los dos, border-box de fábrica. El tirador es el del sistema, de 16 px, mientras el control y él
+# no lleven los dos appearance: none
+func _desliza_medir(n: Nodo, ancho: Int) -> Desliza
+    z = Desliza()
+    var nada: {String: String} = {}
+    c = nada
+    if n.raro.carril_pe != nil
+        c = n.raro.carril_pe.estilo
+    end
+    t = nada
+    if n.raro.tirador_pe != nil
+        t = n.raro.tirador_pe.estilo
+    end
+    z.barra = not maqueta_sin_aspecto(n.estilo)
+    z.suyo = not z.barra and maqueta_sin_aspecto(t)
+    z.cx = _px(c, "margin-left", ancho)
+    z.cw = _mayor_de(ancho - z.cx - _px(c, "margin-right", ancho), 0)
+    izq = _borde(c, "left") + _px(c, "padding-left", ancho)
+    dentro = _mayor_de(z.cw - izq - _borde(c, "right") - _px(c, "padding-right", ancho), 0)
+    arriba = _borde(c, "top") + _px(c, "padding-top", ancho)
+    lados_c = arriba + _borde(c, "bottom") + _px(c, "padding-bottom", ancho)
+    fijo = -1
+    if _medida_puesta(_val(c, "height", "auto"))
+        fijo = _desliza_medida(c, "height", -1, "top", "bottom")
+    end
+    con = _val(t, "display", "block") != "none"
+    if not con
+        z.w = 0
+        z.h = 0
+    elif z.suyo
+        z.w = _desliza_medida(t, "width", dentro, "left", "right")
+        v = _val(t, "height", "auto")
+        if fijo > 0 and _medida_en_cien(v)
+            # (en % del alto del carril, si lo dice)
+            z.h = _desliza_medida(t, "height", _mayor_de(fijo - lados_c, 0), "top", "bottom")
+        else
+            z.h = _desliza_medida(t, "height", -1, "top", "bottom")
+        end
+    end
+    mt = 0
+    alto = 0
+    if con
+        mt = _px(t, "margin-top", dentro)
+        alto = _mayor_de(z.h + mt + _px(t, "margin-bottom", dentro), 0)
+    end
+    z.ch = lados_c + alto
+    if fijo >= 0
+        z.ch = fijo
+    end
+    if _val(c, "display", "block") == "none"
+        z.ch = 0
+        con = false
+    end
+    z.cy = _px(c, "margin-top", ancho)
+    z.alto = z.ch + z.cy + _px(c, "margin-bottom", ancho)
+    z.largo = _mayor_de(dentro - z.w, 0)
+    z.x = z.cx + izq
+    if con
+        z.x = z.x + _px(t, "margin-left", dentro)
+    end
+    z.y = z.cy + arriba + mt
+    return z
+end
+
+# El ancho o el alto de una de esas piezas, con sus bordes: el suyo o, si no dice, cien (el ancho del carril) o nada
+func _desliza_medida(e: {String: String}, p: String, cien: Int, a: String, b: String) -> Int
+    lados = _borde(e, a) + _borde(e, b) + _px(e, "padding-" + a, _mayor_de(cien, 0)) + _px(e, "padding-" + b, _mayor_de(cien, 0))
+    v = _val(e, p, "auto")
+    if not _medida_puesta(v) and not (cien >= 0 and _medida_en_cien(v))
+        if cien >= 0
+            return _mayor_de(cien - _px(e, "margin-left", cien) - _px(e, "margin-right", cien), lados)
+        end
+        return lados
+    end
+    r = _px(e, p, cien)
+    if _val(e, "box-sizing", "border-box") == "content-box"
+        return r + lados
+    end
+    return _mayor_de(r, lados)
+end
+
+# Las medidas y los dibujos de las piezas de un deslizador de w x h
+func _desliza_hacer(m: Maquetador, n: Nodo, w: Int, h: Int) -> Desliza
+    e = n.estilo
+    izq = _borde(e, "left") + _px(e, "padding-left", w)
+    arriba = _borde(e, "top") + _px(e, "padding-top", w)
+    z = _desliza_medir(n, _mayor_de(w - izq - _borde(e, "right") - _px(e, "padding-right", w), 0))
+    sobra = h - arriba - _borde(e, "bottom") - _px(e, "padding-bottom", w) - z.alto
+    if sobra > 0
+        sobra = (sobra + 1) / 2
+    else
+        sobra = 0 - (0 - sobra) / 2
+    end
+    z.cx = z.cx + izq
+    z.x = z.x + izq
+    z.cy = z.cy + arriba + sobra
+    z.y = z.y + arriba + sobra
+    z.carril = _desliza_caja(m, n.raro.carril_pe, z.cw, z.ch)
+    if z.suyo
+        z.tirador = _desliza_caja(m, n.raro.tirador_pe, z.w, z.h)
+    end
+    return z
+end
+
+# Los dibujos de una pieza, desde 0, 0, en una página suya; nil si no se ve
+func _desliza_caja(m: Maquetador, p: Nodo, w: Int, h: Int) -> Pagina
+    var r: Pagina = nil
+    if p == nil or w <= 0 or h <= 0 or _val(p.estilo, "display", "block") == "none" or _val(p.estilo, "visibility", "visible") != "visible" or _val(p.estilo, "opacity", "1") == "0"
+        return r
+    end
+    marco = _img_marco(p.estilo, w)
+    if marco == nil
+        marco = [0, 0, 0, 0, 0, 0, 0, 0]
+    end
+    antes = m.pagina.dibujos.length
+    _borde_entero = maqueta_grupos
+    _caja_de_pieza(m, p, marco, 0, 0, w, h)
+    _borde_entero = false
+    _dar_opacidad(m, p, antes)
+    var suyos: [Dibujo] = []
+    for i in (antes..m.pagina.dibujos.length - 1)
+        suyos.push(m.pagina.dibujos[i])
+    end
+    while m.pagina.dibujos.length > antes
+        m.pagina.dibujos.pop()
+    end
+    if suyos.length == 0
+        return r
+    end
+    return Pagina(suyos, w, h, 16777215)
+end
+
+# Los dibujos de una de esas piezas con la opacity del control, mil, sobre el color detras: lo opaco, con su color mezclado (así el
+# tirador tapa el carril, como en un grupo), y lo translúcido, más
+func maqueta_desliza_tenue(p: Pagina, mil: Int, detras: Int) -> Pagina
+    var r: [Dibujo] = []
+    for d in p.dibujos
+        if d.tipo == D_GIRADO
+            r.push(d)
+            continue
+        end
+        c = _dibujo_copia(d)
+        r.push(c)
+        if c.tipo == D_DEGRADADO
+            c.estilo = c.estilo * mil / 1000
+            dib_espaciado(c, c.raro.espaciado * mil / 1000)
+        elif c.raro.espaciado > 0 and c.raro.espaciado < 255
+            dib_espaciado(c, _mayor_de(c.raro.espaciado * mil / 1000, 1))
+        else
+            c.color = _mezclado(c.color, detras, mil)
+        end
+    end
+    return Pagina(r, p.ancho, p.alto, p.fondo)
+end
+
+# Dónde está el tirador de un deslizador en su dibujo: dónde empieza a la izquierda, lo que recorre y lo que mide
+func maqueta_desliza_de(d: Dibujo) -> [Int]
+    z = d.raro.desliza
+    if z == nil
+        return [0, d.ancho - 16, 16]
+    end
+    return [z.x, z.largo, z.w]
+end
+
+# ¿Cae x, y en el tirador que pone la página? Puede ser más alto que el control, y recibir el ratón sin que él lo reciba
+func _desliza_toca(d: Dibujo, x: Int, y: Int) -> Bool
+    z = d.raro.desliza
+    if z == nil or not z.suyo or z.w <= 0
+        return false
+    end
+    tx = d.x + z.x + z.largo * formulario_barra_parte(d.nodo) / 1000
+    ty = d.y + z.y
+    return x >= tx and x < tx + z.w and y >= ty and y < ty + z.h and (d.nodo.raro.tirador_pe == nil or not _sin_raton(d.nodo.raro.tirador_pe))
 end
 
 # Un atributo que es un número, o defecto si no lo es
@@ -25469,6 +25694,9 @@ func _control(m: Maquetador, n: Nodo, e: {String: String}, piezas: [Pieza], enla
     if barra == 1
         w = 129 + _lados_control(n, e)
         h = 16 + _altos_campo(n, e)
+        if _desliza_propio(n)
+            h = _desliza_medir(n, 129).alto + _altos_campo(n, e)
+        end
         b = h
         alto_letra = 1
     elif barra > 1
@@ -35357,6 +35585,9 @@ func maqueta_nodo_bajo(doc: Nodo, p: Pagina, x: Int, y: Int, desde: Int) -> Nodo
                 end
             end
             continue
+        end
+        if d.raro.desliza != nil and d.nodo != nil and not d.velado and _desliza_toca(d, x, yy) and not _recortado(d, x, yy)
+            return d.nodo
         end
         if d.nodo == nil or d.velado or x < d.x or x >= d.x + d.ancho or yy < d.y or yy >= d.y + d.alto or _en_hueco(d, x, yy) or _recortado(d, x, yy) or _sin_raton(d.nodo) or _tras_esquina(d.nodo, x, yy, doc.caja_pase)
             continue
