@@ -14860,3 +14860,27 @@ WPT: dibujos, 8913 de 11057 (+4); guiones y `compat`, igual. Batería de Linux, 
 
 Visto y dejado: un `<button>` de ancho fijo con un texto más largo no lo parte en dos líneas; el icono de 16 px delante del texto de una
 foto que no llega; un `<li>` con viñeta cuyo único contenido es un bloque sin texto.
+
+### 2027-01-01 — Medidas de las fotos de Photoshop, letra con `zoom` e interlineado de los enlaces
+
+Comparadas caja a caja con Chrome las copias de Aminet, OS4Depot, WHDLoad, Amiga.org, Commodore Spain, Amigatronics, Amazon, Bing,
+OpenStreetMap y DuckDuckGo. En las cuatro primeras solo queda el ancho de las letras.
+
+- **`naturalWidth` de un JPEG con la cabecera larga** (`imagen_fichero_medidas`): el tamaño de una foto pasada por Photoshop, con su miniatura y
+  su perfil de color, está más allá de los primeros 32 KB. Se salta de trozo en trozo por el fichero. Daba el de la foto ya reducida:
+  194x139 en vez de 300x215 en Commodore Spain. Prueba: `test_imagen_medidas_lejos`.
+- **Letra con `zoom`** (`_zoom_aplicar`): en centésimas de px, como la demás. 17px a 0.85 son 14.45; salía de 14, y `getComputedStyle` daba
+  16px. Los párrafos de las portadas de Amigatronics. Prueba: `test_estilo_zoom_css`.
+- **Interlineado con decimales de un enlace o un `<span>`** (`_con_fraccion_de`): si el que da el alto a la línea es un elemento en línea y no
+  su caja, la fracción se acumula igual. Cada resultado de DuckDuckGo perdía 3-5 px. Prueba: `test_linea_fraccion_enlace`.
+- **Caja para JavaScript de un elemento en línea con algo `position: relative` dentro** (`_cajas_en_linea`): si tiene algo suyo (fondo, borde,
+  relleno, margen, posición, opacidad), lo movido no la mueve; si no, es la suma de las de dentro, como en Chrome. Prueba:
+  `test_relativo_caja_padre`.
+
+Visto y dejado: los anchos de palabra van en px enteros también con las letras de la web (una celda de la tabla de eventos de
+Amigatronics, de 184 px, parte una frase que en Chrome mide 183); un bloque dentro de una caja con `-webkit-line-clamp` da a un guion
+su alto entero, no el recortado; lo que se pierde entre bloques hermanos (DuckDuckGo, 18 px en diez resultados).
+
+Comprobado: batería de Linux 751/751 (14 saltadas), Acid3 100, cuatro pruebas en el Amiga emulado, y AmigaOS 4, MorphOS y
+Windows compilan. WPT, igual: guiones 79728/82456, 1902/2129 y 12688/14036; dibujos 8913/11057. En las 33 webs guardadas
+solo cambia DuckDuckGo, hacia Chrome. Sin medir en CoffinOS.

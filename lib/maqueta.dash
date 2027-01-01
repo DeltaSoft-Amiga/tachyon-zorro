@@ -5688,17 +5688,64 @@ func _caja_sumar(n: Nodo, pase: Int, d: Dibujo, fija: Bool, x0: Int, y0: Int, x1
     end
 end
 
+# Un elemento en línea con algo suyo: fondo, borde, relleno, margen, posición u opacidad
+func _caja_propia(n: Nodo) -> Bool
+    e = n.estilo
+    if n.k.k_disp != KD_INLINE or n.k.k_pos != KP_STATIC or n.k.k_ctx or _pinta_en_linea(n)
+        return true
+    end
+    for k in ["padding-left", "padding-right", "padding-top", "padding-bottom", "margin-left", "margin-right", "margin-top", "margin-bottom"]
+        if e.has(k) and _px(e, k, 100) != 0
+            return true
+        end
+    end
+    return false
+end
+
 # Lo que ocupa algo de una línea, de x0 a x1 y con la línea base en yb, en las cajas de los elementos en línea en que va
 func _cajas_en_linea(m: Maquetador, n: Nodo, pase: Int, d: Dibujo, fija: Bool, x0: Int, x1: Int, yb: Int)
     p = dom_padre_pintado(n)
+    q = n
+    # (lo que mueven los position: relative que se han subido, y de eso, lo que ya llevaba la última caja propia)
+    mx = 0
+    my = 0
+    bx = 0
+    by = 0
+    suelto = false
     while p != nil and p.tipo == DOM_ELEMENTO and p.blq.caja_bloque != pase and p.estilo != nil
+        # (lo que un position: relative mueve no mueve la caja de su padre: el precio de Amazon, con los céntimos subidos)
+        if q.tipo == DOM_ELEMENTO and q.estilo != nil
+            _k(q)
+            if q.k.k_pos == KP_RELATIVE
+                mx = mx + maqueta_movida(q.estilo, 0, 0, 0)
+                my = my + maqueta_movida(q.estilo, 1, 0, 0)
+                suelto = suelto or mx != 0 or my != 0
+                if q == n and (q.k.k_disp != KD_INLINE or _es_media(q) or _es_control(q))
+                    bx = mx
+                    by = my
+                end
+            end
+        end
         _k(p)
+        sx = mx
+        sy = my
+        if suelto
+            # (en Chrome, la de un elemento sin nada propio es la suma de las de dentro, movidas; la de los demás, no)
+            if _caja_propia(p)
+                bx = mx
+                by = my
+            else
+                sx = bx
+                sy = by
+            end
+        end
         if p.k.k_disp == KD_INLINE and not _hijo_de_caja(p)
             _en_linea_mide(m, p)
-            _caja_sumar(p, pase, d, fija, x0, yb - _en_sube, x1, yb - _en_sube + _en_alto)
+            _caja_sumar(p, pase, d, fija, x0 - sx, yb - sy - _en_sube, x1 - sx, yb - sy - _en_sube + _en_alto)
         elif d != nil
-            _caja_sumar(p, pase, d, fija, x0, d.y, x1, d.y + d.alto)
+            _caja_sumar(p, pase, d, fija, x0 - sx, d.y - sy, x1 - sx, d.y - sy + d.alto)
         end
+        q = p
         p = dom_padre_pintado(p)
     end
 end
@@ -28812,6 +28859,19 @@ func _con_fraccion(h: Int, lh: Int, resto: Int, lleva: Int) -> Int
     return h
 end
 
+# Lo mismo, en la línea que no mide lo de su caja: manda el elemento en línea que le da el alto, con su line-height (cada resultado
+# de DuckDuckGo es un enlace de 20.88px en una caja de 23.04px, en una página antigua, y perdía 3 px)
+func _con_fraccion_de(linea: [Pieza], h: Int, lh: Int, resto: Int, lleva: Int) -> Int
+    if h != lh
+        for p in linea
+            if p.lh == h and p.texto != "" and p.sube == 0 and p.nodo != nil and p.nodo.tipo == DOM_ELEMENTO and p.nodo.estilo != nil
+                return _con_fraccion(h, h, estilo_linea_resto(p.nodo.estilo, h), lleva)
+            end
+        end
+    end
+    return _con_fraccion(h, lh, resto, lleva)
+end
+
 # El elemento en que acabó la línea anterior de una lista, en una página antigua (_puntales_raros)
 var _linea_antes: Nodo = nil
 
@@ -28948,7 +29008,7 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
                 _ultima_base = cy + _base_de_vacia(m, e1, vacio)
             end
             h = _poner_linea(m, linea, x + lx + sangria, cy, lw - sangria, e1, vacio)
-            cy = cy + _con_fraccion(h, su_lh, resto_lh, lleva_lh)
+            cy = cy + _con_fraccion_de(linea, h, su_lh, resto_lh, lleva_lh)
             lleva_lh = _linea_lleva
             if con_lista
                 antes = nadie
@@ -29122,7 +29182,7 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
                 end
                 _linea_antes = antes
                 h = _poner_linea(m, linea, x + lx + sangria, cy, lw - sangria, e1, 0)
-                cy = cy + _con_fraccion(h, su_lh, resto_lh, lleva_lh)
+                cy = cy + _con_fraccion_de(linea, h, su_lh, resto_lh, lleva_lh)
                 lleva_lh = _linea_lleva
                 if con_lista
                     antes = linea[linea.length - 1].nodo
@@ -29229,7 +29289,7 @@ func _lineas_ya(m: Maquetador, todas: [Pieza], x: Int, y: Int, ancho: Int, e: {S
         end
         tope_llega = _linea_corta and not _lineas_ensayo
         h = _poner_linea(m, linea, x + lx + sangria, cy, lw - sangria, e1, 0)
-        cy = cy + _con_fraccion(h, su_lh, resto_lh, lleva_lh)
+        cy = cy + _con_fraccion_de(linea, h, su_lh, resto_lh, lleva_lh)
         _linea_corta = false
         if tope_llega
             _tope_llega(ultimo, cy, ancho)
@@ -30599,6 +30659,10 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
                         end
                         cj.en_linea = true
                         cj.pie = pie0 - k
+                        if p.caja.k.k_pos == KP_RELATIVE
+                            # (sin lo que lo mueve: _cajas_en_linea lo descuenta)
+                            cj.pie = cj.pie + maqueta_movida(p.caja.estilo, 1, 0, 0)
+                        end
                         break
                     end
                     i = i - 1
