@@ -25,6 +25,7 @@ import "svg_punto.dash"
 import "svg_texto.dash"
 import "agente.dash"
 import "cuentas.dash"
+import "anclas.dash"
 
 const D_RECT = 1
 const D_TEXTO = 2
@@ -592,6 +593,10 @@ struct Pagina
     con_fondo: Bool = false # (el color de fondo lo dice <html> o <body>: mix-blend-mode se mezcla con él)
     fondo_solo: Int = 0       # el color de fondo sin mezclar y su opacidad: el de un <iframe> deja ver la página de fuera
     fondo_alfa: Int = 255
+    anclada: Bool = false      # algún absoluto va con un ancla (_absoluto_anclado)
+    ancla_ultima: Int = -1     # y cuántos dibujos había al poner el último (_guardado_hacer)
+    ancla_ventana: Bool = false     # y alguno va con la ventana y tiene otras opciones: al rodarla, a probarlas otra vez
+    ancla_rodillos: [Nodo] = nil    # las cajas que se desplazan entre un ancla y la caja del que va con ella
 end
 
 # Un trozo de una línea: una palabra (o una imagen, o un salto de línea forzado)
@@ -4808,8 +4813,23 @@ func maqueta_rodar(p: Pagina, doc: Nodo, r: Rodillo, x: Int, y: Int) -> Bool
     end
     _tiradores(r)
     maqueta_rodado = true
+    if p.ancla_rodillos != nil and (r.nodo in p.ancla_rodillos)
+        maqueta_ancla_mover(doc, r.nodo)
+    end
     return true
 end
+
+# El documento que hay que maquetar otra vez entero porque se ha desplazado el ancla de algo
+var maqueta_ancla_doc: Nodo = nil
+
+func maqueta_ancla_mover(doc: Nodo, n: Nodo)
+    maqueta_ancla_doc = doc
+    dom_apuntar(n, TOQUE_ATRIBUTO, "style", "", "x")
+    dom_tocar(n)
+end
+
+# Lo que ha rodado la ventana, para lo fijo que va anclado a algo de la página
+var maqueta_vista_y: Int = 0
 
 # ¿Algo de fuera de n se puede desplazar de lado, o recorta lo que se sale (overflow-x distinto de visible)?
 func _en_rodillo_x(n: Nodo) -> Bool
@@ -7177,6 +7197,10 @@ end
 # si lleva algo que no se sabe copiar
 func _guardado_hacer(m: Maquetador, g: Guardado, antes: Int, cajas0: Int, lims0: Int, rods0: Int, pegs0: Int, pend0: Int, hechos0: Int) -> Bool
     p = m.pagina
+    if p.ancla_ultima >= antes
+        # (lleva algo anclado: su sitio depende de otra caja, que puede estar fuera)
+        return false
+    end
     hasta = p.dibujos.length
     i = antes
     while i < hasta
@@ -8584,7 +8608,7 @@ func _bloque_de_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedo
         end
     end
     # fixed: lo suyo va con la ventana
-    if n.k.k_pos == KP_FIXED and _caja_de_fijos(n) == nil
+    if n.k.k_pos == KP_FIXED and not n.raro.ancla_suelta and _caja_de_fijos(n) == nil
         i = antes
         while i < m.pagina.dibujos.length
             dib_fijo(m.pagina.dibujos[i], true)
@@ -10532,6 +10556,9 @@ func _recorta(e: {String: String}) -> Bool
             v = e[p]
             if v == "hidden" or v == "clip" or v == "auto" or v == "scroll"
                 return true
+            elif str_find(v, " ") > 0
+                # (los dos ejes en overflow: hidden auto; no se recortaba ni se podía desplazar)
+                return maqueta_overflow(e, 0) != "visible" or maqueta_overflow(e, 1) != "visible"
             end
         end
     end
@@ -16498,10 +16525,1039 @@ func _en_capa_alta(n: Nodo) -> Bool
     return false
 end
 
+# ------------------------------------------------------------------------------------------------------------------
+# Anclas (CSS Anchor Positioning 1): un absoluto que dice sus lados, sus medidas o su zona respecto a otro elemento. Al ponerlo ya
+# está maquetado todo lo de su caja, así que el sitio del ancla sale de m.cajas: sus valores se cambian un momento por px y se
+# pone como los demás (_absoluto_ya). Con position-try-fallbacks se prueban las opciones por orden hasta que una cabe.
+
+# Lo que sabe _absoluto_ya del que está poniendo: los bordes de su caja (x0, x1, y0, y1) y los del ancla por defecto (o nada);
+# y, de vuelta, su caja con márgenes (x, y, ancho, alto)
+var _ancla_lim: [Int] = nil
+var _ancla_cen: [Int] = nil
+var _ancla_hecha: [Int] = []
+var _ancla_cb: [Int] = nil       # su caja de referencia (x, y, ancho, alto), en vez de la que le dan
+
+# Los elementos con cada anchor-name, en el orden del árbol, de la maqueta _anclas_pase
+var _anclas_por: {String: [Nodo]} = nil
+var _anclas_pase: Int = -1
+
+func _lleva_ancla(v: String) -> Bool
+    return v.length >= 8 and str_find(v, "anchor") >= 0
+end
+
+func _anclado(e: {String: String}) -> Bool
+    if e.has("position-area") and e["position-area"] != "none"
+        return true
+    end
+    if e.has("position-try-fallbacks") and e["position-try-fallbacks"] != "none"
+        return true
+    end
+    for k in _ancla_props()
+        if k != "position-anchor" and e.has(k) and _lleva_ancla(e[k])
+            return true
+        end
+    end
+    return false
+end
+
+var _ancla_props_l: [String] = nil
+
+func _ancla_props() -> [String]
+    if _ancla_props_l == nil
+        _ancla_props_l = str_split(ANCLA_PROPS, " ")
+    end
+    return _ancla_props_l
+end
+
+func _anclas_reunir(n: Nodo)
+    if n.tipo == DOM_ELEMENTO and n.estilo != nil
+        if n.estilo.has("display") and n.estilo["display"] == "none"
+            return
+        end
+        if n.estilo.has("anchor-name") and n.estilo["anchor-name"] != "none" and not _es_contents(n)
+            for t in css_partir(n.estilo["anchor-name"], 44)
+                t = str_trim(t)
+                if not _anclas_por.has(t)
+                    var l: [Nodo] = []
+                    _anclas_por[t] = l
+                end
+                _anclas_por[t].push(n)
+            end
+        end
+    end
+    for h in _hijos(n)
+        if h.tipo == DOM_ELEMENTO
+            _anclas_reunir(h)
+        end
+    end
+end
+
+# El modo de escritura de un elemento (lib/anclas.dash)
+func _ancla_modo(n: Nodo) -> Int
+    if n == nil or n.tipo != DOM_ELEMENTO or n.estilo == nil
+        return 0
+    end
+    r = 0
+    v = _val(n.estilo, "writing-mode", "horizontal-tb")
+    if v == "vertical-rl" or v == "tb-rl" or v == "tb"
+        r = 2
+    elif v == "vertical-lr"
+        r = 4
+    elif v == "sideways-rl"
+        r = 6
+    elif v == "sideways-lr"
+        r = 8
+    end
+    if _val(n.estilo, "direction", "ltr") == "rtl"
+        r = r + 1
+    end
+    return r
+end
+
+# La caja de un absoluto o un fijo; nil si es la ventana o la página
+func _ancla_contiene(n: Nodo) -> Nodo
+    _k(n)
+    if n.k.k_pos == KP_FIXED or n.raro.alta != 0
+        return _caja_de_fijos(n)
+    end
+    p = _pa(n)
+    while p != nil and p.tipo == DOM_ELEMENTO and not _caja_de_absolutos(p)
+        p = _pa(p)
+    end
+    var nada: Nodo = nil
+    if p == nil or p.tipo != DOM_ELEMENTO or p.nombre == "html"
+        return nada
+    end
+    return p
+end
+
+# ¿Vale a como ancla de n, que tiene la caja cb? Dentro de ella, puesta antes que él, y sin un anchor-scope de por medio
+func _ancla_vale(a: Nodo, n: Nodo, cb: Nodo, nombre: String) -> Bool
+    p = a
+    dentro = cb == nil
+    while p != nil and p.tipo == DOM_ELEMENTO
+        if p == n
+            return false
+        end
+        if p == cb
+            dentro = p != a
+            break
+        end
+        _k(p)
+        if p.k.k_pos == KP_ABSOLUTE or p.k.k_pos == KP_FIXED or p.raro.alta != 0
+            # (de los que esperan a la misma caja, solo los de antes)
+            if p.raro.alta > 0 and n.raro.alta == 0
+                return false
+            end
+            if _ancla_contiene(p) == cb and p.raro.alta == n.raro.alta and p.orden > n.orden
+                return false
+            end
+        end
+        p = _pa(p)
+    end
+    if not dentro
+        return false
+    end
+    if nombre == ""
+        return true
+    end
+    p = a
+    while p != nil and p.tipo == DOM_ELEMENTO
+        v = _val(p.estilo, "anchor-scope", "none")
+        if v != "none"
+            suya = v == "all"
+            for t in css_partir(v, 44)
+                if str_trim(t) == nombre
+                    suya = true
+                end
+            end
+            if suya
+                q = n
+                while q != nil and q != p
+                    q = _pa(q)
+                end
+                if q == nil
+                    return false
+                end
+            end
+        end
+        p = _pa(p)
+    end
+    return true
+end
+
+# El ancla de n con ese nombre: la última del árbol que vale
+func _ancla_de(n: Nodo, cb: Nodo, nombre: String) -> Nodo
+    var nada: Nodo = nil
+    if _anclas_por == nil or _anclas_pase != _ma_epoca
+        _anclas_pase = _ma_epoca
+        var v: {String: [Nodo]} = {}
+        _anclas_por = v
+        r = n
+        while r.padre != nil and r.padre.tipo == DOM_ELEMENTO
+            r = r.padre
+        end
+        while _pa(r) != nil and _pa(r).tipo == DOM_ELEMENTO
+            r = _pa(r)
+        end
+        _anclas_reunir(r)
+    end
+    if not _anclas_por.has(nombre)
+        return nada
+    end
+    l = _anclas_por[nombre]
+    i = l.length - 1
+    while i >= 0
+        if _ancla_vale(l[i], n, cb, nombre)
+            return l[i]
+        end
+        i = i - 1
+    end
+    return nada
+end
+
+# La caja de un ancla ahora (x, y, ancho, alto), donde se ve: menos lo que se han desplazado las cajas entre ella y cb. Vacía si
+# no tiene
+func _ancla_caja(m: Maquetador, a: Nodo, cb: Nodo) -> [Int]
+    var r: [Int] = []
+    if m.cajas == nil
+        return r
+    end
+    i = m.cajas.length - 1
+    while i >= 0
+        c = m.cajas[i]
+        if c.nodo == a
+            r = [c.x, c.y, c.w, c.h]
+            if c.ref != nil
+                r[0] = r[0] + c.ref.x - c.rx
+                r[1] = r[1] + c.ref.y - c.ry
+            end
+            i = 0
+        end
+        i = i - 1
+    end
+    if r.length == 0
+        r = _ancla_en_linea(m, a)
+        if r.length == 0
+            return r
+        end
+    end
+    p = _pa(a)
+    while p != nil and p != cb and p.tipo == DOM_ELEMENTO
+        r[0] = r[0] - maqueta_bajado(p, 0)
+        r[1] = r[1] - maqueta_bajado(p, 1)
+        if p.nombre != "body" and p.nombre != "html" and (maqueta_overflow(p.estilo, 0) != "visible" or maqueta_overflow(p.estilo, 1) != "visible")
+            # (al desplazarla, otra vez: maqueta_rodar)
+            if m.pagina.ancla_rodillos == nil
+                var l: [Nodo] = []
+                m.pagina.ancla_rodillos = l
+            end
+            if not (p in m.pagina.ancla_rodillos)
+                m.pagina.ancla_rodillos.push(p)
+            end
+        end
+        p = _pa(p)
+    end
+    return r
+end
+
+# La de un elemento en línea: lo que ocupan sus letras y lo que lleva dentro
+func _ancla_en_linea(m: Maquetador, a: Nodo) -> [Int]
+    var r: [Int] = []
+    x0 = 0
+    y0 = 0
+    x1 = 0
+    y1 = 0
+    hay = false
+    for d in m.pagina.dibujos
+        p = d.nodo
+        while p != nil and p != a and p.tipo == DOM_ELEMENTO and not (p.estilo != nil and _val(p.estilo, "position", "static") == "absolute")
+            p = _pa(p)
+        end
+        if p != nil and p != a and p.tipo == DOM_TEXTO
+            p = _pa(p)
+            while p != nil and p != a and p.tipo == DOM_ELEMENTO
+                p = _pa(p)
+            end
+        end
+        if p != a
+            continue
+        end
+        dy0 = d.y
+        dy1 = d.y + d.alto
+        _k(a)
+        if a.k.k_disp == KD_INLINE and d.tipo == D_TEXTO
+            _en_linea_mide(m, a)
+            font_use(d.fuente)
+            dy0 = d.y + font_baseline() + d.pie + _en_alza - _en_sube
+            dy1 = dy0 + _en_alto
+        end
+        if not hay
+            hay = true
+            x0 = d.x
+            x1 = d.x + d.ancho
+            y0 = dy0
+            y1 = dy1
+        else
+            x0 = _menor_de(x0, d.x)
+            x1 = _mayor_de(x1, d.x + d.ancho)
+            y0 = _menor_de(y0, dy0)
+            y1 = _mayor_de(y1, dy1)
+        end
+    end
+    if hay
+        r = [x0, y0, x1 - x0, y1 - y0]
+    end
+    return r
+end
+
+# Lo que se mira para cambiar sus anchor(): el ancla por defecto y su caja, la caja de referencia y los modos
+struct Anclaje
+    m: Maquetador
+    n: Nodo
+    cb: Nodo
+    modo: Int
+    suyo: Int
+    x0: Int
+    x1: Int
+    y0: Int
+    y1: Int
+    ancla: [Int]             # la caja del ancla por defecto (vacía: no hay)
+end
+
+# Un valor con sus anchor() y anchor-size() en px; "" si alguno no se puede y no lleva respaldo
+func _ancla_valor(a: Anclaje, k: String, v: String) -> String
+    lado = k == "left" or k == "right" or k == "top" or k == "bottom"
+    eje = 0
+    if k == "top" or k == "bottom" or str_ends(k, "height") or k == "margin-top" or k == "margin-bottom"
+        eje = 1
+    end
+    i = 0
+    while true
+        c = ancla_llamada(v, i)
+        if c == nil
+            return v
+        end
+        caja = a.ancla
+        if c.nombre != ""
+            var sin: [Int] = []
+            caja = sin
+            otra = _ancla_de(a.n, a.cb, c.nombre)
+            if otra != nil
+                caja = _ancla_caja(a.m, otra, a.cb)
+            end
+        end
+        s = ""
+        if caja.length == 4 and c.mide and c.lado != "?"
+            e2 = eje
+            modo = a.modo
+            que = c.lado
+            if str_starts(que, "self-")
+                modo = a.suyo
+                que = que[5:]
+            end
+            if que == "width"
+                e2 = 0
+            elif que == "height"
+                e2 = 1
+            elif que == "block"
+                e2 = ancla_eje_bloque(modo)
+            elif que == "inline"
+                e2 = 1 - ancla_eje_bloque(modo)
+            end
+            s = "" + caja[2 + e2] + "px"
+        elif caja.length == 4 and not c.mide and lado
+            p = ancla_punto(c.lado, eje, k == "left" or k == "top", a.modo, a.suyo, caja[eje], caja[eje] + caja[2 + eje])
+            if p != ANCLA_NADA
+                if k == "left"
+                    p = p - a.x0
+                elif k == "right"
+                    p = a.x1 - p
+                elif k == "top"
+                    p = p - a.y0
+                else
+                    p = a.y1 - p
+                end
+                s = "" + p + "px"
+            end
+        end
+        if s == ""
+            if not c.con_respaldo
+                return ""
+            end
+            s = _ancla_valor(a, k, c.respaldo)
+            if s == ""
+                return ""
+            end
+            if str_find(s, "(") < 0 and str_find(s, " ") >= 0
+                s = "(" + s + ")"
+            end
+        end
+        v = v[:c.en] + s + v[c.fin:]
+        i = c.en + s.length
+    end
+    return v
+end
+
+# Una opción: lo que cambia del estilo, su zona (position-area) y, ya resuelta, el hueco que le queda
+struct OpcionAncla
+    v: {String: String}
+    area: [Int]
+    hueco: [Int]
+    px: {String: String}
+    ref: [Int]
+    cen: [Int]
+end
+
+func _opcion_de(v: {String: String}, area: [Int]) -> OpcionAncla
+    var copia: {String: String} = {}
+    for k in v.keys()
+        copia[k] = v[k]
+    end
+    var sin: [Int] = []
+    var sin2: [Int] = []
+    var sin3: [Int] = []
+    var px: {String: String} = {}
+    var a2: [Int] = []
+    for x in area
+        a2.push(x)
+    end
+    return OpcionAncla(copia, a2, sin, px, sin2, sin3)
+end
+
+func _ancla_trueque(o: OpcionAncla, a: String, b: String, pares: [String], cien: Bool)
+    va = o.v.get(a, "")
+    vb = o.v.get(b, "")
+    _ancla_dar(o, a, vb, pares, cien)
+    _ancla_dar(o, b, va, pares, cien)
+end
+
+func _ancla_dar(o: OpcionAncla, k: String, v: String, pares: [String], cien: Bool)
+    if v == ""
+        if o.v.has(k)
+            o.v.remove(k)
+        end
+        return
+    end
+    if _lleva_ancla(v)
+        v = ancla_cambiar(v, pares, cien)
+    end
+    o.v[k] = v
+end
+
+func _ancla_alinea_vuelta(v: String) -> String
+    pre = ""
+    if str_starts(v, "safe ") or str_starts(v, "unsafe ")
+        q = str_find(v, " ")
+        pre = v[:q + 1]
+        v = v[q + 1:]
+    end
+    for par in ["start end", "flex-start flex-end", "self-start self-end", "left right", "baseline last baseline", "first baseline last baseline"]
+        q = str_find(par, " ")
+        if str_starts(par, "first")
+            q = 14
+        end
+        if v == par[:q]
+            return pre + par[q + 1:]
+        elif v == par[q + 1:]
+            return pre + par[:q]
+        end
+    end
+    return pre + v
+end
+
+# flip-block, flip-inline, flip-start, flip-x y flip-y
+func _ancla_girar(o: OpcionAncla, t: String, modo: Int)
+    eje = -1
+    if t == "flip-block"
+        eje = ancla_eje_bloque(modo)
+    elif t == "flip-inline"
+        eje = 1 - ancla_eje_bloque(modo)
+    elif t == "flip-x"
+        eje = 0
+    elif t == "flip-y"
+        eje = 1
+    end
+    if eje == 0
+        pares = ["left", "right", "right", "left", "start", "end", "end", "start", "self-start", "self-end", "self-end", "self-start"]
+        _ancla_trueque(o, "left", "right", pares, true)
+        _ancla_trueque(o, "margin-left", "margin-right", pares, true)
+        if o.v.has("justify-self")
+            o.v["justify-self"] = _ancla_alinea_vuelta(o.v["justify-self"])
+        end
+        if o.area.length == 4
+            x = o.area[0]
+            o.area[0] = 3 - o.area[1]
+            o.area[1] = 3 - x
+        end
+    elif eje == 1
+        pares = ["top", "bottom", "bottom", "top", "start", "end", "end", "start", "self-start", "self-end", "self-end", "self-start"]
+        _ancla_trueque(o, "top", "bottom", pares, true)
+        _ancla_trueque(o, "margin-top", "margin-bottom", pares, true)
+        if o.v.has("align-self")
+            o.v["align-self"] = _ancla_alinea_vuelta(o.v["align-self"])
+        end
+        if o.area.length == 4
+            x = o.area[2]
+            o.area[2] = 3 - o.area[3]
+            o.area[3] = 3 - x
+        end
+    elif t == "flip-start"
+        # (el principio de un eje pasa a ser el del otro)
+        x_a = "left"
+        x_b = "right"
+        if not ancla_directo(modo, 0)
+            x_a = "right"
+            x_b = "left"
+        end
+        y_a = "top"
+        y_b = "bottom"
+        if not ancla_directo(modo, 1)
+            y_a = "bottom"
+            y_b = "top"
+        end
+        pares = [x_a, y_a, x_b, y_b, y_a, x_a, y_b, x_b, "width", "height", "height", "width", "block", "inline", "inline", "block", "self-block", "self-inline", "self-inline", "self-block"]
+        _ancla_trueque(o, x_a, y_a, pares, false)
+        _ancla_trueque(o, x_b, y_b, pares, false)
+        _ancla_trueque(o, "margin-" + x_a, "margin-" + y_a, pares, false)
+        _ancla_trueque(o, "margin-" + x_b, "margin-" + y_b, pares, false)
+        _ancla_trueque(o, "width", "height", pares, false)
+        _ancla_trueque(o, "min-width", "min-height", pares, false)
+        _ancla_trueque(o, "max-width", "max-height", pares, false)
+        _ancla_trueque(o, "align-self", "justify-self", pares, false)
+        if o.area.length == 4
+            x0 = o.area[0]
+            x1 = o.area[1]
+            y0 = o.area[2]
+            y1 = o.area[3]
+            if x_a == "right"
+                x = x0
+                x0 = 3 - x1
+                x1 = 3 - x
+            end
+            if y_a == "bottom"
+                x = y0
+                y0 = 3 - y1
+                y1 = 3 - x
+            end
+            if x_a == "right"
+                o.area[0] = 3 - y1
+                o.area[1] = 3 - y0
+            else
+                o.area[0] = y0
+                o.area[1] = y1
+            end
+            if y_a == "bottom"
+                o.area[2] = 3 - x1
+                o.area[3] = 3 - x0
+            else
+                o.area[2] = x0
+                o.area[3] = x1
+            end
+        end
+    end
+end
+
+# La alineación de una zona cuando no se dice: pegado al ancla, o centrado en ella
+func _ancla_normal(a: Int, b: Int, primero: String, ultimo: String) -> String
+    if a == 0 and b == 3
+        return "anchor-center"
+    elif a == 1 and b == 2
+        return "center"
+    elif a == 0
+        return ultimo
+    end
+    return primero
+end
+
+# Los px de una opción: o.px (lo que se pone en el estilo), su caja de referencia, el hueco y el centro de su ancla
+func _opcion_resolver(m: Maquetador, n: Nodo, cb: Nodo, o: OpcionAncla, cx: Int, cy: Int, cw: Int, ch: Int, ex: Int, ey: Int)
+    var sin: [Int] = []
+    a = Anclaje(m, n, cb, _ancla_modo(cb), _ancla_modo(n), cx, cx + cw, cy, cy + ch, sin)
+    if cb == nil
+        html = _pa(n)
+        while html != nil and html.tipo == DOM_ELEMENTO and html.nombre != "html"
+            html = _pa(html)
+        end
+        a.modo = _ancla_modo(html)
+    end
+    suya = _ancla_suya(n, cb, o.v.get("position-anchor", "normal"), o.area.length == 4)
+    if suya != nil
+        a.ancla = _ancla_caja(m, suya, cb)
+    end
+    var v: {String: String} = {}
+    for k in o.v.keys()
+        if k != "position-anchor" and k != "position-area"
+            v[k] = o.v[k]
+        end
+    end
+    zona = o.area.length == 4 and a.ancla.length == 4
+    al_centro_x = a.ancla.length == 4 and str_ends(v.get("justify-self", ""), "anchor-center")
+    al_centro_y = a.ancla.length == 4 and str_ends(v.get("align-self", ""), "anchor-center")
+    if zona
+        gx = [_menor_de(cx, a.ancla[0]), a.ancla[0], a.ancla[0] + a.ancla[2], _mayor_de(cx + cw, a.ancla[0] + a.ancla[2])]
+        gy = [_menor_de(cy, a.ancla[1]), a.ancla[1], a.ancla[1] + a.ancla[3], _mayor_de(cy + ch, a.ancla[1] + a.ancla[3])]
+        a.x0 = gx[o.area[0]]
+        a.x1 = gx[o.area[1]]
+        a.y0 = gy[o.area[2]]
+        a.y1 = gy[o.area[3]]
+    end
+    for k in _ancla_props()
+        if v.has(k) and _lleva_ancla(v[k]) and k != "align-self" and k != "justify-self"
+            t = _ancla_valor(a, k, v[k])
+            if t == ""
+                if str_starts(k, "margin")
+                    t = "0px"
+                elif str_starts(k, "max-")
+                    t = "none"
+                else
+                    t = "auto"
+                end
+            end
+            v[k] = t
+        end
+    end
+    o.px = v
+    o.ref = [a.x0, a.y0, a.x1 - a.x0, a.y1 - a.y0]
+    o.cen = a.ancla
+    w = a.x1 - a.x0
+    h = a.y1 - a.y0
+    # (con uno solo de los dos lados dicho, va pegado a ese)
+    pega_x = ""
+    pega_y = ""
+    if (v.get("left", "auto") == "auto") != (v.get("right", "auto") == "auto")
+        pega_x = "left"
+        if v.get("left", "auto") == "auto"
+            pega_x = "right"
+        end
+    end
+    if (v.get("top", "auto") == "auto") != (v.get("bottom", "auto") == "auto")
+        pega_y = "start"
+        if v.get("top", "auto") == "auto"
+            pega_y = "end"
+        end
+    end
+    for k in ["left", "right", "top", "bottom"]
+        if ((zona or al_centro_x) and (k == "left" or k == "right") or (zona or al_centro_y) and (k == "top" or k == "bottom")) and v.get(k, "auto") == "auto"
+            v[k] = "0px"
+        end
+    end
+    for k in ["margin-left", "margin-right", "margin-top", "margin-bottom"]
+        if (zona or (al_centro_x and (k == "margin-left" or k == "margin-right")) or (al_centro_y and (k == "margin-top" or k == "margin-bottom"))) and v.get(k, "") == "auto"
+            v[k] = "0px"
+        end
+    end
+    if zona
+        if _ancla_sin_alinear(v.get("justify-self", ""), n, "justify-items")
+            v["justify-self"] = _ancla_normal(o.area[0], o.area[1], "left", "right")
+            if pega_x != ""
+                v["justify-self"] = pega_x
+            end
+        end
+        if _ancla_sin_alinear(v.get("align-self", ""), n, "align-items")
+            v["align-self"] = _ancla_normal(o.area[2], o.area[3], "start", "end")
+            if pega_y != ""
+                v["align-self"] = pega_y
+            end
+        end
+    end
+    # (sin left ni right, desde donde estaría)
+    x0 = a.x0
+    x1 = a.x1
+    y0 = a.y0
+    y1 = a.y1
+    if v.get("left", "auto") != "auto"
+        x0 = a.x0 + _px(v, "left", w)
+    elif v.get("right", "auto") == "auto"
+        x0 = ex
+    end
+    if v.get("right", "auto") != "auto"
+        x1 = a.x1 - _px(v, "right", w)
+    end
+    if v.get("top", "auto") != "auto"
+        y0 = a.y0 + _px(v, "top", h)
+    elif v.get("bottom", "auto") == "auto"
+        y0 = ey
+    end
+    if v.get("bottom", "auto") != "auto"
+        y1 = a.y1 - _px(v, "bottom", h)
+    end
+    o.hueco = [x0, x1, y0, y1]
+end
+
+func _ancla_sin_alinear(v: String, n: Nodo, de_padre: String) -> Bool
+    return v == "" or v == "auto" or v == "normal"
+end
+
+# Cuánto se corre, desde ini, un absoluto de tam px anclado, en el sitio que sobra: lo que diga su alineación, sin salirse de su
+# caja si cabe en ella (CSS Box Alignment 3, 4.4.1). eje: 0, de lado; 1, de arriba abajo
+func _ancla_correr(como: String, ini: Int, sobra: Int, tam: Int, eje: Int, rtl: Bool) -> Int
+    firme = str_starts(como, "unsafe ")
+    seguro = str_starts(como, "safe ")
+    p = ini
+    if str_ends(como, "anchor-center") and _ancla_cen.length == 4
+        p = _ancla_cen[eje] + (_ancla_cen[2 + eje] - tam) / 2
+    else
+        v = como
+        if seguro
+            v = v[5:]
+        end
+        if not firme
+            v = "unsafe " + v
+        end
+        p = ini + _alinear_solo(v, sobra, rtl)
+    end
+    if firme or (p >= ini and p + tam <= ini + tam + sobra)
+        return p - ini
+    end
+    lo = _menor_de(_ancla_lim[eje * 2], ini)
+    hi = _mayor_de(_ancla_lim[eje * 2 + 1], ini + tam + sobra)
+    if seguro or sobra >= 0
+        lo = ini
+        hi = ini + tam + sobra
+    end
+    if tam > hi - lo
+        if rtl
+            return hi - tam - ini
+        end
+        return lo - ini
+    end
+    if p < lo
+        p = lo
+    elif p + tam > hi
+        p = hi - tam
+    end
+    return p - ini
+end
+
+# Pone n con una opción, y su estilo otra vez como estaba. Devuelve si cabe en su hueco
+func _opcion_poner(m: Maquetador, n: Nodo, o: OpcionAncla, cx: Int, cy: Int, cw: Int, ch: Int, pl: Int, pt: Int, pw: Int, ph: Int) -> Bool
+    e = n.estilo
+    var antes: {String: String} = {}
+    for k in _ancla_props()
+        if k == "position-anchor" or k == "position-area"
+            continue
+        end
+        viejo = e.get(k, "")
+        nuevo = o.px.get(k, "")
+        if viejo != nuevo
+            antes[k] = viejo
+            if nuevo == ""
+                e.remove(k)
+            else
+                e[k] = nuevo
+            end
+        end
+    end
+    if antes.length > 0
+        blq_af_pase_no(n)
+        # (sus márgenes, leídos una vez por maqueta: _caja_leida)
+        nodo_blq(n).cl_pase = -1
+    end
+    _ancla_lim = [cx, cx + cw, cy, cy + ch]
+    _ancla_cen = o.cen
+    _ancla_cb = o.ref
+    _abs_cw = pw
+    _abs_ch = ph
+    var nada: [Int] = []
+    _ancla_hecha = nada
+    _absoluto_ya(m, n, o.ref[0], o.ref[1], o.ref[2], o.ref[3], pl + cx - o.ref[0], pt + cy - o.ref[1])
+    _ancla_lim = nil
+    _ancla_cen = nil
+    _ancla_cb = nil
+    for k in antes.keys()
+        if antes[k] == ""
+            e.remove(k)
+        else
+            e[k] = antes[k]
+        end
+    end
+    if antes.length > 0
+        blq_af_pase_no(n)
+        nodo_blq(n).cl_pase = -1
+    end
+    c = _ancla_hecha
+    if c.length < 4
+        return true
+    end
+    return c[0] >= o.hueco[0] and c[0] + c[2] <= o.hueco[1] and c[1] >= o.hueco[2] and c[1] + c[3] <= o.hueco[3]
+end
+
+# ¿No se pinta, por su position-visibility? anchor-visible (lo de sin decir): si a su ancla no se la ve, tapada por una caja que la
+# recorta entre ella y la de los dos; no-overflow: si no cabe; anchor-valid: si no tiene ancla
+func _ancla_escondido(m: Maquetador, n: Nodo, cb: Nodo, o: OpcionAncla, cabe: Bool) -> Bool
+    v = _val(n.estilo, "position-visibility", "anchor-visible")
+    if v == "always"
+        return false
+    end
+    if str_find(v, "no-overflow") >= 0 and not cabe
+        return true
+    end
+    if str_find(v, "anchor-valid") >= 0 or str_find(v, "anchors-valid") >= 0
+        for k in o.v.keys()
+            if _lleva_ancla(o.v[k])
+                c = ancla_llamada(o.v[k], 0)
+                if c != nil and c.nombre != "" and _ancla_de(n, cb, c.nombre) == nil
+                    return true
+                end
+            end
+        end
+    end
+    if str_find(v, "visible") < 0 or o.cen.length < 4
+        return false
+    end
+    a = _ancla_suya(n, cb, o.v.get("position-anchor", "normal"), o.area.length == 4)
+    if a == nil
+        return false
+    end
+    if _val(a.estilo, "visibility", "visible") != "visible"
+        return true
+    end
+    if a.raro.ancla_px != nil and a.raro.ancla_velada
+        return true
+    end
+    p = _pa(a)
+    while p != nil and p != cb and p.tipo == DOM_ELEMENTO and p.nombre != "body" and p.nombre != "html"
+        if maqueta_overflow(p.estilo, 1) != "visible" or maqueta_overflow(p.estilo, 0) != "visible"
+            c = _ancla_caja(m, p, cb)
+            if c.length == 4
+                x0 = c[0] + maqueta_borde(p.estilo, "left")
+                y0 = c[1] + maqueta_borde(p.estilo, "top")
+                x1 = c[0] + c[2] - maqueta_borde(p.estilo, "right")
+                y1 = c[1] + c[3] - maqueta_borde(p.estilo, "bottom")
+                if o.cen[0] >= x1 or o.cen[0] + o.cen[2] <= x0 or o.cen[1] >= y1 or o.cen[1] + o.cen[3] <= y0
+                    return true
+                end
+            end
+        end
+        p = _pa(p)
+    end
+    return false
+end
+
+# ¿Va n, fijo a la ventana, anclado a algo de la página? (a algo fijo, no: no se mueve)
+func _ancla_suelta(n: Nodo, base: {String: String}) -> Bool
+    var cb: Nodo = nil
+    a = _ancla_suya(n, cb, base.get("position-anchor", "normal"), base.get("position-area", "none") != "none")
+    if a == nil
+        for k in base.keys()
+            if a == nil and _lleva_ancla(base[k])
+                c = ancla_llamada(base[k], 0)
+                if c != nil and c.nombre != ""
+                    a = _ancla_de(n, cb, c.nombre)
+                end
+            end
+        end
+    end
+    if a == nil
+        return false
+    end
+    while a != nil and a.tipo == DOM_ELEMENTO
+        _k(a)
+        if a.raro.alta != 0 or a.k.k_pos == KP_FIXED and _caja_de_fijos(a) == nil
+            return a.raro.ancla_suelta
+        end
+        a = _pa(a)
+    end
+    return true
+end
+
+# El ancla de n cuando no se nombra otra: la que dice su position-anchor, o la suya sin decirla (el botón que abrió el popover, el
+# elemento de un ::before), con auto o con position-area
+func _ancla_suya(n: Nodo, cb: Nodo, nombre: String, zona: Bool) -> Nodo
+    var suya: Nodo = nil
+    if str_starts(nombre, "--")
+        return _ancla_de(n, cb, nombre)
+    elif nombre == "auto" or zona and nombre == "normal"
+        suya = n.raro.ancla_de
+        if suya == nil and (str_starts(n.nombre, "::") or n.nombre == "#antes" or n.nombre == "#despues")
+            suya = _pa(n)
+        end
+        if suya != nil and not _ancla_vale(suya, n, cb, "")
+            suya = nil
+        end
+    end
+    return suya
+end
+
+func _absoluto_anclado(m: Maquetador, n: Nodo, cx: Int, cy: Int, cw: Int, ch: Int, pl: Int, pt: Int)
+    e = n.estilo
+    pw = _abs_cw
+    ph = _abs_ch
+    _abs_cw = -1
+    _abs_ch = -1
+    m.pagina.anclada = true
+    m.pagina.ancla_ultima = m.pagina.dibujos.length
+    _k(n)
+    cb = _ancla_contiene(n)
+    var base: {String: String} = {}
+    for k in _ancla_props()
+        if e.has(k)
+            base[k] = e[k]
+        end
+    end
+    suelta = false
+    if (n.k.k_pos == KP_FIXED or n.raro.alta != 0) and cb == nil
+        suelta = _ancla_suelta(n, base)
+        pl = pl + cx
+        pt = pt + cy
+        cx = 0
+        cy = 0
+        if suelta
+            cy = maqueta_vista_y
+            pt = pt - cy
+        end
+        cw = estilo_vw
+        ch = estilo_vh
+    end
+    nodo_raro(n).ancla_suelta = suelta
+    modo = _ancla_modo(cb)
+    suyo = _ancla_modo(n)
+    ex = cx + pl
+    ey = cy + pt
+    if n.raro.est_pase == _ma_epoca
+        ey = n.raro.est_y
+        if n.raro.est_l
+            ex = n.raro.est_x
+        end
+    end
+    var ops: [OpcionAncla] = []
+    o = _opcion_de(base, ancla_area(e.get("position-area", "none"), modo, suyo))
+    _opcion_resolver(m, n, cb, o, cx, cy, cw, ch, ex, ey)
+    ops.push(o)
+    otras = e.get("position-try-fallbacks", "none")
+    if otras != "none" and _midiendo == 0
+        for op in css_partir(otras, 44)
+            o = _opcion_de(base, ops[0].area)
+            zona = ""
+            vale = true
+            var giros: [String] = []
+            for t in css_partir(str_trim(op), 32)
+                t = str_trim(t)
+                if t == ""
+                    continue
+                elif str_starts(t, "--")
+                    dicho = e.get("~intento " + t, "?")
+                    if dicho == "?"
+                        vale = false
+                        break
+                    end
+                    l = str_split(dicho, str_char(1))
+                    i = 0
+                    while i + 1 < l.length
+                        o.v[l[i]] = l[i + 1]
+                        if l[i] == "position-area"
+                            o.area = ancla_area(l[i + 1], modo, suyo)
+                        end
+                        i = i + 2
+                    end
+                elif str_starts(t, "flip-")
+                    giros.push(t)
+                else
+                    zona = str_trim(zona + " " + t)
+                end
+            end
+            if not vale
+                continue
+            end
+            if zona != ""
+                o.area = ancla_area(zona, modo, suyo)
+            end
+            for t in giros
+                _ancla_girar(o, t, modo)
+            end
+            _opcion_resolver(m, n, cb, o, cx, cy, cw, ch, ex, ey)
+            ops.push(o)
+        end
+        if suelta and ops.length > 1
+            m.pagina.ancla_ventana = true
+        end
+        orden = e.get("position-try-order", "normal")
+        if orden != "normal" and ops.length > 1
+            ancho = orden == "most-width" or (orden == "most-inline-size") == (ancla_eje_bloque(modo) == 1) and orden != "most-height"
+            # (de más a menos sitio; a igual sitio, como vienen)
+            i = 1
+            while i < ops.length
+                o = ops[i]
+                k = i
+                while k > 0 and _opcion_sitio(ops[k - 1], ancho) < _opcion_sitio(o, ancho)
+                    k = k - 1
+                end
+                if k < i
+                    ops.remove(i)
+                    ops.insert(k, o)
+                end
+                i = i + 1
+            end
+        end
+    end
+    antes = m.pagina.dibujos.length
+    cajas_antes = 0
+    if m.cajas != nil
+        cajas_antes = m.cajas.length
+    end
+    i = 0
+    cabe = true
+    while i < ops.length
+        nodo_raro(n).ancla_px = ops[i].px
+        n.raro.ancla_otra = i > 0
+        cabe = _opcion_poner(m, n, ops[i], cx, cy, cw, ch, pl, pt, pw, ph)
+        if cabe or ops.length == 1
+            break
+        end
+        # (no cabe: se deshace, y a por la siguiente; si no cabe ninguna, la primera)
+        while m.pagina.dibujos.length > antes
+            m.pagina.dibujos.pop()
+        end
+        if m.cajas != nil
+            while m.cajas.length > cajas_antes
+                m.cajas.pop()
+            end
+            _fijos_olvidar(m)
+        end
+        i = i + 1
+        if i == ops.length
+            n.raro.ancla_px = ops[0].px
+            n.raro.ancla_otra = false
+            cabe = _opcion_poner(m, n, ops[0], cx, cy, cw, ch, pl, pt, pw, ph)
+            i = -1
+            break
+        end
+    end
+    n.raro.ancla_velada = _midiendo == 0 and _ancla_escondido(m, n, cb, ops[_mayor_de(i, 0)], cabe)
+    if n.raro.ancla_velada
+        # (position-visibility: con su sitio, y sin pintar)
+        i = antes
+        while i < m.pagina.dibujos.length
+            m.pagina.dibujos[i].velado = true
+            i = i + 1
+        end
+    end
+end
+
+func _opcion_sitio(o: OpcionAncla, ancho: Bool) -> Int
+    if ancho
+        return o.hueco[1] - o.hueco[0]
+    end
+    return o.hueco[3] - o.hueco[2]
+end
+
+func _absoluto(m: Maquetador, n: Nodo, cx: Int, cy: Int, cw: Int, ch: Int, pl: Int, pt: Int)
+    if css_hay_anclas and _anclado(n.estilo)
+        _absoluto_anclado(m, n, cx, cy, cw, ch, pl, pt)
+        return
+    end
+    if n.raro.ancla_px != nil
+        n.raro.ancla_px = nil
+        n.raro.ancla_suelta = false
+    end
+    _absoluto_ya(m, n, cx, cy, cw, ch, pl, pt)
+end
+
 # Un elemento con position absolute (o fixed) dentro de la caja (cx, cy, cw, ch): top/left/right/
 # bottom; sin left ni right, a la izquierda; sin top ni bottom, arriba. El ancho: left y right, su
 # width, o lo que mide su contenido.
-func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, pl: Int, pt: Int)
+func _absoluto_ya(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, pl: Int, pt: Int)
     e = n.estilo
     pw = _abs_cw
     ph = _abs_ch
@@ -16511,7 +17567,7 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
     var lim: Limite = nil
     # (y las de tamaño automático o fijas a la ventana que cuelgan de algún lado, como un menú o una cabecera: lo de fuera
     # no mira cuánto miden; maqueta_rehacer se fija en lo que sí)
-    if _midiendo == 0 and not _en_capa_alta(n) and (_px_fijo(e, "width") and _px_fijo(e, "height") and n.k.k_pos != KP_FIXED or _absoluto_colgado(e))
+    if _ancla_cb == nil and _midiendo == 0 and not _en_capa_alta(n) and (_px_fijo(e, "width") and _px_fijo(e, "height") and n.k.k_pos != KP_FIXED or _absoluto_colgado(e))
         # (con su sitio estático ya sabido, para rehacerla sola)
         lpl = pl
         lpt = pt
@@ -16539,7 +17595,19 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
         cw = estilo_vw
         ch = estilo_vh
         a_ventana = true
+        if _ancla_cb != nil
+            cx = _ancla_cb[0]
+            cy = _ancla_cb[1]
+            cw = _ancla_cb[2]
+            ch = _ancla_cb[3]
+            pl = pl - cx
+            pt = pt - cy
+        end
     end
+    anclado = _ancla_cb != nil
+    _ancla_cb = nil
+    lim_a = _ancla_lim
+    cen_a = _ancla_cen
     tiene_l = e.has("left") and e["left"] != "auto"
     tiene_r = e.has("right") and e["right"] != "auto"
     tiene_t = e.has("top") and e["top"] != "auto" and e["top"] != "inherit"
@@ -16688,6 +17756,8 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
             end
         elif mi
             ax = ax + sobra
+        elif js != "" and anclado
+            ax = ax + _ancla_correr(js, ax, sobra, w, 0, rtl)
         elif js != ""
             ax = ax + _alinear_solo(js, sobra, rtl)
         elif rtl and not mf
@@ -16777,6 +17847,8 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
         _alto_definido = ch
     end
     alto = _bloque_de(m, n, ax, cy, w, cw)
+    _ancla_lim = lim_a
+    _ancla_cen = cen_a
     _alto_definido = definido
     _alto_leido = leido_fuera
     if estirado
@@ -16795,6 +17867,8 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
                 dy = dy + sobra_y / 2
             elif mi
                 dy = dy + sobra_y
+            elif al != "" and anclado
+                dy = dy + _ancla_correr(al, cy + dy, sobra_y, alto, 1, false)
             elif al != ""
                 dy = dy + _alinear_solo(al, sobra_y, false)
             end
@@ -16808,6 +17882,9 @@ func _absoluto(m: Maquetador, n: Nodo, cx0: Int, cy0: Int, cw0: Int, ch0: Int, p
         if ph >= 0
             dy = dy + _abs_alinea(n, 1, ph - alto)
         end
+    end
+    if anclado
+        _ancla_hecha = [ax, cy + dy, w, alto]
     end
     if dy != 0
         i = antes
@@ -16950,7 +18027,7 @@ end
 
 # Dónde empieza, en un contenedor de lado total, algo de tam con los dos lados puestos: los márgenes auto se reparten lo que
 # sobra (si falta, se sale por el final); si no, justify-self o align-self
-func _abs_sitio(e: {String: String}, total: Int, ref_margen: Int, ka: String, kb: String, tam: Int, como: String, rtl: Bool) -> Int
+func _abs_sitio(e: {String: String}, total: Int, ref_margen: Int, ka: String, kb: String, tam: Int, como: String, rtl: Bool, borde: Int) -> Int
     a = _px(e, ka, total)
     b = _px(e, kb, total)
     if a + b > total
@@ -16981,6 +18058,12 @@ func _abs_sitio(e: {String: String}, total: Int, ref_margen: Int, ka: String, kb
         end
     elif auto_a
         r = r + sobra
+    elif como != "" and _ancla_lim != nil
+        eje = 0
+        if ka == "top"
+            eje = 1
+        end
+        r = r + _ancla_correr(como, borde + r - ma, sobra, tam + ma + mb, eje, rtl)
     elif como != ""
         r = r + _alinear_solo(como, sobra, rtl)
     elif rtl and not auto_b
@@ -17046,7 +18129,7 @@ func _absoluto_imagen(m: Maquetador, n: Nodo, cx: Int, cy: Int, cw: Int, ch: Int
     con_b = _val(e, "bottom", "auto") != "auto"
     x = ax + _px(e, "margin-left", cw)
     if con_l and con_r
-        x = cx + _abs_sitio(e, cw, cw, "left", "right", tw, _alineado_solo(e, "justify-self"), rtl)
+        x = cx + _abs_sitio(e, cw, cw, "left", "right", tw, _alineado_solo(e, "justify-self"), rtl, cx)
     elif con_l
         x = cx + _px(e, "left", cw) + _px(e, "margin-left", cw)
     elif con_r
@@ -17061,13 +18144,16 @@ func _absoluto_imagen(m: Maquetador, n: Nodo, cx: Int, cy: Int, cw: Int, ch: Int
     end
     y = cy + pt + _px(e, "margin-top", cw)
     if con_t and con_b
-        y = cy + _abs_sitio(e, ch, cw, "top", "bottom", th, _alineado_solo(e, "align-self"), false)
+        y = cy + _abs_sitio(e, ch, cw, "top", "bottom", th, _alineado_solo(e, "align-self"), false, cy)
     elif con_t
         y = cy + _px(e, "top", ch) + _px(e, "margin-top", cw)
     elif con_b
         y = cy + ch - _px(e, "bottom", ch) - _px(e, "margin-bottom", cw) - th
     elif ph >= 0
         y = y + _abs_alinea(n, 1, ph - th - _px(e, "margin-top", cw) - _px(e, "margin-bottom", cw))
+    end
+    if _ancla_lim != nil
+        _ancla_hecha = [x - _px(e, "margin-left", cw), y - _px(e, "margin-top", cw), tw + _px(e, "margin-left", cw) + _px(e, "margin-right", cw), th + _px(e, "margin-top", cw) + _px(e, "margin-bottom", cw)]
     end
     if sin_src
         if _midiendo == 0 and m.cajas != nil
@@ -36373,6 +37459,8 @@ end
 func marco_maquetar(m: Marco)
     vw = estilo_vw
     vh = estilo_vh
+    vista = maqueta_vista_y
+    maqueta_vista_y = m.desde
     estilo_vh = m.alto
     ancho = m.ancho
     if m.barra
@@ -36390,6 +37478,7 @@ func marco_maquetar(m: Marco)
         p = maquetar(m.doc, ancho)
     end
     marco_desplazar(m, p, m.desde)
+    maqueta_vista_y = vista
     estilo_vw = vw
     estilo_vh = vh
     for mp in _marco_paginas
@@ -43649,6 +44738,10 @@ func maqueta_rehacer(p: Pagina, doc: Nodo, b: Nodo) -> [Dibujo]
     # (la capa alta la pinta la página, no el sitio donde están en el árbol)
     if _altas_otras(p, doc, b)
         return _no_sola("la capa alta")
+    end
+    # (lo que se mueve puede ser el ancla de otro, y a uno anclado le hace falta la suya)
+    if css_hay_anclas and (p.anclada or b.estilo != nil and _anclado(b.estilo))
+        return _no_sola("con anclas")
     end
     # (dentro de una caja que se desplaza, no)
     if p.rodillos != nil

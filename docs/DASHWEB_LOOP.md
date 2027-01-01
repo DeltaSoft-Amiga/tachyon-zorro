@@ -15013,3 +15013,27 @@ Pruebas: `test_maqueta_campo_justo`, `test_maqueta_letra_capital`.
 Comprobado: batería de Linux, 760 de 760; Acid3, 100; en el Amiga emulado, las dos pruebas nuevas y dos más; AmigaOS 4, MorphOS y Windows
 compilan; WPT: initial-letter pasa de 65 fallos a 48 y de 16 a 32 guiones, field-sizing de 19 a 69 de 80, y el resto, sin pérdidas. Las 33
 webs, igual. En CoffinOS, tres webs cargan como con el programa de esta madrugada.
+
+### 2027-01-01 — Cajas ancladas a otras (CSS Anchor Positioning)
+
+Un menú, un globo o un aviso que dice junto a qué caja va se quedaba en su sitio de siempre, casi siempre arriba a la izquierda.
+
+- **lib/anclas.dash** (nuevo): lee `anchor()`, `anchor-size()` y `position-area`. **lib/maqueta.dash**: `_absoluto_anclado` busca el ancla, resuelve
+  sus medidas, prueba las opciones de `position-try-fallbacks` (también las de `@position-try`) y se queda con la primera que cabe.
+- El ancla de un popover sin otra dicha es el botón que lo abre (`jsdom_alta(n, 14)`).
+- Una caja fija anclada a algo de la página va con la página. Si se desplaza una caja con un ancla dentro, se maqueta otra vez
+  (`maqueta_ancla_mover`).
+- **position-visibility**: lo anclado se esconde si su ancla no se ve; es lo de fábrica.
+- Una página con algo anclado se maqueta entera en cada cambio del JavaScript: cualquier caja puede ser el ancla de otra. Las demás páginas
+  siguen como estaban. Un bloque que lleva algo anclado no se guarda para la maqueta siguiente (`Pagina.ancla_ultima`).
+- De paso: una caja con `overflow: hidden auto` (dos valores) no recortaba ni se podía desplazar. `offsetParent` de un popover abierto es
+  `<body>`.
+
+Medido contra Chrome: 58 casos, iguales salvo el ancho de letra. Queda: lo que va en vertical (`writing-mode`), las anclas pegajosas
+(`position: sticky`) y las que llevan `transform`.
+
+Pruebas: `test_maqueta_anclas`, `test_jsdom_anclas`.
+
+Comprobado: batería de Linux, 762 de 762; Acid3, 100; en el Amiga emulado, las dos pruebas nuevas y dos de cajas absolutas; AmigaOS 4, MorphOS y
+Windows compilan; WPT: css-anchor-position pasa de 6000 a 12189 guiones de 13384 y de 13 a 90 dibujos de 161, y el resto, sin pérdidas. Las 33
+webs, igual. Sin medir en CoffinOS.
