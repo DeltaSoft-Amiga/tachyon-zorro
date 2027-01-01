@@ -14902,3 +14902,25 @@ Prueba: `test_jsdom_guion_global`.
 
 Comprobado: batería de Linux 752/752, Acid3 100, Amiga emulado 4/4, AmigaOS 4, MorphOS y Windows compilan; WPT, igual que antes en
 guiones y dibujos. Sin medir en CoffinOS.
+
+### 2027-01-01 — Fondos, esquinas y bordes dentro de un `transform: scale`
+
+`_transformar` escalaba la caja de cada dibujo, pero no lo que va dentro. Los iconos de Bing son una tira de imágenes al doble de tamaño
+con `scale(.5)`: salía la esquina de cada uno.
+
+- **Fondos** (`Dibujo.escala`: cuánto, y la caja sin escalar; `_fondo_geo` en el pintor): `background-size` y `background-position` se
+  resuelven en la caja de antes del transform, y la medida y el sitio que salen se escalan. También los degradados con `background-size`,
+  los radiales y cónicos (`_rico_listo`) y las paradas en px de los lineales. Lo que asoma bajo el borde (`sobra`), también.
+- **Esquinas** (`_radios_escala`, las de la caja y las del recorte), **grosor** de un borde curvo y **puntas** de un borde de varios
+  colores (`_ropa_escalar`).
+- **Recorte**: `rx1` y `ry1` son los últimos puntos que se ven, y se escalaban como si fueran el borde: al agrandar faltaba uno.
+- **Zoom**: la imagen de un fondo sin `background-size` no crecía con `zoom`.
+
+Visto y dejado: con una escala distinta a lo ancho y a lo alto, el borde curvo lleva el mismo grosor por los dos lados; una animación de
+`scale` no mueve el fondo de dentro hasta que acaba.
+
+Prueba: `test_pintor_fondo_escala`; piezas q18 y q19.
+
+Comprobado: batería de Linux 753/753, Acid3 100, Amiga emulado 4/4, AmigaOS 4, MorphOS y Windows compilan; WPT: guiones, igual; dibujos,
+8914/11057 (gana uno). De las 33 webs solo cambian Bing (hacia Chrome: 0,01608 → 0,01577) y la bandera de Amazon, que ya sale entera
+aunque con una raya tenue encima: la tira de imágenes se encoge de una vez y asoma parte de la fila anterior. Sin medir en CoffinOS.
