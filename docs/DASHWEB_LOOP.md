@@ -15363,6 +15363,18 @@ Wikipedia en español, pydoc e indieretro. Sin medir en CoffinOS.
   `css-position` y dos de `css-multicol`; ninguno perdido) y los mismos guiones; Acid3, 100; cuatro pruebas en el Amiga emulado; AmigaOS 4 (16,23 MB),
   MorphOS (16,64) y Windows compilan, sin abrirlos.
 
+### 2027-01-02 — El ancho de lo absoluto en un flex o un grid
+
+- Un absoluto sin `left` ni `right` cuyo padre es un flex o un grid se medía con todo el ancho de su caja de referencia, y luego se alineaba: con
+  bastante contenido se salía por un lado. El sitio que tiene depende de dónde lo alinee su padre (CSS Align 3, 4.3): al principio, lo que queda
+  hasta el final; al final, lo que queda hasta el principio; centrado, el doble de la distancia de su centro al lado más cercano.
+- Banco de carga: con "m", `tests/bench/carga.dash` maqueta la página entera diez veces al acabar y dice lo que tarda cada una. Una sola maqueta
+  en el Amiga emulado varía más de un 10 % de una vez a otra. Con él, los cambios de los altos con décimas no se notan en Wikipedia (565 ms antes,
+  579 ahora, el mejor de veinte) ni en openstreetmap.org (58 y 65 ms); en la primera maqueta de la segunda, unos 50 ms más.
+- Sin hacer: lo mismo en vertical (`writing-mode`).
+- Prueba: `test_absoluto_flex_ancho`, medida en Chrome. Comprobado: 804 pruebas en Linux; WPT, 8986 → 8987 dibujos de 11057 y los mismos guiones;
+  Acid3, 100; tres pruebas en el Amiga emulado; AmigaOS 4 (16,23 MB), MorphOS (16,64) y Windows compilan, sin abrirlos.
+
 ### 2027-01-02 — La barra de las listas se puede arrastrar (lo contó Ferrán García)
 
 - Un `<select>` con varias filas a la vista solo atendía al clic en su barra: saltaba allí una vez y no seguía al ratón (la búsqueda avanzada de
