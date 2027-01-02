@@ -15209,3 +15209,24 @@ Pruebas: cuatro casos en `tests/test_navegador_datos.py` (una página de 18 MB c
 JavaScript que no caben). Aparte, 47 cosas que una página puede hacer con un texto enorme, una a una, en Linux, sin ningún cierre; y en
 AmigaOS 3.2, una página de 18 MB y cuatro de esas. Ojo al repetirlas: de una en una y con tope de memoria (`systemd-run --user --scope
 -p MemoryMax=6G -p MemorySwapMax=0`); con la 0.18.0, un caso se come toda la del PC.
+
+### 2027-01-02 — El frames de la ventana de un marco es ella misma
+
+En la primera visita a meneame.net el programa dejaba de responder y se comía la memoria (unos 30 MB por segundo en Linux); en la 0.18.0,
+igual. La ventana de un marco hereda de la de la página lo que no es suyo, y `frames` era uno de esos: `marco.frames` daba la página. El
+guion de id5, que manda un mensaje a cada marco y a los marcos de sus marcos, volvía a empezar por la página sin acabar nunca. Con la caché
+llena los guiones llegan en otro orden y no pasa: una web se prueba también con la caché vacía.
+
+- **lib/jsdom_preludio.js**: `frames`, de la propia ventana, también la que ve un marco como su padre.
+- **third_party/quickjs/quickjs.c** (`JS_BACKTRACE_LEVELS`): el `stack` de un error, 30 niveles como mucho (docs/quickjs_amiga.md, 39).
+- **lib/jsdom_preludio.js**: las unidades de `Intl.NumberFormat` (`unidad`, `CORTAS`), cortas, estrechas y largas, en los doce idiomas: salía
+  el nombre en inglés y sin plural ("8 hour" en reddit.com). Y "8h ago" y "hace 8 h" en los tiempos relativos cortos.
+- **lib/imagenes.dash** (`_imagenes_pronto_en`): las `<img>` del HTML, que se adelantan, llevan su Referer. Iban sin él; las que mete el
+  JavaScript, no.
+
+Pruebas nuevas: `tests/test_jsdom_marco_frames.dash` y `tests/test_intl_unidades.dash` (lo esperado, de Chrome), y el Referer de las fotos en
+`tests/test_referente.dash`. En Linux, meneame.net con la caché vacía se queda en 290 MB y se cierra bien. Veinte webs con la 0.18.0 y con
+esta, a la vez: ninguna peor. Los mapas de openstreetmap.org salen con "Access blocked" en las dos: su servidor no deja pasar a Tachyon.
+
+Para la 0.19.0, "marcar todo" en la barra tampoco marcaba en MorphOS: allí es Amiga+A. Arreglado en Dash b636af65; el paquete de MorphOS
+se hace con ese o posterior.
