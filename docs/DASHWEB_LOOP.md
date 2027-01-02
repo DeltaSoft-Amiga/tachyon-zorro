@@ -15216,3 +15216,29 @@ Queda distinto de Chrome: un SVG en `<img>` con una sola medida y `preserveAspec
 Comprobado: 786 pruebas en Linux; WPT, 8984 dibujos de 11057 (9 más, ninguno perdido) y los mismos guiones; Acid3, 100; seis pruebas en el
 Amiga emulado, con las tres nuevas; AmigaOS 4 (16,07 MB), MorphOS (16,52) y Windows compilan, sin abrirlos. De las 36 webs guardadas solo
 cambian las que se mueven solas. Sin medir en CoffinOS.
+
+### 2027-01-02 — background-position-x e -y, y los fondos con décimas
+
+- **lib/estilo.dash** (`_fondo_lugar_juntar`): `background-position-x` e `-y` se juntan con `background-position`, que es lo que lee el pintor, por
+  el orden de la hoja; con `inherit`, `initial`, varias capas y distancias desde la derecha o desde abajo.
+- **lib/estilo.dash** (`estilo_cuadros_lugar`): en los `@keyframes` que mueven un solo eje, el otro es el del elemento; las palabras (`bottom`), en
+  tantos por ciento, para que se mezclen. Las barras a rayas de Bootstrap.
+- **lib/pintor.dash** (`_fondo_medida`, `_fondo_px`, `_fondo_sitio_cent`): el tamaño y lo que sobra, en centésimas de px. El tamaño se redondea y
+  no baja de 1; el sitio se redondea desde lo que sobra con sus décimas. En imágenes y en degradados.
+- **lib/pintor.dash** (`_objeto_lugar_de`): una foto con `object-fit`, con cada orilla en su píxel.
+
+Pruebas: `test_fondo_lugar_suelto`, `test_pintor_fondo_decimas`, `test_pintor_fondo_sitio`.
+
+Queda distinto de Chrome: un fondo que empieza a media fila y se sale de su caja, que Chrome mezcla con la de al lado; uno repetido cuya baldosa
+mide décimas.
+
+Se compila con el Dash de hoy (15ac076e): en Linux y Windows las imágenes encogidas salen suaves (`image_scale` promedia); en el Amiga, igual.
+
+`tools/wpt_reftest.dash`: si la página usa `getComputedStyle`, tiene sus estilos antes de correr sus scripts, como en el navegador.
+
+Comprobado: 789 pruebas en Linux; WPT, 8984 dibujos de 11057, los mismos que antes (se gana uno de `css-ruby` y se pierde
+`subpixel-repeat-no-repeat-mix`, que acertaba porque salía en blanco: la caja mide 116,8 px y aquí 116), y fuera de esa cuenta 8 más de
+`css-transforms/transform-box`; los mismos guiones; Acid3, 100; seis pruebas en el Amiga emulado, con las tres nuevas; AmigaOS 4 (16,15 MB) y
+MorphOS (16,56) compilan, sin abrirlos; Windows compila, y abierto en Wine antes de lo último enseña suaves las fotos encogidas. De las 36 webs
+guardadas, los logos de MorphOS, DuckDuckGo y OpenStreetMap quedan en el píxel de Chrome; en Wikipedia y Hyperion el icono queda uno por debajo
+(la caja mide décimas en Chrome). Sin medir en CoffinOS.
