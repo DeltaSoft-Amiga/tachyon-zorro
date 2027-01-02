@@ -15242,3 +15242,31 @@ Comprobado: 789 pruebas en Linux; WPT, 8984 dibujos de 11057, los mismos que ant
 MorphOS (16,56) compilan, sin abrirlos; Windows compila, y abierto en Wine antes de lo último enseña suaves las fotos encogidas. De las 36 webs
 guardadas, los logos de MorphOS, DuckDuckGo y OpenStreetMap quedan en el píxel de Chrome; en Wikipedia y Hyperion el icono queda uno por debajo
 (la caja mide décimas en Chrome). Sin medir en CoffinOS.
+
+### 2027-01-02 — Las décimas de los altos pasan de un bloque al siguiente
+
+- **lib/maqueta.dash**: un bloque da su alto en píxeles enteros y deja en `_resto_alto` lo que le falta o le sobra, en 64avos; quien pone uno
+  debajo de otro lo va sumando (`_reparte`) y corrige un píxel cuando toca. Antes solo se repartía entre las líneas de un mismo párrafo
+  (`_con_fraccion`), y una lista de diez filas de 21,6 px medía 220 en vez de 216.
+- Cuentan las décimas de la interlínea, del relleno, de los márgenes (`_margen_px`, `_acum_r`: las del que manda de los que se juntan) y
+  de un `height` en px, em o rem (`_resto_medida`). Las del relleno de arriba, desde el principio de lo de dentro (`_resto_empieza`). No las
+  de lo que va en %, `ex` o con `calc()`, ni las de márgenes negativos.
+- **lib/estilo.dash**, `estilo_linea_resto`: una interlínea en px se redondea al 64avo más cercano y una sin unidad se corta, como en Chrome.
+- Flex: las del más alto de cada fila y las de todos los de una columna. Tablas: las de la celda más alta de cada fila (`Celda.resto`), y
+  el medio píxel de los bordes juntos de grueso impar (`-dw-bc-medios`). En rejillas, flotantes, columnas e imágenes en línea, todavía no. Y una
+  caja que empieza a medio píxel cuenta las de dentro desde su principio: puede quedar a un píxel de Chrome.
+- El píxel con que se corrige es de la caja que acaba ahí (`_alargar`): crecen o encogen su fondo, sus bordes lisos, su recorte, lo último de
+  dentro que llega a su fondo y, en una tabla, las celdas de la última fila (`_alargar_filas`). Sin eso quedaba una raya entre dos cajas con
+  fondo o se tapaba un borde. Una celda de fondo y bordes lisos llega al alto de su fila sin maquetarla otra vez (`_celda_alargar`).
+- Un campo o un botón estirados en una fila flex ceden o ganan el mismo píxel que ella (`_alargar_control`).
+- Un absoluto sin `top` va donde iría con las décimas de lo que lleva delante, también si se maqueta solo (`NodoBlq.queda`).
+- Viñetas: una caja flex y una rejilla dejan su primera línea base (`FlexHijo.primera`, `GridHijo.primera`), y lo que se mide de prueba ya
+  no deja la suya. La viñeta de un `<li>` que empieza por una de ellas, un `inline-block`, una `inline-table` o un `<br>` salía en otro sitio. Si empieza por una tabla,
+  todavía.
+- Lo que se maqueta solo: una caja que cambia sus décimas (`Limite.fresto`) o la primera línea de un `<li>` (`Limite.fbase`) no se da por
+  buena sola, ni se quita de un bocado una que las tiene (`NodoBlq.sobra`); a la que se rehace se le dan otra vez, en orden, los píxeles que
+  se le habían dado (`NodoBlq.estira`, `_paso_mas`).
+- Pruebas: `test_alto_decimas`, `test_alto_decimas_cajas`, `test_alto_decimas_sitios`, `test_alto_decimas_controles` y `test_tabla_decimas` (medidas en Chrome),
+  `test_marca_de_flex` y tres casos más en `test_maqueta_correr`. En `test_linea_fraccion_enlace`, una cifra pasa a contarse de borde a borde.
+- WPT, dibujos: 8984 → 8981 de 11057. Pierden `floats-141`, `numbers-units-015` (`ex`), `overflow-applies-to-001` y
+  `multicol-span-all-block-sibling-003`; gana `thin-element-render`. Los guiones, igual.
