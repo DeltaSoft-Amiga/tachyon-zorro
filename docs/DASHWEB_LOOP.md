@@ -15270,3 +15270,18 @@ guardadas, los logos de MorphOS, DuckDuckGo y OpenStreetMap quedan en el píxel 
   `test_marca_de_flex` y tres casos más en `test_maqueta_correr`. En `test_linea_fraccion_enlace`, una cifra pasa a contarse de borde a borde.
 - WPT, dibujos: 8984 → 8981 de 11057. Pierden `floats-141`, `numbers-units-015` (`ex`), `overflow-applies-to-001` y
   `multicol-span-all-block-sibling-003`; gana `thin-element-render`. Los guiones, igual.
+
+### 2027-01-02 — El sitio del texto, los em y el centrado, con sus décimas
+
+- **lib/maqueta.dash**, `_lh_poco` y `Pieza.poco`: una interlínea de 25,6 px ocupa 26, pero lo que deja encima de la letra sale de 25,6, como en
+  Chrome; el texto quedaba un píxel bajo. En 37 de 154 combinaciones de letra e interlínea; ahora, en ninguna.
+- `_px_de` y `_resto_medida`: los em de una letra de 15,2 px se cuentan con 15,2 y no con 15 (20em medían 300 px y son 304).
+- `_flex_medio`: lo que se centra en una fila flex cuenta las décimas suyas y las de la fila, y el medio píxel va hacia abajo.
+- `_pieza_caja`: una caja en la línea que mide décimas va al píxel más cercano. Las de sus márgenes no la estiran.
+- Un `column-span: all` metido en otra caja pasa a lo que va detrás sus décimas y las de sus márgenes.
+- Sigue igual: una caja que empieza a medio píxel cuenta las décimas de dentro desde su principio, y lo último puede quedar a un píxel de Chrome.
+- Pruebas: `test_linea_medio_hueco`, `test_alto_decimas_em`, `test_flex_medio` y `test_columnas_titular_decimas`, medidas en Chrome.
+
+Comprobado: 799 pruebas en Linux; WPT, 8981 dibujos de 11057, los mismos, y los mismos guiones; Acid3, 100; ocho pruebas en el Amiga emulado, con
+las cuatro nuevas; AmigaOS 4 (16,23 MB), MorphOS (16,63) y Windows compilan, sin abrirlos. De las webs guardadas mejoran Hyperion, MorphOS, la
+Wikipedia en español, pydoc e indieretro. Sin medir en CoffinOS.

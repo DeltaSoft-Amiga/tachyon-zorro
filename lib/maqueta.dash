@@ -625,6 +625,7 @@ struct Pieza
     caja: Nodo = nil         # un inline-block maquetado como bloque en su sitio de la línea (ancho: con márgenes)
     video: Bool = false      # un <video> (texto: su dirección)
     lh: Int = -1             # el line-height de su texto en px (-1: normal; tarea 40d)
+    poco: Int = 0            # 1 si es algo menos que esos px enteros (25.6px: 26): _lh_poco
     sub_color: Int = -1      # subrayado (text-decoration: underline): su color, grueso y distancia a la línea base;
     sub_grosor: Int = 1      # -1: sin subrayar. Lo dibuja la maqueta (el estilo de la fuente del Amiga no vale para
     sub_sep: Int = 1         # las fuentes web ni tiene color propio; los enlaces de dash.freemem.space, naranja de 2 px)
@@ -1835,10 +1836,15 @@ func _de_la_letra(cien: Int, parte: Int) -> Int
     return (cien * parte + 500000) / 1000000
 end
 
+# 1 si el último _lh_de ha salido más de lo que es (25.6px son 26). Lo que deja encima de la letra es la mitad de lo que sobra de
+# verdad, hacia abajo, como en los navegadores: con 22 px de letra, 1 px y no 2
+var _lh_poco: Int = 0
+
 # El alto de una línea de este estilo, a tam px y con la letra f. Con line-height: normal, el que da un navegador a esa
 # letra: subida, bajada y separación, redondeadas cada una (las de Arial, Times y Courier; una de la página, lo que mide).
 # -1 con la topaz, la de reserva: _poner_linea le deja 1 px arriba y 1 abajo
 func _lh_de(m: Maquetador, e: {String: String}, tam: Int, f: Int) -> Int
+    _lh_poco = 0
     if e.has("line-height")
         lh = 0
         if _maquetador != nil and _con_unidad_de_letra(e["line-height"]) and not cuentas_con_letra
@@ -1849,6 +1855,9 @@ func _lh_de(m: Maquetador, e: {String: String}, tam: Int, f: Int) -> Int
             lh = estilo_alto_linea(e["line-height"], tam)
         end
         if lh >= 0
+            if estilo_linea_resto(e, lh) < 0
+                _lh_poco = 1
+            end
             return lh
         end
     end
@@ -2544,6 +2553,24 @@ func _px_de(e: {String: String}, prop: String, v: String, cien: Int) -> Int
         return v0
     end
     em = estilo_px(e["font-size"], 0, 0)
+    if e.has("-tam") and str_ends(v, "em") and not str_ends(v, "rem")
+        # (de una letra de 15.2px, 20em son 304 y no 300)
+        letra = estilo_letra_cien(e, em)
+        i = 0
+        if str_code(v, 0) == 45
+            i = 1
+        end
+        if letra != em * 100 and letra <= 20000
+            mil = _milesimas(v[i:v.length], v.length - i - 2)
+            if mil >= 0 and mil <= 100000
+                r = (mil * letra + estilo_em_medio * 10) / 100000
+                if i == 1
+                    return 0 - r
+                end
+                return r
+            end
+        end
+    end
     if _maquetador != nil and _con_unidad_de_letra(v)
         cuentas_letra(_unidades_de_letra(e, em, true))
         r = estilo_px(v, em, cien)
@@ -9350,6 +9377,9 @@ func _resto_medida(e: {String: String}, v: String, r: Int) -> Int
                 return 0
             end
             base = base * 8 / 125
+            if e.has("-tam")
+                base = estilo_letra_cien(e, base / 64) * 16 / 25
+            end
         end
     else
         return 0
@@ -23380,6 +23410,13 @@ func _contenido_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int) -> Int
                 _col_todo_ancho = -1
                 _flot_salen = nil
                 ocupa = _bloque(m, h, _col_todo_x, base, antes_a)
+                # (con sus décimas y las de sus márgenes)
+                lleva = lleva + _resto_alto
+                if h.blq.cl != nil
+                    lleva = lleva + h.blq.cl[13]
+                end
+                ocupa = ocupa + _reparte(lleva)
+                lleva = _resto_queda
                 _flot_salen = nil
                 _col_lineas = antes_l
                 _col_todo_ancho = antes_a
@@ -25783,6 +25820,7 @@ func _pieza_icono(m: Maquetador, n: Nodo, e: {String: String}, codigo: Int, piez
     # (es una letra más: con el line-height de su elemento)
     if e.has("line-height")
         pz.lh = _lh_de(m, e, tam, fi)
+        pz.poco = _lh_poco
     end
     piezas.push(pz)
     m.blanco = 0
@@ -25813,6 +25851,7 @@ func _icono_en(m: Maquetador, n: Nodo, e: {String: String}, codigo: String, piez
     ic.nodo = n
     if e.has("line-height")
         ic.lh = _lh_de(m, e, tam, f)
+        ic.poco = _lh_poco
     end
     piezas.push(ic)
     m.blanco = 0
@@ -26809,12 +26848,13 @@ func _alzado(m: Maquetador, n: Nodo) -> Int
         sd = sd - sa
         f = _fuente_ancha(m, _val(n.estilo, "font-family", ""), tam, _cara_de(n.estilo))
         lh = _lh_de(m, n.estilo, tam, f)
+        poco = _lh_poco
         font_use(f)
         a = font_baseline()
         if lh < 0
             lh = font_height()
         end
-        a = a + _mitad_suelo(lh - font_height() + _resto_en(m, n.estilo, tam, f)) + _restos_s
+        a = a + _mitad_suelo(lh - font_height() + _resto_en(m, n.estilo, tam, f) - poco) + _restos_s
         if va == "text-top"
             return sa - a
         end
@@ -26951,6 +26991,16 @@ func _pieza_caja(m: Maquetador, n: Nodo, piezas: [Pieza], enlace: String)
     ultima0 = _ultima_base
     _ultima_base = CORTE_NINGUNO
     h = _bloque_de(m, n, 0, 0, w, m.ancho_linea)
+    # (con sus décimas, al píxel más cercano: 2.4 de relleno por lado y 16 de alto son 21, y no 20. Las de los márgenes no la
+    # estiran)
+    resto = _resto_alto
+    if resto >= 32 or resto < -32
+        mas = _reparte(resto)
+        h = h + mas
+        if _midiendo == 0 and m.cajas != nil
+            _alargar(m, n, m.pagina.dibujos, antes, caj0, m.cajas.length, mas)
+        end
+    end
     ultima = _ultima_base
     _ultima_base = ultima0
     if con_base
@@ -29539,6 +29589,7 @@ func _pieza_igual(p: Pieza, texto: String) -> Pieza
     r.nodo = p.nodo
     r.espaciado = p.espaciado
     r.lh = p.lh
+    r.poco = p.poco
     r.sub_color = p.sub_color
     r.sub_grosor = p.sub_grosor
     r.sub_sep = p.sub_sep
@@ -30003,6 +30054,7 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
         end
     end
     lh = _lh_de(m, e, tam, f)
+    poco = _lh_poco
     ws = e["white-space"]
     if ws == "pre-wrap" or ws == "pre-line" or ws == "break-spaces"
         # pre-wrap (y pre-line, break-spaces): los saltos de línea cortan, pero una línea larga se parte en los blancos
@@ -30034,6 +30086,7 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
                 end
                 salto = Pieza("", 0, alto, base, f, estilo, color, false, enlace, 0, true, false)
                 salto.lh = lh
+                salto.poco = poco
                 piezas.push(salto)
                 inicio = p + 1
                 linea_n = linea_n + 1
@@ -30062,6 +30115,7 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
         molde.nodo = elemento
         molde.espaciado = ls
         molde.lh = lh
+        molde.poco = poco
         molde.sub_color = sub_color
         molde.sub_grosor = sub_grosor
         molde.sub_sep = sub_sep
@@ -30138,6 +30192,7 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
             if k < lineas.length - 1
                 salto = Pieza("", 0, alto, base, f, estilo, color, false, enlace, 0, true, false)
                 salto.lh = lh
+                salto.poco = poco
                 piezas.push(salto)
             end
             k = k + 1
@@ -30437,6 +30492,7 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
         pz.espaciado = ls
         pz.suyo = k == 0 and hubo_blanco and espacio > 0 and bl == 0 and pz.fuente == f and piezas.length > 0
         pz.lh = lh
+        pz.poco = poco
         pz.sub_color = sub_color
         pz.sub_grosor = sub_grosor
         pz.sub_sep = sub_sep
@@ -30484,6 +30540,7 @@ func _palabras_texto(m: Maquetador, texto_dom: String, e: {String: String}, piez
         if _pieza_pintada(pz)
             pz.espaciado = ls
             pz.lh = lh
+            pz.poco = poco
             pz.pegada = true
             pz.sub_color = sub_color
             pz.sub_grosor = sub_grosor
@@ -31287,12 +31344,13 @@ func _alto_de_salto(m: Maquetador, p: Pieza, e: {String: String}) -> Int
     end
     f = _fuente_ancha(m, _val(e, "font-family", ""), tam, _cara_de(e))
     lh = _lh_de(m, e, tam, f)
+    poco = _lh_poco
     font_use(f)
     alto = font_height() - _resto_en(m, e, tam, f)
     font_use(f)
     a = font_baseline() + _restos_s
     if lh >= 0
-        a = a + _mitad_suelo(lh - alto)
+        a = a + _mitad_suelo(lh - alto - poco)
         alto = lh
     end
     return _mayor_de(a, _puntal_a) + _mayor_de(alto - a, _puntal_d)
@@ -31308,6 +31366,9 @@ func _base_de_vacia(m: Maquetador, e: {String: String}, h: Int) -> Int
     font_use(f)
     alto = font_height() - _resto_en(m, e, tam, f)
     font_use(f)
+    if estilo_linea_resto(e, h) < 0
+        alto = alto + 1
+    end
     return font_baseline() + _restos_s + _mitad_suelo(h - alto)
 end
 
@@ -32138,6 +32199,7 @@ func _pieza_trozo(p: Pieza, trozo: String, primero: Bool) -> Pieza
     pz.nodo = p.nodo
     pz.espaciado = p.espaciado
     pz.lh = p.lh
+    pz.poco = p.poco
     pz.sube = p.sube
     pz.va = p.va
     pz.va_de = p.va_de
@@ -32378,9 +32440,9 @@ func _va_grupos(m: Maquetador, linea: [Pieza], base: Int, uno: Int, alto: Int) -
         a = p.base
         d = p.alto - p.base
         if p.lh >= 0
-            a = p.base + _mitad_suelo(p.lh - p.alto)
+            a = p.base + _mitad_suelo(p.lh - p.alto - p.poco)
             if p.chica > 0
-                a = p.chica / 1000 + _mitad_suelo(p.lh - p.chica % 1000)
+                a = p.chica / 1000 + _mitad_suelo(p.lh - p.chica % 1000 - p.poco)
             end
             d = p.lh - a
         elif p.texto == "" and p.alto == 0
@@ -32628,12 +32690,13 @@ func _base_de_raras(m: Maquetador, linea: [Pieza], e: {String: String}, base: In
     end
     f = _fuente_ancha(m, _val(e, "font-family", ""), tam, _cara_de(e))
     lh = _lh_de(m, e, tam, f)
+    poco = _lh_poco
     font_use(f)
     mide = font_height() - _resto_en(m, e, tam, f)
     font_use(f)
     a = font_baseline() + _restos_s
     if lh >= 0
-        a = a + _mitad_suelo(lh - mide)
+        a = a + _mitad_suelo(lh - mide - poco)
         mide = lh
     end
     if abajo
@@ -32702,13 +32765,14 @@ func _puntal_sube(m: Maquetador, q: Nodo, e: {String: String}, todos: Bool)
     end
     f = _fuente_ancha(m, _val(eq, "font-family", ""), tam, _cara_de(eq))
     lh = _lh_de(m, eq, tam, f)
+    poco = _lh_poco
     font_use(f)
     alto = font_height() - _resto_en(m, eq, tam, f)
     font_use(f)
     a = font_baseline() + _restos_s
     d = alto - a
     if lh >= 0
-        a = a + _mitad_suelo(lh - alto)
+        a = a + _mitad_suelo(lh - alto - poco)
         d = lh - a
         _puntal_lh = true
     end
@@ -32740,7 +32804,11 @@ func _caja_de_salto(m: Maquetador, n: Nodo, linea: [Pieza], x: Int, y: Int, anch
         elif alinea == "right" or (alinea == "end" and _val(e, "direction", "ltr") != "rtl")
             _fin_x = x + ancho
         end
-        _fin_base = y + _mitad_suelo(alto_linea - _en_alto) + _en_sube
+        poco = 0
+        if estilo_linea_resto(e, alto_linea) < 0
+            poco = 1
+        end
+        _fin_base = y + _mitad_suelo(alto_linea - _en_alto - poco) + _en_sube
     end
     rx = 0
     ry = 0
@@ -32850,10 +32918,10 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
             a = p.base
             dd = p.alto - p.base
             if p.chica > 0 and p.lh >= 0
-                a = p.chica / 1000 + _mitad_suelo(p.lh - p.chica % 1000)
+                a = p.chica / 1000 + _mitad_suelo(p.lh - p.chica % 1000 - p.poco)
                 dd = p.lh - a
             elif p.lh >= 0
-                a = p.base + _mitad_suelo(p.lh - p.alto)
+                a = p.base + _mitad_suelo(p.lh - p.alto - p.poco)
                 dd = p.lh - a
             end
             a = a + p.sube
@@ -32880,16 +32948,18 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
         lh_b = -1
         resto_b = 0
         sube_b = 0
+        poco_b = 0
         if not suelto and (not estilo_casi_raro or _raiz_texto)
             tam_b = estilo_px(_val(e, "font-size", "16px"), 0, 0)
             f_b = _fuente_ancha(m, _val(e, "font-family", ""), tam_b, _cara_de(e))
             lh_b = _lh_de(m, e, tam_b, f_b)
+            poco_b = _lh_poco
             font_use(f_b)
             resto_b = _resto_en(m, e, tam_b, f_b)
             sube_b = _restos_s
         end
         if lh_b >= 0 and tam_b > 0
-            a = font_baseline() + sube_b + _mitad_suelo(lh_b - font_height() + resto_b)
+            a = font_baseline() + sube_b + _mitad_suelo(lh_b - font_height() + resto_b - poco_b)
             if a > base
                 base = a
             end
@@ -32968,7 +33038,7 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
                 # abajo, sin el px de aire: WPT fixed-table-layout-021, imágenes en un bloque de 22px/26px)
                 lh_b = _lh_de(m, e, tam_b, f_b)
                 if lh_b >= 0
-                    sa = sa + _mitad_suelo(lh_b - sa - sd)
+                    sa = sa + _mitad_suelo(lh_b - sa - sd - _lh_poco)
                     sd = lh_b - sa
                     con_strut = true
                 end
@@ -32981,7 +33051,7 @@ func _poner_linea(m: Maquetador, linea: [Pieza], x: Int, y: Int, ancho: Int, e: 
                 # (font-size: 0: solo lo que diga su line-height)
                 lh_b = _lh_de(m, e, 0, 0)
                 if lh_b > 0
-                    sa = lh_b / 2
+                    sa = (lh_b - _lh_poco) / 2
                     if sa > base
                         base = sa
                     end
@@ -34599,13 +34669,14 @@ func _marca(m: Maquetador, n: Nodo, x: Int, y: Int, en_base: Bool)
     font_use(f)
     font_style(0)
     alto_linea = _lh_de(m, n.estilo, tam, f)
+    poco = _lh_poco
     if alto_linea < 0
         alto_linea = font_height() + 2
     elif alto_linea == 0
         alto_linea = font_height()
     end
     if en_base
-        y = y - font_baseline() - _mitad_suelo(alto_linea - font_height() + _resto_en(m, n.estilo, tam, f)) - _sube_de(f)
+        y = y - font_baseline() - _mitad_suelo(alto_linea - font_height() + _resto_en(m, n.estilo, tam, f) - poco) - _sube_de(f)
     end
     if dentro
         # (lo de fuera va a la izquierda de x: aquí, x corrida lo que ocupa)
@@ -34615,7 +34686,7 @@ func _marca(m: Maquetador, n: Nodo, x: Int, y: Int, en_base: Bool)
     # hueco (hasta la base de la letra)
     con_texto = n.estilo.has("-marca-content")
     if not con_texto and _marca_con_imagen(n)
-        im = _dibujo(D_FONDO, x - 8 - 64, y + _mitad_suelo(alto_linea - font_height() + _resto_en(m, n.estilo, tam, f)) + _tinta_de(f) + font_baseline() + 1 - 64, 64, 64, 0)
+        im = _dibujo(D_FONDO, x - 8 - 64, y + _mitad_suelo(alto_linea - font_height() + _resto_en(m, n.estilo, tam, f) - poco) + _tinta_de(f) + font_baseline() + 1 - 64, 64, 64, 0)
         if a_derecha
             im.x = x + 24 - 64
         end
@@ -34637,7 +34708,7 @@ func _marca(m: Maquetador, n: Nodo, x: Int, y: Int, en_base: Bool)
         color = 0
     end
     # (la letra de la primera línea empieza en medio de su alto)
-    arriba = _mitad_suelo(alto_linea - font_height() + _resto_en(m, n.estilo, tam, f)) + _tinta_de(f)
+    arriba = _mitad_suelo(alto_linea - font_height() + _resto_en(m, n.estilo, tam, f) - poco) + _tinta_de(f)
     if not con_texto and str_starts(tipo, "disclosure-")
         # (un triángulo: hacia abajo si está abierto; un borde en bisel que se come sus dos puntas)
         ancho = (tam * 65 + 50) / 100
@@ -41031,6 +41102,19 @@ func _flex_lineas(items: [FlexHijo], romper: Int, gap: Int) -> [FlexLinea]
     return lineas
 end
 
+# Lo que se baja un elemento para quedar en medio de su línea, con las décimas de los dos y al píxel más cercano: el medio, hacia
+# abajo, como lo pintan los navegadores
+func _flex_medio(l: FlexLinea, it: FlexHijo, fila: Bool) -> Int
+    v = (l.cruz - it.cruz) * 64 + 64
+    if fila
+        v = v + l.resto - it.resto
+    end
+    if v < 0
+        return 0 - (127 - v) / 128
+    end
+    return v / 128
+end
+
 # Midiendo una columna que se parte en varias: el ancho de todas ellas. -1, no se está midiendo una
 var _flex_mide_w: Int = -1
 
@@ -41522,7 +41606,7 @@ func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
                     it.pos_cruz = l.pos + sobra
                 elif sobra > 0
                     if it.auto_ci and it.auto_cf
-                        it.pos_cruz = l.pos + sobra / 2
+                        it.pos_cruz = l.pos + _flex_medio(l, it, fila)
                     elif it.auto_ci != al_reves
                         it.pos_cruz = l.pos + sobra
                     end
@@ -41542,7 +41626,7 @@ func _flex(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, alto_fijo: Int, a
             elif a == "flex-end"
                 it.pos_cruz = l.pos + l.cruz - it.cruz
             elif a == "center"
-                it.pos_cruz = l.pos + (l.cruz - it.cruz) / 2
+                it.pos_cruz = l.pos + _flex_medio(l, it, fila)
             end
         end
     end
