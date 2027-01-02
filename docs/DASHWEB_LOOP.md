@@ -15285,3 +15285,12 @@ guardadas, los logos de MorphOS, DuckDuckGo y OpenStreetMap quedan en el píxel 
 Comprobado: 799 pruebas en Linux; WPT, 8981 dibujos de 11057, los mismos, y los mismos guiones; Acid3, 100; ocho pruebas en el Amiga emulado, con
 las cuatro nuevas; AmigaOS 4 (16,23 MB), MorphOS (16,63) y Windows compilan, sin abrirlos. De las webs guardadas mejoran Hyperion, MorphOS, la
 Wikipedia en español, pydoc e indieretro. Sin medir en CoffinOS.
+
+### 2027-01-02 — Tablas de bordes juntos y esquinas redondas
+
+- **lib/maqueta.dash**, `_colapsar_bordes`: con `border-collapse: collapse`, `border-radius` solo redondea el fondo de la tabla; los bordes van
+  rectos y cada celda pinta los suyos (`_bc_orilla`). Si además lleva `overflow: hidden`, el borde que pide la tabla no se ve, como en Chrome: las
+  tablas de WordPress salían con una raya clara alrededor.
+- Sin hacer: con bordes de las celdas, `overflow: hidden` y esquinas redondas, la esquina de dentro sale redonda y en Chrome es recta; las rayas de un
+  borde `dashed` juntado se pintan por mitades.
+- Prueba: `test_tabla_redonda_bordes` (solo en Linux: mira colores). Comprobado: 800 pruebas en Linux; WPT, los mismos 8981 dibujos y los mismos guiones.
