@@ -71,6 +71,14 @@ cp "$DASH/runtime/imgdec/nanosvg_LICENSE.txt" "$B/Tachyon/Licencias/nanosvg"
 cp "$R/third_party/mintvid/LICENSE" "$B/Tachyon/Licencias/MintVID"
 cp "$R/third_party/brotli/LICENSE" "$B/Tachyon/Licencias/Brotli"
 cp "$R/third_party/lucide/LICENSE" "$B/Tachyon/Licencias/Lucide"   # los iconos de la barra
+if [ -z "$SIS" ]; then
+    # en el Amiga, las letras que no caben en Latin-1 (griego, cirílico, centroeuropeo, vietnamita...): las palabras que
+    # las fuentes del sistema no pueden escribir van con la Liberation Sans (lib/maqueta.dash, _libres_mirar); y sus signos
+    mkdir -p "$B/Tachyon/fuentes"
+    cp "$R"/third_party/liberation/LiberationSans-*.ttf "$R/third_party/signos/TachyonSignos.ttf" "$B/Tachyon/fuentes/"
+    cp "$R/third_party/liberation/LICENSE" "$B/Tachyon/Licencias/Liberation"
+    cp "$R/third_party/signos/LICENSE" "$B/Tachyon/Licencias/DejaVu"
+fi
 head -4 "$R/lib/sufijos_lista.dash" | sed 's/^# *//' > "$B/Tachyon/Licencias/PublicSuffixList"   # los dominios compartidos (MPL 2.0)
 cp "$R/third_party/ryu/LICENSE-Boost" "$B/Tachyon/Licencias/Ryu"   # el texto de los números (Apache 2.0 o Boost: Boost)
 head -25 "$DASH/runtime/imgdec/tjpgd.c" > "$B/Tachyon/Licencias/TJpgDec"
