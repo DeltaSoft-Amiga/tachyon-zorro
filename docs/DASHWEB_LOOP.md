@@ -15294,3 +15294,15 @@ Wikipedia en español, pydoc e indieretro. Sin medir en CoffinOS.
 - Sin hacer: con bordes de las celdas, `overflow: hidden` y esquinas redondas, la esquina de dentro sale redonda y en Chrome es recta; las rayas de un
   borde `dashed` juntado se pintan por mitades.
 - Prueba: `test_tabla_redonda_bordes` (solo en Linux: mira colores). Comprobado: 800 pruebas en Linux; WPT, los mismos 8981 dibujos y los mismos guiones.
+
+### 2027-01-02 — Lo absoluto dentro de un elemento en línea con bloques
+
+- **lib/maqueta.dash**: la caja de lo absoluto que va en un elemento en línea `relative` con bloques dentro (`<a><div>...</div></a>`) es, como en los
+  navegadores, del primer trozo de texto al último. El primero cuenta aunque esté vacío, al final de la línea de antes si la hay
+  (`_rel_bloque`); el vacío que queda detrás de un bloque no cuenta.
+- `_abs_de_linea`: también es su caja para lo absoluto que va más adentro, en un bloque o un flotante de ese elemento. Antes se iba a la del siguiente
+  antepasado posicionado, o a la página.
+- Sin hacer: un elemento en línea que solo lleva un flotante, y el trozo vacío de detrás de un bloque cuando sigue texto de fuera en la misma línea.
+- Prueba: `test_absoluto_en_span_partido`, medida en Chrome. Comprobado: 801 pruebas en Linux; WPT, 8981 → 8986 dibujos de 11057 (tres de
+  `css-position` y dos de `css-multicol`; ninguno perdido) y los mismos guiones; Acid3, 100; cuatro pruebas en el Amiga emulado; AmigaOS 4 (16,23 MB),
+  MorphOS (16,64) y Windows compilan, sin abrirlos.

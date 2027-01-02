@@ -10473,6 +10473,9 @@ func _bloque_en(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int, contenedor: 
             end
         end
     end
+    if _midiendo == 0 and _abs_pend.length > pend_inicio and _rel_cajas.length > rel_inicio
+        _abs_de_linea(m, n, pend_inicio)
+    end
     _est_hasta(est_inicio)
     _rel_hasta(rel_inicio)
     if es_caja and _abs_pend.length > pend_inicio
@@ -23370,6 +23373,7 @@ func _contenido_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int) -> Int
                 hueco_pend = 0
             end
             _quita_vacios(piezas)
+            fin_linea = false
             if piezas.length > 0
                 _sin_sangria = tras_bloque
                 dy = _lineas_flot(m, piezas, x, cy, ancho, n.estilo, en_fila, flotantes, heredados)
@@ -23381,6 +23385,7 @@ func _contenido_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int) -> Int
                 end
                 cy = cy + dy
                 piezas.clear()
+                fin_linea = dy > 0
                 if dy > 0
                     margen_previo = 0
                     pend_pos = 0
@@ -23597,15 +23602,12 @@ func _contenido_ya(m: Maquetador, n: Nodo, x: Int, y: Int, ancho: Int) -> Int
                 en_pc = _pc_fijar(h, ancho)
             end
             if _midiendo == 0 and _ps(h) != n
-                _rel_bloque(h, n, x, cy)
+                _rel_bloque(m, h, n, x, cy, fin_linea)
             end
             ocupa = _bloque(m, h, bx, yb, bancho)
             resto_h = _resto_alto
             _limite_no = nil
             _limite_pc_de = nil
-            if _midiendo == 0 and _ps(h) != n
-                _rel_bloque(h, n, x, yb + ocupa)
-            end
             _pc_devolver(h, en_pc)
             _flot_fuera = nil
             if libre_h
@@ -25646,17 +25648,37 @@ func _rel_apuntar(n: Nodo, ref: Dibujo, x0: Int, y0: Int, x1: Int, y1: Int)
     _rel_cajas.push(CajaRel(n, ref, x0 - dx, y0 - dy, ref, x1 - dx, y1 - dy))
 end
 
-# Un bloque h dentro de elementos en línea: los posicionados tienen delante y detrás un trozo sin ancho (CSS 2.1 9.2.1.1)
-func _rel_bloque(h: Nodo, n: Nodo, x: Int, y: Int)
+# Un bloque h dentro de elementos en línea: los posicionados que no llevan nada delante tienen ahí un trozo sin ancho (CSS 2.1
+# 9.2.1.1), al final de la línea de antes si la hay (tras_linea). El de detrás no cuenta, como en los navegadores: la caja de
+# <a>texto<div>...</div></a> acaba en el texto
+func _rel_bloque(m: Maquetador, h: Nodo, n: Nodo, x: Int, y: Int, tras_linea: Bool)
     var suelto: Dibujo = nil
     p = _pa(h)
     while p != nil and p != n and p.tipo == DOM_ELEMENTO
         _k(p)
-        if p.k.k_pos != KP_STATIC and p.k.k_disp == KD_INLINE
-            _rel_apuntar(p, suelto, x, y, x, y)
+        if p.k.k_pos != KP_STATIC and p.k.k_disp == KD_INLINE and not _rel_apuntado(p)
+            if tras_linea
+                tam = estilo_px(_val(p.estilo, "font-size", "16px"), 0, 0)
+                f = _fuente_ancha(m, _val(p.estilo, "font-family", ""), tam, _cara_de(p.estilo))
+                font_use(f)
+                alto = font_height() - _resto_en(m, p.estilo, tam, f)
+                arriba = _fin_base - font_baseline() - _restos_s
+                _rel_apuntar(p, suelto, _fin_x, arriba, _fin_x, arriba + alto)
+            else
+                _rel_apuntar(p, suelto, x, y, x, y)
+            end
         end
         p = _pa(p)
     end
+end
+
+func _rel_apuntado(n: Nodo) -> Bool
+    for c in _rel_cajas
+        if c.nodo == n
+            return true
+        end
+    end
+    return false
 end
 
 # Lo absoluto que es hijo de un flex o de un grid y no dice left o top va donde lo alinearía él solo (CSS Flexbox 4.1; CSS
@@ -25739,6 +25761,42 @@ end
 
 # Coloca h respecto a c, un elemento en línea (sx, sy: su sitio estático); false si no se sabe dónde está c
 func _absoluto_en_linea(m: Maquetador, h: Nodo, c: Nodo, sx: Int, sy: Int) -> Bool
+    r = _rel_rect(c)
+    if r != nil
+        _absoluto(m, h, r[0], r[1], r[2], r[3], sx - r[0], sy - r[1])
+        return true
+    end
+    if c.raro.est_pase == _ma_epoca and c.raro.est_l
+        # (uno vacío)
+        _absoluto(m, h, c.raro.est_x, c.raro.est_y, 0, 0, 0, 0)
+        return true
+    end
+    return false
+end
+
+# Los que esperan en la lista desde k y están en bloques o flotantes de dentro de un elemento en línea posicionado de n: su caja es
+# la de él (un rótulo absoluto en el <div> de un <a> relative)
+func _abs_de_linea(m: Maquetador, n: Nodo, k: Int)
+    var nadie: Nodo = nil
+    while k < _abs_pend.length
+        h = _abs_pend[k]
+        if h != nil
+            c = _rel_de(h, n)
+            if c != nil
+                r = _rel_rect(c)
+                if r != nil
+                    _abs_poner(m, k, r[0], r[1], r[2], r[3])
+                    _abs_pend[k] = nadie
+                end
+            end
+        end
+        k = k + 1
+    end
+end
+
+# La caja (x, y, ancho, alto) de un elemento en línea posicionado, con sus líneas ya puestas; nil si no se sabe
+func _rel_rect(c: Nodo) -> [Int]
+    var nada: [Int] = nil
     for r in _rel_cajas
         if r.nodo == c
             x0 = r.x0
@@ -25753,16 +25811,10 @@ func _absoluto_en_linea(m: Maquetador, h: Nodo, c: Nodo, sx: Int, sy: Int) -> Bo
                 x1 = x1 + r.ref1.x
                 y1 = y1 + r.ref1.y
             end
-            _absoluto(m, h, x0, y0, _mayor_de(x1 - x0, 0), _mayor_de(y1 - y0, 0), sx - x0, sy - y0)
-            return true
+            return [x0, y0, _mayor_de(x1 - x0, 0), _mayor_de(y1 - y0, 0)]
         end
     end
-    if c.raro.est_pase == _ma_epoca and c.raro.est_l
-        # (uno vacío)
-        _absoluto(m, h, c.raro.est_x, c.raro.est_y, 0, 0, 0, 0)
-        return true
-    end
-    return false
+    return nada
 end
 
 func _absolutos_de(n: Nodo) -> [Nodo]
