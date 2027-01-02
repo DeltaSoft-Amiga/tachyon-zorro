@@ -15387,5 +15387,6 @@ Wikipedia en español, pydoc e indieretro. Sin medir en CoffinOS.
   desplegable, así que lo que se pinta es lo que se coge. El tirador mide 20 px como poco (antes 8 en las listas: con las 764 filas de Aminet no había
   de dónde agarrar).
 - Sin hacer: un `<textarea>` con más líneas de las que caben no enseña barra ni se mueve con la rueda.
-- Prueba: `test_listas_barra`. Comprobado a mano en Linux y en el Amiga emulado, con la página de Aminet y con una de listas, cajas y desplegable, con y
-  sin JavaScript en Linux. AmigaOS 4, MorphOS y Windows, sin probar.
+- Prueba: `test_listas_barra`. Comprobado a mano en Linux y, emulados, en el Amiga, AmigaOS 4 (16,23 MB) y MorphOS (16,64): arrastrar en las listas, en una
+  caja y en una desplegable; en Linux y el Amiga, también en la página de Aminet. Con JavaScript en la página, solo en Linux. Acid3, 100 en Linux y en el
+  Amiga; 805 pruebas en Linux; 15 de formularios y listas en el Amiga. Windows, sin compilar.
