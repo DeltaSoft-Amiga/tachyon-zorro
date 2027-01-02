@@ -15175,6 +15175,62 @@ Comprobado: el preludio abierto es idéntico byte a byte (también con ASAN); en
 en el Amiga emulado; en AmigaOS 4.1, una página con JavaScript. MorphOS y Windows compilan; no se han abierto. La batería entera no se ha
 repetido: en Linux y 68k solo cambia de dónde se lee el puntero.
 
+### 2027-01-01 — El botón derecho en la barra de la dirección, y un menú que no para la página (lo pidió Anubis)
+
+- **src/navegador.dashui**, **src/dashweb.dash**: la barra de la dirección tiene menú del botón derecho: cortar, copiar, pegar, pegar e ir y
+  marcar todo (`menu_de_la_barra`). "Pegar e ir" está también en el menú Edición (`pegar_e_ir`): va a la dirección copiada, o busca esas
+  palabras. Cortar y copiar toman lo marcado (`mui_string_edit`, de Dash); con MUI 3.8, que no marca, la barra entera, y "marcar todo" sale
+  apagado. Dos textos nuevos (753 y 754) en los nueve idiomas.
+- El menú del botón derecho ya no para el programa en el Amiga (es de Dash: antes lo abría MUI, que no devuelve el control hasta cerrarlo).
+  Con un vídeo en marcha y el menú abierto 10 s: la página se quedaba 10,1 s parada; ahora, 0,4 s como mucho.
+- **src/dashweb.dash**: `activa()`, si ninguna ventana lo está, da la última que lo estuvo y no la primera: el menú es una ventana aparte.
+- **src/dashweb.dash**: en Linux, una ruta del disco (`/home/...`) escrita en la barra se abre; se tomaba por una web.
+
+Pruebas: seis casos nuevos en `tests/test_navegador_datos.py` (el menú de la barra, también lo marcado, y la ruta del disco).
+Comprobado: en AmigaOS 3.2 con MUI 5, marcar un trozo, copiarlo, marcar todo y pegar encima; con MUI 3.8, copiar y pegar e ir; en Linux,
+todo el menú. AmigaOS 4 (16,14 MB), MorphOS (16,54) y Windows compilan; sin abrir. Hace falta Dash 15ac076e (main) o posterior.
+
+### 2027-01-02 — Lo que no cabe en un texto de Dash no cierra el navegador
+
+Desde Dash 15ac076e, quedarse sin memoria o pasar de 16 MB en un texto acaba el programa con un aviso (antes el texto salía vacío y, en el
+Amiga, se escribía en la dirección 0). Con eso, una página, un script o una respuesta de más de 16 MB cerraban Tachyon. Y varias de estas
+cosas ya lo cerraban en la 0.18.0: un `innerHTML` o un `document.write` de 17 MB, un título de 16, o una clase de 17 millones de letras
+chinas, que además gastaba gigas.
+
+- **lib/memoria.dash**: `TEXTO_MAX` (16.000.000), lo más largo que se deja un texto de fuera o que crece con cosas de fuera.
+- **lib/red.dash**, **lib/http.dash**: lo que no cabe da "out of memory" en esa carga y cierra su conexión, sin esperar a que llegue entero.
+  `fetch` da un error; antes, una respuesta vacía.
+- **src_c/tachyon.c** (`_JS_TEXTO_MAX`): un texto del JavaScript que no cabe llega vacío a Dash.
+- **lib/dom.dash**, **lib/jsdom.dash**, **lib/texto.dash**, **lib/maqueta.dash**: las sumas (`textContent`, `innerHTML`, pasar a UTF-8, unir
+  textos seguidos en un dibujo) se quedan en lo que cabe. De paso, mirar si se puede cortar entre dos textos ya no los une enteros.
+- **lib/documento.dash**: el título, hasta 1000 letras (`_titulo_corto`): en el escritorio, uno de megas cerraba el programa de ventanas.
+
+Pruebas: cuatro casos en `tests/test_navegador_datos.py` (una página de 18 MB con su largo, a trozos y hasta el cierre, y textos de
+JavaScript que no caben). Aparte, 47 cosas que una página puede hacer con un texto enorme, una a una, en Linux, sin ningún cierre; y en
+AmigaOS 3.2, una página de 18 MB y cuatro de esas. Ojo al repetirlas: de una en una y con tope de memoria (`systemd-run --user --scope
+-p MemoryMax=6G -p MemorySwapMax=0`); con la 0.18.0, un caso se come toda la del PC.
+
+### 2027-01-02 — El frames de la ventana de un marco es ella misma
+
+En la primera visita a meneame.net el programa dejaba de responder y se comía la memoria (unos 30 MB por segundo en Linux); en la 0.18.0,
+igual. La ventana de un marco hereda de la de la página lo que no es suyo, y `frames` era uno de esos: `marco.frames` daba la página. El
+guion de id5, que manda un mensaje a cada marco y a los marcos de sus marcos, volvía a empezar por la página sin acabar nunca. Con la caché
+llena los guiones llegan en otro orden y no pasa: una web se prueba también con la caché vacía.
+
+- **lib/jsdom_preludio.js**: `frames`, de la propia ventana, también la que ve un marco como su padre.
+- **third_party/quickjs/quickjs.c** (`JS_BACKTRACE_LEVELS`): el `stack` de un error, 30 niveles como mucho (docs/quickjs_amiga.md, 39).
+- **lib/jsdom_preludio.js**: las unidades de `Intl.NumberFormat` (`unidad`, `CORTAS`), cortas, estrechas y largas, en los doce idiomas: salía
+  el nombre en inglés y sin plural ("8 hour" en reddit.com). Y "8h ago" y "hace 8 h" en los tiempos relativos cortos.
+- **lib/imagenes.dash** (`_imagenes_pronto_en`): las `<img>` del HTML, que se adelantan, llevan su Referer. Iban sin él; las que mete el
+  JavaScript, no.
+
+Pruebas nuevas: `tests/test_jsdom_marco_frames.dash` y `tests/test_intl_unidades.dash` (lo esperado, de Chrome), y el Referer de las fotos en
+`tests/test_referente.dash`. En Linux, meneame.net con la caché vacía se queda en 290 MB y se cierra bien. Dieciocho webs con la 0.18.0 y con
+esta, a la vez: ninguna peor. Los mapas de openstreetmap.org salen con "Access blocked" en las dos: su servidor no deja pasar a Tachyon.
+
+Para la 0.19.0, "marcar todo" en la barra tampoco marcaba en MorphOS: allí es Amiga+A. Arreglado en Dash b636af65; el paquete de MorphOS
+se hace con ese o posterior.
+
 ### 2027-01-01 — Tablas: la alineación de una fila, lo que se desplaza en una celda, rowspan y display: contents
 
 - **lib/estilo.dash**: el `vertical-align` de un `<tr>` o de su grupo, dicho en una regla, es el de sus celdas, como en los navegadores (allí
