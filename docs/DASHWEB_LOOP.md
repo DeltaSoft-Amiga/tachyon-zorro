@@ -15195,3 +15195,24 @@ tabla con `height` en % que no se sabe de qué es, con algo que se desplaza dent
 Comprobado: 783 pruebas en Linux; WPT, 8975 dibujos de 11057 (19 más, ninguno perdido) y los mismos guiones; Acid3, 100; en el Amiga emulado,
 las tres nuevas y tres de maqueta y estilos; AmigaOS 4 (16,07 MB), MorphOS (16,51) y Windows compilan, sin abrirlos. De las 36 webs guardadas
 cambian las que se mueven solas y AEMET, que pega dos celdas en línea como Chrome. Sin medir en CoffinOS.
+
+### 2027-01-02 — SVG con el alto en %, lo que va al lado de un flotante y HTML de siempre
+
+- **lib/imagenes.dash** (`imagenes_svg_a_tamano`): tras maquetar, un `<svg>` de la página se dibuja otra vez si su caja mide otra cosa, también
+  de alto (solo se miraba el ancho). Cuenta lo de dentro, sin borde ni relleno (`svg_por_dentro`, lib/estilo.dash). Sin `viewBox`, con cualquier
+  diferencia: su dibujo se recorta, no se encoge.
+- **lib/maqueta.dash** (`maqueta_svg_recolocar`): dos `<svg>` iguales comparten fichero; el que se ve a otro tamaño estrena el suyo, y su dibujo ya
+  colocado pasa a usarlo.
+- **lib/maqueta.dash** (`_pasa_por_debajo`): un `<fieldset>` y una caja con columnas son contextos aparte: van en el hueco que deja un flotante.
+- **lib/maqueta.dash** (`_contenido`): el blanco pendiente de una línea se guarda al colocar un flotante: `<b>a</b> <img align=right><b>b</b>`.
+- **lib/estilo.dash**: sin margen las listas dentro de otra, de las cinco clases (`_LISTAS_DENTRO`; HTML 15.3.7). `align=left|right|center` en un
+  `<caption>` no hace nada, como en Chrome.
+
+Pruebas: `test_svg_alto_pc`, `test_flotante_al_lado`, `test_flotante_espacio`.
+
+Queda distinto de Chrome: un SVG en `<img>` con una sola medida y `preserveAspectRatio="none"` (Chrome, 300x150; SVG 2, la proporción de su
+`viewBox`; aquí, esa medida y la otra de repuesto); un bloque que acaba a menos de 1 px del final de un flotante.
+
+Comprobado: 786 pruebas en Linux; WPT, 8984 dibujos de 11057 (9 más, ninguno perdido) y los mismos guiones; Acid3, 100; seis pruebas en el
+Amiga emulado, con las tres nuevas; AmigaOS 4 (16,07 MB), MorphOS (16,52) y Windows compilan, sin abrirlos. De las 36 webs guardadas solo
+cambian las que se mueven solas. Sin medir en CoffinOS.
