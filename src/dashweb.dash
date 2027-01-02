@@ -2079,9 +2079,7 @@ func lista_clic(w: Ventana) -> Bool
     end
     i = desplegable_fila(w.lista, mui_canvas_mouse_x(w.v.pagina), mui_canvas_mouse_y(w.v.pagina))
     if i == -2
-        if desplegable_barra(w.lista, mui_canvas_mouse_y(w.v.pagina))
-            lista_repintar(w)
-        end
+        barra_coger(w, w.lista.sel, mui_canvas_mouse_y(w.v.pagina), desplegable_tirador(w.lista))
     elif i == -1
         lista_cerrar(w)
     elif not formulario_fila_apagada(w.lista.filas[i])
@@ -4702,7 +4700,7 @@ func raton(w: Ventana)
         insp_raton(w)
         return
     end
-    if dw_marco_tirado != nil or dw_deslizador != nil or dw_tirador != nil or maqueta_rodillo_tirando() or w.sel_tira or dw_campo_tirado != nil
+    if dw_marco_tirado != nil or dw_deslizador != nil or dw_tirador != nil or maqueta_rodillo_tirando() or w.sel_tira or dw_campo_tirado != nil or dw_barra != nil
         # (en Linux y Windows no llega ID_ARRASTRE, pero mui_canvas_mouse_x/y sí siguen al ratón con el botón pulsado)
         arrastrar(w)
     end
@@ -5162,7 +5160,7 @@ func clic(w: Ventana)
         n = n.padre
     end
     dw_pulsado = n
-    if tirador_coger(w, n)
+    if tirador_coger(w, n) or lista_barra_clic(w, n)
         return
     end
     campo_pulsado(w, n)
@@ -5445,9 +5443,8 @@ func clic_select(w: Ventana, n: Nodo)
     if d == nil
         return
     end
-    x = mui_canvas_mouse_x(w.v.pagina) - _control_x
     y = mui_canvas_mouse_y(w.v.pagina) - _control_y
-    r = formulario_lista_clic(n, y, d.alto, x > d.ancho - 15, (mui_canvas_qualifiers(w.v.pagina) & 11) != 0)
+    r = formulario_lista_clic(n, y, d.alto, (mui_canvas_qualifiers(w.v.pagina) & 11) != 0)
     if r != FORM_NADA
         mui_canvas_redraw(w.v.pagina)
     end
@@ -6533,6 +6530,95 @@ func arrastre_fin()
     dw_deslizador = ninguno
     dw_campo_tirado = ninguno
     dw_tirador = ninguno
+    dw_barra = ninguno
+end
+
+# La barra de una lista: la de un <select> de varias filas a la vista o la del que está abierto. Mientras se tira de ella, las
+# filas van con el ratón (lo contó Ferrán García, con la búsqueda avanzada de Aminet)
+var dw_barra: Nodo = nil
+var dw_barra_cogido: Int = 0        # del principio del tirador a donde se cogió
+var dw_barra_x: Int = 0             # dónde estaba el ratón la última vez
+var dw_barra_y: Int = 0
+
+# Se aprieta en la barra de la lista de n, en y, con su tirador en t (dónde empieza y lo que mide): sobre él se coge por ahí; en
+# lo demás de la barra, salta allí
+func barra_coger(w: Ventana, n: Nodo, y: Int, t: [Int])
+    dw_barra = n
+    dw_barra_x = mui_canvas_mouse_x(w.v.pagina)
+    dw_barra_y = mui_canvas_mouse_y(w.v.pagina)
+    if y >= t[0] and y < t[0] + t[1]
+        dw_barra_cogido = y - t[0]
+    else
+        dw_barra_cogido = t[1] / 2
+        barra_llevar(w)
+    end
+end
+
+func barra_tirar(w: Ventana)
+    # (ya suelto, el ratón se mueve pero esto no: la lista puede haberla movido la rueda)
+    if mui_canvas_mouse_x(w.v.pagina) != dw_barra_x or mui_canvas_mouse_y(w.v.pagina) != dw_barra_y
+        barra_llevar(w)
+    end
+end
+
+func barra_llevar(w: Ventana)
+    dw_barra_x = mui_canvas_mouse_x(w.v.pagina)
+    dw_barra_y = mui_canvas_mouse_y(w.v.pagina)
+    if w.lista != nil and w.lista.sel == dw_barra
+        if desplegable_tirar(w.lista, dw_barra_y, dw_barra_cogido)
+            lista_repintar(w)
+        end
+        return
+    end
+    d = dibujo_de_control(w, dw_barra)
+    if d != nil and formulario_lista_tirar(dw_barra, dw_barra_y - _control_y, d.alto, dw_barra_cogido)
+        campo_repintar(w, dw_barra)
+    end
+end
+
+# ¿Es n un <select> con varias filas a la vista y más de las que caben?
+func con_barra(n: Nodo) -> Bool
+    return n != nil and n.tipo == DOM_ELEMENTO and n.nombre == "select" and formulario_lista(n) > 0 and formulario_filas(n).length > formulario_lista(n)
+end
+
+# Un clic en la barra de una lista a la vista, también si está apagada. Como las barras de las cajas, sin avisar a la página
+func lista_barra_clic(w: Ventana, n: Nodo) -> Bool
+    if not con_barra(n)
+        return false
+    end
+    d = dibujo_de_control(w, n)
+    if d == nil or mui_canvas_mouse_x(w.v.pagina) - _control_x <= d.ancho - 15
+        return false
+    end
+    barra_coger(w, n, mui_canvas_mouse_y(w.v.pagina) - _control_y, formulario_lista_tirador(n, formulario_filas(n), d.alto))
+    return true
+end
+
+# La rueda sobre una lista a la vista la mueve a ella, hasta su tope
+func lista_rueda(w: Ventana, n: Int) -> Bool
+    if w.actual == nil or w.actual.pagina == nil or not mui_canvas_pointer_inside(w.v.pagina)
+        return false
+    end
+    c = maqueta_nodo_bajo(w.actual.doc, w.actual.pagina, mui_canvas_pointer_x(w.v.pagina), mui_canvas_pointer_y(w.v.pagina), w.desde)
+    if not con_barra(c)
+        return false
+    end
+    d = dibujo_de_control(w, c)
+    if d == nil
+        return false
+    end
+    filas = n * formulario_lista(c) / (d.alto - 2)
+    if filas == 0
+        filas = 1
+        if n < 0
+            filas = -1
+        end
+    end
+    if not formulario_lista_mover(c, filas)
+        return false
+    end
+    campo_repintar(w, c)
+    return true
 end
 
 # La esquina de un <textarea>: mientras se tira de ella, va con el ratón
@@ -6608,6 +6694,10 @@ func arrastrar(w: Ventana)
         deslizar(w)
         return
     end
+    if dw_barra != nil
+        barra_tirar(w)
+        return
+    end
     if dw_marco_tirado != nil
         en = dw_marco_tirado
         t = marco_tirador(en.marco, en.pagina)
@@ -6665,7 +6755,7 @@ func rueda_paso(w: Ventana, n: Int)
     if not js_rueda(w, n)
         return
     end
-    if rodillo_rueda(w, n) or marco_rueda(w, n)
+    if lista_rueda(w, n) or rodillo_rueda(w, n) or marco_rueda(w, n)
         _rueda_dentro = true
     elif not (seguida and _rueda_dentro)
         _rueda_dentro = false

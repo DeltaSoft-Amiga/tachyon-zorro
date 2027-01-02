@@ -15362,3 +15362,18 @@ Wikipedia en español, pydoc e indieretro. Sin medir en CoffinOS.
 - Prueba: `test_absoluto_en_span_partido`, medida en Chrome. Comprobado: 801 pruebas en Linux; WPT, 8981 → 8986 dibujos de 11057 (tres de
   `css-position` y dos de `css-multicol`; ninguno perdido) y los mismos guiones; Acid3, 100; cuatro pruebas en el Amiga emulado; AmigaOS 4 (16,23 MB),
   MorphOS (16,64) y Windows compilan, sin abrirlos.
+
+### 2027-01-02 — La barra de las listas se puede arrastrar (lo contó Ferrán García)
+
+- Un `<select>` con varias filas a la vista solo atendía al clic en su barra: saltaba allí una vez y no seguía al ratón (la búsqueda avanzada de
+  Aminet). Ahora el tirador se coge y la lista va con él, como ya hacían las cajas con `overflow`; encima o debajo de él, salta allí y se queda
+  cogido. Lo mismo en la barra de la lista de un `<select>` abierto.
+- **src/dashweb.dash**: `barra_coger`, `barra_tirar` y `lista_barra_clic`. La barra va antes que los avisos a la página, como la de las cajas: la página
+  no recibe un clic en la lista, y una lista apagada también se deja mirar. `lista_rueda`: la rueda sobre una lista a la vista la mueve a ella
+  hasta su tope; antes movía la página.
+- **lib/maqueta.dash**: `tirador_en_barra` (antes `_tirador`) y `tirador_fila`, la cuenta al revés; las usan las cajas, las listas a la vista y la
+  desplegable, así que lo que se pinta es lo que se coge. El tirador mide 20 px como poco (antes 8 en las listas: con las 764 filas de Aminet no había
+  de dónde agarrar).
+- Sin hacer: un `<textarea>` con más líneas de las que caben no enseña barra ni se mueve con la rueda.
+- Prueba: `test_listas_barra`. Comprobado a mano en Linux y en el Amiga emulado, con la página de Aminet y con una de listas, cajas y desplegable, con y
+  sin JavaScript en Linux. AmigaOS 4, MorphOS y Windows, sin probar.
