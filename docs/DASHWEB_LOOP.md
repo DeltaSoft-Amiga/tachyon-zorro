@@ -15186,4 +15186,26 @@ repetido: en Linux y 68k solo cambia de dónde se lee el puntero.
 - **src/dashweb.dash**: `activa()`, si ninguna ventana lo está, da la última que lo estuvo y no la primera: el menú es una ventana aparte.
 - **src/dashweb.dash**: en Linux, una ruta del disco (`/home/...`) escrita en la barra se abre; se tomaba por una web.
 
-Pruebas: cuatro casos nuevos en `tests/test_navegador_datos.py` (el menú de la barra y la ruta del disco).
+Pruebas: seis casos nuevos en `tests/test_navegador_datos.py` (el menú de la barra, también lo marcado, y la ruta del disco).
+Comprobado: en AmigaOS 3.2 con MUI 5, marcar un trozo, copiarlo, marcar todo y pegar encima; con MUI 3.8, copiar y pegar e ir; en Linux,
+todo el menú. AmigaOS 4 (16,14 MB), MorphOS (16,54) y Windows compilan; sin abrir. Hace falta Dash 15ac076e (main) o posterior.
+
+### 2027-01-02 — Lo que no cabe en un texto de Dash no cierra el navegador
+
+Desde Dash 15ac076e, quedarse sin memoria o pasar de 16 MB en un texto acaba el programa con un aviso (antes el texto salía vacío y, en el
+Amiga, se escribía en la dirección 0). Con eso, una página, un script o una respuesta de más de 16 MB cerraban Tachyon. Y varias de estas
+cosas ya lo cerraban en la 0.18.0: un `innerHTML` o un `document.write` de 17 MB, un título de 16, o una clase de 17 millones de letras
+chinas, que además gastaba gigas.
+
+- **lib/memoria.dash**: `TEXTO_MAX` (16.000.000), lo más largo que se deja un texto de fuera o que crece con cosas de fuera.
+- **lib/red.dash**, **lib/http.dash**: lo que no cabe da "out of memory" en esa carga y cierra su conexión, sin esperar a que llegue entero.
+  `fetch` da un error; antes, una respuesta vacía.
+- **src_c/tachyon.c** (`_JS_TEXTO_MAX`): un texto del JavaScript que no cabe llega vacío a Dash.
+- **lib/dom.dash**, **lib/jsdom.dash**, **lib/texto.dash**, **lib/maqueta.dash**: las sumas (`textContent`, `innerHTML`, pasar a UTF-8, unir
+  textos seguidos en un dibujo) se quedan en lo que cabe. De paso, mirar si se puede cortar entre dos textos ya no los une enteros.
+- **lib/documento.dash**: el título, hasta 1000 letras (`_titulo_corto`): en el escritorio, uno de megas cerraba el programa de ventanas.
+
+Pruebas: cuatro casos en `tests/test_navegador_datos.py` (una página de 18 MB con su largo, a trozos y hasta el cierre, y textos de
+JavaScript que no caben). Aparte, 47 cosas que una página puede hacer con un texto enorme, una a una, en Linux, sin ningún cierre; y en
+AmigaOS 3.2, una página de 18 MB y cuatro de esas. Ojo al repetirlas: de una en una y con tope de memoria (`systemd-run --user --scope
+-p MemoryMax=6G -p MemorySwapMax=0`); con la 0.18.0, un caso se come toda la del PC.

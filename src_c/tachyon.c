@@ -935,15 +935,22 @@ static void _js_latin1(char *s) {
     *q = 0;
 }
 
+/* Lo más largo que pasa a Dash, como RED_TEXTO de lib/red.dash: un texto de Dash de más de 16 MB acaba el programa, y una
+   página lo hace con 'a'.repeat(2e7). Lo que no cabe llega vacío */
+#define _JS_TEXTO_MAX 16000000
+#define _js_enorme(v) (JS_TextLength(v) > _JS_TEXTO_MAX)
+
 /* El texto de v si ya es Latin-1 (casi siempre), copiado de una vez (malloc); NULL si no lo es */
 static char *_js_texto_ya(JSContext *ctx, JSValueConst v) {
-    const char *s = JS_ToLatin1(ctx, v);
+    const char *s;
     size_t n;
     char *r;
+    if (_js_enorme(v)) return (char *)calloc(1, 1);
+    s = JS_ToLatin1(ctx, v);
     if (!s) return NULL;
     n = strlen(s) + 1;
-    r = (char *)malloc(n);
-    if (r) memcpy(r, s, n);
+    r = n > _JS_TEXTO_MAX ? (char *)calloc(1, 1) : (char *)malloc(n);      /* (un objeto: no se sabe hasta aquí) */
+    if (r && n <= _JS_TEXTO_MAX) memcpy(r, s, n);
     JS_FreeCString(ctx, s);
     return r;
 }
@@ -956,7 +963,7 @@ static char *_js_texto(JSContext *ctx, JSValueConst v) {
     s = JS_ToCString(ctx, v);
     if (!s) return NULL;
     r = (char *)malloc(strlen(s) + 1);
-    if (r) { strcpy(r, s); _js_latin1(r); }
+    if (r) { strcpy(r, s); _js_latin1(r); if (strlen(r) > _JS_TEXTO_MAX) *r = 0; }
     JS_FreeCString(ctx, s);
     return r;
 }
@@ -973,7 +980,7 @@ static char *_js_marcas(JSContext *ctx, JSValueConst v, int selector) {
     r = _js_texto_ya(ctx, v);
     if (r) {
         largo = JS_TextLength(v);
-        if (largo < 0 || (size_t)largo <= strlen(r)) return r;
+        if (largo < 0 || largo > _JS_TEXTO_MAX || (size_t)largo <= strlen(r)) return r;
         free(r);
     }
     s = JS_ToCStringLen(ctx, &n, v);
@@ -989,6 +996,7 @@ static char *_js_marcas(JSContext *ctx, JSValueConst v, int selector) {
         if (c && c < 0x100) *q++ = (char)c;
         else q += sprintf(q, c > 0xFFFF ? "_u%06lX_" : "_u%04lX_", c);
     }
+    if (r && q - r > _JS_TEXTO_MAX) q = r;
     if (r) *q = 0;
     JS_FreeCString(ctx, s);
     return r;
@@ -1008,10 +1016,10 @@ static char *_js_texto_u(JSContext *ctx, JSValueConst v, char **u) {
     for (p = (const unsigned char *)s; *p && *p < 0xC4; p++) ;
     if (*p) {
         for (; *p && !(p[0] == 0xED && p[1] >= 0xA0); p++) ;
-        if (!*p) *u = strdup(s);
+        if (!*p && (const char *)p - s <= _JS_TEXTO_MAX) *u = strdup(s);
     }
     r = (char *)malloc(strlen(s) + 1);
-    if (r) { strcpy(r, s); _js_latin1(r); }
+    if (r) { strcpy(r, s); _js_latin1(r); if (strlen(r) > _JS_TEXTO_MAX) *r = 0; }
     JS_FreeCString(ctx, s);
     return r;
 }
@@ -1024,11 +1032,11 @@ static char *_js_con_nulos(JSContext *ctx, JSValueConst v, const char *t) {
     char *r = NULL;
     size_t n, i, k = 0, q = 0;
     int largo = JS_TextLength(v);
-    if (largo < 0 || !t || (size_t)largo <= strlen(t)) return NULL;
+    if (largo < 0 || largo > _JS_TEXTO_MAX || !t || (size_t)largo <= strlen(t)) return NULL;
     s = JS_ToCStringLen(ctx, &n, v);
     if (!s) return NULL;
     for (i = 0; i < n; i++) if (s[i] >= 0 && s[i] < 3) k++;
-    if (k && memchr(s, 0, n) && (r = (char *)malloc(n + k + 1)) != NULL) {
+    if (k && n + k <= _JS_TEXTO_MAX && memchr(s, 0, n) && (r = (char *)malloc(n + k + 1)) != NULL) {
         for (i = 0; i < n; i++) {
             if (s[i] < 0 || s[i] > 2) r[q++] = s[i];
             else { r[q++] = (char)0xC0; r[q++] = (char)(0x80 + s[i]); }
@@ -1394,7 +1402,7 @@ static STRPTR _js_blob_datos(STRPTR direccion)
                 ab = JS_GetTypedArrayBuffer(ctx, bv, &off, &len, &por);
                 if (JS_IsException(ab)) JS_FreeValue(ctx, JS_GetException(ctx));
                 else { d = JS_GetArrayBuffer(ctx, &tam, ab); JS_FreeValue(ctx, ab); }
-                if (tipo && (d || !len)) {
+                if (tipo && (d || !len) && len < _JS_TEXTO_MAX / 4 * 3 - 1000 && strlen(tipo) < 1000) {
                     char *t = (char *)malloc(strlen(tipo) + 16 + (len + 2) / 3 * 4);
                     if (t) {
                         sprintf(t, "data:%s;base64,", tipo);
