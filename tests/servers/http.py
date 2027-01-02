@@ -147,9 +147,10 @@ class Handler(socketserver.StreamRequestHandler):
             codigo = path[2:]
             self.wfile.write(reply(codigo + " Redirect", [("Location", "/eco"), ("Content-Length", "0")]))
             return
-        if path == "/signos.ttf":
+        if path in ("/signos.ttf", "/liberation.ttf"):
             import os
-            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "third_party", "signos", "TachyonSignos.ttf"), "rb") as f:
+            t = ("signos", "TachyonSignos.ttf") if path == "/signos.ttf" else ("liberation", "LiberationSans-Regular.ttf")
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "third_party", *t), "rb") as f:
                 b = f.read()
             self.wfile.write(reply("200 OK", [("Content-Type", "font/ttf"), ("Content-Length", str(len(b)))], b))
             return
